@@ -22,6 +22,7 @@ from besser.utilities.path_utils import is_repo_json_path
 from besser.utilities.secret_redaction import redact_credentials, sanitize_config
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.app_host import is_configured as app_host_configured
 from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import attribution_records
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     create_github_service,
@@ -2063,11 +2064,13 @@ async def _pull_request_body(github, owner: str, repo: str, base: str, head: str
 class AppCapabilitiesResponse(ResponseModel):
     """Server features the editor switches on; read once per page load."""
     go_live: bool
+    # Test links on the app host (``routers/app_host_router.py``).
+    app_host: bool
 
 
 @router.get("/app/capabilities", response_model=AppCapabilitiesResponse)
 async def get_app_capabilities(settings: SettingsDep):
-    return AppCapabilitiesResponse(go_live=settings.deploy_from_repo)
+    return AppCapabilitiesResponse(go_live=settings.deploy_from_repo, app_host=app_host_configured(settings))
 
 
 class GoLiveRequest(BaseModel):

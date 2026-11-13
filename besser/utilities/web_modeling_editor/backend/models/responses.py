@@ -134,6 +134,27 @@ class SimulationLimitsResponse(ResponseModel):
     editorQuotaEnabled: bool = False
 
 
+class AppHostDeployResponse(ResponseModel):
+    """A test-link deploy the app host accepted; the editor keeps ``name`` and ``key`` with the project."""
+    name: str
+    key: str
+    url: str
+    status: Literal["deploying"]
+    lifetime_hours: int
+
+
+class AppHostStatusResponse(ResponseModel):
+    """A test app's state on the app host; ``not_found`` once it expired or was removed."""
+    name: str
+    status: Literal["deploying", "ready", "failed", "not_found"]
+    url: Optional[str] = None
+    # Unix times (seconds) of the app host's removal and of the deploy; set when ready.
+    expires: Optional[int] = None
+    deployed_at: Optional[int] = None
+    # Why the deploy failed (the app host cuts it to 500 characters).
+    error: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
 # Knowledge Graph (KG) endpoints
 #

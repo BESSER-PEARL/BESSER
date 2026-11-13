@@ -8,6 +8,7 @@ from starlette.requests import HTTPConnection
 
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import (
     AgentSimulatorState,
+    SlidingWindowRateLimiter,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
     GitHubSessions,
@@ -45,11 +46,17 @@ def get_sdmx_import_slots(connection: HTTPConnection) -> threading.BoundedSemaph
     return connection.app.state.sdmx_import_slots
 
 
+def get_app_host_deploys(request: Request) -> SlidingWindowRateLimiter:
+    """The per-address limit on test-link deploys, on ``app.state.app_host_deploys``."""
+    return request.app.state.app_host_deploys
+
+
 SpecDrivenRuntimeDep = Annotated[SpecDrivenRuntime, Depends(get_spec_driven_runtime)]
 GitHubSessionsDep = Annotated[GitHubSessions, Depends(get_github_sessions)]
 AgentSimulatorDep = Annotated[AgentSimulatorState, Depends(get_agent_simulator)]
 KgConsistencySlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_kg_consistency_slots)]
 SdmxImportSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_sdmx_import_slots)]
+AppHostDeploysDep = Annotated[SlidingWindowRateLimiter, Depends(get_app_host_deploys)]
 
 # The process settings read once (``get_settings``); tests swap them through
 # ``app.dependency_overrides[get_settings]``. Fields read per call stay

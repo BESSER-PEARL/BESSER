@@ -22,6 +22,7 @@ into the HTTP response. Endpoints are organized by concern:
 - **``routers/spec_driven_router.py``** -- The :doc:`Spec-Driven Agent <spec_driven_agent/index>`: SSE generation runs, preview, config, durable run status and event replay, resume, cancel, download, and GitHub push/import
 - **``routers/telemetry_router.py``** -- Opt-in run telemetry collection and reporting
 - **``routers/agent_simulator_router.py``** -- Live agent simulation (see `Agent Simulation`_)
+- **``routers/app_host_router.py``** -- Test links: a project's web app deployed to the BESSER app host (see `Test Links`_)
 - **``routers/error_handler.py``** -- Centralized ``@handle_endpoint_errors`` decorator
 - **``routers/auth.py``** -- Shared GitHub-session gate (``require_github_session``, HTTP 401)
 - **``routers/github_oauth.py``** -- GitHub sign-in, sign-out and the session lookup (``get_user_token``)
@@ -85,7 +86,9 @@ by a dependency in ``dependencies.py``:
 - ``app.state.kg_consistency_slots`` (``KgConsistencySlotsDep``) -- the
   ``KG_CONSISTENCY_MAX_CONCURRENT`` cap on knowledge graph consistency checks;
 - ``app.state.sdmx_import_slots`` (``SdmxImportSlotsDep``) -- the
-  ``BESSER_SDMX_MAX_CONCURRENT_IMPORTS`` cap on SDMX imports.
+  ``BESSER_SDMX_MAX_CONCURRENT_IMPORTS`` cap on SDMX imports;
+- ``app.state.app_host_deploys`` (``AppHostDeploysDep``) -- the per-address
+  limit on test-link deploys (``services/deployment/app_host.py``).
 
 Two applications in one process share none of this state. The sign-in stores
 are encrypted files, so two applications configured with the same paths still
@@ -430,7 +433,8 @@ Four middlewares wrap every request, outermost first:
   ``X-Frame-Options: DENY``, ``Referrer-Policy``, ``Permissions-Policy``,
   HSTS, and a Content-Security-Policy on every response.
 
-There is no per-client rate limiting. The only throughput control is
+Per-client rate limits apply to the agent simulator (see `Agent Simulation`_)
+and to test-link deploys (see `Test Links`_). The other throughput control is
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
 slots are full; starting or resuming a run that is already in flight answers
@@ -667,6 +671,43 @@ personalization flow end-to-end:
 - The generated ``render.yaml`` declares ``OPENAI_API_KEY`` as a secret env
   var the user must fill in on Render.
 
+Test Links
+^^^^^^^^^^
+
+A test link deploys a project's generated web app to the BESSER app host, which
+runs each app in a sandbox with no outbound network and serves it at
+``https://<name>.<apps domain>`` until ``BESSER_APP_HOST_LIFETIME_HOURS`` have
+passed. There is no account: one project has one app, named by the backend (12
+random lowercase letters and digits) and proven by its ``key``, the HMAC-SHA256
+of the name under ``BESSER_APP_HOST_TOKEN``. The backend stores nothing; the
+editor keeps ``name`` and ``key`` with the project. Rotating the token
+invalidates every existing key. The endpoints are under ``/besser_api/app-host``
+and answer ``503`` until ``BESSER_APP_HOST_URL`` and ``BESSER_APP_HOST_TOKEN``
+are set; ``GET /github/app/capabilities`` reports it as ``app_host``.
+
+- ``POST /apps`` -- Deploy the project under a new name. Body: the project, as
+  for ``/generate-output-from-project`` (the generator is always ``web_app``).
+  Returns ``{name, key, url, status: "deploying", lifetime_hours}``; the app
+  host builds the app after answering.
+- ``PUT /apps/{name}`` -- Deploy again under the same name, replacing the app
+  (its data starts empty). Same body and answer.
+- ``GET /apps/{name}`` -- ``{name, status, url, expires, deployed_at, error}``:
+  ``status`` is ``deploying``, ``ready`` (with ``url`` and the Unix times
+  ``expires`` and ``deployed_at``), ``failed`` (with the app host's ``error``)
+  or ``not_found`` (expired, removed, or lost by an app host restart).
+- ``DELETE /apps/{name}`` -- Remove the app (``204``).
+
+``PUT``, ``GET`` and ``DELETE`` need the key in the ``X-App-Key`` header
+(``403`` without it or with a wrong one). Only a web app the app host can run is
+deployed: one with agents is refused (``400``; an agent must reach its LLM
+provider), as is a project with several personalized versions. The upload holds
+only the generated ``backend/`` and ``frontend/`` folders. Deploys are limited
+to ``APP_HOST_DEPLOYS_PER_HOUR`` (10) per client address per hour (``429``);
+status and removal are not. App host failures are reported as ``409`` (a deploy
+of that app is running), ``413``, ``503`` (the host is full), ``502`` (refused
+or unreachable) or ``504`` (no answer in time), with the details in the server
+log; neither the token nor a key is ever logged or returned.
+
 GitHub Integration
 ^^^^^^^^^^^^^^^^^^
 
@@ -685,7 +726,7 @@ testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 - ``GET /github/sync-status`` -- Commits on a branch since ``base_sha``, the commit the editor last synced. Each commit carries ``author_login`` (the GitHub account it matched, or null) and ``is_merge``. With ``pending_branch`` (a ``besser/…`` branch a conflict or pull-request push left), ``pending`` says whether that branch still exists and the state of its pull request (``open``, ``closed``, ``merged``, or none yet)
 - ``GET /github/model-history`` -- Recent commits that changed the model file, each with its class-diagram changes. When a version's class diagram cannot be read, its row and the next newer one carry one "class diagram not compared" line instead of listing changes. After a save moved the model into ``buml/diagrams.json``, the history continues with the file an older editor had saved it in
 - ``POST /github/pull-request`` -- Open a pull request, e.g. for a push GitHub could not merge. Without a ``body`` the description lists the model changes between the two branches. Asking again for a branch that already has an open pull request returns that one
-- ``GET /github/app/capabilities``, ``POST /github/app/go-live`` -- "Go live": commit Render deploy files into the project's own repository, for its real folder layout (see below). Off unless ``BESSER_DEPLOY_FROM_REPO=true``.
+- ``GET /github/app/capabilities``, ``POST /github/app/go-live`` -- "Go live": commit Render deploy files into the project's own repository, for its real folder layout (see below). Off unless ``BESSER_DEPLOY_FROM_REPO=true``. The capabilities also report ``app_host``: whether `Test Links`_ are configured.
 - ``POST /github/gist/create`` -- Share a model as a GitHub gist
 
 Every GitHub endpoint except the OAuth flow and logout reads the session from
@@ -923,6 +964,16 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   editor's "Deploy locally" sends when backend and browser run on one machine.
   ``true`` allows every caller, ``false`` refuses every caller (403).
   ``docker-compose.prod.yml`` sets ``false``; a shared server should too.
+
+**Test links (all optional; see `Test Links`_):**
+
+- ``BESSER_APP_HOST_URL`` -- the app host's deploy service, e.g.
+  ``https://deploy-api.apps.example.org``. Unset, test links are off.
+- ``BESSER_APP_HOST_TOKEN`` -- the deploy service's bearer token, also the
+  HMAC key of every app's key. Unset, test links are off; changing it
+  invalidates the keys of existing test apps.
+- ``BESSER_APP_HOST_LIFETIME_HOURS`` (default ``168``, 7 days) -- how long a
+  test app lives; the app host accepts 1 to 720.
 
 **OCL evaluation:**
 

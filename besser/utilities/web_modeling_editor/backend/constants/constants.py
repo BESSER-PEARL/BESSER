@@ -226,6 +226,23 @@ AGENT_SIMULATOR_WS_OPEN_TIMEOUT_SECONDS = 15
 # {"type": "auth", "githubSession": "..."} within this many seconds.
 AGENT_SIMULATOR_WS_AUTH_TIMEOUT_SECONDS = 10
 
+# ---------------------------------------------------------------------------
+# Test links on the app host (/besser_api/app-host/*)
+# ---------------------------------------------------------------------------
+# Header carrying an app's key; a header keeps it out of URLs and access logs.
+APP_HOST_KEY_HEADER = "X-App-Key"
+
+# Deploys per client address per hour: each one generates an app and holds the
+# app host's single build slot for about a minute.
+APP_HOST_DEPLOYS_PER_HOUR = 10
+# Client addresses the deploy limiter tracks at once (bounds its memory).
+APP_HOST_RATE_LIMIT_MAX_KEYS = 10000
+
+# Timeouts (seconds) for calls to the app host. An upload is about 1 MB and
+# answered at once; the build runs after the answer.
+APP_HOST_UPLOAD_TIMEOUT_SECONDS = 60
+APP_HOST_TIMEOUT_SECONDS = 10
+
 # Largest request body the backend accepts (RequestSizeLimitMiddleware); an endpoint's own
 # upload cap cannot be above it.
 MAX_REQUEST_SIZE = 50 * 1024 * 1024  # 50MB

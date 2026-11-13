@@ -10,6 +10,7 @@ import pytest
 
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
+from besser.utilities.web_modeling_editor.backend.services.deployment.app_host import deploy_rate_limiter
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
     GitHubSessions,
     SessionStore,
@@ -41,8 +42,8 @@ def app_state(tmp_path_factory):
     """The rest of the per-app state the lifespan builds, fresh for each test.
 
     GitHub sign-in stores in a directory of their own (tests list ``tmp_path``),
-    the agent simulator's limiter and sessions, and the KG consistency and SDMX
-    import slots.
+    the agent simulator's limiter and sessions, the KG consistency and SDMX
+    import slots, and the test-link deploy limiter.
     """
     state = app.state
     stores = tmp_path_factory.mktemp("github_sessions")
@@ -53,8 +54,10 @@ def app_state(tmp_path_factory):
     state.agent_simulator = AgentSimulatorState.create()
     state.kg_consistency_slots = consistency_check_slots()
     state.sdmx_import_slots = sdmx_import_slots()
+    state.app_host_deploys = deploy_rate_limiter()
     yield state
-    for name in ("github_sessions", "agent_simulator", "kg_consistency_slots", "sdmx_import_slots"):
+    for name in ("github_sessions", "agent_simulator", "kg_consistency_slots", "sdmx_import_slots",
+                 "app_host_deploys"):
         delattr(state, name)
 
 

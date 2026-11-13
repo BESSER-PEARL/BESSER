@@ -33,10 +33,12 @@ class SlidingWindowRateLimiter:
     are evicted first).
     """
 
-    def __init__(self, window_seconds: int, max_requests: int, max_keys: int):
+    def __init__(self, window_seconds: int, max_requests: int, max_keys: int,
+                 message: str = "Rate limit exceeded for agent simulator endpoints. Please retry shortly."):
         self._window_seconds = max(window_seconds, 1)
         self._max_requests = max(max_requests, 1)
         self._max_keys = max(max_keys, 1)
+        self._message = message
         self._events: "OrderedDict[str, Deque[float]]" = OrderedDict()
         self._last_sweep = time.monotonic()
         self._lock = Lock()
@@ -73,7 +75,7 @@ class SlidingWindowRateLimiter:
             if len(events) >= self._max_requests:
                 raise HTTPException(
                     status_code=429,
-                    detail="Rate limit exceeded for agent simulator endpoints. Please retry shortly.",
+                    detail=self._message,
                     headers={"Retry-After": str(self._window_seconds)},
                 )
             events.append(now)

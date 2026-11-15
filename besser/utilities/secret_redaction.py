@@ -40,10 +40,14 @@ _MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
 # placeholders. They are still scanned and redacted if a real token appears.
 _ENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 
+# The value runs to the end of its line, before a ``\r\n`` too; ``[ \t]*``
+# after ``=`` keeps an empty value from taking the next line as its value.
+# Nothing in the name part may cross a line or repeat without bound: the text is
+# an agent's, and an unbounded ``\s*`` or name took minutes on a crafted file.
 _SECRET_ENV_ASSIGNMENT_RE = re.compile(
-    r"(?im)^(\s*[A-Za-z0-9_]*"
+    r"(?im)^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_]{0,80}"
     r"(?:API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)"
-    r"[A-Za-z0-9_]*\s*=\s*)([^\r\n]+)$"
+    r"[A-Za-z0-9_]{0,80}[ \t]*=[ \t]*)([^\r\n]+)"
 )
 
 # Provider tokens with sufficiently specific prefixes to avoid redacting

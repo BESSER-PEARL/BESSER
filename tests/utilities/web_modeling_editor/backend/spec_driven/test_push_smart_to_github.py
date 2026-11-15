@@ -10,6 +10,7 @@ real GitHub API.
 import asyncio
 import os
 import re
+import shutil
 import tempfile
 import time
 
@@ -500,6 +501,56 @@ class TestPushSmartToGitHub:
             "/.besser_attribution.json linguist-generated=true\n"
             "/.besser_generator_output.json linguist-generated=true\n"
         )
+
+    @pytest.mark.skipif(not hasattr(os, "fwalk"), reason="closed only where os.fwalk exists (the Linux host)")
+    def test_a_carried_run_file_swapped_for_a_link_is_not_pushed(self, monkeypatch, tmp_path):
+        # The backend holds every server secret, and what it copies is pushed to GitHub.
+        secret = tmp_path / "server-secret.txt"
+        secret.write_text("SERVER-SECRET", encoding="utf-8")
+        run_id = "9" * 32
+        carried = os.path.join(_seed_run(run_id), ".besser_attribution.json")
+        fake = _FakeGitHubService()
+        _install(monkeypatch, fake)
+        pushed = {}
+        real_push = fake.push_directory_to_repo
+
+        async def push_and_read(owner, repo_name, directory_path, **kwargs):
+            path = os.path.join(directory_path, ".besser_attribution.json")
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    pushed["attribution"] = fh.read()
+            return await real_push(owner, repo_name, directory_path, **kwargs)
+
+        fake.push_directory_to_repo = push_and_read
+
+        # The run's shell swaps the file for a link just as the backend copies it.
+        def swap():
+            if not os.path.islink(carried):
+                os.remove(carried)
+                os.symlink(secret, carried)
+
+        real_copy2, real_open = shutil.copy2, os.open
+
+        def copy2(src, dst, *args, **kwargs):
+            if os.path.basename(src) == ".besser_attribution.json":
+                swap()
+            return real_copy2(src, dst, *args, **kwargs)
+
+        def open_(path, flags, *args, **kwargs):
+            if path == ".besser_attribution.json" and kwargs.get("dir_fd") is not None and not flags & os.O_CREAT:
+                swap()
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "copy2", copy2)
+        monkeypatch.setattr(os, "open", open_)
+
+        body = {"run_id": run_id, "projectExport": _project_export(),
+                "deploy_config": {"repo_name": "my-generated-app"}}
+        r = _post(body, headers={"X-GitHub-Session": "sess"})
+        assert r.status_code == 200, r.text
+        assert os.path.islink(carried)
+        assert "SERVER-SECRET" not in pushed.get("attribution", "")
+        assert ".besser_recipe.json" in fake.push["files"]
 
 
 class TestMarkGenerated:

@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 
 import pytest
 
@@ -121,3 +122,55 @@ def test_env_style_defaults_to_true():
     """Other callers (SSE payload redaction) rely on the default."""
     out, _ = redact_text("SECRET=hunter2\n")
     assert "hunter2" not in out
+
+
+# ----------------------------------------------------------------------
+# A populated .env must be caught whatever its line endings or shell style:
+# missing it means the file is neither removed nor redacted before a GitHub
+# push or a test-link upload.
+# ----------------------------------------------------------------------
+
+
+def test_env_style_redaction_with_windows_line_endings_keeps_them():
+    safe, findings = redact_text("OPENAI_API_KEY=Zq7abcdefgh12345\r\nDB_PASSWORD=hunter2hunter2\r\n")
+    assert findings == 2
+    assert safe == f"OPENAI_API_KEY={REDACTED_SECRET}\r\nDB_PASSWORD={REDACTED_SECRET}\r\n"
+
+
+def test_env_style_redaction_catches_export_lines():
+    safe, findings = redact_text("export OPENAI_API_KEY=Zq7abcdefgh12345\nexport  DEBUG=true\n")
+    assert findings == 1
+    assert safe == f"export OPENAI_API_KEY={REDACTED_SECRET}\nexport  DEBUG=true\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_an_empty_secret_never_redacts_the_next_line(newline):
+    """An unset key in a ``.env.example`` is not a secret, and neither is the line after it."""
+    content = newline.join(["SECRET_KEY=", "DEBUG=true", "export API_TOKEN=", "PORT=8000", ""])
+    assert redact_text(content) == (content, 0)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_scrub_removes_a_populated_env_and_keeps_a_placeholder_template(tmp_path, newline):
+    (tmp_path / ".env").write_bytes(newline.join(["export DB_PASSWORD=hunter2hunter2", ""]).encode())
+    template = newline.join(["export OPENAI_API_KEY=your-key-here", "SECRET_KEY=changeme", "DEBUG=true", ""])
+    (tmp_path / ".env.example").write_bytes(template.encode())
+
+    result = scrub_secret_files(str(tmp_path))
+
+    assert result.removed_files == (".env",)
+    assert result.redacted_files == ()
+    assert (tmp_path / ".env.example").read_bytes() == template.encode()
+
+
+@pytest.mark.parametrize("content", [
+    "\n" * 20_000 + "x",                       # blank lines: 15 s before the fix
+    "\r\n" * 10_000 + "x",
+    "TOKEN" * 8_000,                           # one long name: 3 s before the fix
+    ("SECRET_" * 2_000 + "\n") * 3,
+], ids=["blank-lines", "blank-crlf-lines", "one-long-name", "long-names"])
+def test_env_style_redaction_takes_linear_time_on_text_an_agent_can_write(content):
+    """A ``.env`` up to 2 MiB is scanned in the backend; a slow pattern would stall it for every user."""
+    started = time.perf_counter()
+    assert redact_text(content) == (content, 0)
+    assert time.perf_counter() - started < 1.0

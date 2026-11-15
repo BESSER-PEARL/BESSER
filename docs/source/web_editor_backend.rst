@@ -674,8 +674,9 @@ personalization flow end-to-end:
 Test Links
 ^^^^^^^^^^
 
-A test link deploys a project's generated web app to the BESSER app host, which
-runs each app in a sandbox with no outbound network and serves it at
+A test link deploys a project's web app to the BESSER app host: the one the
+web-app generator makes from the project, or the one a Spec-Driven Agent run
+wrote. The app host runs each app in a sandbox with no outbound network and serves it at
 ``https://<name>.<apps domain>`` until ``BESSER_APP_HOST_LIFETIME_HOURS`` have
 passed. There is no account: one project has one app, named by the backend (12
 random lowercase letters and digits) and proven by its ``key``, the HMAC-SHA256
@@ -687,10 +688,15 @@ are set; ``GET /github/app/capabilities`` reports it as ``app_host``.
 
 - ``POST /apps`` -- Deploy the project under a new name. Body: the project, as
   for ``/generate-output-from-project`` (the generator is always ``web_app``).
-  Returns ``{name, key, url, status: "deploying", lifetime_hours}``; the app
-  host builds the app after answering.
+  Returns ``{name, key, url, status: "deploying", lifetime_hours, warnings}``;
+  the app host builds the app after answering. ``warnings`` is empty here.
 - ``PUT /apps/{name}`` -- Deploy again under the same name, replacing the app
-  (its data starts empty). Same body and answer.
+  (its data is kept only when the uploaded ``backend/`` is unchanged). Same body and answer.
+- ``POST /apps/from-run/{run_id}`` -- Deploy the app the Spec-Driven Agent run
+  ``run_id`` wrote under a new name. No body; same answer as ``POST /apps``, with
+  ``warnings`` listing what may not work behind the test link (see below).
+- ``PUT /apps/{name}/from-run/{run_id}`` -- Replace the app ``name`` with that
+  run's app. No body; same answer.
 - ``GET /apps/{name}`` -- ``{name, status, url, expires, deployed_at, error}``:
   ``status`` is ``deploying``, ``ready`` (with ``url`` and the Unix times
   ``expires`` and ``deployed_at``), ``failed`` (with the app host's ``error``)
@@ -707,6 +713,34 @@ status and removal are not. App host failures are reported as ``409`` (a deploy
 of that app is running), ``413``, ``503`` (the host is full), ``502`` (refused
 or unreachable) or ``504`` (no answer in time), with the details in the server
 log; neither the token nor a key is ever logged or returned.
+
+A run's app is read from the run's workspace in ``BESSER_LLM_RUN_WORKSPACE_ROOT``,
+found by run id as ``/spec-driven/push-to-github`` finds it; as for the run's
+download and push, the run id is the only proof that the caller may use the run.
+The files are copied as the push copies them (no build output, ``node_modules``,
+links or ``.besser_*`` files), without the agent's ``.agent-trace/``, and any
+secret the agent wrote is scrubbed (a ``.env`` that holds one is left out; a key in
+code is found by its provider's prefix). The backend and frontend are found as Go live
+finds them (at the root or under ``web_app/``; see `GitHub Integration`_) and
+uploaded as ``backend/`` and ``frontend/``. When the frontend lies inside the
+backend's folder (a ``main_api.py`` at the run's root), it is left out of
+``backend/``: the app host keeps an app's data on a redeploy only while
+``backend/`` is unchanged, so a page edit must not change it.
+
+The app host's own limits are checked first, so a run it would refuse is neither
+copied nor packed: the files copied (as above) may hold at most
+``APP_HOST_MAX_UNPACKED_BYTES`` (60 MB) in ``APP_HOST_MAX_FILES`` (5000) files and
+folders (``400``), and the packed upload at most ``APP_HOST_MAX_UPLOAD_BYTES``
+(20 MB; ``413``, as when the app host refuses it). A run the app host cannot run is refused (``400``,
+with the reason): no Vite frontend, a Vite ``outDir`` other than ``dist`` or
+``build`` (the app host publishes only those), agents, a FastAPI instance not named ``app``
+(the app host starts ``main_api:app``), several backends or frontends, or no
+FastAPI backend. A frontend whose code never reads ``VITE_API_URL`` is deployed,
+since the check is a heuristic, with a ``warnings`` entry: its pages may keep
+calling another address than the app host's ``/api``. Once the run's files are gone, ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
+(30 minutes) after the run or while they are being copied, the answer is ``404``: the agent must be run again.
+These endpoints are under ``/besser_api/app-host``, not ``/besser_api/spec-driven/``,
+because production routes the latter to the worker, which has no app-host token.
 
 GitHub Integration
 ^^^^^^^^^^^^^^^^^^

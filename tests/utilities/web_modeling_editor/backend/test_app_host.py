@@ -1,20 +1,32 @@
 """Test links: a project's web app deployed to the app host, with no account and no stored state.
 
 ``FakeAppHost`` answers as the app host's deploy service does, through
-``httpx.MockTransport``; the real web-app generator runs on a small project.
+``httpx.MockTransport``; the real web-app generator runs on a small project, and
+a Spec-Driven Agent run is a workspace written in a temp directory and registered
+as the worker registers one.
 """
 
+import asyncio
 import io
 import json
+import os
+import shutil
 import tarfile
+import time
 import zipfile
 
 import httpx
 import pytest
 from pydantic import SecretStr
 
-from besser.utilities.web_modeling_editor.backend.services.deployment import app_host
+from besser.utilities.web_modeling_editor.backend.services.deployment import app_host, render_blueprint
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ValidationError
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+    SmartRunEntry,
+    create_run_workspace,
+)
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
+from tests.utilities.web_modeling_editor.backend._runtime import current_runtime
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly import CLASS_DIAGRAM_MODEL
 
 TOKEN = "app-host-token-for-tests"
@@ -90,7 +102,7 @@ def test_a_first_deploy_names_the_app_and_uploads_backend_and_frontend_only(clie
     name = body["name"]
     assert len(name) == app_host.APP_NAME_LENGTH and name.isalnum() and name == name.lower()
     assert body == {"name": name, "key": body["key"], "url": f"https://{name}.apps.example.org",
-                    "status": "deploying", "lifetime_hours": 168}
+                    "status": "deploying", "lifetime_hours": 168, "warnings": []}
     assert len(body["key"]) == 64
     put = fake.requests[-1]
     assert (put.method, put.url.path, put.url.params["lifetime_hours"]) == ("PUT", f"/apps/{name}", "168")
@@ -272,6 +284,226 @@ def test_the_token_and_key_never_reach_a_response_or_the_log(client, fake, caplo
     assert fake.requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
 
 
+# ---------------------------------------------------------------------
+# The app a Spec-Driven Agent run wrote
+# ---------------------------------------------------------------------
+
+RUN_ID = "a" * 32
+SECRET = "sk-ant-REALSECRET0123456789abcdefghij"
+MAIN_API = "from fastapi import FastAPI\n\napp = FastAPI()\n"
+
+
+def _write(root, path, content=""):
+    target = os.path.join(root, *path.split("/"))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8", newline="") as fh:
+        fh.write(content)
+
+
+def _agent_app(root, prefix="", main_api=MAIN_API, frontend=True):
+    """A finished run's workspace as the agent leaves it, with what must not be uploaded."""
+    _write(root, f"{prefix}backend/main_api.py", main_api)
+    _write(root, f"{prefix}backend/requirements.txt", "fastapi\nsqlalchemy\n")
+    _write(root, f"{prefix}backend/.env", f"OPENAI_API_KEY={SECRET}\n")
+    _write(root, f"{prefix}backend/app.db", "sqlite")
+    _write(root, f"{prefix}backend/__pycache__/main_api.cpython-312.pyc", "")
+    if frontend:
+        _write(root, f"{prefix}frontend/package.json", '{"name": "library"}')
+        _write(root, f"{prefix}frontend/vite.config.ts", "export default defineConfig({})\n")
+        _write(root, f"{prefix}frontend/src/api.ts", "export const API = import.meta.env.VITE_API_URL;\n")
+        _write(root, f"{prefix}frontend/node_modules/react/index.js", "module.exports = {};\n")
+        _write(root, f"{prefix}frontend/dist/index.html", "<html></html>")
+    _write(root, "README.md", "# Library\n")
+    _write(root, ".besser_recipe.json", "{}")
+    _write(root, ".besser_trace.jsonl", "")
+    _write(root, "besser_smart_library.zip", "PK")
+
+
+@pytest.fixture
+def run_dir(tmp_path, monkeypatch):
+    """A run workspace in the shared run root, registered as the run ``RUN_ID``."""
+    monkeypatch.setattr(get_settings(), "llm_run_workspace_root", str(tmp_path / "runs"))
+    path = create_run_workspace(RUN_ID)
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _register(run_dir):
+    asyncio.run(current_runtime().registry.put(RUN_ID, SmartRunEntry(
+        file_path=os.path.join(run_dir, "besser_smart_library.zip"), file_name="besser_smart_library.zip",
+        is_zip=True, temp_dir=run_dir, created_at=time.time(),
+    )))
+
+
+def _files(archive: bytes) -> dict:
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        return {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+
+
+def _from_run(client, run_id=RUN_ID):
+    return client.post(f"{APPS}/from-run/{run_id}")
+
+
+@pytest.mark.parametrize("prefix", ["", "web_app/"], ids=["root", "web_app"])
+def test_a_runs_app_is_uploaded_as_backend_and_frontend(client, fake, route_settings, run_dir, prefix):
+    _agent_app(run_dir, prefix)
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    name = body["name"]
+    assert body == {"name": name, "key": app_host.app_key(name, route_settings),
+                    "url": f"https://{name}.apps.example.org", "status": "deploying", "lifetime_hours": 168,
+                    "warnings": []}
+    put = fake.requests[-1]
+    assert (put.method, put.url.path, put.headers["Content-Type"]) == ("PUT", f"/apps/{name}", "application/gzip")
+    files = _files(fake.uploads[name])
+    assert {path.split("/", 1)[0] for path in files} == {"backend", "frontend"}
+    assert sorted(files) == ["backend/main_api.py", "backend/requirements.txt",
+                             "frontend/package.json", "frontend/src/api.ts", "frontend/vite.config.ts"]
+    assert files["backend/main_api.py"] == MAIN_API.encode()
+    assert files["frontend/package.json"] == b'{"name": "library"}'
+    # The run's workspace is left as it was.
+    assert os.path.isfile(os.path.join(run_dir, f"{prefix}backend/.env"))
+
+
+def test_a_populated_env_and_a_key_with_a_known_provider_prefix_in_code_are_not_uploaded(client, fake, run_dir):
+    # The redaction finds a key in code by its provider's prefix (here ``sk-ant-``).
+    _agent_app(run_dir, main_api=MAIN_API + f'OPENAI_KEY = "{SECRET}"\n')
+    _register(run_dir)
+
+    name = _from_run(client).json()["name"]
+
+    files = _files(fake.uploads[name])
+    assert "backend/.env" not in files
+    assert b"OPENAI_KEY = " in files["backend/main_api.py"]
+    assert all(SECRET.encode() not in content for content in files.values())
+
+
+@pytest.mark.parametrize("build, reason", [
+    (lambda r: _agent_app(r, frontend=False), "has no frontend"),
+    (lambda r: (_agent_app(r), _write(r, "agents/helper/helper.py")), "includes agents"),
+    (lambda r: _agent_app(r, main_api="from fastapi import FastAPI\napi = FastAPI()\n"),
+     "names its FastAPI app 'api'"),
+    (lambda r: (_agent_app(r), _agent_app(r, prefix="old/")), "more than one backend"),
+    (lambda r: _write(r, "README.md"), "no FastAPI backend"),
+    (lambda r: _write(r, "django/manage.py"), "this run holds a Django app"),
+    # The app host publishes only build/ or dist/ (host/build/build.sh in its repository).
+    (lambda r: (_agent_app(r), _write(r, "frontend/vite.config.ts",
+                                      'export default defineConfig({build: {outDir: "../backend/static"}})\n')),
+     "frontend/vite.config sets a custom outDir"),
+    (lambda r: (_agent_app(r), os.remove(os.path.join(r, "backend", "requirements.txt"))),
+     "has no requirements.txt beside it"),
+    (lambda r: (_agent_app(r), _write(r, "admin/package.json", "{}"), _write(r, "admin/vite.config.ts")),
+     "more than one frontend"),
+    (lambda r: _agent_app(r, main_api="print('no app here')\n"), "does not create a FastAPI app"),
+], ids=["no-frontend", "agents", "instance-not-app", "two-backends", "no-backend", "django", "custom-outdir",
+        "no-requirements", "two-frontends", "no-fastapi-app"])
+def test_a_run_the_app_host_cannot_run_is_refused_with_the_reason(client, fake, run_dir, build, reason):
+    build(run_dir)
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    assert response.status_code == 400
+    assert reason in response.json()["detail"]
+    assert "Render" not in response.json()["detail"] and "Go live" not in response.json()["detail"]
+    assert fake.requests == []
+
+
+def test_go_live_keeps_its_own_wording_for_the_same_refusal(tmp_path):
+    _agent_app(str(tmp_path))
+    _write(str(tmp_path), "agents/helper/helper.py")
+
+    with pytest.raises(render_blueprint.LayoutRefused, match="cannot go live") as refused:
+        render_blueprint.detect_layout(str(tmp_path))
+    assert refused.value.reason == "agents"
+
+
+@pytest.mark.parametrize("gone", ["unknown", "expired", "removed"])
+def test_a_run_whose_files_are_gone_says_so(client, fake, run_dir, route_settings, gone):
+    _agent_app(run_dir)
+    if gone == "expired":
+        # Written by the worker 31 minutes ago: past the download TTL, the registry removes it.
+        _register(run_dir)
+        asyncio.run(current_runtime().registry.pop(RUN_ID))
+        manifest = os.path.join(run_dir, ".besser_download.json")
+        with open(manifest, encoding="utf-8") as fh:
+            data = json.load(fh)
+        with open(manifest, "w", encoding="utf-8") as fh:
+            json.dump({**data, "createdAt": time.time() - 31 * 60}, fh)
+    elif gone == "removed":
+        _register(run_dir)
+        shutil.rmtree(run_dir)
+
+    first = _from_run(client)
+    key = app_host.app_key("abcdefabcdef", route_settings)
+    again = client.put(f"{APPS}/abcdefabcdef/from-run/{RUN_ID}", headers=_key_header(key))
+
+    assert [first.status_code, again.status_code] == [404, 404]
+    assert first.json()["detail"] == again.json()["detail"]
+    assert "no longer on the server" in first.json()["detail"]
+    assert "Run the Spec-Driven Agent again" in first.json()["detail"]
+    assert fake.requests == []
+
+
+def test_a_malformed_run_id_is_refused_before_any_lookup(client, fake):
+    assert client.post(f"{APPS}/from-run/not-a-run").status_code == 422
+
+
+def test_a_run_redeploy_with_the_key_reuses_the_name(client, fake, run_dir):
+    _agent_app(run_dir)
+    _register(run_dir)
+    first = _deploy(client).json()  # the project's generated web app
+
+    again = client.put(f"{APPS}/{first['name']}/from-run/{RUN_ID}", headers=_key_header(first["key"]))
+
+    assert again.status_code == 200, again.text
+    assert (again.json()["name"], again.json()["key"]) == (first["name"], first["key"])
+    assert [r.url.path for r in fake.requests] == [f"/apps/{first['name']}"] * 2
+    assert _files(fake.uploads[first["name"]])["backend/main_api.py"] == MAIN_API.encode()
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-App-Key": "0" * 64}], ids=["missing", "wrong"])
+def test_a_run_redeploy_with_a_missing_or_wrong_key_is_refused(client, fake, run_dir, headers):
+    _agent_app(run_dir)
+    _register(run_dir)
+    first = _from_run(client).json()
+
+    response = client.put(f"{APPS}/{first['name']}/from-run/{RUN_ID}", headers=headers)
+
+    assert response.status_code == 403
+    assert len(fake.requests) == 1
+
+
+def test_run_deploys_share_the_deploy_limit(client, fake, run_dir):
+    _agent_app(run_dir)
+    _register(run_dir)
+    for _ in range(app_host.APP_HOST_DEPLOYS_PER_HOUR - 1):
+        assert _deploy(client).status_code == 200
+    first = _from_run(client).json()
+
+    assert _from_run(client).status_code == 429
+    assert client.put(f"{APPS}/{first['name']}/from-run/{RUN_ID}",
+                      headers=_key_header(first["key"])).status_code == 429
+    assert len(fake.requests) == app_host.APP_HOST_DEPLOYS_PER_HOUR
+
+
+@pytest.mark.parametrize("missing", ["app_host_url", "app_host_token"])
+def test_without_url_or_token_run_deploys_are_off(client, fake, route_settings, run_dir, missing):
+    _agent_app(run_dir)
+    _register(run_dir)
+    setattr(route_settings, missing, SecretStr("") if missing == "app_host_token" else "")
+
+    responses = [_from_run(client), client.put(f"{APPS}/abcdefabcdef/from-run/{RUN_ID}")]
+
+    assert [r.status_code for r in responses] == [503, 503]
+    assert responses[0].json()["detail"] == "Test links are not configured on this server."
+    assert fake.requests == []
+
+
 def test_the_key_is_the_hmac_of_the_name_under_the_token(fake, route_settings):
     import hashlib
     import hmac
@@ -280,3 +512,132 @@ def test_the_key_is_the_hmac_of_the_name_under_the_token(fake, route_settings):
     assert app_host.app_key("abcdef123456", route_settings) == expected
     route_settings.app_host_token = SecretStr("rotated")
     assert not app_host.key_matches("abcdef123456", expected, route_settings)
+
+
+# ---------------------------------------------------------------------
+# What the app host accepts of a run's app
+# ---------------------------------------------------------------------
+
+MIB = 1024 * 1024
+
+
+@pytest.mark.parametrize("limit, value, build, reason", [
+    ("APP_HOST_MAX_UNPACKED_BYTES", MIB, lambda r: _write(r, "backend/static/video.bin", "x" * (MIB + 1)),
+     "more than 1 MB"),
+    ("APP_HOST_MAX_FILES", 20, lambda r: [_write(r, f"backend/data/{i}.json", "{}") for i in range(20)],
+     "more than 20 files and folders"),
+], ids=["size", "files"])
+def test_a_run_larger_than_the_app_host_accepts_is_refused_before_it_is_copied(
+        client, fake, run_dir, monkeypatch, limit, value, build, reason):
+    monkeypatch.setattr(app_host, limit, value)
+    copies = []
+    monkeypatch.setattr(app_host, "copytree_plain", lambda *args, **kwargs: copies.append(args))
+    _agent_app(run_dir)
+    build(run_dir)
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    assert response.status_code == 400
+    assert "too large for a test link" in response.json()["detail"]
+    assert reason in response.json()["detail"]
+    assert copies == [] and fake.requests == []
+
+
+def test_dependencies_and_build_output_do_not_count_toward_the_app_hosts_limits(client, fake, run_dir, monkeypatch):
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_UNPACKED_BYTES", MIB)
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_FILES", 20)
+    _agent_app(run_dir)
+    _write(run_dir, "frontend/node_modules/big/index.js", "x" * (2 * MIB))
+    for i in range(30):
+        _write(run_dir, f"frontend/dist/assets/{i}.js")
+    _register(run_dir)
+
+    assert _from_run(client).status_code == 200
+
+
+def test_an_archive_larger_than_the_app_host_accepts_is_not_uploaded(client, fake, run_dir, monkeypatch):
+    _agent_app(run_dir)
+    _register(run_dir)
+    monkeypatch.setattr(app_host, "new_app_name", lambda: "fixedname123")
+    fake.reply["PUT", "fixedname123"] = 413
+    refused_by_the_host = _from_run(client)
+    sent = len(fake.requests)
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_UPLOAD_BYTES", 100)
+
+    refused_here = _from_run(client)
+
+    assert len(fake.requests) == sent
+    assert refused_here.status_code == refused_by_the_host.status_code == 413
+    assert refused_here.json()["detail"] == refused_by_the_host.json()["detail"]
+    assert "at most 20 MB" in refused_here.json()["detail"]
+
+
+def _root_app(root, page):
+    """A run whose backend is the run's root folder, with the frontend inside it."""
+    _write(root, "main_api.py", MAIN_API)
+    _write(root, "requirements.txt", "fastapi\n")
+    _write(root, "buml/domain_model.py", "")
+    _write(root, ".agent-trace/run.json", "{}")
+    _write(root, "frontend/package.json", '{"name": "library"}')
+    _write(root, "frontend/vite.config.ts", "export default defineConfig({})\n")
+    _write(root, "frontend/src/api.ts", "export const API = import.meta.env.VITE_API_URL;\n")
+    _write(root, "frontend/src/App.tsx", page)
+
+
+def test_a_backend_at_the_runs_root_is_uploaded_without_the_frontend_and_the_agent_trace(client, fake, run_dir):
+    _root_app(run_dir, "export const title = 'Library';\n")
+    _register(run_dir)
+    first = _from_run(client).json()
+    before = _files(fake.uploads[first["name"]])
+    # Only a page changes: the app host keeps the data when backend/ is unchanged.
+    _write(run_dir, "frontend/src/App.tsx", "export const title = 'Our library';\n")
+
+    again = client.put(f"{APPS}/{first['name']}/from-run/{RUN_ID}", headers=_key_header(first["key"]))
+
+    assert again.status_code == 200, again.text
+    after = _files(fake.uploads[first["name"]])
+    assert "backend/main_api.py" in before and "frontend/src/App.tsx" in before
+    assert not [path for path in before if path.startswith("backend/frontend/") or ".agent-trace" in path]
+    backend = {path: content for path, content in before.items() if path.startswith("backend/")}
+    assert backend == {path: content for path, content in after.items() if path.startswith("backend/")}
+    assert after["frontend/src/App.tsx"] != before["frontend/src/App.tsx"]
+
+
+def test_a_frontend_that_never_reads_the_api_address_is_deployed_with_a_warning(client, fake, run_dir):
+    _agent_app(run_dir)
+    _write(run_dir, "frontend/src/api.ts", 'export const API = "http://localhost:8000";\n')
+    _register(run_dir)
+
+    first = _from_run(client)
+    again = client.put(f"{APPS}/{first.json()['name']}/from-run/{RUN_ID}", headers=_key_header(first.json()["key"]))
+
+    assert [first.status_code, again.status_code] == [200, 200]
+    assert len(fake.uploads) == 1 and len(fake.requests) == 2
+    warnings = first.json()["warnings"]
+    assert warnings == again.json()["warnings"] and len(warnings) == 1
+    assert "may not reach its backend on the test link" in warnings[0] and "VITE_API_URL" in warnings[0]
+    assert "once live" not in warnings[0]
+
+
+@pytest.mark.parametrize("error", ["not-found", "copy-error"])
+def test_a_run_removed_while_it_is_copied_says_its_files_are_gone(client, fake, run_dir, monkeypatch, error):
+    from besser.utilities.web_modeling_editor.backend.routers.app_host_router import RUN_FILES_GONE
+
+    real_copy = app_host.copytree_plain
+
+    def removed_by_the_cleanup(src, dst, *args, **kwargs):
+        shutil.rmtree(src)
+        if error == "copy-error":  # what copytree raises when files vanish while it copies them
+            raise shutil.Error([(src, dst, "[Errno 2] No such file or directory")])
+        real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(app_host, "copytree_plain", removed_by_the_cleanup)
+    _agent_app(run_dir)
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == RUN_FILES_GONE
+    assert fake.requests == []

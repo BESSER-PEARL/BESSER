@@ -243,6 +243,12 @@ APP_HOST_RATE_LIMIT_MAX_KEYS = 10000
 APP_HOST_UPLOAD_TIMEOUT_SECONDS = 60
 APP_HOST_TIMEOUT_SECONDS = 10
 
+# The app host's own limits on an upload (host/runner.py in the app host repository),
+# checked here first so a run it would refuse is neither copied nor packed.
+APP_HOST_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+APP_HOST_MAX_UNPACKED_BYTES = 60 * 1024 * 1024
+APP_HOST_MAX_FILES = 5000  # files and folders: the app host counts both
+
 # Largest request body the backend accepts (RequestSizeLimitMiddleware); an endpoint's own
 # upload cap cannot be above it.
 MAX_REQUEST_SIZE = 50 * 1024 * 1024  # 50MB

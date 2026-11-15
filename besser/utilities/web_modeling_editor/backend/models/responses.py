@@ -141,6 +141,8 @@ class AppHostDeployResponse(ResponseModel):
     url: str
     status: Literal["deploying"]
     lifetime_hours: int
+    # What may not work behind the test link; the app is deployed anyway. Only a run's app has any.
+    warnings: List[str] = Field(default_factory=list)
 
 
 class AppHostStatusResponse(ResponseModel):

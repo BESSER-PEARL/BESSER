@@ -152,8 +152,10 @@ Pipeline, tools, severities, caps and configuration are documented in `docs/sour
   when no generator fits, Phase 1.5 scaffold validation), Phase 2 LLM loop and its guards.
   `pipeline/phase3_repair.py` — Phase 3 validation + bounded auto-fix with best-tree snapshot/restore.
   `pipeline/constants.py` — loop caps (the rest are `LLMOrchestrator` class constants).
-- `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations and the
-  `task_list` checklist; `agent/edit_apply.py` — the lenient match ladder behind `modify_file`;
+- `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations;
+  `agent/task_list.py` — the `task_list` checklist (`TaskListMixin`, mixed into `ToolExecutor`);
+  `agent/edit_guards.py` — write-time edit refusals and the changed-region display;
+  `agent/edit_apply.py` — the lenient match ladder behind `modify_file`;
   `agent/compaction.py` / `agent/history_eviction.py` — context management.
 - `providers/llm_client.py` — provider clients, keyless `free` and `sponsored` tiers, planning-model
   routing, free-tier fallback chain. Its retry policy is `besser.llm.retry`, its prices `besser.llm.pricing`.

@@ -243,6 +243,22 @@ notations, metamodel. A module imports only from the layers below it.
 
 Fix lint warnings before opening a PR. CI will fail on lint errors.
 
+To run these checks on every commit, install the
+[pre-commit](https://pre-commit.com/) hooks of `.pre-commit-config.yaml` once:
+
+```bash
+pip install pre-commit import-linter==2.15
+pre-commit install            # runs on the files of each commit from now on
+pre-commit run --all-files    # optional: run every hook on the whole tree
+```
+
+The hooks are ruff (same version and rules as CI, on `besser/`), trailing
+whitespace and end-of-file fixes, a YAML syntax check, and `lint-imports`
+(from your active environment, which needs `pip install -e .`). The whitespace
+hooks skip generator templates, test fixtures, snapshots and expected-output
+folders, generated ANTLR files and vendored data, whose bytes are part of what
+they test or ship. CI remains the gate; the hooks only catch problems earlier.
+
 ### Working in core packages
 
 - **Generators (`besser/generators/`)** — inherit from

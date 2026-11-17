@@ -1,0 +1,45 @@
+# Local checks before each commit: `pip install pre-commit && pre-commit install`.
+# They mirror CI's lint job; CI stays the gate.
+#
+# Whitespace hooks skip the files whose bytes are data: generator templates and
+# the expected-output fixtures, snapshots and output/ folders of the tests (their whitespace is
+# part of the expected output), generated ANTLR files and the vendored data.
+exclude: |
+  (?x)^(
+    besser/utilities/web_modeling_editor/frontend/.*|
+    besser/BUML/notations/.*(Lexer|Parser|Listener|Visitor)\.py|
+    .*\.(interp|tokens)|
+    .*/templates?/.*|
+    .*/resources/.*|
+    .*/data/.*|
+    tests/.*/(fixtures|snapshots|output)/.*
+  )$
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.6  # the ruff pinned in the backend requirements and CI
+    hooks:
+      - id: ruff-check
+        # CI lints besser/ only.
+        files: ^besser/
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        # Markdown uses two trailing spaces as a line break.
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: check-yaml
+
+  - repo: local
+    hooks:
+      - id: lint-imports
+        name: import layers (lint-imports)
+        # Uses the import-linter of the active environment (pip install import-linter==2.15),
+        # which must have besser installed (pip install -e .).
+        entry: lint-imports
+        language: system
+        types: [python]
+        files: ^besser/
+        pass_filenames: false

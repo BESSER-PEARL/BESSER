@@ -8,7 +8,7 @@ Complete guide to set up the BESSER development environment from scratch.
 
 ### 1. Python 3.11 or newer
 
-> `setup.cfg` requires Python >= 3.11, and CI tests 3.11 and 3.12. Python 3.13 installs and passes the test suite
+> `pyproject.toml` requires Python >= 3.11, and CI tests 3.11 and 3.12. Python 3.13 installs and passes the test suite
 > since `bocl` 1.0.3, but is not covered by CI. Older checkouts pinned `bocl==1.0.1`, which fails to install on 3.13
 > (see `docs/source/troubleshooting.rst`).
 

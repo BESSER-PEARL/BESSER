@@ -71,5 +71,5 @@ def test_a_missing_besser_module_is_not_disguised_as_an_install_step(monkeypatch
 
 
 def test_the_requirements_file_ships_beside_the_cli():
-    # setup.cfg packages it so a PyPI install can point at it.
+    # pyproject.toml packages it so a PyPI install can point at it.
     assert cli.REQUIREMENTS_FILE.is_file()

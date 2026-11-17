@@ -106,7 +106,7 @@ def test_an_unpublished_paid_model_still_falls_back_rather_than_going_free():
 
 
 def test_the_vendored_table_ships_and_is_readable():
-    """Packaged via ``setup.cfg`` package_data; ``packages=find:`` does not
+    """Packaged via ``pyproject.toml`` package-data; the package finder does not
     see ``data/`` as a package, so a key naming it would be inert and every
     install would silently fall back to the coarse tiers."""
     from besser.llm.pricing import vendored_prices

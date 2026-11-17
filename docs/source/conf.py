@@ -4,20 +4,20 @@ import importlib
 import inspect
 import os
 import sys
-from configparser import ConfigParser
+import tomllib
 from pathlib import Path
 
 # -- Add the project root directory to the path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-config: ConfigParser = ConfigParser()
-config.read(REPO_ROOT / 'setup.cfg')
+with open(REPO_ROOT / 'pyproject.toml', 'rb') as pyproject:
+    metadata = tomllib.load(pyproject)['project']
 
 # -- Project information
-project = config.get('metadata', 'description')
-author = config.get('metadata', 'author')
-release = config.get('metadata', 'version')
+project = metadata['description']
+author = metadata['authors'][0]['name']
+release = metadata['version']
 year = datetime.date.today().year
 if year > 2023:
     year = '2023 - ' + str(year)

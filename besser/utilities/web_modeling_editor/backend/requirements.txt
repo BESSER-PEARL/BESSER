@@ -26,7 +26,7 @@ pygments==2.19.2
 deep_translator
 bocl == 1.0.4
 # Generators and the Spec-Driven Agent the backend runs; optional extras of the
-# library (setup.cfg), always installed here.
+# library (pyproject.toml), always installed here.
 Django>=5.1.5
 docker>=7.1.0
 tiktoken>=0.7,<1
@@ -49,5 +49,5 @@ pygit2==1.20.1
 websockets >= 15.0
 # SHACL validation for Knowledge Graph consistency checks. The backend always
 # offers the check; for the library it is the optional ``besser[kg]`` extra
-# (setup.cfg), as only besser.BUML.notations.kg_to_buml.consistency uses it.
+# (pyproject.toml), as only besser.BUML.notations.kg_to_buml.consistency uses it.
 pyshacl>=0.25.0

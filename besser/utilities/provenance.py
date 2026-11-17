@@ -1,14 +1,14 @@
 """
 Provenance of generated output: which BESSER version produced it.
 
-The version is the package version from ``setup.cfg``, and the build commit is
+The version is the package version from ``pyproject.toml``, and the build commit is
 ``BESSER_BUILD_SHA`` when the Docker build set it. The provenance
 file carries no timestamp, so regenerating the same model yields the same bytes.
 """
-import configparser
 import io
 import os
 import re
+import tomllib
 import zipfile
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -40,16 +40,16 @@ _BESSER_BLOCK = re.compile(
 def get_besser_version() -> str:
     """The version of the BESSER code that is running, or ``"unknown"``.
 
-    A source checkout (editable install, Docker image) reads the ``setup.cfg``
+    A source checkout (editable install, Docker image) reads the ``pyproject.toml``
     beside the package: package metadata found on ``sys.path`` can belong to
-    another install. A wheel install has no ``setup.cfg`` and uses its metadata.
+    another install. A wheel install has no ``pyproject.toml`` and uses its metadata.
     """
-    setup_cfg = Path(__file__).resolve().parents[2] / "setup.cfg"
-    if setup_cfg.is_file():
-        parser = configparser.ConfigParser()
-        parser.read(setup_cfg, encoding="utf-8")
-        version = parser.get("metadata", "version", fallback="").strip()
-        if version and parser.get("metadata", "name", fallback="") == "besser":
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    if pyproject.is_file():
+        with pyproject.open("rb") as handle:
+            project = tomllib.load(handle).get("project", {})
+        version = str(project.get("version", "")).strip()
+        if version and project.get("name") == "besser":
             return version
     try:
         return metadata.version("besser")

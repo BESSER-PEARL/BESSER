@@ -1,6 +1,6 @@
 """``besser-wme-backend``: start the Web Modeling Editor backend.
 
-This module is the console-script entry point registered in ``setup.cfg``.
+This module is the console-script entry point registered in ``pyproject.toml``.
 It deliberately imports nothing beyond the standard library at module level:
 the backend's own dependencies (FastAPI, openpyxl, ...) are not part of the
 core ``besser`` install, so the backend module is imported only after the

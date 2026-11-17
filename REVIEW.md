@@ -43,7 +43,7 @@ Important is for findings that break behavior or a contract:
 - a removed or renamed public metamodel attribute without a documented migration
 - user-controlled strings emitted into generated Python without `_escape_python_string` / `safe_var_name`
 - `shell=True` with user input, path traversal on upload/import/export, secrets in the diff
-- a release PR whose `setup.cfg` version does not match the newest `docs/source/releases/` notes file
+- a release PR whose `pyproject.toml` version does not match the newest `docs/source/releases/` notes file
 - a load-bearing convention break from the list above
 
 Missing tests or docs for a public-surface change are Important. Cosmetic convention breaks, naming, and
@@ -69,7 +69,7 @@ style are Nit at most.
 - **Tests**: reuse the `tests/conftest.py` fixtures instead of rebuilding the same model; generator tests
   assert both structure (names, endpoints) and content (the logic is in the output).
 - **Docs**: public-surface changes update `docs/source/` as listed under "Documentation Sync" in `CLAUDE.md`.
-- **Python version**: `python_requires >= 3.11`; CI runs 3.11 and 3.12. Do not flag 3.11 syntax.
+- **Python version**: `requires-python >= 3.11`; CI runs 3.11 and 3.12. Do not flag 3.11 syntax.
 
 ## Do not report
 

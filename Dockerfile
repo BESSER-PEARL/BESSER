@@ -64,7 +64,7 @@ RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
 FROM python-deps AS backend
 
-COPY pyproject.toml setup.cfg README.md ./
+COPY pyproject.toml README.md LICENSE.md ./
 COPY besser/ ./besser/
 RUN pip install --no-cache-dir -e . && pip install --no-cache-dir -r governance-requirement.txt
 
@@ -129,7 +129,7 @@ RUN apt-get update \
 ENV PATH="/root/.cargo/bin:/opt/kotlinc/bin:${PATH}"
 
 # Same code layers and CA strip as the backend target.
-COPY pyproject.toml setup.cfg README.md ./
+COPY pyproject.toml README.md LICENSE.md ./
 COPY besser/ ./besser/
 RUN pip install --no-cache-dir -e . && pip install --no-cache-dir -r governance-requirement.txt
 

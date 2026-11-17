@@ -36,7 +36,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache-dependency-path: |
-            setup.cfg
+            pyproject.toml
             requirements.txt
             besser/utilities/web_modeling_editor/backend/requirements.txt
       # run_command confines model-authored shell to its own run directory

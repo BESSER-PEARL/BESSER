@@ -95,7 +95,7 @@ Getting Started
 Prerequisites
 ~~~~~~~~~~~~~
 
-* **Python 3.11 or 3.12** (``setup.cfg`` declares ``python_requires = >=3.11``;
+* **Python 3.11 or 3.12** (``pyproject.toml`` declares ``requires-python = ">=3.11"``;
   CI tests both).
 * **Git**, including submodule support.
 * **Node.js 20+** *(only if you plan to run the web modeling editor frontend

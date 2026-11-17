@@ -60,7 +60,7 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY pyproject.toml setup.cfg README.md ./
+COPY pyproject.toml README.md LICENSE.md ./
 COPY besser/ ./besser/
 # This checkout's `besser`; its dependencies the simulator needs are in
 # agent_simulator/requirements.txt.

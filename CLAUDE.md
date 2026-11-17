@@ -49,9 +49,12 @@ python tests/BUML/metamodel/structural/library/library.py           # standalone
 ruff check besser/
 lint-imports            # pip install import-linter==2.15
 python scripts/typecheck.py   # pyright ratchet; pip install pyright==1.1.408
+python scripts/check_file_size.py   # no .py over 1000 lines outside its allowlist
 ```
 `scripts/typecheck.py` runs pyright in basic mode (`[tool.pyright]`) and fails when the error count rises
 above its `BASELINE`; lower `BASELINE` in the same change when you remove errors, never raise it.
+`scripts/check_file_size.py` fails on a `.py` file over 1000 lines unless `ALLOWLIST` records it, and on an
+allowlisted file that grew past its count; split a growing module rather than raising its count.
 `lint-imports` enforces the layers: editor backend -> Spec-Driven Agent -> generators -> notations ->
 metamodel, each importing only the layers below it, and `besser.utilities` (outside the backend) never
 importing the generators, the agent or the backend. `besser.llm` imports none of its callers (of the

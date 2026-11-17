@@ -87,6 +87,9 @@ jobs:
       - name: Import layers
         # Contracts in pyproject.toml ([tool.importlinter]).
         run: lint-imports
+      - name: File size
+        # No .py file over 1000 lines outside the allowlist, whose counts only shrink.
+        run: python scripts/check_file_size.py
 
   typecheck:
     # Pyright ratchet (basic mode, [tool.pyright] in pyproject.toml): fails when

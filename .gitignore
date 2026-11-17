@@ -51,6 +51,7 @@ skills-lock.json
 # Local scripts stay untracked; the repository's own tools are listed.
 /scripts/*
 !/scripts/typecheck.py
+!/scripts/check_file_size.py
 
 # Logs (BAF writes application.log in the current directory on import)
 *.log

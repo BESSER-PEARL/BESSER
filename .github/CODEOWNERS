@@ -1,0 +1,42 @@
+# Code owners: GitHub requests their review on pull requests touching these paths.
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# The last matching pattern wins, so every area line repeats a maintainer.
+# Handles come from the repository itself: the maintainers in GOVERNANCE.md and
+# the contributors in docs/source/contributing/index.rst, matched to the main
+# authors of each area by `git shortlog -sne HEAD -- <path>`. Areas whose main
+# author's handle is not in the repository are left as commented TODOs for the
+# maintainers to fill in. An owner needs write access, or GitHub ignores the line.
+
+# Default: the project maintainers (GOVERNANCE.md).
+*                                                       @ivan-alfonso @ArmenSl @jcabot
+
+# B-UML metamodel and notations
+/besser/BUML/metamodel/                                 @ArmenSl @ivan-alfonso @DaoudiNadia
+/besser/BUML/metamodel/nn/                              @DaoudiNadia @ArmenSl
+/besser/BUML/notations/                                 @ivan-alfonso @ArmenSl @FitashUlHaq
+# TODO(maintainers): BPMN metamodel; main author's handle is not listed in the repository.
+# /besser/BUML/metamodel/bpmn/                          @ArmenSl @TODO
+# TODO(maintainers): knowledge graph import/export (kg_rdf, kg_to_buml).
+# /besser/BUML/notations/kg_rdf/                        @ArmenSl @TODO
+# /besser/BUML/notations/kg_to_buml/                    @ArmenSl @TODO
+
+# Generators
+/besser/generators/                                     @ArmenSl @DaoudiNadia @ivan-alfonso
+/besser/generators/nn/                                  @DaoudiNadia @ArmenSl
+/besser/generators/agents/                              @Aran30 @mgv99 @ArmenSl
+# TODO(maintainers): Alloy generator and semantic check.
+# /besser/generators/alloy/                             @ArmenSl @TODO
+
+# Spec-Driven Agent and the shared LLM layer
+/besser/spec_driven_agent/                              @ArmenSl
+/besser/llm/                                            @ArmenSl
+
+# Web Modeling Editor backend and agent simulator
+/besser/utilities/web_modeling_editor/                  @ArmenSl @ivan-alfonso @Aran30
+
+# CI, packaging and release
+/.github/                                               @ArmenSl @ivan-alfonso
+/pyproject.toml                                         @ArmenSl @ivan-alfonso
+/requirements.txt                                       @ArmenSl @ivan-alfonso
+/Dockerfile                                             @ArmenSl @ivan-alfonso

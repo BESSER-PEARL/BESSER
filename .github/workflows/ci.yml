@@ -139,6 +139,32 @@ jobs:
       - name: Compare the editor's OpenAPI schema with the backend's
         run: python .github/scripts/check_openapi.py
 
+  frontend-build:
+    # The editor is a submodule, built and tested in its own repository. This
+    # builds the webapp at the commit the pointer pins, so a pointer to a
+    # commit that does not build is caught here, before a deploy.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: besser/utilities/web_modeling_editor/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # The Node version the editor itself builds with.
+          node-version-file: besser/utilities/web_modeling_editor/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: besser/utilities/web_modeling_editor/frontend/package-lock.json
+      - name: Install the editor's dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build the webapp
+        run: npm run build:webapp
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
   package:
     # What users install: build the wheel, install it outside the checkout and
     # check that the package data (templates, data files) ships with it.

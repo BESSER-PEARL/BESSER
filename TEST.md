@@ -78,6 +78,7 @@ warning; `test_shell_sandbox.py` sets its own policy either way.
 | `lint`  | `ruff check besser/`, `lint-imports` (rules and contracts in `pyproject.toml`) and `python scripts/check_file_size.py` | focused lint set, line length not enforced; package layers; no `.py` file over 1000 lines outside the allowlist, whose counts only shrink |
 | `typecheck` | `python scripts/typecheck.py` (pyright 1.1.408, basic mode, `[tool.pyright]` in `pyproject.toml`) | type errors may not rise above `BASELINE` |
 | `openapi` | `python .github/scripts/check_openapi.py`, with the frontend submodule checked out | the editor's committed OpenAPI schema must match `app.openapi()` |
+| `frontend-build` | checks out the editor submodule at the pinned commit, `npm ci`, `npm run build:webapp` (Node from its `.nvmrc`) | the pinned editor commit must build |
 | `docs`  | `python docs/check_docs.py` | Sphinx build fails on any warning |
 | `package` | builds the wheel, installs it outside the checkout, runs `.github/scripts/check_wheel.py` | the wheel must install and carry its data files |
 

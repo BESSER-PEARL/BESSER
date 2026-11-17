@@ -48,7 +48,9 @@ generated/*
 .agents/
 .claude/
 skills-lock.json
-/scripts/
+# Local scripts stay untracked; the repository's own tools are listed.
+/scripts/*
+!/scripts/typecheck.py
 
 # Logs (BAF writes application.log in the current directory on import)
 *.log

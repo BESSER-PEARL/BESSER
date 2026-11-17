@@ -48,7 +48,10 @@ python tests/BUML/metamodel/structural/library/library.py           # standalone
 # Exactly what CI runs; the rules live in pyproject.toml ([tool.ruff], [tool.importlinter]).
 ruff check besser/
 lint-imports            # pip install import-linter==2.15
+python scripts/typecheck.py   # pyright ratchet; pip install pyright==1.1.408
 ```
+`scripts/typecheck.py` runs pyright in basic mode (`[tool.pyright]`) and fails when the error count rises
+above its `BASELINE`; lower `BASELINE` in the same change when you remove errors, never raise it.
 `lint-imports` enforces the layers: editor backend -> Spec-Driven Agent -> generators -> notations ->
 metamodel, each importing only the layers below it, and `besser.utilities` (outside the backend) never
 importing the generators, the agent or the backend. `besser.llm` imports none of its callers (of the

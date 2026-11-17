@@ -88,6 +88,31 @@ jobs:
         # Contracts in pyproject.toml ([tool.importlinter]).
         run: lint-imports
 
+  typecheck:
+    # Pyright ratchet (basic mode, [tool.pyright] in pyproject.toml): fails when
+    # the error count rises above BASELINE in scripts/typecheck.py. The count
+    # depends on the installed packages, so this installs what the tests do,
+    # without the optional torch.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-python
+        with:
+          python-version: '3.11'
+          cache-dependency-path: |
+            scripts/typecheck.py
+            pyproject.toml
+            requirements.txt
+            besser/utilities/web_modeling_editor/backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          pip install -e .
+          pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
+          pip install pyright==1.1.408
+      - name: Type errors may only go down
+        run: python scripts/typecheck.py
+
   openapi:
     # The editor's typed API client is generated from the backend's OpenAPI
     # schema committed in the frontend submodule; fail when it is stale. Its

@@ -178,6 +178,24 @@ combine-as-imports = true
 "besser/BUML/notations/**/*Listener.py" = ["I", "B", "UP", "SIM"]
 "besser/BUML/notations/**/*Visitor.py" = ["I", "B", "UP", "SIM"]
 
+[tool.pyright]
+# Basic mode over the library. scripts/typecheck.py fails CI when the error
+# count rises above its BASELINE, which may only go down.
+include = ["besser"]
+exclude = [
+    "**/__pycache__",
+    # The frontend submodule (TypeScript) and generator templates.
+    "besser/utilities/web_modeling_editor/frontend",
+    "besser/generators/**/templates",
+    # Generated ANTLR lexers, parsers, listeners and visitors.
+    "besser/BUML/notations/**/*Lexer.py",
+    "besser/BUML/notations/**/*Parser.py",
+    "besser/BUML/notations/**/*Listener.py",
+    "besser/BUML/notations/**/*Visitor.py",
+]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+
 [tool.importlinter]
 root_package = "besser"
 

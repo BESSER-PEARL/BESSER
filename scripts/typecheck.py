@@ -1,0 +1,63 @@
+"""Pyright ratchet: fail when the type errors in ``besser/`` rise above BASELINE.
+
+Runs pyright with the ``[tool.pyright]`` settings of pyproject.toml (basic mode,
+generated ANTLR files and templates excluded) and counts the errors. The count
+may only go down: a change that adds an error fails; a change that removes some
+should lower BASELINE to the new count in the same pull request.
+
+The count depends on the pyright version and on the installed packages, so run
+it the way CI does:
+
+    pip install -e . -r besser/utilities/web_modeling_editor/backend/requirements.txt
+    pip install pyright==1.1.408
+    python scripts/typecheck.py
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+# Errors pyright 1.1.408 reports today (Python 3.11, CI's install). Only lower it.
+BASELINE = 4071
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_pyright() -> dict:
+    """Pyright's JSON report for the project, run from the repository root."""
+    pyright = shutil.which("pyright")
+    if pyright is None:
+        sys.exit("pyright is not installed: pip install pyright==1.1.408")
+    # Pyright exits 1 when it finds errors; only a missing report is a failure.
+    completed = subprocess.run(
+        [pyright, "--outputjson"], cwd=REPO_ROOT, capture_output=True, text=True, check=False
+    )
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        sys.exit(f"pyright did not produce a report:\n{completed.stdout}\n{completed.stderr}")
+
+
+def main() -> int:
+    report = run_pyright()
+    errors = [d for d in report["generalDiagnostics"] if d["severity"] == "error"]
+    count = len(errors)
+    by_rule = Counter(d.get("rule", "(no rule)") for d in errors)
+    print(f"pyright {report.get('version', '?')}: {count} errors in "
+          f"{report['summary']['filesAnalyzed']} files (baseline {BASELINE})")
+    for rule, n in by_rule.most_common():
+        print(f"  {n:6d}  {rule}")
+
+    if count > BASELINE:
+        print(f"\nFAIL: {count - BASELINE} new type error(s). Fix them; the baseline only goes down.")
+        return 1
+    if count < BASELINE:
+        print(f"\n{BASELINE - count} fewer than the baseline: set BASELINE = {count} in scripts/typecheck.py.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

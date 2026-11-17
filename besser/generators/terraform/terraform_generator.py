@@ -1,7 +1,14 @@
 import logging
 import os
+
 from jinja2 import Environment, FileSystemLoader
-from besser.BUML.metamodel.deployment import DeploymentModel, IPRangeType, ServiceType, Protocol
+
+from besser.BUML.metamodel.deployment import (
+    DeploymentModel,
+    IPRangeType,
+    Protocol,
+    ServiceType,
+)
 from besser.generators import GeneratorInterface
 from besser.utilities.template_escaping import register_escaping_filters
 
@@ -77,7 +84,7 @@ class TerraformGenerator(GeneratorInterface):
         for public_cluster in self.deployment_model.clusters:
             try:
                 # Read the configuration file .conf line by line
-                with open(public_cluster.config_file, 'r') as file:
+                with open(public_cluster.config_file) as file:
                     config_lines = file.readlines()
             except OSError as e:
                 logger.error("Error reading configuration file %s: %s", public_cluster.config_file, e)

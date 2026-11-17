@@ -112,7 +112,7 @@ def pin_known_incompatible(content: str) -> tuple[str, list[str]]:
 
 def pin_requirements_file(path: str, root: str) -> list[str]:
     """Apply :func:`pin_known_incompatible` to a requirements file in place."""
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         content = f.read()
     new_content, notes = pin_known_incompatible(content)
     if notes:

@@ -1,12 +1,13 @@
-import subprocess
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
-import shutil
+
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
-from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.settings import subprocess_timeout
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
 # Marker of the trailing "database connection" section of the SQLAlchemy module.
@@ -80,7 +81,7 @@ class SQLGenerator(GeneratorInterface):
 
             # Keep only the model definitions: drop the database connection
             # section (engine creation needs a driver, __main__ creates tables).
-            with open(temp_py_path, "r", encoding="utf-8") as f:
+            with open(temp_py_path, encoding="utf-8") as f:
                 content = f.read()
             marker_idx = content.find(_DB_CONNECTION_MARKER)
             if marker_idx == -1:

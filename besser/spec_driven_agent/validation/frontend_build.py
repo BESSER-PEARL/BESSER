@@ -9,7 +9,10 @@ import subprocess
 from collections.abc import Callable
 
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env
-from besser.spec_driven_agent.validation.issues import required_check_unverified, required_dependency_setup
+from besser.spec_driven_agent.validation.issues import (
+    required_check_unverified,
+    required_dependency_setup,
+)
 from besser.utilities.workspace_fs import walk_plain
 
 _EXCLUDED = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build",
@@ -49,7 +52,10 @@ def collect_frontend_build_issues(
     in-memory only; a resumed run checks again. The build script is
     model-authored, so it runs sandboxed with no network.
     """
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable,
+        run_confined,
+    )
 
     workspace = os.path.realpath(output_dir)
     issues = []

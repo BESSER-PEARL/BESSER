@@ -5,13 +5,13 @@ This module handles user feedback submission, email sending, and local storage.
 Supports multiple recipient emails and graceful error handling.
 """
 
-import logging
 import json
+import logging
 import smtplib
-from pathlib import Path
 from datetime import datetime
-from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from pathlib import Path
 
 from besser.utilities.web_modeling_editor.backend.models import FeedbackSubmission
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings

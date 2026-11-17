@@ -11,7 +11,6 @@ __all__ = ["custom_urls_allowed", "sdmx_import_slots", "sdmx_providers", "sdmx_t
 
 import logging
 import threading
-from typing import Optional
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.sdmx_to_buml import (
@@ -24,7 +23,10 @@ from besser.utilities.sdmx_to_buml import (
 )
 from besser.utilities.sdmx_to_buml.builder import pascal
 from besser.utilities.sdmx_to_buml.client import MB, parse_dataflow, resolve_provider
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError, UpstreamError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+    UpstreamError,
+)
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -54,11 +56,11 @@ def _upstream_error(exc: SDMXFetchError) -> UpstreamError:
 
 def sdmx_to_domain_model(
     dataflow: str,
-    provider: Optional[str] = None,
-    base_url: Optional[str] = None,
-    agency: Optional[str] = None,
-    version: Optional[str] = None,
-    model_name: Optional[str] = None,
+    provider: str | None = None,
+    base_url: str | None = None,
+    agency: str | None = None,
+    version: str | None = None,
+    model_name: str | None = None,
     *,
     slots: threading.BoundedSemaphore,
 ) -> DomainModel:

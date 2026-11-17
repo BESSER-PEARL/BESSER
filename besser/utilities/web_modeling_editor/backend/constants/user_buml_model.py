@@ -3,9 +3,19 @@
 ####################
 
 from besser.BUML.metamodel.structural import (
-    Class, Property, BinaryAssociation, Generalization, DomainModel,
-    Enumeration, EnumerationLiteral, Multiplicity, Constraint,
-    StringType, IntegerType, DateTimeType, Metadata
+    BinaryAssociation,
+    Class,
+    Constraint,
+    DateTimeType,
+    DomainModel,
+    Enumeration,
+    EnumerationLiteral,
+    Generalization,
+    IntegerType,
+    Metadata,
+    Multiplicity,
+    Property,
+    StringType,
 )
 
 # Enumerations

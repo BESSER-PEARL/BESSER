@@ -30,11 +30,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.llm.pricing import is_free_local_model
 from besser.spec_driven_agent.agent.compaction import (
     COMPACT_RESERVE_TOKENS,
     # Re-exported on purpose: callers and tests import the threshold from
@@ -42,9 +44,62 @@ from besser.spec_driven_agent.agent.compaction import (
     # orchestrator's budget cannot drift from the compactor's.
     COMPACT_TOKEN_THRESHOLD,  # noqa: F401
     _estimate_tokens,
+    _summarize_messages,
     effective_threshold,
     maybe_compact,
-    _summarize_messages,
+)
+from besser.spec_driven_agent.agent.design_system import design_system_section
+from besser.spec_driven_agent.agent.history_eviction import (
+    evict_stale_file_bodies,
+    without_thinking_blocks,
+)
+from besser.spec_driven_agent.agent.prompt_builder import (
+    _FRONTEND_ASK_RE,
+    ROUTER_TEMPLATE_GENERATORS,
+    build_endpoint_manifest,
+    build_inventory,
+    build_scaffold_snapshot,
+    build_system_prompt,
+    mutation_coverage_applies,
+    requests_frontend,
+)
+from besser.spec_driven_agent.agent.runbook import (
+    RuntimeFileRemoval,
+    remove_app_runtime_files,
+)
+from besser.spec_driven_agent.agent.tool_executor import (
+    ToolExecutor,
+    ends_shell_session,
+)
+from besser.spec_driven_agent.agent.tools import dumps_for_model
+from besser.spec_driven_agent.errors import (
+    CheckpointMismatchError,
+    EmptyInstructionsError,
+    InvalidApiKeyError,
+)
+from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+from besser.spec_driven_agent.planning import (
+    requirements_ledger as _requirements_ledger,
+)
+from besser.spec_driven_agent.planning.action_inventory import (
+    action_gap_tasks,
+    action_implementation_issues,
+    collect_action_endpoints,
+    merge_action_tasks,
+)
+from besser.spec_driven_agent.planning.agent_wiring import (
+    AGENT_DOMAIN_TASK,
+    agent_data_requirement,
+)
+from besser.spec_driven_agent.planning.gap_analyzer import (
+    _placement_advice,
+    analyze_gaps_via_llm,
+    derived_attribute_tasks,
+)
+from besser.spec_driven_agent.planning.generator_keywords import (
+    default_generator,
+    keyword_generator,
 )
 from besser.spec_driven_agent.planning.model_change import model_summary
 from besser.spec_driven_agent.planning.model_rules import (
@@ -52,19 +107,33 @@ from besser.spec_driven_agent.planning.model_rules import (
     converted_rule_fingerprints,
     is_dropped_by_model_change,
 )
-from besser.spec_driven_agent.planning.user_request import user_request
-from besser.spec_driven_agent.run_recap import request_text
+from besser.spec_driven_agent.planning.requested_routes import requested_route_tasks
 from besser.spec_driven_agent.planning.specification import validate_specification
-from besser.spec_driven_agent.agent.history_eviction import (
-    evict_stale_file_bodies,
-    without_thinking_blocks,
+from besser.spec_driven_agent.planning.stack_metadata import (
+    detect_routed_stack,
+    detect_stack,
+    effective_rivals,
+    pre_generate_metadata,
+    stack_label,
 )
-from besser.spec_driven_agent.validation.frontend_contract import (
-    _method_button_source_issues as _method_button_source_issues,
-    collect_frontend_contract_issues,
+from besser.spec_driven_agent.planning.target import (
+    MODIFY_TOOL_PROPERTIES,
+    OTHER,
+    STACK_RULES,
+    STACK_TOOL_PROPERTIES,
+    TARGET_RULES,
+    TARGET_TOOL_PROPERTIES,
+    WEB_APP,
+    Routing,
+    Target,
+    entity_requirements,
 )
-from besser.spec_driven_agent.agent.design_system import design_system_section
-from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
+from besser.spec_driven_agent.planning.user_request import user_request
+from besser.spec_driven_agent.providers.llm_client import (
+    FROM_SCRATCH_MAX_TOKENS,
+    ClaudeLLMClient,
+    _is_quota_exhausted,
+)
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.repair.scaffold_repair import (
     _DEFAULT_BACKEND_REQUIREMENTS as _DEFAULT_BACKEND_REQUIREMENTS,
@@ -75,133 +144,21 @@ from besser.spec_driven_agent.repair.scaffold_repair import (
     _strip_missing_lockfile_copy,
     ensure_frontend_scaffold,
 )
+from besser.spec_driven_agent.run_recap import request_text
 from besser.spec_driven_agent.state.checkpoint import (
-    CHECKPOINT_SCHEMA_VERSION,
     _SNAPSHOT_DIR,
+    CHECKPOINT_SCHEMA_VERSION,
     Checkpoint,
     compute_fingerprint,
     delete_checkpoint,
     load_checkpoint,
     save_checkpoint,
 )
-from besser.spec_driven_agent.errors import (
-    CheckpointMismatchError,
-    EmptyInstructionsError,
-    InvalidApiKeyError,
-)
-from besser.spec_driven_agent.planning.gap_analyzer import (
-    _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
-)
-from besser.spec_driven_agent.planning.action_inventory import (
-    collect_action_endpoints, action_gap_tasks, action_implementation_issues, merge_action_tasks,
-)
-from besser.llm.pricing import is_free_local_model
-from besser.spec_driven_agent.providers.llm_client import (
-    ClaudeLLMClient,
-    FROM_SCRATCH_MAX_TOKENS,
-    _is_quota_exhausted,
-)
-from besser.spec_driven_agent.agent.prompt_builder import (
-    build_scaffold_snapshot,
-    build_system_prompt,
-    build_inventory,
-    build_endpoint_manifest,
-    mutation_coverage_applies,
-    requests_frontend,
-    ROUTER_TEMPLATE_GENERATORS,
-    _FRONTEND_ASK_RE,
-)
-from besser.spec_driven_agent.planning.agent_wiring import AGENT_DOMAIN_TASK, agent_data_requirement
-from besser.spec_driven_agent.planning.requested_routes import requested_route_tasks
-from besser.spec_driven_agent.planning.generator_keywords import (
-    default_generator,
-    keyword_generator,
-)
-from besser.spec_driven_agent.planning.target import (
-    MODIFY_TOOL_PROPERTIES,
-    OTHER,
-    entity_requirements,
-    STACK_RULES,
-    STACK_TOOL_PROPERTIES,
-    TARGET_RULES,
-    TARGET_TOOL_PROPERTIES,
-    WEB_APP,
-    Routing,
-    Target,
-)
-from besser.spec_driven_agent.planning.stack_metadata import (
-    effective_rivals,
-    detect_routed_stack,
-    detect_stack,
-    pre_generate_metadata,
-    stack_label,
-)
-from besser.spec_driven_agent.agent.runbook import RuntimeFileRemoval, remove_app_runtime_files
-from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, ends_shell_session
-from besser.spec_driven_agent.agent.tools import dumps_for_model
-from besser.spec_driven_agent.execution.process import _safe_subprocess_env
-from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
-from besser.spec_driven_agent.validation.docker_context import (
-    compose_build_contexts,
-    dockerfile_copy_issues,
-    missing_copy_manifests,
-)
-from besser.spec_driven_agent.validation.frontend_build import install_markers
-from besser.spec_driven_agent.validation.python_imports import (
-    _declared_dependency_roots as _declared_dependency_roots,
-    _import_smoke_issues,
-    _import_time_server_starts,
-    _unresolvable_local_imports,
-)
-from besser.spec_driven_agent.validation.toolchain import (
-    _collapse_repeated_names,
-    PYTHON_CONTRACT_REPEATED_NAME_RE,
-    _collect_cargo_issues,
-    _collect_kotlinc_issues,
-    _collect_ruff_issues,
-    _collect_uncompiled_source_issues,
-    drop_duplicate_python_findings,
-    format_python_files,
-    _collect_tsc_issues,
-    _demote_tsc_without_deps,
-    _is_real_undefined_name,
-    _llm_edited_paths,
-    _ruff_line_path,
-    _tsc_project_arg,
-    _RUFF_MAX_REPORTED as _RUFF_MAX_REPORTED,
-    _TSC_PROBE_NAME,
-)
-from besser.utilities.secret_redaction import redact_trace_text
-from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
-# Preserve established imports while lower-level consumers use these leaves.
-from besser.spec_driven_agent.validation.issues import (
-    ValidationIssue,
-    _check_did_not_run,
-    _classify_issue,
-    _hard_blockers,
-    dependency_check_issue,
-    is_completion_issue,
-    required_check_unverified,
-    required_dependency_setup as required_dependency_setup,
-    runtime_check_unverified,
-    runtime_note_unverified,
-    _RUFF_BLOCKER_CODES as _RUFF_BLOCKER_CODES,
-    _RUFF_LINE_RE as _RUFF_LINE_RE,
-)
-from besser.spec_driven_agent.validation.python_source import (
-    _create_schema_router_mismatches,
-    _python_files,
-    python_syntax_error,
-    walk_app_tree,
-    _CREATE_MODEL_RE as _CREATE_MODEL_RE,
-    _CREATE_FIELD_RE as _CREATE_FIELD_RE,
-    _ROUTER_READ_RE as _ROUTER_READ_RE,
-)
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
 from besser.spec_driven_agent.state.tracing import (
     EVENT_CHECKPOINT,
-    EVENT_ERROR,
     EVENT_COST_UPDATE,
+    EVENT_ERROR,
     EVENT_LLM_CALL,
     EVENT_PHASE_ENTER,
     EVENT_PHASE_EXIT,
@@ -216,19 +173,77 @@ from besser.spec_driven_agent.state.tracing import (
     NullTraceWriter,
     TraceWriter,
 )
+from besser.spec_driven_agent.validation.docker_context import (
+    compose_build_contexts,
+    dockerfile_copy_issues,
+    missing_copy_manifests,
+)
+from besser.spec_driven_agent.validation.frontend_build import install_markers
+from besser.spec_driven_agent.validation.frontend_contract import (
+    _method_button_source_issues as _method_button_source_issues,
+    collect_frontend_contract_issues,
+)
+
+# Preserve established imports while lower-level consumers use these leaves.
+from besser.spec_driven_agent.validation.issues import (
+    _RUFF_BLOCKER_CODES as _RUFF_BLOCKER_CODES,
+    _RUFF_LINE_RE as _RUFF_LINE_RE,
+    ValidationIssue,
+    _check_did_not_run,
+    _classify_issue,
+    _hard_blockers,
+    dependency_check_issue,
+    is_completion_issue,
+    required_check_unverified,
+    required_dependency_setup as required_dependency_setup,
+    runtime_check_unverified,
+    runtime_note_unverified,
+)
+from besser.spec_driven_agent.validation.python_imports import (
+    _declared_dependency_roots as _declared_dependency_roots,
+    _import_smoke_issues,
+    _import_time_server_starts,
+    _unresolvable_local_imports,
+)
+from besser.spec_driven_agent.validation.python_source import (
+    _CREATE_FIELD_RE as _CREATE_FIELD_RE,
+    _CREATE_MODEL_RE as _CREATE_MODEL_RE,
+    _ROUTER_READ_RE as _ROUTER_READ_RE,
+    _create_schema_router_mismatches,
+    _python_files,
+    python_syntax_error,
+    walk_app_tree,
+)
+from besser.spec_driven_agent.validation.toolchain import (
+    _RUFF_MAX_REPORTED as _RUFF_MAX_REPORTED,
+    _TSC_PROBE_NAME,
+    PYTHON_CONTRACT_REPEATED_NAME_RE,
+    _collapse_repeated_names,
+    _collect_cargo_issues,
+    _collect_kotlinc_issues,
+    _collect_ruff_issues,
+    _collect_tsc_issues,
+    _collect_uncompiled_source_issues,
+    _demote_tsc_without_deps,
+    _is_real_undefined_name,
+    _llm_edited_paths,
+    _ruff_line_path,
+    _tsc_project_arg,
+    drop_duplicate_python_findings,
+    format_python_files,
+)
+from besser.utilities.secret_redaction import redact_trace_text
+from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 
 logger = logging.getLogger(__name__)
 
 
 from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
-    WORKSPACE_SKIP_DIRS,
-    TOOL_INPUTS_FILENAME,
-    _LOG_VALUE_BUDGET,
-    _WRITE_TOOLS_ON_RECORD,
     _APPLICATION_OUTPUT_DIRS,
     _APPLICATION_PRIMARY_TOOLS,
     _EDIT_STREAK_TOOLS,
     _EDIT_TOOLS,
+    _LOG_VALUE_BUDGET,
     _MAX_PARALLEL_WORKERS,
     _MAX_TOOLCHAIN_FIX_ITERATIONS,
     _PHASE3_FIX_TURNS,
@@ -257,16 +272,20 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     _SNAPSHOT_STAGING_DIR,
     _TOOL_DETAIL_KEYS,
     _TOOL_DETAIL_MAX_CHARS,
+    _WRITE_TOOLS_ON_RECORD,
+    TOOL_INPUTS_FILENAME,
+    WORKSPACE_SKIP_DIRS,
     _runtime_verdict,
     _tool_call_detail,
     _tool_use_blocks,
     is_excluded_output_file,
 )
-
-
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
 from besser.spec_driven_agent.pipeline.modify_run import ModifyRunMixin
-from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding
+from besser.spec_driven_agent.pipeline.phase3_repair import (
+    Phase3RepairMixin,
+    clip_finding,
+)
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
 from besser.spec_driven_agent.settings import AgentSettings
 
@@ -1288,7 +1307,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _select_generator_with_llm(self, instructions: str) -> str | None:
         """Use a cheap LLM call to pick the best generator for Phase 1."""
         try:
-            from besser.spec_driven_agent.agent.tools import get_available_generator_names
+            from besser.spec_driven_agent.agent.tools import (
+                get_available_generator_names,
+            )
 
             classes = [c.name for c in self.domain_model.get_classes()] if self.domain_model else []
 
@@ -1778,7 +1799,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # Check Dockerfiles reference files that exist
                 if fname == "Dockerfile":
                     try:
-                        with open(fpath, "r", encoding="utf-8") as f:
+                        with open(fpath, encoding="utf-8") as f:
                             content = f.read()
                         issues.extend(
                             f"{issue} -- create it or fix the Dockerfile"
@@ -2901,7 +2922,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw.extend(_create_schema_router_mismatches(self.output_dir))
         raw.extend(_unresolvable_local_imports(self.output_dir))
         raw.extend(_import_time_server_starts(self.output_dir))
-        from besser.spec_driven_agent.validation.frontend_schema import collect_frontend_schema_issues
+        from besser.spec_driven_agent.validation.frontend_schema import (
+            collect_frontend_schema_issues,
+        )
 
         raw.extend(collect_frontend_schema_issues(self.output_dir))
         # Only a finding that PROVES the app cannot boot may skip the probe.
@@ -2952,7 +2975,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         facts = getattr(self, "_runtime_probe_facts", None)
         if not facts or facts[0] != self._workspace_revision():
             return []
-        from besser.spec_driven_agent.validation.authorization_probe import authorization_issues
+        from besser.spec_driven_agent.validation.authorization_probe import (
+            authorization_issues,
+        )
 
         return self._revision_cached("authorization", (), lambda: authorization_issues(
             self.output_dir, facts[1], self._instructions, self.domain_model))
@@ -3006,7 +3031,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         blocker instead of a warning nothing consumes.
         """
         from besser.spec_driven_agent.planning.mutation_inventory import route_serves
-        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths, declares_failure
+        from besser.spec_driven_agent.validation.api_probe import (
+            confirmed_create_paths,
+            declares_failure,
+        )
 
         revision = self._workspace_revision()
         current = [record for record in self._api_scenarios.values()
@@ -3053,7 +3081,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         Raises when discovery fails: "no backend" would silence the runtime
         gate, so the caller decides (the gate fails closed).
         """
-        from besser.spec_driven_agent.validation.constructibility import _fastapi_backends
+        from besser.spec_driven_agent.validation.constructibility import (
+            _fastapi_backends,
+        )
 
         return _fastapi_backends(self.output_dir)
 
@@ -3068,7 +3098,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.info("Acceptance matrix not applicable to a %s target", self.target.kind)
             return []
         try:
-            from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix, matrix_issues
+            from besser.spec_driven_agent.validation.acceptance import (
+                build_acceptance_matrix,
+                matrix_issues,
+            )
             self._acceptance_matrix = build_acceptance_matrix(self.output_dir, self.domain_model)
             return matrix_issues(self._acceptance_matrix)
         except Exception as exc:
@@ -3078,7 +3111,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _frontend_form_issues(self) -> list[str]:
         """Create-form checks: the probes never render a page, so a form that cannot save passes them."""
         try:
-            from besser.spec_driven_agent.validation.frontend_forms import collect_frontend_form_issues
+            from besser.spec_driven_agent.validation.frontend_forms import (
+                collect_frontend_form_issues,
+            )
             return collect_frontend_form_issues(self.output_dir)
         except Exception as exc:
             logger.warning("Frontend form validation failed", exc_info=True)
@@ -3092,7 +3127,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         if not self._has_frontend_files():
             return []
-        from besser.spec_driven_agent.validation.frontend_resolution import collect_frontend_resolution_issues
+        from besser.spec_driven_agent.validation.frontend_resolution import (
+            collect_frontend_resolution_issues,
+        )
 
         return [*self._collect_frontend_contract_issues(), *collect_frontend_resolution_issues(self.output_dir),
                 *self._frontend_form_issues(),
@@ -3168,7 +3205,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 return {"error": "Unknown scenario_id; use action=list to find retained workflows."}
             # Return a detached snapshot; inspecting a test must not mutate it or
             # turn a stale report into fresh verification.
-            from besser.spec_driven_agent.validation.api_probe import redact_scenario_headers
+            from besser.spec_driven_agent.validation.api_probe import (
+                redact_scenario_headers,
+            )
 
             return json.loads(json.dumps({
                 "scenario_id": scenario_id, **previous["scenario"],
@@ -3180,8 +3219,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             }))
         if not self.enable_import_smoke_check:
             return {"error": "Runtime execution is disabled; API workflows have not been verified."}
-        from besser.spec_driven_agent.validation.api_probe import _MAX_REQUESTS as _MAX_SCENARIO_REQUESTS
-        from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
+        from besser.spec_driven_agent.validation.api_probe import (
+            _MAX_REQUESTS as _MAX_SCENARIO_REQUESTS,
+            probe_api_scenario,
+        )
 
         if args.get("requests") == []:
             return {"error": "A scenario needs at least one request; to rerun a saved one, give only its scenario_id."}
@@ -3363,7 +3404,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # exact name "Dockerfile".
                 if _is_dockerfile(fname):
                     try:
-                        with open(fpath, "r", encoding="utf-8") as f:
+                        with open(fpath, encoding="utf-8") as f:
                             content = f.read()
                         # npm ci without a lock file -> should be npm install.
                         # Searched across the WHOLE project, not just beside the
@@ -3522,7 +3563,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(collect_frontend_resolution_issues(self.output_dir))
         raw_issues.extend(self._frontend_form_issues())
 
-        from besser.spec_driven_agent.validation.frontend_build import collect_frontend_build_issues
+        from besser.spec_driven_agent.validation.frontend_build import (
+            collect_frontend_build_issues,
+        )
         build_verdicts = self._frontend_build_verdicts
         remaining = self.max_runtime_seconds - (
             time.monotonic() - self._start_time if self._start_time is not None else 0)
@@ -3568,7 +3611,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     continue
                 fpath = os.path.join(root, fname)
                 try:
-                    with open(fpath, "r", encoding="utf-8") as f:
+                    with open(fpath, encoding="utf-8") as f:
                         content = f.read()
                 except OSError:
                     continue
@@ -3646,7 +3689,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 if rel.startswith(".besser_"):
                     continue
                 try:
-                    with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(fpath, encoding="utf-8", errors="ignore") as f:
                         content = f.read()
                 except Exception:
                     continue
@@ -3707,7 +3750,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """{class: has a frontend page} for each model class with a backend route
         (acceptance matrix), association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
-        from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
+        from besser.spec_driven_agent.validation.acceptance import (
+            build_acceptance_matrix,
+        )
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
         matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
@@ -3757,7 +3802,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
-        from besser.spec_driven_agent.validation.frontend_contract import _CodeFiles, _route_may_serve_home
+        from besser.spec_driven_agent.validation.frontend_contract import (
+            _CodeFiles,
+            _route_may_serve_home,
+        )
 
         files = []
         for root, names in walk_app_tree(self.output_dir):
@@ -3768,7 +3816,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 try:
                     if os.path.getsize(path) > _FRONTEND_SOURCE_MAX_BYTES:
                         continue
-                    with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    with open(path, encoding="utf-8", errors="ignore") as handle:
                         files.append((os.path.relpath(path, self.output_dir).replace("\\", "/"), handle.read()))
                 except OSError:
                     continue
@@ -3882,7 +3930,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if self._scaffold_family() != "fastapi" or self.domain_model is None:
             return []
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
-        from besser.spec_driven_agent.planning.model_rules import deferred_collection_minimum
+        from besser.spec_driven_agent.planning.model_rules import (
+            deferred_collection_minimum,
+        )
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
@@ -3988,7 +4038,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 try:
                     if os.path.getsize(fpath) > 1_000_000:
                         continue
-                    with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(fpath, encoding="utf-8", errors="ignore") as f:
                         content = f.read()
                 except Exception:
                     continue
@@ -4900,7 +4950,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ``_collect_data_contract_issues`` enforces.
         """
         try:
-            from besser.spec_driven_agent.validation.contract_checks import build_data_contract
+            from besser.spec_driven_agent.validation.contract_checks import (
+                build_data_contract,
+            )
 
             contract = build_data_contract(self.domain_model)
         except Exception:
@@ -5368,7 +5420,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         })
         entry = {
             "instructions": request_text(instructions)[:_MAX_HISTORY_REQUEST_CHARS],  # bounded: one history line
-            "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "saved_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "mode": "modify" if self._modify_mode else "create",
             "files_touched": touched[:_MAX_HISTORY_FILES],
         }
@@ -5642,7 +5694,9 @@ def _redact_for_trace(value: Any) -> Any:
 def _trace_safe_input(tool_name: str, data: Any) -> Any:
     """A tool input as the trace and checkpoint record it: redacted, bounded."""
     if tool_name == "test_api" and isinstance(data, dict) and "requests" in data:
-        from besser.spec_driven_agent.validation.api_probe import redact_scenario_headers
+        from besser.spec_driven_agent.validation.api_probe import (
+            redact_scenario_headers,
+        )
 
         data = {**data, "requests": redact_scenario_headers(data["requests"])}
     return _sanitize_for_log(_redact_for_trace(data))

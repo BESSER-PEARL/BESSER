@@ -1,5 +1,5 @@
 """Request models for the live agent simulation endpoints (/besser_api/simulation/*)."""
-from typing import Any, Dict, Optional
+from typing import Any
 
 from pydantic import BaseModel, model_validator
 
@@ -7,12 +7,12 @@ from pydantic import BaseModel, model_validator
 class SimulationSessionInput(BaseModel):
     """Agent diagram (plus optional agent configuration) to simulate or validate."""
     title: str
-    model: Dict[str, Any]
-    config: Optional[Dict[str, Any]] = None
-    configYaml: Optional[str] = None
+    model: dict[str, Any]
+    config: dict[str, Any] | None = None
+    configYaml: str | None = None
     # Optional LLM provider keys forwarded to the sandboxed agent as env vars:
     # openAiApiKey, huggingFaceToken, replicateApiKey.
-    credentials: Optional[Dict[str, str]] = None
+    credentials: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def reject_legacy_v3_model(self) -> "SimulationSessionInput":

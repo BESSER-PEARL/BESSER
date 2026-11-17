@@ -4,8 +4,10 @@ Multiplicity parsing utilities for converting JSON to BUML format.
 
 import logging
 
-from besser.BUML.metamodel.structural import Multiplicity, UNLIMITED_MAX_MULTIPLICITY
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, Multiplicity
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 logger = logging.getLogger(__name__)
 

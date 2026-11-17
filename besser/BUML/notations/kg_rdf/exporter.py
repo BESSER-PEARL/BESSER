@@ -25,10 +25,10 @@ differ.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Literal as TypingLiteral, Optional, Set
+from typing import Any, Literal as TypingLiteral
 
 import rdflib
-from rdflib import RDF, RDFS, OWL, URIRef, XSD, BNode
+from rdflib import OWL, RDF, RDFS, XSD, BNode, URIRef
 
 from besser.BUML.metamodel.kg import (
     KGLiteral,
@@ -60,7 +60,6 @@ from besser.BUML.notations.kg_rdf._emit import (
     term_for_node,
 )
 
-
 __all__ = [
     "DEFAULT_NAMESPACE",
     "VocabChoice",
@@ -73,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 #: Editor wiring between constraint nodes and what they constrain; the
 #: constraint emitters below write the vocabulary's own form instead.
-_INTERNAL_PREDICATES: Set[str] = {
+_INTERNAL_PREDICATES: set[str] = {
     CONSTRAINT_TARGET_CLASS,
     CONSTRAINT_TARGET_PROPERTY,
     SH_PROPERTY,
@@ -83,7 +82,7 @@ _INTERNAL_PREDICATES: Set[str] = {
 def _emit_shacl_property_shape_into(
     g: rdflib.Graph,
     pc: KGPropertyConstraint,
-    property_term: Optional[Any],
+    property_term: Any | None,
     resolve_ref,
     *,
     shape_term: Any,
@@ -102,8 +101,8 @@ def _emit_shacl_property_shape_into(
 def _emit_shacl_node_shape_into(
     g: rdflib.Graph,
     nc: KGNodeConstraint,
-    target_classes: List[Any],
-    property_shapes: List[URIRef | BNode],
+    target_classes: list[Any],
+    property_shapes: list[URIRef | BNode],
     resolve_ref,
     *,
     shape_term: Any,
@@ -123,7 +122,7 @@ def _emit_shacl_node_shape_into(
 VocabChoice = TypingLiteral["owl", "shacl", "both"]
 
 
-def _vocab_set(vocab: VocabChoice) -> Set[str]:
+def _vocab_set(vocab: VocabChoice) -> set[str]:
     if vocab == "owl":
         return {"owl"}
     if vocab == "shacl":
@@ -162,7 +161,7 @@ def knowledge_graph_to_rdf(
 
     nodes_by_id = {n.id: n for n in kg.nodes}
     vocabs = _vocab_set(vocab)
-    terms: Dict[str, Any] = {n.id: term_for_node(n, default_namespace) for n in kg.nodes}
+    terms: dict[str, Any] = {n.id: term_for_node(n, default_namespace) for n in kg.nodes}
     folded = spec_folded_by_term(kg.nodes, terms)
     handles = blank_handles(kg.nodes, terms)
     idx = build_constraint_indexes(kg.edges, terms)

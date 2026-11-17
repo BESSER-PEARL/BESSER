@@ -1,8 +1,9 @@
 import os
 
+
 #Read the contents of the Python file
 def read_file_contents(file_path):
-    with open(file_path, "r") as file:
+    with open(file_path) as file:
         file_contents = file.read()
     return file_contents
 

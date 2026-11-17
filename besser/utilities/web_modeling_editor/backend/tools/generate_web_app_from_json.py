@@ -11,7 +11,7 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 )
 
 
-def load_project_data(json_path: Path) -> Dict[str, Any]:
+def load_project_data(json_path: Path) -> dict[str, Any]:
     """Load a WME export and return the project payload."""
     with json_path.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
@@ -35,8 +35,8 @@ def load_project_data(json_path: Path) -> Dict[str, Any]:
 
 
 def _get_diagram(
-    diagrams: Dict[str, Any], key: str, current_indices: Optional[Dict[str, int]] = None
-) -> Optional[Dict[str, Any]]:
+    diagrams: dict[str, Any], key: str, current_indices: dict[str, int] | None = None
+) -> dict[str, Any] | None:
     """The active diagram of a type.
 
     A project holds a list per diagram type and names the active one in

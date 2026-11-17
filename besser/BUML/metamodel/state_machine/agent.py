@@ -1,11 +1,18 @@
-from abc import ABC
-from enum import Enum
 import json
-from typing import Any, Callable, Optional
+from abc import ABC
+from collections.abc import Callable
+from enum import Enum
+from typing import Any
 
 from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.state_machine.state_machine import (
-    Action, Event, Condition, StateMachine, State, Session, TransitionBuilder,
+    Action,
+    Condition,
+    Event,
+    Session,
+    State,
+    StateMachine,
+    TransitionBuilder,
 )
 from besser.BUML.metamodel.structural import NamedElement
 
@@ -51,7 +58,7 @@ class _InputPromptConfig:
 
     VALID_INPUT_PROMPT_MODES = VALID_INPUT_PROMPT_MODES
 
-    def _init_input_prompt(self, input_prompt_mode: str, custom_input_prompt: Optional[str]) -> None:
+    def _init_input_prompt(self, input_prompt_mode: str, custom_input_prompt: str | None) -> None:
         self._input_prompt_mode = "last_user_message"
         self.custom_input_prompt = custom_input_prompt
         self.input_prompt_mode = input_prompt_mode
@@ -73,12 +80,12 @@ class _InputPromptConfig:
         self._input_prompt_mode = input_prompt_mode
 
     @property
-    def custom_input_prompt(self) -> Optional[str]:
+    def custom_input_prompt(self) -> str | None:
         """str | None: Template used as input when the mode is ``'custom'``."""
         return self._custom_input_prompt
 
     @custom_input_prompt.setter
-    def custom_input_prompt(self, custom_input_prompt: Optional[str]):
+    def custom_input_prompt(self, custom_input_prompt: str | None):
         if self._input_prompt_mode == "custom" and not custom_input_prompt:
             raise ValueError("input_prompt_mode 'custom' requires a non-empty custom_input_prompt.")
         self._custom_input_prompt = custom_input_prompt
@@ -144,22 +151,22 @@ class LLMReply(_InputPromptConfig, Action):
 
     def __init__(
         self,
-        prompt: Optional[str] = None,
-        llm_name: Optional[str] = None,
+        prompt: str | None = None,
+        llm_name: str | None = None,
         input_prompt_mode: str = 'last_user_message',
-        custom_input_prompt: Optional[str] = None,
+        custom_input_prompt: str | None = None,
         custom_input_prompt_use_session_vars: bool = False,
         system_prompt_use_session_vars: bool = False,
-        store_in_session: Optional[str] = None,
+        store_in_session: str | None = None,
         send_reply: bool = True,
     ):
         super().__init__()
-        self.prompt: Optional[str] = prompt
-        self.llm_name: Optional[str] = llm_name
+        self.prompt: str | None = prompt
+        self.llm_name: str | None = llm_name
         self._init_input_prompt(input_prompt_mode, custom_input_prompt)
         self.custom_input_prompt_use_session_vars: bool = custom_input_prompt_use_session_vars
         self.system_prompt_use_session_vars: bool = system_prompt_use_session_vars
-        self.store_in_session: Optional[str] = store_in_session
+        self.store_in_session: str | None = store_in_session
         self.send_reply: bool = send_reply
 
     def __repr__(self):
@@ -199,17 +206,17 @@ class LLMChatReply(Action):
 
     def __init__(
         self,
-        prompt: Optional[str] = None,
-        llm_name: Optional[str] = None,
+        prompt: str | None = None,
+        llm_name: str | None = None,
         system_prompt_use_session_vars: bool = False,
-        store_in_session: Optional[str] = None,
+        store_in_session: str | None = None,
         send_reply: bool = True,
     ):
         super().__init__()
-        self.prompt: Optional[str] = prompt
-        self.llm_name: Optional[str] = llm_name
+        self.prompt: str | None = prompt
+        self.llm_name: str | None = llm_name
         self.system_prompt_use_session_vars: bool = system_prompt_use_session_vars
-        self.store_in_session: Optional[str] = store_in_session
+        self.store_in_session: str | None = store_in_session
         self.send_reply: bool = send_reply
 
     def __repr__(self):
@@ -257,21 +264,21 @@ class RAGReply(_InputPromptConfig, Action):
     def __init__(
         self,
         rag_db_name: str,
-        prompt: Optional[str] = None,
+        prompt: str | None = None,
         input_prompt_mode: str = 'last_user_message',
-        custom_input_prompt: Optional[str] = None,
+        custom_input_prompt: str | None = None,
         custom_input_prompt_use_session_vars: bool = False,
         prompt_use_session_vars: bool = False,
-        store_in_session: Optional[str] = None,
+        store_in_session: str | None = None,
         send_reply: bool = True,
     ):
         super().__init__()
         self.rag_db_name: str = rag_db_name
-        self.prompt: Optional[str] = prompt
+        self.prompt: str | None = prompt
         self._init_input_prompt(input_prompt_mode, custom_input_prompt)
         self.custom_input_prompt_use_session_vars: bool = custom_input_prompt_use_session_vars
         self.prompt_use_session_vars: bool = prompt_use_session_vars
-        self.store_in_session: Optional[str] = store_in_session
+        self.store_in_session: str | None = store_in_session
         self.send_reply: bool = send_reply
 
     def __repr__(self):
@@ -332,13 +339,13 @@ class WebCrawlLLMReply(Action):
         max_depth: int = 2,
         max_pages: int = 20,
         crawl_format: str = "markdown",
-        base_url_prefix: Optional[str] = None,
+        base_url_prefix: str | None = None,
         run_crawl: bool = True,
         no_crawl_error_message: str = "No web crawl data is available yet.",
-        system_message_prefix: Optional[str] = None,
-        llm_name: Optional[str] = None,
+        system_message_prefix: str | None = None,
+        llm_name: str | None = None,
         system_message_prefix_use_session_vars: bool = False,
-        store_in_session: Optional[str] = None,
+        store_in_session: str | None = None,
         send_reply: bool = True,
     ):
         super().__init__()
@@ -346,13 +353,13 @@ class WebCrawlLLMReply(Action):
         self.max_depth: int = max_depth
         self.max_pages: int = max_pages
         self.crawl_format: str = crawl_format
-        self.base_url_prefix: Optional[str] = base_url_prefix
+        self.base_url_prefix: str | None = base_url_prefix
         self.run_crawl: bool = run_crawl
         self.no_crawl_error_message: str = no_crawl_error_message
-        self.system_message_prefix: Optional[str] = system_message_prefix
-        self.llm_name: Optional[str] = llm_name
+        self.system_message_prefix: str | None = system_message_prefix
+        self.llm_name: str | None = llm_name
         self.system_message_prefix_use_session_vars: bool = system_message_prefix_use_session_vars
-        self.store_in_session: Optional[str] = store_in_session
+        self.store_in_session: str | None = store_in_session
         self.send_reply: bool = send_reply
 
     def __repr__(self):
@@ -410,12 +417,12 @@ class WebSocketReplySpeech(Action):
     def __init__(
         self,
         message: str = "",
-        audio_speed: Optional[float] = None,
+        audio_speed: float | None = None,
         use_session_vars: bool = False,
     ):
         super().__init__()
         self.message: str = message
-        self.audio_speed: Optional[float] = audio_speed
+        self.audio_speed: float | None = audio_speed
         self.use_session_vars: bool = use_session_vars
 
     def __repr__(self):
@@ -428,7 +435,7 @@ class WebSocketReplySpeech(Action):
 class WebSocketReplyOptions(Action):
     """Send a list of selectable options via WebSocketPlatform.reply_options()."""
 
-    def __init__(self, options: Optional[list] = None):
+    def __init__(self, options: list | None = None):
         super().__init__()
         self.options: list = options if options is not None else []
 
@@ -502,13 +509,13 @@ class GUIReplyAction(Action):
             self,
             gui_id: str,
             persist: bool = True,
-            width: Optional[str] = None,
+            width: str | None = None,
             is_form: bool = False,
     ):
         super().__init__()
         self.gui_id: str = gui_id
         self.persist: bool = persist
-        self.width: Optional[str] = width
+        self.width: str | None = width
         self.is_form: bool = is_form
 
     def __repr__(self):
@@ -559,15 +566,15 @@ class DBReply(_InputPromptConfig, Action):
     def __init__(
             self,
             db_selection_type: str = "default",
-            db_custom_name: Optional[str] = None,
+            db_custom_name: str | None = None,
             db_query_mode: str = "llm_query",
             db_operation: str = "any",
-            db_sql_query: Optional[str] = None,
-            llm_name: Optional[str] = None,
+            db_sql_query: str | None = None,
+            llm_name: str | None = None,
             input_prompt_mode: str = 'last_user_message',
-            custom_input_prompt: Optional[str] = None,
+            custom_input_prompt: str | None = None,
             custom_input_prompt_use_session_vars: bool = False,
-            store_in_session: Optional[str] = None,
+            store_in_session: str | None = None,
             send_reply: bool = True,
     ):
         super().__init__()
@@ -596,14 +603,14 @@ class DBReply(_InputPromptConfig, Action):
         normalized_custom_name = (db_custom_name or "").strip() or None
 
         self.db_selection_type: str = normalized_selection_type
-        self.db_custom_name: Optional[str] = normalized_custom_name
+        self.db_custom_name: str | None = normalized_custom_name
         self.db_query_mode: str = normalized_query_mode
         self.db_operation: str = normalized_operation
-        self.db_sql_query: Optional[str] = db_sql_query
-        self.llm_name: Optional[str] = llm_name
+        self.db_sql_query: str | None = db_sql_query
+        self.llm_name: str | None = llm_name
         self._init_input_prompt(input_prompt_mode, custom_input_prompt)
         self.custom_input_prompt_use_session_vars: bool = custom_input_prompt_use_session_vars
-        self.store_in_session: Optional[str] = store_in_session
+        self.store_in_session: str | None = store_in_session
         self.send_reply: bool = send_reply
 
     def __repr__(self):
@@ -728,22 +735,22 @@ class LLMIntentClassifierConfiguration(IntentClassifierConfiguration):
 
     def __init__(
             self,
-            llm_suite: Optional[LLMSuite] = None,
+            llm_suite: LLMSuite | None = None,
             parameters: dict = None,
             use_intent_descriptions: bool = False,
             use_training_sentences: bool = False,
             use_entity_descriptions: bool = False,
             use_entity_synonyms: bool = False,
-            llm_name: Optional[str] = None,
+            llm_name: str | None = None,
     ):
         super().__init__()
-        self.llm_suite: Optional[str] = llm_suite.value if llm_suite is not None else None
+        self.llm_suite: str | None = llm_suite.value if llm_suite is not None else None
         self.parameters: dict = parameters if parameters is not None else {}
         self.use_intent_descriptions: bool = use_intent_descriptions
         self.use_training_sentences: bool = use_training_sentences
         self.use_entity_descriptions: bool = use_entity_descriptions
         self.use_entity_synonyms: bool = use_entity_synonyms
-        self.llm_name: Optional[str] = llm_name
+        self.llm_name: str | None = llm_name
 
 
 class LLMWrapper(ABC):
@@ -852,7 +859,7 @@ class LLMHuggingFace(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -899,7 +906,7 @@ class LLMHuggingFaceAPI(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -943,7 +950,7 @@ class LLMOpenAI(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -987,7 +994,7 @@ class LLMReplicate(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1030,7 +1037,7 @@ class LLMOllama(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1072,7 +1079,7 @@ class LLMMistral(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1114,7 +1121,7 @@ class LLMDeepSeek(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1156,7 +1163,7 @@ class LLMGoogle(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1198,7 +1205,7 @@ class LLMMeta(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1240,7 +1247,7 @@ class LLMAnthropic(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1282,7 +1289,7 @@ class LLMQwen(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1324,7 +1331,7 @@ class LLMxAI(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1366,7 +1373,7 @@ class LLMGroq(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1408,7 +1415,7 @@ class LLMTogether(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1453,7 +1460,7 @@ class LLMOpenRouter(LLMWrapper):
     def __init__(self, agent: 'Agent', name: str, parameters: dict, num_previous_messages: int = 1,
                  global_context: str = None):
         super().__init__(name, agent, parameters, global_context=global_context)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.num_previous_messages: int = num_previous_messages
 
     def set_model(self, name: str) -> None:
@@ -1487,10 +1494,10 @@ class RAGVectorStore:
         persist_directory (str or None): Optional path used to persist vectors.
     """
 
-    def __init__(self, embedding_provider: str, embedding_parameters: Optional[dict] = None, persist_directory: Optional[str] = None):
+    def __init__(self, embedding_provider: str, embedding_parameters: dict | None = None, persist_directory: str | None = None):
         self.embedding_provider: str = embedding_provider
         self.embedding_parameters: dict = embedding_parameters or {}
-        self.persist_directory: Optional[str] = persist_directory
+        self.persist_directory: str | None = persist_directory
 
 
 class RAGTextSplitter:
@@ -1545,18 +1552,18 @@ class RAG(NamedElement):
             vector_store: RAGVectorStore,
             splitter: RAGTextSplitter,
             llm_name: str,
-            llm_prompt: Optional[str] = None,
+            llm_prompt: str | None = None,
             k: int = 4,
             num_previous_messages: int = 0,
             use_hybrid_rag: bool = False,
             bm25_weight: float = 0.6,
     ):
         super().__init__(name)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.vector_store: RAGVectorStore = vector_store
         self.splitter: RAGTextSplitter = splitter
         self.llm_name: str = llm_name
-        self.llm_prompt: Optional[str] = llm_prompt
+        self.llm_prompt: str | None = llm_prompt
         self.k: int = k
         self.num_previous_messages: int = num_previous_messages
         self.use_hybrid_rag: bool = use_hybrid_rag
@@ -1614,10 +1621,10 @@ class Skill(NamedElement):
         description (str | None): optional one-line description.
     """
 
-    def __init__(self, name: str, content: str = "", description: Optional[str] = None):
+    def __init__(self, name: str, content: str = "", description: str | None = None):
         super().__init__(name)
         self.content: str = content
-        self.description: Optional[str] = description
+        self.description: str | None = description
 
     def __repr__(self):
         return f"Skill(name={self.name!r})"
@@ -1654,13 +1661,13 @@ class Workspace(NamedElement):
         self,
         name: str,
         path: str = "",
-        description: Optional[str] = None,
+        description: str | None = None,
         writable: bool = True,
         max_read_bytes: int = 200_000,
     ):
         super().__init__(name)
         self.path: str = path
-        self.description: Optional[str] = description
+        self.description: str | None = description
         self.writable: bool = writable
         self.max_read_bytes: int = max_read_bytes
 
@@ -2099,9 +2106,9 @@ class GUIEvent(Event):
         message_id (str | None): The AgentGUI message id filter.
     """
 
-    def __init__(self, message_id: Optional[str] = None):
+    def __init__(self, message_id: str | None = None):
         super().__init__(name='gui_event')
-        self.message_id: Optional[str] = message_id
+        self.message_id: str | None = message_id
 
 
 class FormSubmitMatcher(Condition):
@@ -2115,9 +2122,9 @@ class FormSubmitMatcher(Condition):
         form_id (str | None): The form GUI id filter.
     """
 
-    def __init__(self, form_id: Optional[str] = None):
+    def __init__(self, form_id: str | None = None):
         super().__init__('form_submitted', None)
-        self.form_id: Optional[str] = form_id
+        self.form_id: str | None = form_id
 
 
 class IntentMatcher(Condition):
@@ -2240,7 +2247,7 @@ class AgentState(State):
             ic_config: IntentClassifierConfiguration or None = None
     ):
         super().__init__(agent, name, initial)
-        self.agent: 'Agent' = agent
+        self.agent: Agent = agent
         self.ic_config: IntentClassifierConfiguration = ic_config
         self.intents: list[Intent] = []
 
@@ -2328,7 +2335,7 @@ class AgentState(State):
         transition_builder: TransitionBuilder = TransitionBuilder(source=self, event=event, conditions=[FileTypeMatcher(allowed_types)])
         return transition_builder
 
-    def when_form_submitted(self, form_id: Optional[str] = None) -> TransitionBuilder:
+    def when_form_submitted(self, form_id: str | None = None) -> TransitionBuilder:
         """Start the definition of a "form submitted" transition on this state.
 
         Triggered when the user submits a GUI form. If ``form_id`` is provided, only submissions
@@ -2413,23 +2420,23 @@ class ReasoningState(AgentState):
         self,
         agent: 'Agent',
         name: str,
-        llm: Optional[str] = None,
+        llm: str | None = None,
         initial: bool = False,
         max_steps: int = 8,
         enable_task_planning: bool = True,
         stream_steps: bool = True,
-        system_prompt: Optional[str] = None,
-        fallback_message: Optional[str] = None,
+        system_prompt: str | None = None,
+        fallback_message: str | None = None,
     ):
         super().__init__(agent, name, initial)
         if llm is not None and not isinstance(llm, str):
             llm = getattr(llm, "name", None)
-        self.llm: Optional[str] = llm
+        self.llm: str | None = llm
         self.max_steps: int = int(max_steps)
         self.enable_task_planning: bool = bool(enable_task_planning)
         self.stream_steps: bool = bool(stream_steps)
-        self.system_prompt: Optional[str] = system_prompt
-        self.fallback_message: Optional[str] = fallback_message
+        self.system_prompt: str | None = system_prompt
+        self.fallback_message: str | None = fallback_message
 
     def set_body(self, body):
         """Reasoning states use the predefined :func:`new_reasoning_state`
@@ -2484,7 +2491,7 @@ class Agent(StateMachine):
         self.entities: list[Entity] = []
         self.global_initial_states: list[tuple[AgentState, Intent]] = []
         self.llms: list[LLMWrapper] = []
-        self.default_llm_name: Optional[str] = None
+        self.default_llm_name: str | None = None
         self.rags: list[RAG] = []
         # Reasoning extension primitives — see baf.reasoning at runtime.
         self.tools: list[Tool] = []
@@ -2738,9 +2745,9 @@ class Agent(StateMachine):
             self,
             name: str,
             provider: str = "openai",
-            parameters: Optional[dict] = None,
+            parameters: dict | None = None,
             num_previous_messages: int = 1,
-            global_context: Optional[str] = None,
+            global_context: str | None = None,
     ) -> 'LLMWrapper':
         """Register an LLM on the agent and return the :class:`LLMWrapper` instance.
 
@@ -2796,7 +2803,7 @@ class Agent(StateMachine):
             vector_store: RAGVectorStore,
             splitter: RAGTextSplitter,
             llm_name: str,
-            llm_prompt: Optional[str] = None,
+            llm_prompt: str | None = None,
             k: int = 4,
             num_previous_messages: int = 0,
             use_hybrid_rag: bool = False,
@@ -2886,7 +2893,7 @@ class Agent(StateMachine):
         self,
         name: str,
         content: str = "",
-        description: Optional[str] = None,
+        description: str | None = None,
     ) -> Skill:
         """Build a :class:`Skill` and register it on the agent."""
         return self.add_skill(Skill(name=name, content=content, description=description))
@@ -2905,7 +2912,7 @@ class Agent(StateMachine):
         self,
         name: str,
         path: str = "",
-        description: Optional[str] = None,
+        description: str | None = None,
         writable: bool = True,
         max_read_bytes: int = 200_000,
     ) -> Workspace:
@@ -2932,13 +2939,13 @@ class Agent(StateMachine):
     def new_reasoning_state(
         self,
         name: str,
-        llm: Optional[str] = None,
+        llm: str | None = None,
         initial: bool = False,
         max_steps: int = 8,
         enable_task_planning: bool = True,
         stream_steps: bool = True,
-        system_prompt: Optional[str] = None,
-        fallback_message: Optional[str] = None,
+        system_prompt: str | None = None,
+        fallback_message: str | None = None,
     ) -> ReasoningState:
         """Create a new :class:`ReasoningState` on the agent.
 
@@ -2969,7 +2976,7 @@ class Agent(StateMachine):
         """Validate that every ``llm_name`` reference resolves to a registered LLM."""
         registered = {llm.name for llm in self.llms}
 
-        def _check(label: str, value: Optional[str]) -> None:
+        def _check(label: str, value: str | None) -> None:
             if value is None or not str(value).strip():
                 return
             if value not in registered:

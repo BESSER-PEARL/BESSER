@@ -20,10 +20,9 @@ call :func:`is_explicit` to decide whether to emit it.
 
 from __future__ import annotations
 
-from typing import Set
 from weakref import WeakKeyDictionary
 
-_EXPLICIT: "WeakKeyDictionary[object, Set[str]]" = WeakKeyDictionary()
+_EXPLICIT: WeakKeyDictionary[object, set[str]] = WeakKeyDictionary()
 
 
 def mark_explicit(obj: object, attr_name: str) -> None:

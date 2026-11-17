@@ -1,11 +1,12 @@
 import warnings
+from collections.abc import Sequence
 from enum import Enum
-from typing import Optional, Sequence
-from besser.BUML.metamodel.gui.graphical_ui import ViewComponent
-from besser.BUML.metamodel.gui.style import Alignment
+
 from besser.BUML.metamodel.gui.binding import DataBinding
-from besser.BUML.metamodel.gui.style import Styling
+from besser.BUML.metamodel.gui.graphical_ui import ViewComponent
+from besser.BUML.metamodel.gui.style import Alignment, Styling
 from besser.BUML.metamodel.structural import Property
+
 
 class AgentComponent(ViewComponent):
     """Represents a BESSER Agent component in the GUI.
@@ -19,8 +20,8 @@ class AgentComponent(ViewComponent):
     def __init__(
         self,
         name: str,
-        agent_name: Optional[str] = None,
-        agent_title: Optional[str] = None,
+        agent_name: str | None = None,
+        agent_title: str | None = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -29,21 +30,21 @@ class AgentComponent(ViewComponent):
 
 
     @property
-    def agent_name(self) -> Optional[str]:
+    def agent_name(self) -> str | None:
         """Optional[str]: Name of the agent diagram to reference."""
         return self._agent_name
 
     @agent_name.setter
-    def agent_name(self, value: Optional[str]):
+    def agent_name(self, value: str | None):
         self._agent_name = value
 
     @property
-    def agent_title(self) -> Optional[str]:
+    def agent_title(self) -> str | None:
         """Optional[str]: Display title for the agent component."""
         return self._agent_title
 
     @agent_title.setter
-    def agent_title(self, value: Optional[str]):
+    def agent_title(self, value: str | None):
         self._agent_title = value
 
 class Series(ViewComponent):
@@ -55,7 +56,7 @@ class Series(ViewComponent):
         data_binding (DataBinding): The data binding for the series.
         styling (Styling): The styling for the series.
     """
-    def __init__(self, name: str, label: Optional[str], data_binding: DataBinding, styling: Styling):
+    def __init__(self, name: str, label: str | None, data_binding: DataBinding, styling: Styling):
         super().__init__(name, data_binding=data_binding, styling=styling)
         self.label = label
 
@@ -75,9 +76,9 @@ class Chart(ViewComponent):
     def __init__(
         self,
         name: str,
-        series: Optional[Sequence[Series]] = None,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        series: Sequence[Series] | None = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -86,21 +87,21 @@ class Chart(ViewComponent):
         self.series = series
 
     @property
-    def title(self) -> Optional[str]:
+    def title(self) -> str | None:
         """Optional[str]: Display title for the chart."""
         return self._title
 
     @title.setter
-    def title(self, value: Optional[str]):
+    def title(self, value: str | None):
         self._title = value
 
     @property
-    def primary_color(self) -> Optional[str]:
+    def primary_color(self) -> str | None:
         """Optional[str]: Main color used by the chart."""
         return self._primary_color
 
     @primary_color.setter
-    def primary_color(self, value: Optional[str]):
+    def primary_color(self, value: str | None):
         self._primary_color = value
 
     @property
@@ -109,7 +110,7 @@ class Chart(ViewComponent):
         return self._series
 
     @series.setter
-    def series(self, value: Optional[Sequence[Series]]):
+    def series(self, value: Sequence[Series] | None):
         if value is None:
             self._series = []
         else:
@@ -155,8 +156,8 @@ class LineChart(Chart):
         legend_position: str = "top",
         grid_color: str = "#e0e0e0",
         dot_size: int = 5,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, title=title, primary_color=primary_color, **kwargs)
@@ -310,8 +311,8 @@ class BarChart(Chart):
         legend_position: str = "top",
         grid_color: str = "#e0e0e0",
         bar_gap: int = 4,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, title=title, primary_color=primary_color, **kwargs)
@@ -472,8 +473,8 @@ class PieChart(Chart):
         outer_radius: int = 80,
         start_angle: int = 0,
         end_angle: int = 360,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, title=title, primary_color=primary_color, **kwargs)
@@ -621,8 +622,8 @@ class RadarChart(Chart):
         dot_size: int = 3,
         grid_type: str = "polygon",
         stroke_width: int = 2,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, title=title, primary_color=primary_color, **kwargs)
@@ -755,8 +756,8 @@ class RadialBarChart(Chart):
         show_legend: bool = True,
         legend_position: str = "top",
         show_tooltip: bool = True,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, title=title, primary_color=primary_color, **kwargs)
@@ -996,9 +997,9 @@ class Table(ViewComponent):
         striped_rows: bool = False,
         show_pagination: bool = False,
         rows_per_page: int = 5,
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
-        columns: Optional[Sequence[Column]] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
+        columns: Sequence[Column] | None = None,
         action_buttons: bool = False,
         **kwargs,
     ):
@@ -1013,22 +1014,22 @@ class Table(ViewComponent):
         self.action_buttons = action_buttons
 
     @property
-    def title(self) -> Optional[str]:
+    def title(self) -> str | None:
         """Property: Get the title of the table."""
         return self._title
 
     @title.setter
-    def title(self, value: Optional[str]):
+    def title(self, value: str | None):
         """Property: Set the title of the table."""
         self._title = value
 
     @property
-    def primary_color(self) -> Optional[str]:
+    def primary_color(self) -> str | None:
         """Property: Get the primary color of the table."""
         return self._primary_color
 
     @primary_color.setter
-    def primary_color(self, value: Optional[str]):
+    def primary_color(self, value: str | None):
         """Property: Set the primary color of the table."""
         self._primary_color = value
 
@@ -1141,8 +1142,8 @@ class MetricCard(ViewComponent):
         show_trend: bool = True,
         positive_color: str = "#27ae60",
         negative_color: str = "#e74c3c",
-        title: Optional[str] = None,
-        primary_color: Optional[str] = None,
+        title: str | None = None,
+        primary_color: str | None = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -1227,22 +1228,22 @@ class MetricCard(ViewComponent):
         self._negative_color = value
 
     @property
-    def title(self) -> Optional[str]:
+    def title(self) -> str | None:
         """Optional[str]: Optional title for the metric card container."""
         return self._title
 
     @title.setter
-    def title(self, value: Optional[str]):
+    def title(self, value: str | None):
         """Property: Set the title."""
         self._title = value
 
     @property
-    def primary_color(self) -> Optional[str]:
+    def primary_color(self) -> str | None:
         """Optional[str]: Optional primary color."""
         return self._primary_color
 
     @primary_color.setter
-    def primary_color(self, value: Optional[str]):
+    def primary_color(self, value: str | None):
         """Property: Set the primary color."""
         self._primary_color = value
 
@@ -1304,13 +1305,13 @@ class MapLayer(ViewComponent):
     def __init__(
         self,
         name: str,
-        layer_type: Optional[MapLayerType] = None,
-        latitude_field: Optional[Property] = None,
-        longitude_field: Optional[Property] = None,
-        label_field: Optional[Property] = None,
-        weight_field: Optional[Property] = None,
-        geojson_field: Optional[Property] = None,
-        value_field: Optional[Property] = None,
+        layer_type: MapLayerType | None = None,
+        latitude_field: Property | None = None,
+        longitude_field: Property | None = None,
+        label_field: Property | None = None,
+        weight_field: Property | None = None,
+        geojson_field: Property | None = None,
+        value_field: Property | None = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -1324,84 +1325,84 @@ class MapLayer(ViewComponent):
 
     # --- layer_type ---
     @property
-    def layer_type(self) -> Optional[MapLayerType]:
+    def layer_type(self) -> MapLayerType | None:
         """Optional[MapLayerType]: Explicit layer type; ``None`` triggers auto-detection."""
         return self._layer_type
 
     @layer_type.setter
-    def layer_type(self, value: Optional[MapLayerType]):
+    def layer_type(self, value: MapLayerType | None):
         if value is not None and not isinstance(value, MapLayerType):
             raise ValueError(f"layer_type must be a MapLayerType value, got {value!r}.")
         self._layer_type = value
 
     # --- latitude_field ---
     @property
-    def latitude_field(self) -> Optional[Property]:
+    def latitude_field(self) -> Property | None:
         """Optional[Property]: Attribute holding latitude values (points / heatmap)."""
         return self._latitude_field
 
     @latitude_field.setter
-    def latitude_field(self, value: Optional[Property]):
+    def latitude_field(self, value: Property | None):
         if value is not None and not isinstance(value, Property):
             raise TypeError(f"latitude_field must be a Property instance, got {type(value)}")
         self._latitude_field = value
 
     # --- longitude_field ---
     @property
-    def longitude_field(self) -> Optional[Property]:
+    def longitude_field(self) -> Property | None:
         """Optional[Property]: Attribute holding longitude values (points / heatmap)."""
         return self._longitude_field
 
     @longitude_field.setter
-    def longitude_field(self, value: Optional[Property]):
+    def longitude_field(self, value: Property | None):
         if value is not None and not isinstance(value, Property):
             raise TypeError(f"longitude_field must be a Property instance, got {type(value)}")
         self._longitude_field = value
 
     # --- label_field ---
     @property
-    def label_field(self) -> Optional[Property]:
+    def label_field(self) -> Property | None:
         """Optional[Property]: Attribute used as the marker / polygon popup label."""
         return self._label_field
 
     @label_field.setter
-    def label_field(self, value: Optional[Property]):
+    def label_field(self, value: Property | None):
         if value is not None and not isinstance(value, Property):
             raise TypeError(f"label_field must be a Property instance, got {type(value)}")
         self._label_field = value
 
     # --- weight_field ---
     @property
-    def weight_field(self) -> Optional[Property]:
+    def weight_field(self) -> Property | None:
         """Optional[Property]: Attribute holding the heatmap intensity weight (0.0–1.0)."""
         return self._weight_field
 
     @weight_field.setter
-    def weight_field(self, value: Optional[Property]):
+    def weight_field(self, value: Property | None):
         if value is not None and not isinstance(value, Property):
             raise TypeError(f"weight_field must be a Property instance, got {type(value)}")
         self._weight_field = value
 
     # --- geojson_field ---
     @property
-    def geojson_field(self) -> Optional[Property]:
+    def geojson_field(self) -> Property | None:
         """Optional[Property]: Attribute holding a GeoJSON string (geojson / choropleth)."""
         return self._geojson_field
 
     @geojson_field.setter
-    def geojson_field(self, value: Optional[Property]):
+    def geojson_field(self, value: Property | None):
         if value is not None and not isinstance(value, Property):
             raise TypeError(f"geojson_field must be a Property instance, got {type(value)}")
         self._geojson_field = value
 
     # --- value_field ---
     @property
-    def value_field(self) -> Optional[Property]:
+    def value_field(self) -> Property | None:
         """Optional[Property]: Numeric attribute used for choropleth colour scaling."""
         return self._value_field
 
     @value_field.setter
-    def value_field(self, value: Optional[Property]):
+    def value_field(self, value: Property | None):
         if value is not None and not isinstance(value, Property):
             raise TypeError(f"value_field must be a Property instance, got {type(value)}")
         self._value_field = value
@@ -1479,12 +1480,12 @@ class Map(ViewComponent):
         self,
         name: str,
         *,
-        title: Optional[str] = None,
+        title: str | None = None,
         center_latitude: float = 0.0,
         center_longitude: float = 0.0,
         zoom: int = 10,
-        layers: Optional[list] = None,
-        data: Optional[list] = None,
+        layers: list | None = None,
+        data: list | None = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -1503,45 +1504,45 @@ class Map(ViewComponent):
 
     # --- title ---
     @property
-    def title(self) -> Optional[str]:
+    def title(self) -> str | None:
         """Optional[str]: Display title shown above the map."""
         return self._title
 
     @title.setter
-    def title(self, value: Optional[str]):
+    def title(self, value: str | None):
         """Set the display title."""
         self._title = value
 
     # --- center_latitude ---
     @property
-    def center_latitude(self) -> Optional[float]:
+    def center_latitude(self) -> float | None:
         """Optional[float]: Initial map centre latitude."""
         return self._center_latitude
 
     @center_latitude.setter
-    def center_latitude(self, value: Optional[float]):
+    def center_latitude(self, value: float | None):
         """Set the initial map centre latitude."""
         self._center_latitude = value
 
     # --- center_longitude ---
     @property
-    def center_longitude(self) -> Optional[float]:
+    def center_longitude(self) -> float | None:
         """Optional[float]: Initial map centre longitude."""
         return self._center_longitude
 
     @center_longitude.setter
-    def center_longitude(self, value: Optional[float]):
+    def center_longitude(self, value: float | None):
         """Set the initial map centre longitude."""
         self._center_longitude = value
 
     # --- zoom ---
     @property
-    def zoom(self) -> Optional[int]:
+    def zoom(self) -> int | None:
         """Optional[int]: Initial zoom level."""
         return self._zoom
 
     @zoom.setter
-    def zoom(self, value: Optional[int]):
+    def zoom(self, value: int | None):
         """Set the initial zoom level."""
         self._zoom = value
 
@@ -1552,7 +1553,7 @@ class Map(ViewComponent):
         return self._layers
 
     @layers.setter
-    def layers(self, value: Optional[list]):
+    def layers(self, value: list | None):
         """Set the layers list; each item must be a :class:`MapLayer` instance."""
         if value is None:
             self._layers = []

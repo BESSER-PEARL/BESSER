@@ -7,9 +7,10 @@ is deterministic. Layouts pass through verbatim and cross-diagram references
 are emitted as attribute assignments.
 """
 
-from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
+    LLM,
+    RAG,
     AgenticComponent,
     AgenticComponentModel,
     AgenticEdge,
@@ -20,9 +21,7 @@ from besser.BUML.metamodel.uml_component import (
     Interface,
     InterfaceProvided,
     InterfaceRequired,
-    LLM,
     Permission,
-    RAG,
     Skill,
     Subsystem,
     Tool,
@@ -33,7 +32,6 @@ from besser.utilities.buml_code_builder.common import (
     emit_layout_line,
 )
 from besser.utilities.utils import sort_by_timestamp
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -226,7 +224,7 @@ def _emit_relationship(rel, dispenser: NameDispenser, model_var_name: str) -> li
 # ---------------------------------------------------------------------------
 
 def component_model_to_code(model: ComponentModel,
-                            file_path: Optional[str] = None,
+                            file_path: str | None = None,
                             model_var_name: str = "component_model") -> str:
     """Generate Python code that re-creates ``model`` on ``exec()``.
 

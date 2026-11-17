@@ -1,10 +1,12 @@
 """Writes the service interfaces and implementations of a generated project."""
 
 from pathlib import Path
-from typing import List
 
 from besser.BUML.metamodel.structural import Class, DomainModel
-from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
+from besser.generators.spring._sub_generator import (
+    SpringSubGenerator,
+    build_environment,
+)
 from besser.generators.spring.java_types import (
     get_id_attribute,
     java_type_for,
@@ -43,7 +45,7 @@ class SpringServiceGenerator(SpringSubGenerator):
         }
         # The very same list the repository renders, so that the implementation
         # below can delegate to it method for method.
-        methods: List[dict] = self.derived_finder_methods(cls, self.entity_package_name, imports)
+        methods: list[dict] = self.derived_finder_methods(cls, self.entity_package_name, imports)
         methods.extend(self._get_crud_methods(cls, class_name))
         methods.sort(key=lambda method: method["name"])
 
@@ -67,7 +69,7 @@ class SpringServiceGenerator(SpringSubGenerator):
 
         for method in methods:
             parameter: str = method["parameter"]
-            tokens: List[str] = parameter.split(", ")
+            tokens: list[str] = parameter.split(", ")
             method["parameter_names"] = ", ".join(token.split(" ")[1] for token in tokens) if parameter else ""
 
         context["package"] = f"{self.package_name}.impl"
@@ -78,7 +80,7 @@ class SpringServiceGenerator(SpringSubGenerator):
             env.get_template("service.java.j2").render(**context),
         )
 
-    def _get_crud_methods(self, cls: Class, class_name: str) -> List[dict]:
+    def _get_crud_methods(self, cls: Class, class_name: str) -> list[dict]:
         id_attr = get_id_attribute(cls)
         instance_name: str = to_java_field_name(class_name[0].lower() + class_name[1:])
 

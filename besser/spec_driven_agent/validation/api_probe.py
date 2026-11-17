@@ -17,14 +17,13 @@ import asyncio
 import copy
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
-
 
 _MARKER = "BESSER_API_SCENARIO_REPORT:"
 _PROBE_TIMEOUT_SECONDS = 60
@@ -479,9 +478,15 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
     multiple deterministic FastAPI backends. References such as ``{{0.room.id}}``
     use preceding response JSON only, preserving types for whole JSON values.
     """
-    from besser.spec_driven_agent.validation.constructibility import _fastapi_backends, _SKIP_DIRS
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable,
+        run_confined,
+    )
+    from besser.spec_driven_agent.validation.constructibility import (
+        _SKIP_DIRS,
+        _fastapi_backends,
+    )
 
     try:
         _validate_requests(requests)

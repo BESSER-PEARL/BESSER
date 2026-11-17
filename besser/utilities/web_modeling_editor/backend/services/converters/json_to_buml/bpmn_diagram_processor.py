@@ -25,6 +25,10 @@ Design points:
 import logging
 
 from besser.BUML.metamodel.bpmn import (
+    AgenticGateway,
+    AgenticLane,
+    AgenticTask,
+    AgentRole,
     Artifact,
     Association,
     BPMNModel,
@@ -36,6 +40,7 @@ from besser.BUML.metamodel.bpmn import (
     EndEvent,
     FlowNode,
     Gateway,
+    GatewayRole,
     GatewayType,
     Group,
     IntermediateEvent,
@@ -44,6 +49,7 @@ from besser.BUML.metamodel.bpmn import (
     MessageFlow,
     Participant,
     Process,
+    ReflectionMode,
     SequenceFlow,
     StartEvent,
     SubProcess,
@@ -51,12 +57,6 @@ from besser.BUML.metamodel.bpmn import (
     TaskType,
     TextAnnotation,
     Transaction,
-    AgenticGateway,
-    AgenticLane,
-    AgenticTask,
-    AgentRole,
-    GatewayRole,
-    ReflectionMode,
 )
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     BPMN_DIAGRAM_TYPES,
@@ -65,11 +65,13 @@ from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event
     parse_event_type,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    absolute_bounds, edge_layout, node_data,
-)
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    absolute_bounds,
+    edge_layout,
+    node_data,
     reject_unreadable_model,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
 )
 
 logger = logging.getLogger(__name__)

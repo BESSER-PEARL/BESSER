@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable, Sequence
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -24,10 +25,10 @@ from besser.BUML.metamodel.gui import (
 from besser.BUML.metamodel.gui.dashboard import (
     AgentComponent,
     BarChart,
-    FieldColumn,
-    LookupColumn,
     ExpressionColumn,
+    FieldColumn,
     LineChart,
+    LookupColumn,
     Map,
     MetricCard,
     PieChart,
@@ -42,7 +43,12 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
-from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration
+from besser.BUML.metamodel.structural import (
+    Association,
+    AssociationClass,
+    Class,
+    Enumeration,
+)
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -64,7 +70,7 @@ _ENDPOINT_READERS = (*_CHARTS, MetricCard)
 
 
 class GuiSerializationMixin:
-    def _build_generation_context(self) -> Dict[str, Any]:
+    def _build_generation_context(self) -> dict[str, Any]:
         components_payload, styles_payload, meta = self._serialize_gui_model()
 
         # Collect all unique field names from all FieldColumns across all Tables
@@ -86,15 +92,15 @@ class GuiSerializationMixin:
             "app_title": self._humanize(self.app_name) or "BESSER App",
         }
 
-    def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-        pages: List[Dict[str, Any]] = []
-        pages_meta: List[Dict[str, str]] = []
+    def _serialize_gui_model(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        pages: list[dict[str, Any]] = []
+        pages_meta: list[dict[str, str]] = []
         self._style_map = {}
 
         modules = self._sorted_by_name(self.gui_model.modules)
         module_name = modules[0].name if modules else "AppModule"
-        main_page_id: Optional[str] = None
-        main_page_name: Optional[str] = None
+        main_page_id: str | None = None
+        main_page_name: str | None = None
 
         for module in modules:
             for screen in self._sorted_by_name(module.screens):
@@ -128,14 +134,14 @@ class GuiSerializationMixin:
     # --------------------------------------------------------------------- #
     # Screen & component serialization
     # --------------------------------------------------------------------- #
-    def _serialize_screen(self, screen: ViewContainer) -> Dict[str, Any]:
+    def _serialize_screen(self, screen: ViewContainer) -> dict[str, Any]:
         # Screens may have page_id (preferred) or component_id, fallback to name
         # Note: page_id is set by processor.py for GrapesJS pages
         screen_id = getattr(screen, 'page_id', None) or screen.component_id or screen.name
         screen_name = screen.name
 
         self._current_screen = screen
-        node: Dict[str, Any] = {
+        node: dict[str, Any] = {
             "id": screen_id,
             "name": screen.description or self._humanize(screen_name),
             "description": screen.description or "",
@@ -155,7 +161,7 @@ class GuiSerializationMixin:
 
         return self._clean_dict(node)
 
-    def _serialize_component(self, element: ViewComponent) -> Dict[str, Any]:
+    def _serialize_component(self, element: ViewComponent) -> dict[str, Any]:
         component_type = self._map_component_type(element)
 
         # Use metadata from BUML metamodel (no getattr needed - these are real attributes!)
@@ -166,7 +172,7 @@ class GuiSerializationMixin:
         attributes = element.custom_attributes
         display_order = element.display_order
 
-        node: Dict[str, Any] = {
+        node: dict[str, Any] = {
             "id": component_id,
             "type": component_type,
             "name": self._derive_display_name(element),
@@ -266,7 +272,7 @@ class GuiSerializationMixin:
                                 param_type_name = getattr(param_type, "name", "any")
                                 default_value = getattr(param, "default_value", None)
 
-                                param_data: Dict[str, Any] = {
+                                param_data: dict[str, Any] = {
                                     "type": param_type_name,
                                     "required": default_value is None,
                                 }
@@ -411,7 +417,7 @@ class GuiSerializationMixin:
                     if getattr(field, "name", None)
                 ]
                 if not field_names and getattr(source, "field_names", None):
-                    field_names = list(getattr(source, "field_names"))
+                    field_names = list(source.field_names)
                 fields = sorted(field_names) if field_names else None
                 label_field_name = getattr(getattr(source, "label_field", None), "name", None) or getattr(
                     source, "label_field_name", None
@@ -749,7 +755,7 @@ class GuiSerializationMixin:
 
         return self._clean_dict(node)
 
-    def _settable_ends(self, domain_concept) -> List[Any]:
+    def _settable_ends(self, domain_concept) -> list[Any]:
         """The association ends a create/edit form of the class can set, oldest first."""
         is_association_row = isinstance(domain_concept, AssociationClass)
         ends = list(
@@ -771,8 +777,8 @@ class GuiSerializationMixin:
             settable.append(end)
         return settable
 
-    def _lookup_form_column(self, end, lookup_field: Optional[str] = None,
-                            is_association_row: bool = False) -> Dict[str, Any]:
+    def _lookup_form_column(self, end, lookup_field: str | None = None,
+                            is_association_row: bool = False) -> dict[str, Any]:
         """The form column of an association end: a select of the related class's
         records, labelled by ``lookup_field`` (default: its display attribute)."""
         target = getattr(end, "type", None)
@@ -824,7 +830,7 @@ class GuiSerializationMixin:
 
         return column_dict
 
-    def _form_input_binding(self, form: Form, input_field: InputField) -> Dict[str, Any]:
+    def _form_input_binding(self, form: Form, input_field: InputField) -> dict[str, Any]:
         """The attribute a bound form's input posts (``field``) and its type; for
         an association end, the related record it selects (``lookup``)."""
         if getattr(form, "data_binding", None) is None:
@@ -842,7 +848,7 @@ class GuiSerializationMixin:
         return {"field": attribute.name, "field_type": field_type}
 
     @staticmethod
-    def _form_lookup_binding(column: Dict[str, Any]) -> Dict[str, Any]:
+    def _form_lookup_binding(column: dict[str, Any]) -> dict[str, Any]:
         """A lookup form column as a bound form posts it: the key of the chosen record."""
         return {
             "field": column["path"],
@@ -855,7 +861,7 @@ class GuiSerializationMixin:
             },
         }
 
-    def _required_parent_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _required_parent_inputs(self, form: Form, inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """A select for each record a new one must reference (an order's customer)
         that no input of the bound form supplies: without it every submit is refused."""
         domain_class = getattr(getattr(form, "data_binding", None), "domain_concept", None)
@@ -878,7 +884,7 @@ class GuiSerializationMixin:
             })
         return selects
 
-    def _crud_button_target(self, button: Button) -> Optional[Dict[str, Any]]:
+    def _crud_button_target(self, button: Button) -> dict[str, Any] | None:
         """The table a create/update/delete button acts through.
 
         The button's ``instance_source`` names it; otherwise it is the table
@@ -935,7 +941,7 @@ class GuiSerializationMixin:
             }
         )
 
-    def _tables_by_screen(self) -> List[Tuple[Any, Table]]:
+    def _tables_by_screen(self) -> list[tuple[Any, Table]]:
         """(screen, table) for every table of the GUI model, in page order."""
 
         def walk(elements):
@@ -946,18 +952,18 @@ class GuiSerializationMixin:
                 if isinstance(element, ViewContainer):
                     yield from walk(element.view_elements)
 
-        index: List[Tuple[Any, Table]] = []
+        index: list[tuple[Any, Table]] = []
         for module in self._sorted_by_name(self.gui_model.modules):
             for screen in self._sorted_by_name(module.screens):
                 index.extend((screen, table) for table in walk(screen.view_elements))
         return index
 
-    def _serialize_events(self, element: Button) -> Optional[List[Dict[str, Any]]]:
+    def _serialize_events(self, element: Button) -> list[dict[str, Any]] | None:
         events = getattr(element, "events", None)
         if not events:
             return None
 
-        serialized: List[Dict[str, Any]] = []
+        serialized: list[dict[str, Any]] = []
         for event in self._sorted_by_name(events):
             actions = [
                 action_data
@@ -975,11 +981,11 @@ class GuiSerializationMixin:
                 serialized.append(event_dict)
         return serialized or None
 
-    def _serialize_action(self, action) -> Optional[Dict[str, Any]]:
+    def _serialize_action(self, action) -> dict[str, Any] | None:
         if action is None:
             return None
 
-        data: Dict[str, Any] = {
+        data: dict[str, Any] = {
             "name": getattr(action, "name", None),
             "kind": action.__class__.__name__,
             "description": getattr(action, "description", None),
@@ -1013,8 +1019,8 @@ class GuiSerializationMixin:
 
         return self._clean_dict(data)
 
-    def _serialize_data_binding(self, binding: Optional[DataBinding], use_endpoint: bool = False,
-                                owner: Any = None) -> Optional[Dict[str, Any]]:
+    def _serialize_data_binding(self, binding: DataBinding | None, use_endpoint: bool = False,
+                                owner: Any = None) -> dict[str, Any] | None:
         """The binding as the runtime blocks read it.
 
         ``endpoint`` is the binding's own ``endpoint`` when ``use_endpoint`` (a chart
@@ -1065,7 +1071,7 @@ class GuiSerializationMixin:
         )
 
     @staticmethod
-    def _row_key_fields(domain) -> Optional[List[str]]:
+    def _row_key_fields(domain) -> list[str] | None:
         """The row fields that address one entity in the generated REST API.
 
         An association class is keyed by the foreign keys of its two ends
@@ -1084,7 +1090,7 @@ class GuiSerializationMixin:
         id_attr = next((attr.name for attr in sort_by_timestamp(attributes) if getattr(attr, "is_id", False)), None)
         return [id_attr or "id"]
 
-    def _serialize_chart_series(self, series_list) -> Optional[List[Dict[str, Any]]]:
+    def _serialize_chart_series(self, series_list) -> list[dict[str, Any]] | None:
         """Serialize chart series with their data bindings."""
         if not series_list:
             return None
@@ -1110,7 +1116,7 @@ class GuiSerializationMixin:
             if not color:
                 color = default_colors[idx % len(default_colors)]
 
-            series_data: Dict[str, Any] = {
+            series_data: dict[str, Any] = {
                 "name": series.name,
                 "label": series.label or series.name,
                 "color": color,
@@ -1164,11 +1170,11 @@ class GuiSerializationMixin:
         if style and self._has_meaningful_styles(style):
             self._add_style_entry((f"#{selector_id}",), style)
 
-    def _style_from_styling(self, styling, layout=None) -> Dict[str, Any]:
+    def _style_from_styling(self, styling, layout=None) -> dict[str, Any]:
         if not styling:
             return {}
 
-        style: Dict[str, Any] = {}
+        style: dict[str, Any] = {}
         size = getattr(styling, "size", None)
         position = getattr(styling, "position", None)
         color = getattr(styling, "color", None)
@@ -1187,8 +1193,8 @@ class GuiSerializationMixin:
 
         return self._filter_style(style)
 
-    def _extract_size_style(self, size) -> Dict[str, Any]:
-        style: Dict[str, Any] = {}
+    def _extract_size_style(self, size) -> dict[str, Any]:
+        style: dict[str, Any] = {}
         if getattr(size, "width", None):
             style["width"] = size.width
         if getattr(size, "height", None):
@@ -1250,8 +1256,8 @@ class GuiSerializationMixin:
             style["marginLeft"] = size.margin_left
         return style
 
-    def _extract_position_style(self, position) -> Dict[str, Any]:
-        style: Dict[str, Any] = {}
+    def _extract_position_style(self, position) -> dict[str, Any]:
+        style: dict[str, Any] = {}
         position_type = getattr(position, "p_type", None)
         if position_type:
             style["position"] = self._enum_value(position_type)
@@ -1295,8 +1301,8 @@ class GuiSerializationMixin:
 
         return style
 
-    def _extract_color_style(self, color) -> Dict[str, Any]:
-        style: Dict[str, Any] = {}
+    def _extract_color_style(self, color) -> dict[str, Any]:
+        style: dict[str, Any] = {}
         if getattr(color, "background_color", None):
             bg_color = str(color.background_color).replace(" !important", "").replace("!important", "").strip()
             style["background"] = bg_color
@@ -1346,8 +1352,8 @@ class GuiSerializationMixin:
             style["--chart-color-palette"] = color.color_palette
         return style
 
-    def _extract_layout_style(self, layout) -> Dict[str, Any]:
-        style: Dict[str, Any] = {}
+    def _extract_layout_style(self, layout) -> dict[str, Any]:
+        style: dict[str, Any] = {}
 
         layout_type = self._enum_value(getattr(layout, "layout_type", None))
         orientation = getattr(layout, "orientation", None)
@@ -1417,7 +1423,7 @@ class GuiSerializationMixin:
 
         return style
 
-    def _extract_chart_colors(self, element: ViewComponent) -> Dict[str, Any]:
+    def _extract_chart_colors(self, element: ViewComponent) -> dict[str, Any]:
         color = getattr(getattr(element, "styling", None), "color", None)
         if not color:
             return {}
@@ -1428,7 +1434,7 @@ class GuiSerializationMixin:
             "background": getattr(color, "background_color", None),
         }
 
-    def _add_style_entry(self, selectors: Sequence[str], style: Dict[str, Any]):
+    def _add_style_entry(self, selectors: Sequence[str], style: dict[str, Any]):
         normalized_selectors = tuple(sorted({selector for selector in selectors if selector}))
         if not normalized_selectors or not style:
             return
@@ -1441,7 +1447,7 @@ class GuiSerializationMixin:
                 "style": dict(style),
             }
 
-    def _has_meaningful_styles(self, style: Dict[str, Any]) -> bool:
+    def _has_meaningful_styles(self, style: dict[str, Any]) -> bool:
         """Check if the style dict has non-default meaningful values."""
         # These are default values that don't need to be exported
         defaults = {
@@ -1476,27 +1482,27 @@ class GuiSerializationMixin:
     # Utility helpers
     # --------------------------------------------------------------------- #
     @staticmethod
-    def _to_pretty_json(payload: Dict[str, Any]) -> str:
+    def _to_pretty_json(payload: dict[str, Any]) -> str:
         return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False)
 
     @staticmethod
-    def _select_display_field(attributes: List[Any]) -> str:
+    def _select_display_field(attributes: list[Any]) -> str:
         """The name of the attribute shown for a related record in lookup selects
         (see ``display_attribute``), or ``""`` when there is none."""
         attribute = display_attribute(attributes)
         return attribute.name if attribute is not None else ""
 
     @staticmethod
-    def _select_lookup_field(attributes: List[Any]) -> str:
+    def _select_lookup_field(attributes: list[Any]) -> str:
         if not attributes:
             return ""
         non_id_attrs = [attr for attr in attributes if not getattr(attr, "is_id", False)]
         selected = non_id_attrs[0] if non_id_attrs else attributes[0]
         return getattr(selected, "name", "")
 
-    def _association_class_index(self) -> Dict[str, AssociationClass]:
+    def _association_class_index(self) -> dict[str, AssociationClass]:
         """Map the name of each association to the AssociationClass materializing it."""
-        index: Dict[str, AssociationClass] = {}
+        index: dict[str, AssociationClass] = {}
         domain_model = getattr(self, "model", None)
         for type_ in getattr(domain_model, "types", None) or []:
             if not isinstance(type_, AssociationClass):
@@ -1506,7 +1512,7 @@ class GuiSerializationMixin:
                 index[association_name] = type_
         return index
 
-    def _association_class_metadata(self, end: Any) -> Optional[Dict[str, Any]]:
+    def _association_class_metadata(self, end: Any) -> dict[str, Any] | None:
         """Association class metadata for an association end, or None when there is none.
 
         The generated create/edit form uses it to collect the association class
@@ -1524,7 +1530,7 @@ class GuiSerializationMixin:
         }
 
     @staticmethod
-    def _association_class_fields(association_class: AssociationClass) -> List[Dict[str, Any]]:
+    def _association_class_fields(association_class: AssociationClass) -> list[dict[str, Any]]:
         """Serialize the attributes of an association class in model (timestamp) order."""
         if hasattr(association_class, "all_attributes"):
             attributes = list(association_class.all_attributes())
@@ -1532,12 +1538,12 @@ class GuiSerializationMixin:
             attributes = list(getattr(association_class, "attributes", None) or [])
         attributes = sort_by_timestamp(attributes) if attributes else []
 
-        fields: List[Dict[str, Any]] = []
+        fields: list[dict[str, Any]] = []
         for attr in attributes:
             if is_server_owned_attribute(attr):
                 continue
             attr_type = getattr(attr, "type", None)
-            field_dict: Dict[str, Any] = {"name": attr.name, "type": "str"}
+            field_dict: dict[str, Any] = {"name": attr.name, "type": "str"}
 
             if isinstance(attr_type, Enumeration):
                 field_dict["type"] = "enum"
@@ -1556,23 +1562,23 @@ class GuiSerializationMixin:
         return fields
 
     @staticmethod
-    def _sorted_by_name(items: Iterable[Any]) -> List[Any]:
+    def _sorted_by_name(items: Iterable[Any]) -> list[Any]:
         if not items:
             return []
         # Sort by display_order if available (preserves JSON order), otherwise by name
         return sorted(items, key=lambda item: (getattr(item, "display_order", 999999), getattr(item, "name", "").lower()))
 
     @staticmethod
-    def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:
+    def _sorted_menu_items(items: Iterable[MenuItem]) -> list[MenuItem]:
         if not items:
             return []
         return sorted(items, key=lambda item: (item.label or "").lower())
 
     @staticmethod
-    def _sanitize_class_list(class_list) -> Optional[List[str]]:
+    def _sanitize_class_list(class_list) -> list[str] | None:
         if not class_list:
             return None
-        names: List[str] = []
+        names: list[str] = []
         for item in class_list:
             if isinstance(item, dict):
                 name = item.get("name")
@@ -1583,10 +1589,10 @@ class GuiSerializationMixin:
         return names or None
 
     @staticmethod
-    def _sanitize_attributes(attributes) -> Dict[str, Any]:
+    def _sanitize_attributes(attributes) -> dict[str, Any]:
         if not isinstance(attributes, dict):
             return {}
-        safe: Dict[str, Any] = {}
+        safe: dict[str, Any] = {}
         for key, value in attributes.items():
             if isinstance(value, (str, int, float, bool)) or value is None:
                 safe[key] = value
@@ -1652,12 +1658,12 @@ class GuiSerializationMixin:
         return GuiSerializationMixin._humanize(element.name)
 
     @staticmethod
-    def _humanize(value: Optional[str]) -> str:
+    def _humanize(value: str | None) -> str:
         if not value:
             return ""
         return value.replace("_", " ").strip()
 
-    def _collect_all_table_fields(self) -> List[str]:
+    def _collect_all_table_fields(self) -> list[str]:
         """
         Collect all unique field names from FieldColumns across all Tables in the GUI model.
         Recursively searches through all ViewContainers to find nested Tables.
@@ -1736,14 +1742,14 @@ class GuiSerializationMixin:
         return used_types
 
     @staticmethod
-    def _enum_value(value: Any) -> Optional[str]:
+    def _enum_value(value: Any) -> str | None:
         if value is None:
             return None
         if isinstance(value, Enum):
             return value.value if hasattr(value, "value") else value.name
         return str(value)
 
-    def _get_entity_name_from_id(self, entity_id: str) -> Optional[str]:
+    def _get_entity_name_from_id(self, entity_id: str) -> str | None:
         """Get entity name from the structural model by ID"""
         if not hasattr(self, 'model') or not self.model:
             return None
@@ -1761,9 +1767,7 @@ class GuiSerializationMixin:
         """Infer parameter type from value"""
         if isinstance(value, bool):
             return 'boolean'
-        elif isinstance(value, int):
-            return 'number'
-        elif isinstance(value, float):
+        elif isinstance(value, (int, float)):
             return 'number'
         elif isinstance(value, str):
             return 'string'
@@ -1771,8 +1775,8 @@ class GuiSerializationMixin:
             return 'string'
 
     @staticmethod
-    def _convert_style_keys(style: Dict[str, Any]) -> Dict[str, Any]:
-        converted: Dict[str, Any] = {}
+    def _convert_style_keys(style: dict[str, Any]) -> dict[str, Any]:
+        converted: dict[str, Any] = {}
         for key, value in style.items():
             if value in (None, ""):
                 continue
@@ -1803,8 +1807,8 @@ class GuiSerializationMixin:
         return camel
 
     @staticmethod
-    def _filter_style(style: Dict[str, Any]) -> Dict[str, Any]:
-        filtered: Dict[str, Any] = {}
+    def _filter_style(style: dict[str, Any]) -> dict[str, Any]:
+        filtered: dict[str, Any] = {}
         for key, value in style.items():
             if value is None:
                 continue
@@ -1814,7 +1818,7 @@ class GuiSerializationMixin:
         return filtered
 
     @staticmethod
-    def _clean_dict(data: Dict[str, Any], preserve_keys: set = None) -> Dict[str, Any]:
+    def _clean_dict(data: dict[str, Any], preserve_keys: set = None) -> dict[str, Any]:
         """Clean dict by removing empty/None values.
 
         Args:
@@ -1824,7 +1828,7 @@ class GuiSerializationMixin:
         if preserve_keys is None:
             preserve_keys = {"components", "children"}  # Always preserve these for TypeScript compatibility
 
-        cleaned: Dict[str, Any] = {}
+        cleaned: dict[str, Any] = {}
         for key, value in data.items():
             if isinstance(value, bool):
                 cleaned[key] = value

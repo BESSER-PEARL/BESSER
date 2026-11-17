@@ -31,11 +31,14 @@ import sqlite3
 import tempfile
 import threading
 import time
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AsyncIterator, Callable, Literal, Optional
+from typing import Literal
 
-from besser.utilities.web_modeling_editor.backend.services.cleanup import TEMP_DIR_MAX_AGE_HOURS
+from besser.utilities.web_modeling_editor.backend.services.cleanup import (
+    TEMP_DIR_MAX_AGE_HOURS,
+)
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 from .sse_events import ErrorEvent, format_sse
@@ -82,12 +85,12 @@ class RunRecord:
     created_at: float
     updated_at: float
     last_sequence: int
-    terminal_event: Optional[str] = None
-    error: Optional[str] = None
+    terminal_event: str | None = None
+    error: str | None = None
     subscriber_count: int = 0
-    last_subscriber_at: Optional[float] = None
-    disconnected_at: Optional[float] = None
-    abandonment_requested_at: Optional[float] = None
+    last_subscriber_at: float | None = None
+    disconnected_at: float | None = None
+    abandonment_requested_at: float | None = None
     resume_available: bool = False
 
     def to_api_dict(self) -> dict:
@@ -112,12 +115,12 @@ class RunRecord:
 class _AbandonmentPolicy:
     grace_seconds: float
     cancel: Callable[[], None]
-    resume_available: Optional[Callable[[], bool]] = None
+    resume_available: Callable[[], bool] | None = None
     #: ``time.monotonic()`` of the last ``events.json`` poll; a poller is present.
-    last_polled_at: Optional[float] = None
+    last_polled_at: float | None = None
 
 
-def default_store_path(settings: Optional[BackendSettings] = None) -> str:
+def default_store_path(settings: BackendSettings | None = None) -> str:
     """``BESSER_LLM_RUN_STORE_PATH`` (from ``settings``, else read now) or a DB file in the system temp dir."""
     configured = (settings or BackendSettings()).llm_run_store_path
     return configured or os.path.join(tempfile.gettempdir(), _DEFAULT_DB_NAME)
@@ -156,7 +159,7 @@ def _add_sequence(frame: bytes, sequence: int) -> tuple[bytes, str, dict]:
         f"id: {sequence}\n"
         f"event: {event_type}\n"
         f"data: {body}\n\n"
-    ).encode("utf-8")
+    ).encode()
     return sequenced, event_type, payload
 
 
@@ -171,9 +174,9 @@ class SqliteRunEventStore:
 
     def __init__(
         self,
-        path: Optional[str] = None,
+        path: str | None = None,
         *,
-        has_checkpoint: Optional[Callable[[str], bool]] = None,
+        has_checkpoint: Callable[[str], bool] | None = None,
     ) -> None:
         """Open (creating if needed) the SQLite store at ``path`` or the default path.
 
@@ -278,7 +281,7 @@ class SqliteRunEventStore:
         self._finish_interrupted_runs(has_checkpoint)
 
     def _finish_interrupted_runs(
-        self, has_checkpoint: Optional[Callable[[str], bool]]
+        self, has_checkpoint: Callable[[str], bool] | None
     ) -> None:
         """Give each ``interrupted`` run that lacks one a terminal ``error`` frame.
 
@@ -445,8 +448,8 @@ class SqliteRunEventStore:
         run_id: str,
         status: RunStatus,
         *,
-        terminal_event: Optional[str] = None,
-        error: Optional[str] = None,
+        terminal_event: str | None = None,
+        error: str | None = None,
     ) -> None:
         """Record the run's lifecycle status and optional terminal event / error."""
         with self._lock, self._conn:
@@ -459,7 +462,7 @@ class SqliteRunEventStore:
                 (status, time.time(), terminal_event, error, run_id),
             )
 
-    def get_run(self, run_id: str) -> Optional[RunRecord]:
+    def get_run(self, run_id: str) -> RunRecord | None:
         """Return the stored run record, or None when unknown."""
         with self._lock:
             row = self._conn.execute(
@@ -628,7 +631,7 @@ class SqliteRunEventStore:
 class DurableRunManager:
     """Own producer tasks and expose replayable event subscriptions."""
 
-    def __init__(self, store: Optional[SqliteRunEventStore] = None) -> None:
+    def __init__(self, store: SqliteRunEventStore | None = None) -> None:
         """Wrap ``store`` (a fresh SQLite store by default) with in-process run state."""
         self.store = store or SqliteRunEventStore()
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -646,9 +649,9 @@ class DurableRunManager:
         source: AsyncIterator[bytes],
         *,
         resume: bool = False,
-        cancel: Optional[Callable[[], None]] = None,
-        on_abandoned: Optional[Callable[[], None]] = None,
-        resume_available: Optional[Callable[[], bool]] = None,
+        cancel: Callable[[], None] | None = None,
+        on_abandoned: Callable[[], None] | None = None,
+        resume_available: Callable[[], bool] | None = None,
         disconnect_grace_seconds: float = 300.0,
     ) -> RunRecord:
         """Register the run and start draining ``source`` into the store in the background.
@@ -720,7 +723,7 @@ class DurableRunManager:
         grace_seconds: float,
     ) -> None:
         delay = grace_seconds
-        callback: Optional[Callable[[], None]] = None
+        callback: Callable[[], None] | None = None
         while callback is None:
             try:
                 await asyncio.sleep(delay)
@@ -757,7 +760,7 @@ class DurableRunManager:
             logger.exception("Could not cancel abandoned run %s", run_id)
 
     async def _subscriber_joined(
-        self, run_id: str, generation: Optional[int]
+        self, run_id: str, generation: int | None
     ) -> bool:
         async with self._lock:
             if (
@@ -774,7 +777,7 @@ class DurableRunManager:
             return True
 
     async def _subscriber_left(
-        self, run_id: str, generation: Optional[int]
+        self, run_id: str, generation: int | None
     ) -> None:
         async with self._lock:
             if (
@@ -803,11 +806,11 @@ class DurableRunManager:
         source: AsyncIterator[bytes],
         condition: asyncio.Condition,
         generation: int,
-        cancel: Optional[Callable[[], None]],
+        cancel: Callable[[], None] | None,
     ) -> None:
-        terminal_status: Optional[RunStatus] = None
-        terminal_event: Optional[str] = None
-        terminal_error: Optional[str] = None
+        terminal_status: RunStatus | None = None
+        terminal_event: str | None = None
+        terminal_error: str | None = None
         try:
             await self._notify(condition)
             async for frame in source:
@@ -945,7 +948,7 @@ class DurableRunManager:
     async def _stop_source(
         run_id: str,
         source: AsyncIterator[bytes],
-        cancel: Optional[Callable[[], None]],
+        cancel: Callable[[], None] | None,
     ) -> None:
         """Stop a run whose drain ended before ``source`` did: signal its worker,
         then close ``source``, which returns once the worker has stopped."""
@@ -962,7 +965,7 @@ class DurableRunManager:
             except Exception:
                 logger.exception("Could not close the event source of run %s", run_id)
 
-    def get_run(self, run_id: str) -> Optional[RunRecord]:
+    def get_run(self, run_id: str) -> RunRecord | None:
         """Return the stored run record, or None when unknown."""
         return self.store.get_run(run_id)
 
@@ -1036,7 +1039,7 @@ class DurableRunManager:
                         await asyncio.wait_for(
                             condition.wait(), timeout=_HEARTBEAT_SECONDS
                         )
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         heartbeat_due = True
                 if heartbeat_due:
                     yield b": durable-run-heartbeat\n\n"

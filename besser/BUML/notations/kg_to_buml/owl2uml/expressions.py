@@ -19,9 +19,9 @@ class generalises to.
 """
 from __future__ import annotations
 
-from rdflib import URIRef, BNode, Literal
-from rdflib.namespace import OWL, RDF, RDFS
+from rdflib import BNode, Literal, URIRef
 from rdflib.collection import Collection as RDFList
+from rdflib.namespace import OWL, RDF, RDFS
 
 from . import naming
 

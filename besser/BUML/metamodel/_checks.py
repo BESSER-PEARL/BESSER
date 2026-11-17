@@ -4,7 +4,6 @@ Used by the UML Component and UML Deployment metamodels so their setters
 reject wrongly-typed members with the same ``TypeError`` wording.
 """
 
-from typing import List
 
 
 def checked_set(values, expected_type, label: str) -> set:
@@ -19,7 +18,7 @@ def checked_set(values, expected_type, label: str) -> set:
     return result
 
 
-def checked_str_list(values, label: str) -> List[str]:
+def checked_str_list(values, label: str) -> list[str]:
     """Coerce ``values`` to a list of str, raising TypeError on a non-str entry."""
     result = list(values)
     for value in result:

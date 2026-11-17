@@ -8,7 +8,6 @@ RDF projection does not have to import the KG → B-UML package that consumes it
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional
 
 from besser.BUML.metamodel.kg.constants import (
     OWL as OWL_NS,
@@ -34,7 +33,7 @@ _LITERAL_TYPE_IRIS = frozenset({
 })
 
 
-def looks_like_datatype_iri(iri: Optional[str]) -> bool:
+def looks_like_datatype_iri(iri: str | None) -> bool:
     """True when ``iri`` names a literal datatype rather than a class.
 
     Every ``xsd:*`` term, plus the three RDF/RDFS literal types that behave
@@ -61,7 +60,7 @@ _META_VOCAB_NAMESPACES = (
 )
 
 
-def is_meta_vocab(iri: Optional[str]) -> bool:
+def is_meta_vocab(iri: str | None) -> bool:
     """True when ``iri`` is in OWL / RDF / RDFS / XSD / SHACL framework vocabulary."""
     if not iri:
         return False
@@ -74,17 +73,17 @@ class KGConversionWarning:
 
     code: str
     message: str
-    node_id: Optional[str] = None
-    edge_id: Optional[str] = None
+    node_id: str | None = None
+    edge_id: str | None = None
 
 
 def add_warning(
-    warnings: List[KGConversionWarning],
+    warnings: list[KGConversionWarning],
     code: str,
     message: str,
     *,
-    node_id: Optional[str] = None,
-    edge_id: Optional[str] = None,
+    node_id: str | None = None,
+    edge_id: str | None = None,
 ) -> None:
     """Append a :class:`KGConversionWarning` to ``warnings``.
 

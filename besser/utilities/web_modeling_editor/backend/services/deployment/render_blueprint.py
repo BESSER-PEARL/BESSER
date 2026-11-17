@@ -16,7 +16,6 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import Optional
 
 PYTHON_VERSION = "3.12.3"
 # Render's one-click Blueprint deploy; takes ``?repo=<GitHub URL>``.
@@ -48,7 +47,7 @@ class AppLayout:
     """Where the parts of an app live, relative to the repo root (``/`` separators)."""
     backend_dir: str
     backend_app: str  # the FastAPI instance in main_api.py
-    frontend_dir: Optional[str] = None
+    frontend_dir: str | None = None
     frontend_out: str = "build"
     warnings: tuple = field(default_factory=tuple)
 
@@ -64,13 +63,13 @@ def fit_service_name(readable: str, stable_key: str) -> str:
     return f"besser-{hashlib.sha1(stable_key.encode('utf-8')).hexdigest()[:12]}"
 
 
-def existing_suffix(render_yaml: Optional[str]) -> Optional[str]:
+def existing_suffix(render_yaml: str | None) -> str | None:
     """The service suffix of a render.yaml BESSER wrote, so a redeploy keeps the same services and URLs."""
     match = _BACKEND_NAME_RE.search(render_yaml or "")
     return match.group(1) if match else None
 
 
-def is_managed(render_yaml: Optional[str]) -> bool:
+def is_managed(render_yaml: str | None) -> bool:
     return bool(render_yaml) and render_yaml.startswith(MANAGED_MARKER)
 
 
@@ -88,7 +87,7 @@ def _walk_dirs(root: str):
 
 def _read(path: str) -> str:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read()
     except OSError:
         return ""
@@ -207,7 +206,7 @@ def web_services(
     names: ServiceNames,
     backend_dir: str = "backend",
     backend_app: str = "app",
-    frontend_dir: Optional[str] = "frontend",
+    frontend_dir: str | None = "frontend",
     frontend_out: str = "build",
     build_filter: bool = False,
 ) -> str:
@@ -254,7 +253,7 @@ def web_services(
     return config
 
 
-def deploy_files(layout: AppLayout, app_name: str, suffix: Optional[str] = None) -> tuple[dict[str, str], ServiceNames]:
+def deploy_files(layout: AppLayout, app_name: str, suffix: str | None = None) -> tuple[dict[str, str], ServiceNames]:
     """The Render files for ``layout`` (repo path -> content) and the service names they use."""
     names = ServiceNames.for_app(app_name, suffix or uuid.uuid4().hex[:6])
     render_yaml = MANAGED_MARKER + "\n" + web_services(

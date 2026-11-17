@@ -11,12 +11,15 @@ The driver returns a fresh :class:`OCLConstraint`. Inputs are not mutated.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Tuple
 
 from besser.BUML.metamodel.ocl import clone
 from besser.BUML.metamodel.ocl.ocl import (
-    IfExp, InfixOperator, LoopExp, OCLConstraint,
-    OperationCallExpression, PropertyCallExpression,
+    IfExp,
+    InfixOperator,
+    LoopExp,
+    OCLConstraint,
+    OperationCallExpression,
+    PropertyCallExpression,
 )
 from besser.BUML.metamodel.structural import DomainModel
 
@@ -35,7 +38,7 @@ class Context:
     """
     model: DomainModel
     constraint: OCLConstraint
-    log: List[Tuple[str, str, str]] = field(default_factory=list)
+    log: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 def normalize(constraint: OCLConstraint, model: DomainModel,

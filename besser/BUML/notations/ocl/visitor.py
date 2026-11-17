@@ -1,13 +1,22 @@
 from besser.BUML.metamodel.ocl.ocl import (
-    OperationCallExpression, LoopExp, IfExp, IteratorExp,
-    IntegerLiteralExpression, RealLiteralExpression,
-    BooleanLiteralExpression, StringLiteralExpression,
-    DateLiteralExpression, InfixOperator, PropertyCallExpression,
-    TypeExp, VariableExp,
+    BooleanLiteralExpression,
+    DateLiteralExpression,
+    IfExp,
+    InfixOperator,
+    IntegerLiteralExpression,
+    IteratorExp,
+    LoopExp,
+    OperationCallExpression,
+    PropertyCallExpression,
+    RealLiteralExpression,
+    StringLiteralExpression,
+    TypeExp,
+    VariableExp,
 )
 from besser.BUML.metamodel.structural.structural import Property
-from .BOCLVisitor import BOCLVisitor
+
 from .BOCLParser import BOCLParser
+from .BOCLVisitor import BOCLVisitor
 
 
 class BOCLVisitorImpl(BOCLVisitor):

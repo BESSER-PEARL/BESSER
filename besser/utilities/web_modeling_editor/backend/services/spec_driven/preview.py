@@ -25,17 +25,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
-    AssembledModels,
-)
-from besser.utilities.web_modeling_editor.backend.settings import get_settings
 from besser.generators.registry import agent_tools
 from besser.spec_driven_agent.planning.generator_keywords import (
     default_generator,
     keyword_generator,
     names_stack_without_generator,
 )
-
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
+    AssembledModels,
+)
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 _TOOL_LABELS = {tool.name: tool.label for tool in agent_tools()}
 

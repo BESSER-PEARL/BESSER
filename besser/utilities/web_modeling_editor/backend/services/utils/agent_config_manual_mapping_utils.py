@@ -9,7 +9,7 @@ import json
 import re
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 from .agent_config_recommendation_utils import (
     RECOMMENDATION_ALLOWED_VALUES,
@@ -35,7 +35,7 @@ def _validate_manual_mapping_rules(rules: Any) -> None:
             f"manual_mapping_rules.json must contain a JSON array at the top level, "
             f"got {type(rules).__name__}."
         )
-    seen_ids: Set[str] = set()
+    seen_ids: set[str] = set()
     for index, rule in enumerate(rules):
         if not isinstance(rule, dict):
             raise RuntimeError(
@@ -82,7 +82,7 @@ def _validate_manual_mapping_rules(rules: Any) -> None:
 
 
 @functools.lru_cache(maxsize=1)
-def _load_manual_mapping_rules() -> List[Dict[str, Any]]:
+def _load_manual_mapping_rules() -> list[dict[str, Any]]:
     """Load and validate the externalized manual mapping rule table."""
     try:
         with _MANUAL_MAPPING_RULES_PATH.open(encoding="utf-8") as fh:
@@ -128,7 +128,7 @@ LANGUAGE_CODE_TO_NAME = {
     "urd": "urdu",
 }
 
-_MANUAL_MAPPING_NOTES: List[str] = [
+_MANUAL_MAPPING_NOTES: list[str] = [
     "Rules are derived from the paper list and notes in the source PDF.",
     "Rules are deterministic and only output currently supported agent configuration values.",
     "These rules complement, but do not replace, explicit user choices.",
@@ -159,7 +159,7 @@ def _normalize_key(key: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(key).lower())
 
 
-def _as_float(value: Any) -> Optional[float]:
+def _as_float(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, str):
@@ -172,8 +172,8 @@ def _as_float(value: Any) -> Optional[float]:
     return None
 
 
-def _extract_age(profile_document: Dict[str, Any]) -> Optional[float]:
-    candidates: List[float] = []
+def _extract_age(profile_document: dict[str, Any]) -> float | None:
+    candidates: list[float] = []
 
     def _walk(value: Any) -> None:
         if isinstance(value, dict):
@@ -194,7 +194,7 @@ def _extract_age(profile_document: Dict[str, Any]) -> Optional[float]:
     return candidates[0]
 
 
-def _collect_text_fragments(value: Any, sink: List[str]) -> None:
+def _collect_text_fragments(value: Any, sink: list[str]) -> None:
     if isinstance(value, dict):
         for key, nested in value.items():
             sink.append(str(key))
@@ -206,8 +206,8 @@ def _collect_text_fragments(value: Any, sink: List[str]) -> None:
         sink.append(str(value))
 
 
-def _extract_detected_languages(profile_document: Dict[str, Any], profile_text: str) -> Set[str]:
-    detected: Set[str] = set()
+def _extract_detected_languages(profile_document: dict[str, Any], profile_text: str) -> set[str]:
+    detected: set[str] = set()
 
     def _register_language_token(raw_token: str) -> None:
         token = raw_token.strip().lower()
@@ -256,8 +256,8 @@ def _extract_detected_languages(profile_document: Dict[str, Any], profile_text: 
     return detected
 
 
-def _extract_profile_signals(profile_document: Dict[str, Any]) -> Dict[str, Any]:
-    text_fragments: List[str] = []
+def _extract_profile_signals(profile_document: dict[str, Any]) -> dict[str, Any]:
+    text_fragments: list[str] = []
     _collect_text_fragments(profile_document, text_fragments)
     profile_text = " ".join(text_fragments).lower()
 
@@ -272,7 +272,7 @@ def _extract_profile_signals(profile_document: Dict[str, Any]) -> Dict[str, Any]
     }
 
 
-def _condition_matches(condition: Dict[str, Any], signals: Dict[str, Any]) -> bool:
+def _condition_matches(condition: dict[str, Any], signals: dict[str, Any]) -> bool:
     condition_type = condition.get("type")
     age = signals.get("age")
     profile_text = signals.get("profileText", "")
@@ -310,7 +310,7 @@ def _condition_matches(condition: Dict[str, Any], signals: Dict[str, Any]) -> bo
     return False
 
 
-def _rule_matches(rule: Dict[str, Any], signals: Dict[str, Any]) -> bool:
+def _rule_matches(rule: dict[str, Any], signals: dict[str, Any]) -> bool:
     conditions = rule.get("conditions", [])
     if not conditions:
         return False
@@ -323,7 +323,7 @@ def _rule_matches(rule: Dict[str, Any], signals: Dict[str, Any]) -> bool:
     return all(results)
 
 
-def _primary_detected_language(signals: Dict[str, Any]) -> str:
+def _primary_detected_language(signals: dict[str, Any]) -> str:
     detected_languages = [
         language for language in signals.get("detectedLanguages", []) if language in SUPPORTED_AGENT_LANGUAGES
     ]
@@ -332,7 +332,7 @@ def _primary_detected_language(signals: Dict[str, Any]) -> str:
     return detected_languages[0]
 
 
-def _resolve_dynamic_values(value: Any, signals: Dict[str, Any]) -> Any:
+def _resolve_dynamic_values(value: Any, signals: dict[str, Any]) -> Any:
     if isinstance(value, dict):
         return {key: _resolve_dynamic_values(nested, signals) for key, nested in value.items()}
     if isinstance(value, list):
@@ -342,7 +342,7 @@ def _resolve_dynamic_values(value: Any, signals: Dict[str, Any]) -> Any:
     return deepcopy(value)
 
 
-def _to_structured_config(current_config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _to_structured_config(current_config: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(current_config, dict):
         return {}
 
@@ -381,7 +381,7 @@ def _to_structured_config(current_config: Optional[Dict[str, Any]]) -> Dict[str,
     }
 
 
-def get_manual_agent_config_mapping() -> Dict[str, Any]:
+def get_manual_agent_config_mapping() -> dict[str, Any]:
     """Return the complete manual mapping definition and metadata."""
     return {
         "version": MANUAL_MAPPING_VERSION,
@@ -393,18 +393,18 @@ def get_manual_agent_config_mapping() -> Dict[str, Any]:
 
 
 def build_manual_mapping_recommendation(
-    user_profile_document: Dict[str, Any],
-    user_profile_name: Optional[str] = None,
-    current_config: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    user_profile_document: dict[str, Any],
+    user_profile_name: str | None = None,
+    current_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build a rule-based agent configuration recommendation from profile signals."""
     defaults = load_default_agent_recommendation_config()
     merged_config = merge_dicts(defaults, _to_structured_config(current_config))
 
     signals = _extract_profile_signals(user_profile_document if isinstance(user_profile_document, dict) else {})
 
-    matched_rules: List[Dict[str, Any]] = []
-    rule_overrides: Dict[str, Any] = {}
+    matched_rules: list[dict[str, Any]] = []
+    rule_overrides: dict[str, Any] = {}
 
     for rule in sorted(_load_manual_mapping_rules(), key=lambda entry: entry.get("priority", 1000)):
         if not _rule_matches(rule, signals):

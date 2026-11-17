@@ -12,8 +12,8 @@ import bisect
 import json
 
 from besser.BUML.metamodel.nn import (
-    NN,
     ALLOWED_TENSOR_OP_TYPES,
+    NN,
     BatchNormLayer,
     Configuration,
     Conv1D,
@@ -35,12 +35,10 @@ from besser.BUML.metamodel.nn import (
 from besser.utilities.buml_code_builder.nn_explicit_attrs import mark_explicit
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
+    reject_unreadable_model,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
     sanitize_name,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    reject_unreadable_model,
 )
 
 # Keep these aligned with the whitelists the NN metamodel setters enforce.

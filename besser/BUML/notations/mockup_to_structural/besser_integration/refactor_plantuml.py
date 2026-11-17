@@ -1,6 +1,8 @@
 import os
-from besser.BUML.notations.mockup_to_structural.refactoring_model \
-    import RefactoredModelGenerator
+
+from besser.BUML.notations.mockup_to_structural.refactoring_model import (
+    RefactoredModelGenerator,
+)
 
 
 def refactor_plantuml_code(output_folder: str):

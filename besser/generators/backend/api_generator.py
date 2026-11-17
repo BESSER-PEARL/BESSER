@@ -35,15 +35,14 @@ monolith, just relocated.
 import logging
 import os
 import re
-from typing import Dict, List, Optional, Tuple
 
 from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
-from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
+from besser.generators.default_literals import register_default_literals
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -94,7 +93,7 @@ def clean_method_name(name):
     return str(name).strip()
 
 
-def get_pk_names(model: DomainModel) -> Dict[str, str]:
+def get_pk_names(model: DomainModel) -> dict[str, str]:
     """Map every class name to the name of its primary-key attribute.
 
     Mirrors the SQLAlchemy generator's selection: the ``is_id`` attribute,
@@ -102,7 +101,7 @@ def get_pk_names(model: DomainModel) -> Dict[str, str]:
     by the ``pk`` Jinja filter so routers address each resource by its real
     primary key (e.g. ``Seat.code``), not a hardcoded ``.id``.
     """
-    pk_names: Dict[str, str] = {}
+    pk_names: dict[str, str] = {}
     for cls in model.get_classes():
         attributes = sort_by_timestamp(cls.attributes)
         id_attr = next((attr.name for attr in attributes if attr.is_id), None)
@@ -112,7 +111,7 @@ def get_pk_names(model: DomainModel) -> Dict[str, str]:
     return pk_names
 
 
-def get_association_classes(model: DomainModel) -> Dict[str, dict]:
+def get_association_classes(model: DomainModel) -> dict[str, dict]:
     """Describe each association class of the model.
 
     An association carrying an association class is materialized by the
@@ -123,7 +122,7 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
     the monolithic ``RESTAPIGenerator`` consumes, so both generators share
     one association-class contract.
     """
-    assoc_classes: Dict[str, dict] = {}
+    assoc_classes: dict[str, dict] = {}
     for cls in model.get_classes():
         if not isinstance(cls, AssociationClass):
             continue
@@ -148,7 +147,7 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
     return assoc_classes
 
 
-def cross_router_calls(method_code: str, current_class_name: str, class_names: List[str]) -> List[Tuple[str, str]]:
+def cross_router_calls(method_code: str, current_class_name: str, class_names: list[str]) -> list[tuple[str, str]]:
     """Find function calls in a rendered method body that target another
     class's router module.
 
@@ -221,13 +220,13 @@ def _make_env() -> Environment:
 
 def generate_modular_api(
     model: DomainModel,
-    http_methods: List[str],
+    http_methods: list[str],
     nested_creations: bool,
     port: int,
     output_dir: str,
-    api_title: Optional[str] = None,
-    api_description: Optional[str] = None,
-    api_version: Optional[str] = None,
+    api_title: str | None = None,
+    api_description: str | None = None,
+    api_version: str | None = None,
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``.
@@ -240,13 +239,13 @@ def generate_modular_api(
     """
     classes = model.classes_sorted_by_inheritance()
     class_names = [cls.name for cls in classes]
-    fkeys: Dict[str, List[str]] = get_foreign_keys(model)
+    fkeys: dict[str, list[str]] = get_foreign_keys(model)
     deferred_fks = get_deferred_fk_associations(model)
     # Class name -> python type of its primary key (default 'int'). Path
     # params and FK payload fields must use the model's declared id type —
     # a `guest_id: int` param for a String PK 404s on every real id. Shared
     # with the SQLAlchemy generator so FK columns and path params agree.
-    pk_types: Dict[str, str] = get_pk_py_types(model)
+    pk_types: dict[str, str] = get_pk_py_types(model)
 
     # Association-class support: which classes ARE association classes, and
     # which plain associations are materialized by one. Shared shape with the

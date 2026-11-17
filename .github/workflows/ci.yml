@@ -79,7 +79,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
       - name: Install dependencies
-        run: pip install ruff import-linter==2.15
+        # ruff pinned as in the backend requirements: a new release can add findings.
+        run: pip install ruff==0.16.6 import-linter==2.15
       - name: Lint
         # Rules live in pyproject.toml ([tool.ruff]), so a local `ruff check` matches CI.
         run: ruff check besser/

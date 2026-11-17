@@ -13,7 +13,6 @@ from typing import Any
 
 from besser.generators.registry import agent_tools
 
-
 # ======================================================================
 # Generator tools
 # ======================================================================

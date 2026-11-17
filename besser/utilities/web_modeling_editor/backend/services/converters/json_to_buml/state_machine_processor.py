@@ -9,16 +9,20 @@ import logging
 import re
 
 from besser.BUML.metamodel.state_machine.state_machine import (
-    StateMachine, Body, Event, Condition, CustomCodeAction,
+    Body,
+    Condition,
+    CustomCodeAction,
+    Event,
+    StateMachine,
 )
 from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.buml_code_builder.common import _sanitize_identifier
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     reject_unreadable_model,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
 )
 
 logger = logging.getLogger(__name__)

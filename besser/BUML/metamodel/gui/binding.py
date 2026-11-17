@@ -1,6 +1,7 @@
 import re
 from enum import Enum
-from besser.BUML.metamodel.structural import Class, Property, Constraint
+
+from besser.BUML.metamodel.structural import Class, Constraint, Property
 from besser.BUML.metamodel.structural.structural import Element
 
 # A DataBinding endpoint: a backend path ("/stats/exports?year=2025", not "//host/...")

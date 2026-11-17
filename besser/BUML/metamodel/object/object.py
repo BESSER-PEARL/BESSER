@@ -1,16 +1,17 @@
 import datetime
-from typing import Union
+
 from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY,
+    Association,
+    Enumeration,
     NamedElement,
+    PrimitiveDataType,
     Property,
     Type,
-    Association,
-    PrimitiveDataType,
-    Enumeration,
-    UNLIMITED_MAX_MULTIPLICITY,
 )
 
-class AttributeLink():
+
+class AttributeLink:
     """An attribute link is a named slot in an instance, which holds the value of an attribute
 
     Args:
@@ -349,7 +350,7 @@ class LinkEnd(NamedElement):
         self.association_end: Property = association_end
         self.object: Object = object
         self._owner = None
-        self.owner: "Link" = owner
+        self.owner: Link = owner
 
     @property
     def association_end(self):
@@ -456,7 +457,7 @@ class ObjectModel(NamedElement):
         self.objects: set[Object] = objects if objects is not None else set()
 
     @property
-    def instances(self) -> set[Union[Object, DataValue]]:
+    def instances(self) -> set[Object | DataValue]:
         """set[Union[Object, DataValue]: Method to retrieve the intances (Objects + DataValues)."""
         all_instances = set(self.__objects)
         for obj in self.__objects:
@@ -620,9 +621,7 @@ class ObjectModel(NamedElement):
         """Return True if classifier matches or specializes expected_type."""
         if classifier == expected_type:
             return True
-        if hasattr(classifier, "all_parents") and expected_type in classifier.all_parents():
-            return True
-        return False
+        return bool(hasattr(classifier, "all_parents") and expected_type in classifier.all_parents())
 
     @staticmethod
     def _format_multiplicity(assoc_end: Property) -> str:

@@ -1,10 +1,11 @@
 """Resolve saved BAF listener settings for Docker build contexts."""
 
-from typing import Optional
 
 import yaml
 
-from besser.generators.agents.agent_personalization import flatten_agent_config_structure
+from besser.generators.agents.agent_personalization import (
+    flatten_agent_config_structure,
+)
 
 # Servers inside a container must listen on every interface: a server bound to
 # localhost is unreachable through the ports Compose publishes.
@@ -28,7 +29,7 @@ def _port(section: dict, default: int, label: str) -> int:
     return value
 
 
-def resolve_runtime_yaml(source: Optional[str]) -> tuple:
+def resolve_runtime_yaml(source: str | None) -> tuple:
     """Return container YAML plus the three effective BAF listener ports.
 
     No saved YAML retains the existing BAF default-template path. Saved

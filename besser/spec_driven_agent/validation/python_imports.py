@@ -24,13 +24,12 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+from besser.spec_driven_agent.parsed_source import parse_source
+from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
 from besser.spec_driven_agent.validation.python_source import _python_files
-from besser.spec_driven_agent.parsed_source import parse_source
 from besser.utilities.workspace_fs import open_plain, walk_plain
-
 
 # The stdlib half of the allowlist, taken from the interpreter rather than
 # hand-maintained, so no stdlib module is reported as "this app cannot
@@ -199,7 +198,7 @@ def _declared_dependency_roots(output_dir: str) -> set[str]:
             if not (low in manifests or (low.startswith("requirements") and low.endswith(".txt"))):
                 continue
             try:
-                with open(os.path.join(root, name), "r", encoding="utf-8", errors="replace") as fh:
+                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
             except OSError:
                 continue
@@ -362,7 +361,7 @@ def _unresolvable_local_imports(output_dir: str) -> list[str]:
     problems: list[str] = []
     for path in py_files:
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 tree = parse_source(handle.read())
         except (OSError, SyntaxError, ValueError):
             continue  # syntax errors are reported by their own check
@@ -488,7 +487,10 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
     configure; ``_check_did_not_run`` notes when the check itself could not."""
     import subprocess
 
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable,
+        run_confined,
+    )
 
     issues: list[str] = []
     for path in _python_files(output_dir):

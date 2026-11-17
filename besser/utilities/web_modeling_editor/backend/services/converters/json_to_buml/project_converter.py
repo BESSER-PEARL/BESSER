@@ -7,40 +7,40 @@ not just the active one.
 
 import logging
 import re
-from typing import Optional
+
+from besser.BUML.metamodel.bpmn import AgenticTask, BPMNModel
+from besser.BUML.metamodel.project import Project
+from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.BUML.metamodel.structural.structural import Metadata
+from besser.BUML.metamodel.uml_component import ComponentModel
+from besser.BUML.metamodel.uml_deployment import DeploymentModel
+from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
+    domain_model as user_reference_domain_model,
+)
 
 from . import (
-    process_class_diagram,
-    process_bpmn_diagram,
-    process_object_diagram,
     process_agent_diagram,
-    process_state_machine,
+    process_bpmn_diagram,
+    process_class_diagram,
     process_component_diagram,
     process_deployment_diagram,
+    process_object_diagram,
+    process_state_machine,
 )
 from .a2a_tags import annotate_agent_with_a2a
 from .kg_diagram_processor import process_kg_diagram
 from .method_nn_linker import link_method_neural_networks
-from besser.BUML.metamodel.project import Project
-from besser.BUML.metamodel.structural.structural import Metadata
-from besser.BUML.metamodel.uml_component import ComponentModel
-from besser.BUML.metamodel.uml_deployment import DeploymentModel
-from besser.BUML.metamodel.bpmn import AgenticTask, BPMNModel
-from besser.BUML.metamodel.state_machine.agent import Agent
-from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
-    domain_model as user_reference_domain_model,
-)
 
 logger = logging.getLogger(__name__)
 
 
 def _validate_cross_diagram_references(
     *,
-    component_models: Optional[list] = None,
-    deployment_models: Optional[list] = None,
-    class_models: Optional[list] = None,
-    bpmn_models: Optional[list] = None,
-    diagram_index: Optional[dict] = None,
+    component_models: list | None = None,
+    deployment_models: list | None = None,
+    class_models: list | None = None,
+    bpmn_models: list | None = None,
+    diagram_index: dict | None = None,
 ) -> dict:
     """Validate cross-diagram references at the project level.
 

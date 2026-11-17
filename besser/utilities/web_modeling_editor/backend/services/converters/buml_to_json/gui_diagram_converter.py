@@ -3,14 +3,17 @@ GUI Diagram converter module for BUML to JSON conversion.
 Reconstructs GrapesJS-compatible JSON structures from BUML GUI models.
 """
 from __future__ import annotations
+
 import inspect
 import json
 import logging
 import re
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 logger = logging.getLogger(__name__)
+from besser.BUML.metamodel import gui as _gui_module, structural as _structural_module
 from besser.BUML.metamodel.gui import (
     Alert,
     Button,
@@ -26,26 +29,17 @@ from besser.BUML.metamodel.gui import (
     Text,
     ViewComponent,
     ViewContainer,
-)
-from besser.BUML.metamodel import gui as _gui_module
-from besser.BUML.metamodel.gui import binding as _binding_module
-from besser.BUML.metamodel.gui import dashboard as _dashboard_module
-from besser.BUML.metamodel.gui import events_actions as _events_module
-from besser.BUML.metamodel import structural as _structural_module
-from besser.utilities.buml_code_builder.common import (
-    bind_association_end,
-    bind_data_source,
-    bind_domain_field,
-    attribute_var_name,
-    build_data_binding,
+    binding as _binding_module,
+    dashboard as _dashboard_module,
+    events_actions as _events_module,
 )
 from besser.BUML.metamodel.gui.dashboard import (
     AgentComponent,
     BarChart,
-    FieldColumn,
-    LookupColumn,
     ExpressionColumn,
+    FieldColumn,
     LineChart,
+    LookupColumn,
     Map,
     MetricCard,
     PieChart,
@@ -61,6 +55,13 @@ from besser.BUML.metamodel.gui.events_actions import (
     Update,
 )
 from besser.BUML.metamodel.gui.style import Layout, LayoutType, PositionType, Styling
+from besser.utilities.buml_code_builder.common import (
+    attribute_var_name,
+    bind_association_end,
+    bind_data_source,
+    bind_domain_field,
+    build_data_binding,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     SAFE_DATETIME_MODULE,
     safe_load_buml,
@@ -74,7 +75,7 @@ _METAMODEL_PREFIX = "besser.BUML.metamodel"
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-def gui_buml_to_json(buml_content: str, context_code: Optional[str] = None) -> Dict[str, Any]:
+def gui_buml_to_json(buml_content: str, context_code: str | None = None) -> dict[str, Any]:
     """
     Convert BUML GUI model Python code to GrapesJS JSON format.
     Args:
@@ -103,7 +104,7 @@ def extract_gui_section(content: str) -> str:
     pattern = r"# GUI MODEL #(.*?)(?:# (?:STRUCTURAL|OBJECT|AGENT|STATE MACHINE|PROJECT DEFINITION)|$)"
     match = re.search(pattern, content, re.DOTALL)
     return match.group(1).strip() if match else ""
-def parse_gui_buml_content(content: str) -> Optional[Dict[str, Any]]:
+def parse_gui_buml_content(content: str) -> dict[str, Any] | None:
     """
     Parse BUML GUI model content and convert to JSON.
     Args:
@@ -121,7 +122,7 @@ def parse_gui_buml_content(content: str) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Parsing helpers
 # ---------------------------------------------------------------------------
-def _metamodel_namespace() -> Dict[str, Any]:
+def _metamodel_namespace() -> dict[str, Any]:
     """Return the B-UML names a GUI BUML section may reference, keyed by name.
 
     Derived from the metamodel modules rather than hand-listed. The previous
@@ -142,7 +143,7 @@ def _metamodel_namespace() -> Dict[str, Any]:
     )
 
 
-def _structural_namespace() -> Dict[str, Any]:
+def _structural_namespace() -> dict[str, Any]:
     """Return the structural metamodel names, for the domain context only.
 
     Kept separate from the GUI vocabulary because ``Parameter`` means two
@@ -154,9 +155,9 @@ def _structural_namespace() -> Dict[str, Any]:
     return _namespace_of(_structural_module)
 
 
-def _namespace_of(*modules) -> Dict[str, Any]:
+def _namespace_of(*modules) -> dict[str, Any]:
     """Collect the public metamodel classes and instances exported by modules."""
-    namespace: Dict[str, Any] = {}
+    namespace: dict[str, Any] = {}
     for module in modules:
         for attr_name, attr in vars(module).items():
             if attr_name.startswith("_"):
@@ -167,7 +168,7 @@ def _namespace_of(*modules) -> Dict[str, Any]:
     return namespace
 
 
-def _bind_domain_aliases(namespace: Dict[str, Any]) -> None:
+def _bind_domain_aliases(namespace: dict[str, Any]) -> None:
     """Bind ``ClassName_attributeName`` for every attribute a class exposes.
 
     A GUI section refers to domain properties by this convention, but the
@@ -193,11 +194,11 @@ def _bind_domain_aliases(namespace: Dict[str, Any]) -> None:
             namespace.setdefault(attribute_var_name(domain_class.name, attribute.name), attribute)
 
 
-def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Optional[GUIModel]:
+def _parse_gui_model(content: str, context_code: str | None = None) -> GUIModel | None:
     """Execute BUML GUI python content and return the first GUIModel found."""
     # The GUI vocabulary is derived from the metamodel (see _metamodel_namespace),
     # but execution still goes through the AST-allowlist loader, not exec().
-    allowed_names: Dict[str, Any] = {
+    allowed_names: dict[str, Any] = {
         **_metamodel_namespace(),
         "domain_model": None,
         "set": set,
@@ -220,7 +221,7 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
         # one, so names that mean different things in the two metamodels
         # (Parameter) resolve correctly on each side. It goes through the same
         # safe loader as every other uploaded section.
-        context_names: Dict[str, Any] = {
+        context_names: dict[str, Any] = {
             **_structural_namespace(),
             # Not the process-wide StringType & co., which an upload could rename.
             **fresh_primitive_types(),
@@ -260,9 +261,9 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
 # ---------------------------------------------------------------------------
 # Serialization helpers
 # ---------------------------------------------------------------------------
-def _serialize_gui_model(gui_model: GUIModel) -> Dict[str, Any]:
+def _serialize_gui_model(gui_model: GUIModel) -> dict[str, Any]:
     """Serialize a GUIModel instance into GrapesJS JSON structure."""
-    pages: List[Dict[str, Any]] = []
+    pages: list[dict[str, Any]] = []
     seen_screen_ids: set[str] = set()
     modules = sorted(gui_model.modules or [], key=lambda m: getattr(m, "name", ""))
     for module in modules:
@@ -284,7 +285,7 @@ def _serialize_gui_model(gui_model: GUIModel) -> Dict[str, Any]:
         "symbols": [],
         "version": "0.21.13",
     }
-def _serialize_screen(screen: Screen) -> Dict[str, Any]:
+def _serialize_screen(screen: Screen) -> dict[str, Any]:
     """Convert a Screen into a GrapesJS page with a wrapper component."""
     screen_id = (
         getattr(screen, "page_id", None)
@@ -328,7 +329,7 @@ def _serialize_screen(screen: Screen) -> Dict[str, Any]:
     if page_attrs:
         page["attributes"] = page_attrs
     return page
-def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
+def _serialize_component(element: ViewComponent) -> dict[str, Any]:
     """Serialize a BUML view element into a GrapesJS component object."""
     component_type = getattr(element, "component_type", None) or _infer_component_type(
         element
@@ -342,7 +343,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     if component_id and "id" not in attributes:
         attributes["id"] = component_id
     _apply_component_specific_attributes(element, attributes)
-    node: Dict[str, Any] = {
+    node: dict[str, Any] = {
         "name": getattr(element, "name", None),
     }
     if component_type:
@@ -356,7 +357,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     style = _styling_to_css(getattr(element, "styling", None))
     if style:
         node["style"] = style
-    children: List[Dict[str, Any]] = []
+    children: list[dict[str, Any]] = []
     if isinstance(element, ViewContainer):
         for child in _sorted_elements(getattr(element, "view_elements", [])):
             serialized_child = _serialize_component(child)
@@ -381,14 +382,14 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     if children:
         node["components"] = children
     return _clean_dict(node)
-def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
+def _serialize_form_children(form: Form) -> list[dict[str, Any]]:
     """A form's inputs, each after its ``<label>``, then its submit button.
 
     ``parse_form`` folds the labels into ``InputField.label`` and the button
     into ``Form.submit_label``; rebuilding them keeps the form visible as
     authored. Editor ``gui-input-*`` inputs render their own label.
     """
-    children: List[Dict[str, Any]] = []
+    children: list[dict[str, Any]] = []
     for field in _sorted_elements(getattr(form, "inputFields", None) or []):
         serialized = _serialize_component(field)
         if not serialized:
@@ -400,7 +401,7 @@ def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
             for kind in (serialized.get("type"), attrs.get("data-gui-component"))
         )
         if label and not self_labelled:
-            label_node: Dict[str, Any] = {"tagName": "label", "components": [{"type": "textnode", "content": label}]}
+            label_node: dict[str, Any] = {"tagName": "label", "components": [{"type": "textnode", "content": label}]}
             field_id = attrs.get("id")
             if field_id:
                 label_node["attributes"] = {"for": field_id}
@@ -419,7 +420,7 @@ def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Attribute builders
 # ---------------------------------------------------------------------------
-def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str, Any]) -> None:
+def _apply_component_specific_attributes(element: ViewComponent, attrs: dict[str, Any]) -> None:
     """Ensure key component traits are exposed in the attributes dictionary."""
     if isinstance(element, Button):
         _apply_button_attributes(element, attrs)
@@ -455,7 +456,7 @@ def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str
         _apply_link_attributes(element, attrs)
     elif isinstance(element, EmbeddedContent):
         _apply_embedded_content_attributes(element, attrs)
-def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[str, Any]) -> None:
+def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: dict[str, Any]) -> None:
     binding = getattr(component, "data_binding", None)
     if not binding:
         # The model is the source of truth for the endpoint: an endpoint stored
@@ -505,7 +506,7 @@ _SERIES_MODEL_KEYS = frozenset({
 })
 
 
-def _series_color(series: Any) -> Optional[str]:
+def _series_color(series: Any) -> str | None:
     color = getattr(getattr(series, "styling", None), "color", None)
     if not color:
         return None
@@ -513,9 +514,9 @@ def _series_color(series: Any) -> Optional[str]:
             or getattr(color, "bar_color", None) or getattr(color, "background_color", None))
 
 
-def _series_entry(series: Any) -> Dict[str, Any]:
+def _series_entry(series: Any) -> dict[str, Any]:
     """One series as the editor's series manager stores it (read back by chart_parsers)."""
-    entry: Dict[str, Any] = {"name": series.label or series.name}
+    entry: dict[str, Any] = {"name": series.label or series.name}
     color = _series_color(series)
     if color:
         entry["color"] = color
@@ -523,7 +524,7 @@ def _series_entry(series: Any) -> Dict[str, Any]:
     return _clean_dict(entry)
 
 
-def _stored_series(raw: Any) -> List[Dict[str, Any]]:
+def _stored_series(raw: Any) -> list[dict[str, Any]]:
     """The ``series`` stored in a chart's editor attributes (a JSON string or a list)."""
     if isinstance(raw, str):
         try:
@@ -534,7 +535,7 @@ def _stored_series(raw: Any) -> List[Dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
 
 
-def _merge_series_entry(series: Any, entry: Dict[str, Any], stored: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _merge_series_entry(series: Any, entry: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
     """``entry`` (from the model) over ``stored`` (from the editor), in the stored key order.
 
     The model's keys win; a model key the entry lacks was removed in B-UML and is
@@ -551,7 +552,7 @@ def _merge_series_entry(series: Any, entry: Dict[str, Any], stored: Optional[Dic
     return merged
 
 
-def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
+def _apply_chart_series_attributes(chart: Any, attrs: dict[str, Any]) -> None:
     """Write the chart's series as the editor's ``series`` attribute.
 
     The model is the source of truth for the series list, as for a map's layers
@@ -581,7 +582,7 @@ def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
     attrs["series"] = entries if isinstance(raw, list) else json.dumps(entries)
 
 
-def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
+def _apply_button_attributes(button: Button, attrs: dict[str, Any]) -> None:
     attrs.setdefault("button-label", button.label or button.name or "Button")
     action_type = attrs.get("action-type")
     if not action_type:
@@ -619,7 +620,7 @@ def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
         crud_entity = _resolve_crud_target(button)
         if crud_entity:
             attrs["crud-entity"] = crud_entity
-def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> None:
+def _apply_data_list_attributes(data_list: DataList, attrs: dict[str, Any]) -> None:
     sources = list(getattr(data_list, "list_sources", []) or [])
     if not sources:
         return
@@ -638,7 +639,7 @@ def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> N
         attrs.setdefault("label-field", label_field)
     if value_field:
         attrs.setdefault("data-field", value_field)
-def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> None:
+def _apply_line_chart_attributes(chart: LineChart, attrs: dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
@@ -650,7 +651,7 @@ def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> Non
     attrs.setdefault("show-tooltip", chart.show_tooltip)
     attrs.setdefault("curve-type", chart.curve_type)
     attrs.setdefault("animate", chart.animate)
-def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
+def _apply_bar_chart_attributes(chart: BarChart, attrs: dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
@@ -661,7 +662,7 @@ def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("show-grid", chart.show_grid)
     attrs.setdefault("show-legend", chart.show_legend)
     attrs.setdefault("stacked", chart.stacked)
-def _apply_pie_chart_attributes(chart: PieChart, attrs: Dict[str, Any]) -> None:
+def _apply_pie_chart_attributes(chart: PieChart, attrs: dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
@@ -670,7 +671,7 @@ def _apply_pie_chart_attributes(chart: PieChart, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("label-position", _enum_value(chart.label_position))
     attrs.setdefault("legend-position", _enum_value(chart.legend_position))
     attrs.setdefault("padding-angle", chart.padding_angle)
-def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> None:
+def _apply_radar_chart_attributes(chart: RadarChart, attrs: dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
@@ -678,13 +679,13 @@ def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> N
     attrs.setdefault("show-grid", chart.show_grid)
     attrs.setdefault("show-tooltip", chart.show_tooltip)
     attrs.setdefault("show-radius-axis", chart.show_radius_axis)
-def _apply_radial_bar_chart_attributes(chart: RadialBarChart, attrs: Dict[str, Any]) -> None:
+def _apply_radial_bar_chart_attributes(chart: RadialBarChart, attrs: dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
     attrs.setdefault("start-angle", chart.start_angle)
     attrs.setdefault("end-angle", chart.end_angle)
-def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
+def _apply_table_attributes(chart: Table, attrs: dict[str, Any]) -> None:
     """Apply Table-specific attributes to the attributes dict."""
     _apply_chart_data_binding_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
@@ -728,7 +729,7 @@ def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
 
     if columns_list:
         attrs["columns"] = columns_list
-def _apply_metric_card_attributes(card: MetricCard, attrs: Dict[str, Any]) -> None:
+def _apply_metric_card_attributes(card: MetricCard, attrs: dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(card, attrs)
     # metric_title defaults to "Metric Title"; a card titled only via ``title`` keeps it.
     metric_title = card.metric_title if card.metric_title != "Metric Title" else None
@@ -739,7 +740,7 @@ def _apply_metric_card_attributes(card: MetricCard, attrs: Dict[str, Any]) -> No
     attrs.setdefault("show-trend", getattr(card, "show_trend", True))
     attrs.setdefault("positive-color", getattr(card, "positive_color", "#27ae60"))
     attrs.setdefault("negative-color", getattr(card, "negative_color", "#e74c3c"))
-def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
+def _apply_map_attributes(map_comp: Map, attrs: dict[str, Any]) -> None:
     """Expose Map traits for the GrapesJS round-trip.
 
     Emits ``map-title``, ``map-latitude``, ``map-longitude``, ``map-zoom``, and
@@ -788,10 +789,10 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
     attrs["map-layers"] = json.dumps(layer_entries)
 
 
-def _apply_agent_component_attributes(agent: AgentComponent, attrs: Dict[str, Any]) -> None:
+def _apply_agent_component_attributes(agent: AgentComponent, attrs: dict[str, Any]) -> None:
     attrs.setdefault("agent-name", getattr(agent, "agent_name", None) or "")
     attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or "BESSER Agent")
-def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
+def _apply_alert_attributes(alert: Alert, attrs: dict[str, Any]) -> None:
     """Expose Alert traits so parse_alert can rebuild them on re-import.
 
     Mirrors the JSON keys read by
@@ -809,7 +810,7 @@ def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     if content:
         attrs.setdefault("data-content", content)
     attrs.setdefault("data-dismissible", "true" if getattr(alert, "dismissible", False) else "false")
-def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> None:
+def _apply_input_field_attributes(field: InputField, attrs: dict[str, Any]) -> None:
     """Expose InputField traits so parse_input_field can rebuild them on re-import.
 
     Emits the ``data-*`` keys read by
@@ -853,7 +854,7 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
     bound_attribute = getattr(getattr(field, "data_binding", None), "data_field", None)
     if bound_attribute is not None:
         attrs.setdefault("data-field-name", bound_attribute.name)
-def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
+def _apply_form_attributes(form: Form, attrs: dict[str, Any]) -> None:
     """Expose Form traits in the exported JSON.
 
     ``form-title``/``method`` are kept for backward compatibility. The new PR #563
@@ -877,19 +878,19 @@ def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
     domain = getattr(getattr(form, "data_binding", None), "domain_concept", None)
     if domain is not None:
         attrs.setdefault("data-source", _element_ref(domain))
-def _apply_image_attributes(image: Image, attrs: Dict[str, Any]) -> None:
+def _apply_image_attributes(image: Image, attrs: dict[str, Any]) -> None:
     if getattr(image, "source", None):
         attrs.setdefault("src", image.source)
     if getattr(image, "description", None):
         attrs.setdefault("alt", image.description)
-def _apply_link_attributes(link: Link, attrs: Dict[str, Any]) -> None:
+def _apply_link_attributes(link: Link, attrs: dict[str, Any]) -> None:
     if getattr(link, "url", None):
         attrs.setdefault("href", link.url)
     if getattr(link, "target", None):
         attrs.setdefault("target", link.target)
     if getattr(link, "rel", None):
         attrs.setdefault("rel", link.rel)
-def _apply_embedded_content_attributes(content: EmbeddedContent, attrs: Dict[str, Any]) -> None:
+def _apply_embedded_content_attributes(content: EmbeddedContent, attrs: dict[str, Any]) -> None:
     if getattr(content, "source", None):
         attrs.setdefault("src", content.source)
     if getattr(content, "content_type", None):
@@ -897,10 +898,10 @@ def _apply_embedded_content_attributes(content: EmbeddedContent, attrs: Dict[str
 # ---------------------------------------------------------------------------
 # Utility helpers
 # ---------------------------------------------------------------------------
-def _style_dict_from_layout(layout: Optional[Layout]) -> Dict[str, Any]:
+def _style_dict_from_layout(layout: Layout | None) -> dict[str, Any]:
     if not layout:
         return {}
-    css: Dict[str, Any] = {}
+    css: dict[str, Any] = {}
     layout_type = getattr(layout, "layout_type", None)
     if layout_type == LayoutType.FLEX:
         css["display"] = "flex"
@@ -926,10 +927,10 @@ def _style_dict_from_layout(layout: Optional[Layout]) -> Dict[str, Any]:
         if value:
             css[attr.replace("_", "-")] = value
     return css
-def _styling_to_css(styling: Optional[Styling]) -> Dict[str, Any]:
+def _styling_to_css(styling: Styling | None) -> dict[str, Any]:
     if not styling:
         return {}
-    css: Dict[str, Any] = {}
+    css: dict[str, Any] = {}
     size = getattr(styling, "size", None)
     if size:
         if getattr(size, "width", None) not in (None, "", "auto"):
@@ -973,11 +974,11 @@ def _styling_to_css(styling: Optional[Styling]) -> Dict[str, Any]:
     layout = getattr(styling, "layout", None)
     css.update(_style_dict_from_layout(layout))
     return {k: v for k, v in css.items() if v not in (None, "", "auto")}
-def _denormalize_styles(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _denormalize_styles(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert normalized style entries back into GrapesJS selector objects."""
-    denormalized: List[Dict[str, Any]] = []
+    denormalized: list[dict[str, Any]] = []
     for entry in entries or []:
-        selectors: List[Any] = []
+        selectors: list[Any] = []
         for selector in entry.get("selectors", []):
             if isinstance(selector, str) and selector.startswith("."):
                 selectors.append({"name": selector[1:], "private": 1})
@@ -986,7 +987,7 @@ def _denormalize_styles(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
         style = {
             _to_kebab_case(k): v for k, v in (entry.get("style") or {}).items()
         }
-        normalized_entry: Dict[str, Any] = {"selectors": selectors, "style": style}
+        normalized_entry: dict[str, Any] = {"selectors": selectors, "style": style}
         if entry.get("selectorsAdd"):
             normalized_entry["selectorsAdd"] = entry["selectorsAdd"]
         denormalized.append(normalized_entry)
@@ -1013,7 +1014,7 @@ def _scan_outside_quotes(text: str, start: int):
         i += 1
 
 
-def _split_declarations(body: str) -> Dict[str, Any]:
+def _split_declarations(body: str) -> dict[str, Any]:
     """Parse ``prop:value;...`` into a dict, ignoring ``;`` inside parentheses."""
     parts, depth, last = [], 0, 0
     for i, ch in _scan_outside_quotes(body, 0):
@@ -1025,7 +1026,7 @@ def _split_declarations(body: str) -> Dict[str, Any]:
             parts.append(body[last:i])
             last = i + 1
     parts.append(body[last:])
-    style: Dict[str, Any] = {}
+    style: dict[str, Any] = {}
     for part in parts:
         prop, sep, value = part.partition(":")
         if sep and prop.strip() and value.strip():
@@ -1034,8 +1035,8 @@ def _split_declarations(body: str) -> Dict[str, Any]:
 
 
 def _stylesheet_to_styles(
-    css: str, at_rule_type: Optional[str] = None, media_text: str = ""
-) -> List[Dict[str, Any]]:
+    css: str, at_rule_type: str | None = None, media_text: str = ""
+) -> list[dict[str, Any]]:
     """Convert a GUIModel stylesheet back into GrapesJS rule objects.
 
     Inverse of ``build_stylesheet`` in the json_to_buml GUI processor: a plain
@@ -1044,7 +1045,7 @@ def _stylesheet_to_styles(
     ``mediaText``.
     """
     css = re.sub(r"/\*.*?\*/", "", css or "", flags=re.S)
-    rules: List[Dict[str, Any]] = []
+    rules: list[dict[str, Any]] = []
     start, depth, open_idx = 0, 0, -1
     for i, ch in _scan_outside_quotes(css, 0):
         if ch == "{":
@@ -1065,7 +1066,7 @@ def _stylesheet_to_styles(
                     rules.append({"selectors": [], "selectorsAdd": "", "atRuleType": name,
                                   "singleAtRule": True, "style": _split_declarations(body)})
                 continue
-            rule: Dict[str, Any] = {"selectors": [], "style": _split_declarations(body)}
+            rule: dict[str, Any] = {"selectors": [], "style": _split_declarations(body)}
             match = _SIMPLE_SELECTOR.match(prelude)
             if match:
                 rule["selectors"] = [
@@ -1083,7 +1084,7 @@ def _stylesheet_to_styles(
     return rules
 
 
-def _sorted_elements(elements: Iterable[ViewComponent]) -> List[ViewComponent]:
+def _sorted_elements(elements: Iterable[ViewComponent]) -> list[ViewComponent]:
     # An element built without a display_order (None) sorts after the ordered
     # ones; comparing None with a number raised and emptied the whole import.
     def _key(elem):
@@ -1091,12 +1092,12 @@ def _sorted_elements(elements: Iterable[ViewComponent]) -> List[ViewComponent]:
         return (order is None, order if order is not None else 0, getattr(elem, "name", "") or "")
 
     return sorted(elements or [], key=_key)
-def _sorted_screens(screens: Iterable[Screen]) -> List[Screen]:
+def _sorted_screens(screens: Iterable[Screen]) -> list[Screen]:
     return sorted(
         screens or [],
         key=lambda scr: getattr(scr, "name", ""),
     )
-def _serialize_classes(classes: Optional[Iterable[str]]) -> Optional[List[Dict[str, Any]]]:
+def _serialize_classes(classes: Iterable[str] | None) -> list[dict[str, Any]] | None:
     if not classes:
         return None
     normalized = []
@@ -1104,8 +1105,8 @@ def _serialize_classes(classes: Optional[Iterable[str]]) -> Optional[List[Dict[s
         if cls:
             normalized.append({"name": cls})
     return normalized or None
-def _normalize_attributes(attrs: Dict[str, Any]) -> Dict[str, Any]:
-    normalized: Dict[str, Any] = {}
+def _normalize_attributes(attrs: dict[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
     for key, value in (attrs or {}).items():
         normalized[key] = _normalize_value(value)
     return normalized
@@ -1123,14 +1124,14 @@ def _normalize_value(value: Any) -> Any:
     if hasattr(value, "value"):
         return value.value
     return str(value)
-def _clean_dict(data: Dict[str, Any]) -> Dict[str, Any]:
+def _clean_dict(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if v not in (None, "", [], {})}
-def _slugify(name: Optional[str]) -> str:
+def _slugify(name: str | None) -> str:
     if not name:
         return ""
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", name.strip())
     return cleaned.strip("-").lower()
-def _element_ref(element: Any) -> Optional[str]:
+def _element_ref(element: Any) -> str | None:
     """How the editor refers to a domain element: its id when it has one, else its name."""
     element_id = getattr(element, "id", None)
     if isinstance(element_id, str) and element_id:
@@ -1138,7 +1139,7 @@ def _element_ref(element: Any) -> Optional[str]:
     return getattr(element, "name", None)
 def _generate_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
-def _enum_value(value: Any) -> Optional[str]:
+def _enum_value(value: Any) -> str | None:
     if value is None:
         return None
     if hasattr(value, "value"):
@@ -1150,7 +1151,7 @@ def _to_kebab_case(value: str) -> str:
     if not value:
         return value
     return re.sub(r"(?<!^)(?=[A-Z])", "-", value).replace("_", "-").lower()
-def _infer_component_type(element: ViewComponent) -> Optional[str]:
+def _infer_component_type(element: ViewComponent) -> str | None:
     mapping = {
         Text: "text",
         Image: "image",
@@ -1178,7 +1179,7 @@ def _infer_component_type(element: ViewComponent) -> Optional[str]:
     if isinstance(element, ViewContainer):
         return "div"
     return None
-def _infer_button_action_type(button: Button) -> Optional[str]:
+def _infer_button_action_type(button: Button) -> str | None:
     events = getattr(button, "events", None)
     if not events:
         return None
@@ -1195,7 +1196,7 @@ def _infer_button_action_type(button: Button) -> Optional[str]:
             if isinstance(action, Delete):
                 return "delete"
     return None
-def _resolve_target_screen_id(button: Button) -> Optional[str]:
+def _resolve_target_screen_id(button: Button) -> str | None:
     events = getattr(button, "events", None)
     if not events:
         return None
@@ -1210,7 +1211,7 @@ def _resolve_target_screen_id(button: Button) -> Optional[str]:
                         or getattr(target, "name", None)
                     )
     return None
-def _resolve_crud_target(button: Button) -> Optional[str]:
+def _resolve_crud_target(button: Button) -> str | None:
     events = getattr(button, "events", None)
     if not events:
         return None
@@ -1221,7 +1222,7 @@ def _resolve_crud_target(button: Button) -> Optional[str]:
                 if target and getattr(target, "name", None):
                     return target.name
     return None
-def _empty_gui_project() -> Dict[str, Any]:
+def _empty_gui_project() -> dict[str, Any]:
     """Return a minimal valid GrapesJS project payload."""
     return {
         "pages": [
@@ -1245,12 +1246,12 @@ def _empty_gui_project() -> Dict[str, Any]:
         "symbols": [],
         "version": "0.21.13",
     }
-def _build_menu_components(menu: Menu) -> List[Dict[str, Any]]:
+def _build_menu_components(menu: Menu) -> list[dict[str, Any]]:
     items = sorted(
         getattr(menu, "menuItems", []) or [],
         key=lambda item: getattr(item, "label", ""),
     )
-    components: List[Dict[str, Any]] = []
+    components: list[dict[str, Any]] = []
     for item in items:
         label = getattr(item, "label", None) or "Menu Item"
         link_attrs = {

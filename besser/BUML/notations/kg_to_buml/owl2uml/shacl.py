@@ -16,13 +16,15 @@ shape's target class. Constraints with no OCL equivalent (``sh:nodeKind``, ``sh:
 """
 from __future__ import annotations
 
-from rdflib import Namespace, URIRef, Literal
-from rdflib.namespace import RDF
+from rdflib import Literal, Namespace, URIRef
 from rdflib.collection import Collection as RDFList
-from . import naming
+from rdflib.namespace import RDF
+
 from besser.BUML.metamodel.kg.constants import (
     SH as SH_NS,
 )
+
+from . import naming
 
 SH = Namespace(SH_NS)
 

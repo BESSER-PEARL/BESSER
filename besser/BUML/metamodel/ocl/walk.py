@@ -17,8 +17,11 @@ Children-visiting policy:
 """
 
 from besser.BUML.metamodel.ocl.ocl import (
-    OperationCallExpression, LoopExp, IfExp, PropertyCallExpression,
+    IfExp,
     InfixOperator,
+    LoopExp,
+    OperationCallExpression,
+    PropertyCallExpression,
 )
 
 

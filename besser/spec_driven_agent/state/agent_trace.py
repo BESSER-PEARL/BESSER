@@ -43,18 +43,19 @@ import re
 import stat
 import threading
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
 
+from besser.utilities.provenance import ATTRIBUTION_FILENAME, PROVENANCE_FILENAME
+from besser.utilities.secret_redaction import redact_text
 from besser.utilities.workspace_fs import (
-    is_text,
     is_plain_entry,
+    is_text,
     open_plain,
     walk_plain,
     write_atomic_plain,
 )
-from besser.utilities.provenance import ATTRIBUTION_FILENAME, PROVENANCE_FILENAME
-from besser.utilities.secret_redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ KIND_HUMAN = "human"
 KIND_UNKNOWN = "unknown"
 
 
-def generator_contributor(name: str, besser_version: Optional[str] = None) -> dict:
+def generator_contributor(name: str, besser_version: str | None = None) -> dict:
     """A deterministic BESSER generator (``unknown`` in the Agent Trace record)."""
     contributor = {"kind": KIND_GENERATOR, "generator": str(name)}
     if besser_version:
@@ -109,7 +110,7 @@ def generator_contributor(name: str, besser_version: Optional[str] = None) -> di
     return contributor
 
 
-def ai_contributor(model_id: Optional[str], run_id: Optional[str] = None) -> dict:
+def ai_contributor(model_id: str | None, run_id: str | None = None) -> dict:
     """The LLM of one run."""
     contributor: dict[str, Any] = {"kind": KIND_AI}
     if model_id:
@@ -135,7 +136,7 @@ _PUBLIC_MODEL_PROVIDERS = frozenset({"anthropic", "openai", "mistral", "nebius"}
 _SAFE_MODEL_ID = re.compile(r"^[A-Za-z0-9._:/@-]{1,100}$")
 
 
-def normalize_model_id(provider: Optional[str], model: Optional[str]) -> Optional[str]:
+def normalize_model_id(provider: str | None, model: str | None) -> str | None:
     """The model label a pushed file may carry: ``provider/model-name`` (models.dev
     convention) for a public provider, else the bare route name.
 
@@ -157,7 +158,7 @@ def _line_hash(line: str) -> str:
     return hashlib.sha256(line.encode("utf-8")).hexdigest()[:_HASH_LEN]
 
 
-def read_text_bytes(workspace: str, rel: str) -> Optional[bytes]:
+def read_text_bytes(workspace: str, rel: str) -> bytes | None:
     """The file's content, or None when it is not attributable
     (absent, a link or reached through one, special, too large, or not text)."""
     try:
@@ -170,7 +171,7 @@ def read_text_bytes(workspace: str, rel: str) -> Optional[bytes]:
     return data if is_text(data) else None
 
 
-def read_text_lines(workspace: str, rel: str) -> Optional[list[str]]:
+def read_text_lines(workspace: str, rel: str) -> list[str] | None:
     """The file's lines without line endings, or None when it is not attributable (see :func:`read_text_bytes`)."""
     data = read_text_bytes(workspace, rel)
     return None if data is None else data.decode("utf-8").splitlines()
@@ -196,7 +197,7 @@ class AttributionState:
     # -- persistence -------------------------------------------------------
 
     @classmethod
-    def load(cls, workspace: str) -> Optional["AttributionState"]:
+    def load(cls, workspace: str) -> AttributionState | None:
         """The workspace's stored state, or None when there is none.
 
         Raises :class:`AttributionStateError` when a state is there but cannot
@@ -224,7 +225,7 @@ class AttributionState:
         return state
 
     @classmethod
-    def _from_payload(cls, data: Any) -> Optional["AttributionState"]:
+    def _from_payload(cls, data: Any) -> AttributionState | None:
         """The state a parsed state file describes, or None when it is malformed."""
         if data.get("broken"):
             raise AttributionStateError("attribution state was marked broken by a failed update")
@@ -377,7 +378,7 @@ def _skipped_file(name: str, file_globs: list[str]) -> bool:
 
 
 def iter_attributable_files(
-    workspace: str, excluded: Optional[Iterable[str]] = None
+    workspace: str, excluded: Iterable[str] | None = None
 ) -> Iterable[str]:
     """Workspace-relative paths (``/``-separated) of the files a trace covers.
 
@@ -435,7 +436,7 @@ def record_generated_files(
     workspace: str,
     rel_paths: Iterable[str],
     generator: str,
-    besser_version: Optional[str] = None,
+    besser_version: str | None = None,
 ) -> None:
     """Attribute the files a BESSER generator just wrote to that generator.
 
@@ -468,7 +469,7 @@ def record_merged_files(
     rel_paths: Iterable[str],
     moves: dict[str, str],
     generator: str,
-    besser_version: Optional[str] = None,
+    besser_version: str | None = None,
 ) -> None:
     """Attribute the lines a merge brought into edited generated files to the generator.
 
@@ -495,8 +496,8 @@ def record_merged_files(
 def reconcile_workspace(
     workspace: str,
     contributor: dict,
-    excluded: Optional[Iterable[str]] = None,
-    paths: Optional[Iterable[str]] = None,
+    excluded: Iterable[str] | None = None,
+    paths: Iterable[str] | None = None,
 ) -> AttributionState:
     """Give every changed or new line in the workspace to ``contributor``.
 
@@ -513,8 +514,8 @@ def _reconcile(
     state: AttributionState,
     workspace: str,
     contributor: dict,
-    excluded: Optional[Iterable[str]],
-    paths: Optional[Iterable[str]],
+    excluded: Iterable[str] | None,
+    paths: Iterable[str] | None,
 ) -> AttributionState:
     if paths is None:
         current = set(iter_attributable_files(workspace, excluded))
@@ -534,7 +535,7 @@ def _reconcile(
     return state
 
 
-def seed_attribution(workspace: str, excluded: Optional[Iterable[str]] = None) -> bool:
+def seed_attribution(workspace: str, excluded: Iterable[str] | None = None) -> bool:
     """Bring a freshly seeded workspace's attribution up to date.
 
     The seed carries the previous run's state when it has one (a run seeded
@@ -596,11 +597,11 @@ def build_trace_record(
     state: AttributionState,
     *,
     run_id: str,
-    besser_version: Optional[str] = None,
-    base_generator: Optional[str] = None,
-    model_id: Optional[str] = None,
-    record_id: Optional[str] = None,
-    timestamp: Optional[str] = None,
+    besser_version: str | None = None,
+    base_generator: str | None = None,
+    model_id: str | None = None,
+    record_id: str | None = None,
+    timestamp: str | None = None,
 ) -> dict:
     """The Agent Trace record for the workspace's current files.
 
@@ -656,7 +657,7 @@ def build_trace_record(
     return {
         "version": AGENT_TRACE_VERSION,
         "id": record_id or str(uuid.uuid4()),
-        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "timestamp": timestamp or datetime.now(UTC).isoformat(timespec="seconds"),
         "tool": tool,
         "files": files,
         "metadata": {METADATA_KEY: metadata},
@@ -680,7 +681,7 @@ def write_trace_record(workspace: str, record: dict, run_id: str) -> str:
     return path
 
 
-def ai_share(state: AttributionState, run_id: Optional[str] = None, max_files: int = 200) -> dict:
+def ai_share(state: AttributionState, run_id: str | None = None, max_files: int = 200) -> dict:
     """AI-written share of the final lines, overall and per file.
 
     ``aiLines`` counts lines attributed to any run's LLM; ``aiLinesThisRun``

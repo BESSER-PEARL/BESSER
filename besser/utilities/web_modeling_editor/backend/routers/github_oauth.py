@@ -9,7 +9,7 @@ fallback to in-memory storage when the cryptography package is absent.
 
 import logging
 import secrets
-from typing import Optional
+
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
@@ -17,32 +17,35 @@ logger = logging.getLogger(__name__)
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    GitHubSessionsDep,
+    SettingsDep,
+)
+from besser.utilities.web_modeling_editor.backend.models.responses import ResponseModel
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
     GitHubSessions,
 )
-from besser.utilities.web_modeling_editor.backend.dependencies import GitHubSessionsDep, SettingsDep
-from besser.utilities.web_modeling_editor.backend.models.responses import ResponseModel
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 
 class GitHubOAuthResponse(ResponseModel):
     """Response model for OAuth flow."""
     success: bool
-    authenticated: Optional[bool] = None
-    session_id: Optional[str] = None
-    user: Optional[str] = None
-    avatar: Optional[str] = None
-    username: Optional[str] = None
-    error: Optional[str] = None
+    authenticated: bool | None = None
+    session_id: str | None = None
+    user: str | None = None
+    avatar: str | None = None
+    username: str | None = None
+    error: str | None = None
 
 
 router = APIRouter(prefix="/github", tags=["GitHub OAuth"])
 
 
 def github_session_id(
-    header: Optional[str] = Header(None, alias="X-GitHub-Session"),
-    session_id: Optional[str] = Query(None, deprecated=True),
-) -> Optional[str]:
+    header: str | None = Header(None, alias="X-GitHub-Session"),
+    session_id: str | None = Query(None, deprecated=True),
+) -> str | None:
     """The request's GitHub session: the ``X-GitHub-Session`` header.
 
     For one release after the move to the header, a client that still sends
@@ -177,7 +180,7 @@ async def github_callback(code: str, state: str, settings: SettingsDep, github_s
 @router.get("/auth/status")
 async def get_auth_status(
     github_sessions: GitHubSessionsDep,
-    session_id: Optional[str] = Depends(github_session_id),
+    session_id: str | None = Depends(github_session_id),
 ) -> GitHubOAuthResponse:
     """
     Check GitHub authentication status.
@@ -215,8 +218,8 @@ class LogoutRequest(BaseModel):
 async def github_logout(
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
-    body: Optional[LogoutRequest] = None,
-    session_id: Optional[str] = Query(None, deprecated=True),
+    body: LogoutRequest | None = None,
+    session_id: str | None = Query(None, deprecated=True),
 ):
     """End the BESSER session and revoke its GitHub token.
 
@@ -254,7 +257,7 @@ async def _revoke_github_token(settings: BackendSettings, access_token: str) -> 
         logger.warning("Could not revoke the GitHub token at logout", exc_info=True)
 
 
-def get_user_token(github_sessions: GitHubSessions, session_id: str) -> Optional[str]:
+def get_user_token(github_sessions: GitHubSessions, session_id: str) -> str | None:
     """
     Get user's GitHub access token from session.
 
@@ -280,7 +283,7 @@ BESSER_REPO_NAME = "BESSER"
 @router.get("/star/status")
 async def get_star_status(
     github_sessions: GitHubSessionsDep,
-    session_id: Optional[str] = Depends(github_session_id),
+    session_id: str | None = Depends(github_session_id),
 ):
     """Check if the authenticated user has starred the BESSER repository."""
     token = get_user_token(github_sessions, session_id)
@@ -305,7 +308,7 @@ async def get_star_status(
 @router.put("/star")
 async def star_besser_repo(
     github_sessions: GitHubSessionsDep,
-    session_id: Optional[str] = Depends(github_session_id),
+    session_id: str | None = Depends(github_session_id),
 ):
     """Star the BESSER repository on behalf of the authenticated user."""
     token = get_user_token(github_sessions, session_id)
@@ -332,7 +335,7 @@ async def star_besser_repo(
 @router.delete("/star")
 async def unstar_besser_repo(
     github_sessions: GitHubSessionsDep,
-    session_id: Optional[str] = Depends(github_session_id),
+    session_id: str | None = Depends(github_session_id),
 ):
     """Unstar the BESSER repository on behalf of the authenticated user."""
     token = get_user_token(github_sessions, session_id)

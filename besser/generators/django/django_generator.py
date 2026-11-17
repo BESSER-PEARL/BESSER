@@ -8,14 +8,22 @@ import re
 import shutil
 import subprocess
 import sys
+
 from jinja2 import Environment, FileSystemLoader
-from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
-from besser.BUML.metamodel.structural import DomainModel, PrimitiveDataType, Enumeration
-from besser.generators.default_literals import register_default_literals
+
+from besser.BUML.metamodel.gui import (
+    Button,
+    DataList,
+    DataSourceElement,
+    GUIModel,
+    Module,
+)
+from besser.BUML.metamodel.structural import DomainModel, Enumeration, PrimitiveDataType
 from besser.generators import GeneratorInterface
-from besser.generators.settings import subprocess_timeout
+from besser.generators.default_literals import register_default_literals
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.settings import subprocess_timeout
 from besser.generators.structural_utils import normalize_method_code
 from besser.utilities import sort_by_timestamp
 
@@ -192,9 +200,7 @@ class DjangoGenerator(GeneratorInterface):
             if ends[0].multiplicity.max == 1 and ends[1].multiplicity.max == 1:
                 if ends[1].is_navigable and not ends[0].is_navigable:
                     self.one_to_one[association.name] = ends[0].type.name
-                elif not ends[1].is_navigable and ends[0].is_navigable:
-                    self.one_to_one[association.name] = ends[1].type.name
-                elif ends[1].multiplicity.min == 0:
+                elif not ends[1].is_navigable and ends[0].is_navigable or ends[1].multiplicity.min == 0:
                     self.one_to_one[association.name] = ends[1].type.name
                 else:
                     self.one_to_one[association.name] = ends[0].type.name
@@ -210,9 +216,7 @@ class DjangoGenerator(GeneratorInterface):
             elif ends[0].multiplicity.max > 1 and ends[1].multiplicity.max > 1:
                 if ends[1].is_navigable and not ends[0].is_navigable:
                     self.many_to_many[association.name] = ends[0].type.name
-                elif not ends[1].is_navigable and ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[1].type.name
-                elif ends[0].multiplicity.min >= 1:
+                elif not ends[1].is_navigable and ends[0].is_navigable or ends[0].multiplicity.min >= 1:
                     self.many_to_many[association.name] = ends[1].type.name
                 else:
                     self.many_to_many[association.name] = ends[0].type.name
@@ -638,7 +642,7 @@ JAZZMIN_SETTINGS = {{
 }}
 """
         # I/O errors propagate: generate() reports and re-raises them.
-        with open(settings_file_path, 'r', encoding='utf-8') as file:
+        with open(settings_file_path, encoding='utf-8') as file:
             content = file.readlines()
 
         # Ensure 'import os' is present

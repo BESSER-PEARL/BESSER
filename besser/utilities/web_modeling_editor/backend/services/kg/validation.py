@@ -16,7 +16,7 @@ than queued.
 
 import asyncio
 import threading
-from typing import List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 from besser.BUML.metamodel.kg import KnowledgeGraph
 from besser.BUML.notations.kg_to_buml import analyze_kg_for_class_diagram
@@ -84,7 +84,7 @@ async def run_consistency_check(kg: KnowledgeGraph, slots: threading.BoundedSema
             claimed = True
             return True
 
-    def _check() -> Optional[ConsistencyReport]:
+    def _check() -> ConsistencyReport | None:
         if not _claim():
             return None
         try:
@@ -119,7 +119,7 @@ def format_kg_finding(code: str, description: str, node_ids: Sequence[str]) -> s
 
 async def validate_knowledge_graph(
     kg: KnowledgeGraph, slots: threading.BoundedSemaphore,
-) -> Tuple[List[str], List[str]]:
+) -> tuple[list[str], list[str]]:
     """The ``(errors, warnings)`` of ``kg`` for ``/validate-diagram``.
 
     The same two checks the editor's Refine KG modal runs, so validating through
@@ -132,8 +132,8 @@ async def validate_knowledge_graph(
     out of time, a busy server or a server without pyshacl is a warning. Shapes
     pyshacl refuses to load are a finding about the KG, so they are an error.
     """
-    errors: List[str] = []
-    warnings: List[str] = []
+    errors: list[str] = []
+    warnings: list[str] = []
 
     preflight = await asyncio.to_thread(analyze_kg_for_class_diagram, kg)
     for issue in preflight.issues:

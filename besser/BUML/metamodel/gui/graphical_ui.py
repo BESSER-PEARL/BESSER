@@ -1,9 +1,14 @@
 from enum import Enum
-from typing import Dict, List, Optional
 
-from besser.BUML.metamodel.structural import NamedElement, Class, Property, Model, Element
-from besser.BUML.metamodel.gui.style import Styling, Layout
 from besser.BUML.metamodel.gui.binding import DataBinding
+from besser.BUML.metamodel.gui.style import Layout, Styling
+from besser.BUML.metamodel.structural import (
+    Class,
+    Element,
+    Model,
+    NamedElement,
+    Property,
+)
 
 
 # FileSourceType
@@ -210,9 +215,9 @@ class DataSourceElement(DataSource):
         fields: set[Property] | None = None,
         label_field: Property | None = None,
         value_field: Property | None = None,
-        field_names: Optional[List[str]] = None,
-        label_field_name: Optional[str] = None,
-        value_field_name: Optional[str] = None,
+        field_names: list[str] | None = None,
+        label_field_name: str | None = None,
+        value_field_name: str | None = None,
     ):
         super().__init__(name)
         self.dataSourceClass = dataSourceClass
@@ -264,12 +269,12 @@ class DataSourceElement(DataSource):
             self.__field_names = []
 
     @property
-    def field_names(self) -> List[str]:
+    def field_names(self) -> list[str]:
         """List[str]: Names of fields kept when the domain model is unresolved."""
         return self.__field_names
 
     @field_names.setter
-    def field_names(self, names: Optional[List[str]]):
+    def field_names(self, names: list[str] | None):
         self.__field_names = list(names or [])
 
     @property
@@ -298,7 +303,7 @@ class DataSourceElement(DataSource):
         return getattr(self, "__label_field_name", None)
 
     @label_field_name.setter
-    def label_field_name(self, name: Optional[str]):
+    def label_field_name(self, name: str | None):
         self.__label_field_name = name
 
     @property
@@ -307,7 +312,7 @@ class DataSourceElement(DataSource):
         return getattr(self, "__value_field_name", None)
 
     @value_field_name.setter
-    def value_field_name(self, name: Optional[str]):
+    def value_field_name(self, name: str | None):
         self.__value_field_name = name
 
     def __repr__(self):
@@ -421,7 +426,7 @@ class ViewElement(NamedElement):
         super().__init__(name, visibility, timestamp)
         self.description: str = description
         self.styling: Styling = styling
-        self._owner: "ViewContainer" = None
+        self._owner: ViewContainer = None
         self.component_id: str | None = component_id
         self.component_type: str | None = None
         self.tag_name: str | None = tag_name
@@ -965,9 +970,9 @@ class Link(ViewComponent):
         name: str,
         description: str,
         label: str = "",
-        url: Optional[str] = None,
-        target: Optional[str] = None,
-        rel: Optional[str] = None,
+        url: str | None = None,
+        target: str | None = None,
+        rel: str | None = None,
         visibility: str = "public",
         timestamp: int = None,
         styling: Styling = None,
@@ -988,27 +993,27 @@ class Link(ViewComponent):
         self.__label = value or ""
 
     @property
-    def url(self) -> Optional[str]:
+    def url(self) -> str | None:
         return self.__url
 
     @url.setter
-    def url(self, value: Optional[str]):
+    def url(self, value: str | None):
         self.__url = value
 
     @property
-    def target(self) -> Optional[str]:
+    def target(self) -> str | None:
         return self.__target
 
     @target.setter
-    def target(self, value: Optional[str]):
+    def target(self, value: str | None):
         self.__target = value
 
     @property
-    def rel(self) -> Optional[str]:
+    def rel(self) -> str | None:
         return self.__rel
 
     @rel.setter
-    def rel(self, value: Optional[str]):
+    def rel(self, value: str | None):
         self.__rel = value
 
     def __repr__(self):
@@ -1022,12 +1027,12 @@ class EmbeddedContent(ViewComponent):
         self,
         name: str,
         description: str,
-        source: Optional[str] = None,
-        content_type: Optional[str] = None,
+        source: str | None = None,
+        content_type: str | None = None,
         visibility: str = "public",
         timestamp: int = None,
         styling: Styling = None,
-        extra_props: Optional[Dict[str, str]] = None,
+        extra_props: dict[str, str] | None = None,
         **kwargs,
     ):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
@@ -1036,27 +1041,27 @@ class EmbeddedContent(ViewComponent):
         self.extra_props = extra_props
 
     @property
-    def source(self) -> Optional[str]:
+    def source(self) -> str | None:
         return self.__source
 
     @source.setter
-    def source(self, value: Optional[str]):
+    def source(self, value: str | None):
         self.__source = value
 
     @property
-    def content_type(self) -> Optional[str]:
+    def content_type(self) -> str | None:
         return self.__content_type
 
     @content_type.setter
-    def content_type(self, value: Optional[str]):
+    def content_type(self, value: str | None):
         self.__content_type = value
 
     @property
-    def extra_props(self) -> Dict[str, str]:
+    def extra_props(self) -> dict[str, str]:
         return self.__extra_props
 
     @extra_props.setter
-    def extra_props(self, props: Optional[Dict[str, str]]):
+    def extra_props(self, props: dict[str, str] | None):
         self.__extra_props = {str(k): str(v) for k, v in (props or {}).items() if v is not None}
 
     def __repr__(self):
@@ -1438,12 +1443,12 @@ class MenuItem(Element):
         rel (str | None): Relationship attribute for the link.
     """
 
-    def __init__(self, label: str, url: Optional[str] = None, target: Optional[str] = None, rel: Optional[str] = None):
+    def __init__(self, label: str, url: str | None = None, target: str | None = None, rel: str | None = None):
         super().__init__()
         self.label: str = label
-        self.url: Optional[str] = url
-        self.target: Optional[str] = target
-        self.rel: Optional[str] = rel
+        self.url: str | None = url
+        self.target: str | None = target
+        self.rel: str | None = rel
 
     def __repr__(self):
         return f'MenuItem(label={self.label}, url={self.url}, target={self.target})'

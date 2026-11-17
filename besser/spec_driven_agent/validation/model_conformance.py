@@ -25,9 +25,9 @@ import logging
 import os
 import re
 
-from besser.utilities.workspace_fs import read_plain_text, walk_plain
 from besser.spec_driven_agent.planning.model_change import match_classes
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
+from besser.utilities.workspace_fs import read_plain_text, walk_plain
 
 _ORM_FILE = "sql_alchemy.py"
 _SCHEMA_FILE = "pydantic_classes.py"

@@ -21,8 +21,12 @@ uses an explicit stack so substitution is correct under any nesting.
 
 from besser.BUML.metamodel.ocl.clone import clone
 from besser.BUML.metamodel.ocl.ocl import (
-    IfExp, InfixOperator, LoopExp, OperationCallExpression,
-    PropertyCallExpression, VariableExp,
+    IfExp,
+    InfixOperator,
+    LoopExp,
+    OperationCallExpression,
+    PropertyCallExpression,
+    VariableExp,
 )
 
 

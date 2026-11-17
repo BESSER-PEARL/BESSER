@@ -29,13 +29,28 @@ import os
 import re
 import time
 import uuid
-from typing import AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
 import httpx
 from fastapi import APIRouter, File, Header, HTTPException, Path, Query, UploadFile
 from fastapi.responses import StreamingResponse
 
+from besser.llm.catalog import load_model_catalog
 from besser.spec_driven_agent.planning.model_change import compare_with_base
+from besser.spec_driven_agent.providers.llm_client import (
+    DEFAULT_MODELS as _LLM_DEFAULT_MODELS,
+    default_model as _llm_default_model,
+    free_alt_models,
+    free_fallback_model,
+    free_pilot_model,
+    free_tier_available,
+    free_tier_model,
+)
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    GitHubSessionsDep,
+    SettingsDep,
+    SpecDrivenRuntimeDep,
+)
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     ImportGeneratedCodeResponse,
     ImportGitHubRunRequest,
@@ -50,11 +65,15 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
     handle_endpoint_errors,
 )
-from besser.utilities.web_modeling_editor.backend.settings import is_demo_token
-from besser.utilities.web_modeling_editor.backend.dependencies import (
-    GitHubSessionsDep,
-    SettingsDep,
-    SpecDrivenRuntimeDep,
+from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import (
+    _github_status_error,
+    _sanitize_repo_name,
+)
+from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
+    get_user_token,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    UpstreamError,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     DurableRunManager,
@@ -62,42 +81,26 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     SmartGenerationRunner,
     SpecDrivenRuntime,
 )
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
-    assemble_models_from_project,
-)
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.preview import (
-    build_preview,
-)
-# Underscored names below are shared on purpose; tests patch them by name.
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
-    _locate_run_temp_dir,
-    run_download_dir,
-)
-from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
     MAX_GENERATED_CODE_BYTES,
     import_generated_code,
     import_run_from_github,
     push_run_to_github,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import UpstreamError
-from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
-    get_user_token,
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
+    assemble_models_from_project,
 )
-from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import (
-    _github_status_error,
-    _sanitize_repo_name,
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.preview import (
+    build_preview,
 )
-from besser.spec_driven_agent.providers.llm_client import DEFAULT_MODELS as _LLM_DEFAULT_MODELS
-from besser.spec_driven_agent.providers.llm_client import default_model as _llm_default_model
-from besser.llm.catalog import load_model_catalog
-from besser.spec_driven_agent.providers.llm_client import (
-    free_alt_models,
-    free_fallback_model,
-    free_pilot_model,
-    free_tier_available,
-    free_tier_model,
+
+# Underscored names below are shared on purpose; tests patch them by name.
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+    _locate_run_temp_dir,
+    run_download_dir,
 )
+from besser.utilities.web_modeling_editor.backend.settings import is_demo_token
+from besser.utilities.workspace_fs import open_plain
 
 logger = logging.getLogger(__name__)
 
@@ -135,8 +138,8 @@ def _safe_attachment_filename(filename: str, fallback: str) -> str:
 async def _stream_with_slot_release(
     inner: AsyncGenerator[bytes, None],
     runtime: SpecDrivenRuntime,
-    run_reservation: Optional[tuple[str, asyncio.Event]] = None,
-    after_release: Optional[Callable[[], Awaitable[None]]] = None,
+    run_reservation: tuple[str, asyncio.Event] | None = None,
+    after_release: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[bytes]:
     """Yield from an SSE generator and return its concurrency slot
     when the stream ends, regardless of outcome.
@@ -287,7 +290,7 @@ async def smart_generate(
     request: SmartGenerateRequest,
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> StreamingResponse:
     """Stream an LLM-orchestrated code generation run as SSE events.
 
@@ -474,7 +477,7 @@ async def stream_smart_run_events(
     runtime: SpecDrivenRuntimeDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
     after: int = Query(default=0, ge=0, le=_MAX_SQLITE_SEQUENCE),
-    last_event_id: Optional[str] = Header(default=None, alias="Last-Event-ID"),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ) -> StreamingResponse:
     """Replay events after a sequence, then follow the live producer.
 
@@ -899,7 +902,7 @@ async def push_spec_driven_to_github(
     github_sessions: GitHubSessionsDep,
     req: PushSmartToGitHubRequest,
     runtime: SpecDrivenRuntimeDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ) -> PushSmartToGitHubResponse:
     """Push a finished spec-driven generation run to a GitHub repository.
 
@@ -969,7 +972,7 @@ async def import_generated_code_run(
     github_sessions: GitHubSessionsDep,
     runtime: SpecDrivenRuntimeDep,
     file: UploadFile = File(...),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ) -> ImportGeneratedCodeResponse:
     """Store the output of a deterministic generator as a run, to push it to GitHub.
 
@@ -1028,7 +1031,7 @@ async def import_github_run(
     github_sessions: GitHubSessionsDep,
     req: ImportGitHubRunRequest,
     runtime: SpecDrivenRuntimeDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ) -> ImportGitHubRunResponse:
     """Import an existing BESSER-created GitHub repo as a modify seed.
 

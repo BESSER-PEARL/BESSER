@@ -7,10 +7,8 @@ re-run here, or to one of the LLM issues the editor round-trips in
 that cannot be applied is a ``ConversionError`` (HTTP 400).
 """
 
-from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.kg import KnowledgeGraph
-
 from besser.BUML.notations.kg_to_buml import (
     DeferredOrphanClassification,
     KGAction,
@@ -25,14 +23,16 @@ from besser.utilities.web_modeling_editor.backend.models.responses import (
     KGActionResponse,
     KGIssueResponse,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 
 def _dispatch(
     kg: KnowledgeGraph,
     issue: KGIssue,
     decision: str,
-    deferred_orphan_node_ids: Optional[List[str]],
+    deferred_orphan_node_ids: list[str] | None,
 ) -> KnowledgeGraph:
     """Apply one decision; a deferred orphan classification is collected, not applied.
 
@@ -60,9 +60,9 @@ def _dispatch(
 
 def apply_decisions(
     kg: KnowledgeGraph,
-    decisions: List[KGResolutionInput],
+    decisions: list[KGResolutionInput],
     *,
-    deferred_orphan_node_ids: Optional[List[str]] = None,
+    deferred_orphan_node_ids: list[str] | None = None,
 ) -> KnowledgeGraph:
     """Apply ``decisions`` to the issues of the static preflight of ``kg``.
 
@@ -99,19 +99,19 @@ def resolve_kg(kg: KnowledgeGraph, input_data: KGDiagramInput) -> KnowledgeGraph
     return apply_decisions(kg, input_data.resolutions)
 
 
-def _action(action: Optional[KGActionResponse]) -> Optional[KGAction]:
+def _action(action: KGActionResponse | None) -> KGAction | None:
     if action is None or not action.key:
         return None
     return KGAction(key=action.key, parameters=dict(action.parameters), label=action.label)
 
 
-def llm_issues_by_id(issues: List[KGIssueResponse]) -> Dict[str, KGIssue]:
+def llm_issues_by_id(issues: list[KGIssueResponse]) -> dict[str, KGIssue]:
     """Rebuild the :class:`KGIssue` objects of a round-tripped LLM issue list, by id.
 
     An issue without a recommended action has nothing to apply and is left out;
     one without a skip action gets a "keep as-is" no-op.
     """
-    out: Dict[str, KGIssue] = {}
+    out: dict[str, KGIssue] = {}
     for entry in issues:
         recommended = _action(entry.recommendedAction)
         if recommended is None:
@@ -130,10 +130,10 @@ def llm_issues_by_id(issues: List[KGIssueResponse]) -> Dict[str, KGIssue]:
 
 def apply_llm_decisions(
     kg: KnowledgeGraph,
-    issues: Optional[List[KGIssueResponse]],
-    decisions: Optional[List[KGResolutionInput]],
+    issues: list[KGIssueResponse] | None,
+    decisions: list[KGResolutionInput] | None,
     *,
-    deferred_orphan_node_ids: Optional[List[str]] = None,
+    deferred_orphan_node_ids: list[str] | None = None,
 ) -> KnowledgeGraph:
     """Apply decisions to round-tripped LLM issues.
 

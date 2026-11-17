@@ -48,16 +48,9 @@ Passes:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 import rdflib
-from besser.BUML.metamodel.kg.constants import (
-    CONSTRAINT_TARGET_CLASS,
-    CONSTRAINT_TARGET_PROPERTY,
-    OWL as OWL_NS,
-    SH as SH_NS,
-    SH_PROPERTY,
-)
 from rdflib import BNode, Literal, URIRef
 from rdflib.namespace import OWL, RDF, RDFS
 
@@ -69,6 +62,13 @@ from besser.BUML.metamodel.kg import (
     KGProperty,
     KGPropertyConstraint,
     KnowledgeGraph,
+)
+from besser.BUML.metamodel.kg.constants import (
+    CONSTRAINT_TARGET_CLASS,
+    CONSTRAINT_TARGET_PROPERTY,
+    OWL as OWL_NS,
+    SH as SH_NS,
+    SH_PROPERTY,
 )
 from besser.BUML.notations.kg_rdf._common import (
     KGConversionWarning,
@@ -146,9 +146,9 @@ def kg_to_rdf(
     kg: KnowledgeGraph,
     *,
     default_namespace: str = DEFAULT_NAMESPACE,
-    warnings: Optional[List[KGConversionWarning]] = None,
+    warnings: list[KGConversionWarning] | None = None,
     mirror_shapes: bool = False,
-) -> Tuple[rdflib.Graph, Optional[str]]:
+) -> tuple[rdflib.Graph, str | None]:
     """Project ``kg`` into a single graph carrying both OWL axioms and SHACL shapes.
 
     Returns ``(graph, base_namespace)``. For the conversion, the same graph
@@ -172,7 +172,7 @@ def kg_to_rdf(
 
     nodes = sorted(kg.nodes, key=lambda n: natural_key(n.id))
     edges = sorted(kg.edges, key=lambda e: natural_key(e.id))
-    terms: Dict[str, Any] = {n.id: term_for_node(n, default_namespace) for n in nodes}
+    terms: dict[str, Any] = {n.id: term_for_node(n, default_namespace) for n in nodes}
     folded = spec_folded_by_term(nodes, terms)
     handles = blank_handles(nodes, terms)
 
@@ -250,7 +250,7 @@ def _pass_a2_declarations(g, nodes, edges, terms, default_ns, warnings) -> None:
     reported as external stubs. A partially-edited graph — import a TTL, then
     add a class in the UI — gets exactly the missing declarations.
     """
-    typed: Dict[str, bool] = {}
+    typed: dict[str, bool] = {}
     for edge in edges:
         if str(edge.iri or "") != str(RDF.type):
             continue
@@ -270,15 +270,15 @@ def _pass_a2_declarations(g, nodes, edges, terms, default_ns, warnings) -> None:
             g.add((term, RDF.type, declaration))
 
 
-def _range_index(edges) -> Dict[str, List[str]]:
-    out: Dict[str, List[str]] = {}
+def _range_index(edges) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
     for edge in edges:
         if str(edge.iri or "") == str(RDFS.range):
             out.setdefault(edge.source.id, []).append(edge.target.iri or "")
     return out
 
 
-def _declaration_for(node: KGNode, ranges) -> Optional[URIRef]:
+def _declaration_for(node: KGNode, ranges) -> URIRef | None:
 
     if is_meta_vocab(node.iri):
         return None
@@ -293,7 +293,7 @@ def _declaration_for(node: KGNode, ranges) -> Optional[URIRef]:
     return None
 
 
-def _property_declaration(node: KGProperty, range_iris: List[str]) -> URIRef:
+def _property_declaration(node: KGProperty, range_iris: list[str]) -> URIRef:
     """Object vs datatype property, from the recorded kind or the range.
 
     A property with no range at all is treated as a datatype property, so it
@@ -461,7 +461,7 @@ def _copy_staged(g, staged, known_terms, folded) -> None:
     minted = {t for t in staged.all_nodes() if isinstance(t, BNode) and t not in known_terms}
     present = {(s, p) for s, p, _ in g}
 
-    def add_with_closure(triple, seen: Set[Any]) -> None:
+    def add_with_closure(triple, seen: set[Any]) -> None:
         g.add(triple)
         obj = triple[2]
         if obj in minted and obj not in seen:
@@ -469,7 +469,7 @@ def _copy_staged(g, staged, known_terms, folded) -> None:
             for inner in staged.triples((obj, None, None)):
                 add_with_closure(inner, seen)
 
-    grouped: Dict[Tuple[Any, Any], List[Any]] = {}
+    grouped: dict[tuple[Any, Any], list[Any]] = {}
     for s, p, o in staged:
         if s not in minted:
             grouped.setdefault((s, p), []).append(o)
@@ -493,7 +493,7 @@ def _stage_owl_restriction(staged, pc: KGPropertyConstraint, idx, terms, handles
     )
 
 
-def _shape_path(pc: KGPropertyConstraint, idx) -> Optional[Any]:
+def _shape_path(pc: KGPropertyConstraint, idx) -> Any | None:
     property_term = idx.pc_property.get(pc.id)
     if property_term is None and pc.metadata.get("onPropertyIri"):
         property_term = URIRef(pc.metadata["onPropertyIri"])
@@ -533,7 +533,7 @@ def _stage_node_shape_specs(staged, shape, nc: KGNodeConstraint, resolve_ref) ->
             emit_shacl_constraint(staged, shape, spec, resolve_ref, SH.NodeShape)
 
 
-def _is_known_shacl_kind(kind: Optional[str]) -> bool:
+def _is_known_shacl_kind(kind: str | None) -> bool:
     return bool(kind) and (
         kind in SHACL_PROPERTY_KINDS or kind in SHACL_NODE_KINDS or kind in SHACL_LOGICAL_KINDS
     )
@@ -595,7 +595,7 @@ def _pass_e_mirror(g, nodes, terms, idx, handles) -> None:
 # ----------------------------------------------------------------------
 
 
-def _base_namespace(g: rdflib.Graph) -> Optional[str]:
+def _base_namespace(g: rdflib.Graph) -> str | None:
     """Namespace stem of the ``owl:Ontology`` IRI, if the graph declares one.
 
     Used by the mapper to tell locally-defined classes from imported/foreign

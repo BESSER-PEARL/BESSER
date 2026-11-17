@@ -2,18 +2,55 @@
 Quantum diagram conversion from BUML to JSON format.
 """
 
-from typing import Dict, Any
+from typing import Any
 
 from besser.BUML.metamodel.quantum.quantum import (
-    QuantumCircuit, QuantumOperation, PrimitiveGate, ParametricGate,
-    ArithmeticGate, ModularArithmeticGate, ComparisonGate, QFTGate,
-    PhaseGradientGate, DisplayOperation, Measurement, PostSelection,
-    InputGate, OrderGate, ScalarGate, CustomGate, TimeDependentGate,
-    SpacerGate, HadamardGate, PauliXGate, PauliYGate, PauliZGate,
-    SwapGate, SGate, TGate, RXGate, RYGate, RZGate, PhaseGate,
-    ControlState, RXXGate, RZZGate, RZXGate, RYYGate, BellGate, iSwapGate, SqrtSwapGate,
-    CXGate, CYGate, CZGate, CHGate, CRXGate, CRYGate, CRZGate, CPhaseGate,
-    FunctionGate
+    ArithmeticGate,
+    BellGate,
+    CHGate,
+    ComparisonGate,
+    ControlState,
+    CPhaseGate,
+    CRXGate,
+    CRYGate,
+    CRZGate,
+    CustomGate,
+    CXGate,
+    CYGate,
+    CZGate,
+    DisplayOperation,
+    FunctionGate,
+    HadamardGate,
+    InputGate,
+    Measurement,
+    ModularArithmeticGate,
+    OrderGate,
+    ParametricGate,
+    PauliXGate,
+    PauliYGate,
+    PauliZGate,
+    PhaseGate,
+    PhaseGradientGate,
+    PostSelection,
+    PrimitiveGate,
+    QFTGate,
+    QuantumCircuit,
+    QuantumOperation,
+    RXGate,
+    RXXGate,
+    RYGate,
+    RYYGate,
+    RZGate,
+    RZXGate,
+    RZZGate,
+    ScalarGate,
+    SGate,
+    SpacerGate,
+    SqrtSwapGate,
+    SwapGate,
+    TGate,
+    TimeDependentGate,
+    iSwapGate,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
@@ -460,7 +497,7 @@ def _serialize_gates_to_columns(gates):
     }
 
 
-def quantum_buml_to_json(content: str) -> Dict[str, Any]:
+def quantum_buml_to_json(content: str) -> dict[str, Any]:
     """
     Convert quantum model Python code to the editor JSON format.
 

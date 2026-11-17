@@ -1,9 +1,12 @@
 from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker
-from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
+
 from besser.BUML.metamodel.structural import DomainModel
+from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
+
+from .plantUML_buml_listener import BUMLGenerationListener
 from .PlantUMLLexer import PlantUMLLexer
 from .PlantUMLParser import PlantUMLParser
-from .plantUML_buml_listener import BUMLGenerationListener
+
 
 def plantuml_to_buml(plantUML_model_path:str, buml_file_path:str = None):
     """Transforms a PlantUML model into a B-UML model.

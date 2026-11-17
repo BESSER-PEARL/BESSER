@@ -13,10 +13,11 @@ left out and the digest is passed through the spec-driven secret redaction.
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Optional
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.llm import extract_json
 from besser.spec_driven_agent.providers.llm_client import (
     FREE_TIER_PROVIDER,
     SPONSORED_PROVIDER,
@@ -25,19 +26,22 @@ from besser.spec_driven_agent.providers.llm_client import (
     sponsored_tier_available,
 )
 from besser.utilities.kg_llm_to_buml import convert_spec_json_to_buml
-from besser.llm import extract_json
+from besser.utilities.secret_redaction import redact_text
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
     process_class_diagram,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
+    sanitize_name,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.code_reverse import (
     _MAX_FILE_BYTES,
     _SKIPPED_DIRS,
     SCHEMA_MODEL_SOURCE,
     CodeAnalysis,
 )
-from besser.utilities.secret_redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +108,7 @@ class _DataFileRule:
     reason: str
     priority: int  # lower is read first
     matches_path: Callable[[str], bool]
-    content: Optional[re.Pattern] = None
+    content: re.Pattern | None = None
 
 
 def _name(path: str) -> str:
@@ -226,7 +230,7 @@ class RepoDigest:
     files: list[str] = field(default_factory=list)
 
 
-def should_read_with_ai(analysis: CodeAnalysis, model: Optional[DomainModel]) -> bool:
+def should_read_with_ai(analysis: CodeAnalysis, model: DomainModel | None) -> bool:
     """True when the exact reading found no model, or only Pydantic models and dataclasses.
 
     Those are mostly API request/response shapes, so the AI reads the whole repo first
@@ -241,7 +245,7 @@ def ai_reading_available(provider: str = FREE_TIER_PROVIDER) -> bool:
 
 
 def propose_model_with_ai(root: str, analysis: CodeAnalysis,
-                          provider: str = FREE_TIER_PROVIDER) -> Optional[DomainModel]:
+                          provider: str = FREE_TIER_PROVIDER) -> DomainModel | None:
     """A model proposed by the LLM from the repo at ``root``, or None when it could not read one.
 
     ``provider`` is the server-paid tier to read with: ``free`` (keyless) or
@@ -359,7 +363,7 @@ def _data_files(root: str, paths: list[str]) -> list[tuple[str, str]]:
 
 def _read(root: str, path: str, limit: int) -> str:
     try:
-        with open(os.path.join(root, *path.split("/")), "r", encoding="utf-8", errors="replace") as fh:
+        with open(os.path.join(root, *path.split("/")), encoding="utf-8", errors="replace") as fh:
             text = fh.read(limit + 1)
     except OSError:
         return ""
@@ -384,12 +388,12 @@ def _ask_model(prompt: str, provider: str = FREE_TIER_PROVIDER) -> str:
     return "".join(texts)
 
 
-def _parse_reply(reply: str) -> Optional[dict]:
+def _parse_reply(reply: str) -> dict | None:
     spec = extract_json(reply, dict)
     return spec if isinstance(spec, dict) and isinstance(spec.get("classes"), list) else None
 
 
-def _identifier(value) -> Optional[str]:
+def _identifier(value) -> str | None:
     """A name valid for a B-UML element, or None."""
     if not isinstance(value, str):
         return None
@@ -490,7 +494,7 @@ def _normalise_spec(spec: dict) -> dict:
     }
 
 
-def _convert(spec: dict) -> Optional[DomainModel]:
+def _convert(spec: dict) -> DomainModel | None:
     """The spec as a domain model, or None when the metamodel rejects it."""
     try:
         return process_class_diagram(_with_enumerations(spec))
@@ -502,7 +506,7 @@ def _relationship_label(relationship: dict) -> str:
     return f"{relationship.get('source')} -> {relationship.get('target')}"
 
 
-def _spec_to_model(spec: dict) -> tuple[Optional[DomainModel], list[str]]:
+def _spec_to_model(spec: dict) -> tuple[DomainModel | None, list[str]]:
     """Convert the normalised spec; returns the model and the relationships it had to leave out.
 
     One relationship the metamodel rejects (an end name used twice, an

@@ -18,8 +18,10 @@ from besser.BUML.metamodel.structural import (
     AssociationClass,
     DomainModel,
 )
-from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
-
+from besser.spec_driven_agent.planning.model_rules import (
+    DROPPED,
+    is_dropped_by_model_change,
+)
 
 # No space after ',' or ':'. Indentation and those spaces are tokens the
 # model reads on every turn and learns nothing from.

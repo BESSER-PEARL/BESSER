@@ -30,8 +30,7 @@ import re
 import sys
 import tomllib
 import warnings
-from re import _constants as sre
-from re import _parser as sre_parse
+from re import _constants as sre, _parser as sre_parse
 
 MIN_PREFIX = 2
 # gitleaks' field naming the capture group to redact (0 or absent: the first non-empty one).

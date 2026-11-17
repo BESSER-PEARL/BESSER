@@ -1,5 +1,18 @@
-from besser.BUML.metamodel.action_language.action_language import Type, FunctionType, IntType, StringType, RealType, \
-    BoolType, SequenceType, ObjectType, AnyType, OptionalType, EnumType, TypeUnion, Nothing
+from besser.BUML.metamodel.action_language.action_language import (
+    AnyType,
+    BoolType,
+    EnumType,
+    FunctionType,
+    IntType,
+    Nothing,
+    ObjectType,
+    OptionalType,
+    RealType,
+    SequenceType,
+    StringType,
+    Type,
+    TypeUnion,
+)
 
 
 class UnknownClassifier(ObjectType, EnumType):

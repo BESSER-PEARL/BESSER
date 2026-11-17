@@ -11,7 +11,6 @@ instruction instead of an ``ImportError`` traceback.
 import argparse
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 9000
@@ -72,7 +71,7 @@ def missing_dependency_message(module_name: str) -> str:
     )
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Parse ``argv``, check the backend dependencies, and run the server.
 
     Returns a process exit status; the server call blocks until shutdown.

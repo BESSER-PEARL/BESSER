@@ -12,41 +12,62 @@ import os
 import re
 import tempfile
 import uuid
-from typing import Dict, Literal, Optional, List
+from typing import Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
+from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
+from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.generators.web_app.web_app_generator import agent_slug
+from besser.utilities.buml_code_builder import (
+    agent_model_to_code,
+    domain_model_to_code,
+    gui_model_to_code,
+)
+from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.path_utils import is_repo_json_path
+from besser.utilities.provenance import readme_about, write_generation_provenance
 from besser.utilities.secret_redaction import redact_credentials, sanitize_config
-from besser.utilities.provenance import readme_about
-from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
-from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import attribution_records
+from besser.utilities.web_modeling_editor.backend.config import get_generator_info
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    GitHubSessionsDep,
+    SettingsDep,
+)
+from besser.utilities.web_modeling_editor.backend.models.responses import (
+    CommitStatus,
+    DeployToGitHubResponse,
+    ResponseModel,
+)
+from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
+    get_user_token,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    process_agent_diagram,
+    process_class_diagram,
+    process_gui_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment import (
+    render_blueprint,
+    repo_model,
+)
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     create_github_service,
 )
-from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
-    get_user_token
+from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import (
+    attribution_records,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import (
-    process_class_diagram,
-    process_gui_diagram,
-    process_agent_diagram,
+from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
+    GitHubSessions,
 )
-from besser.utilities.web_modeling_editor.backend.config import get_generator_info
-from besser.utilities.web_modeling_editor.backend.dependencies import GitHubSessionsDep, SettingsDep
-from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
-from besser.utilities.buml_code_builder import (
-    domain_model_to_code,
-    gui_model_to_code,
-    agent_model_to_code,
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+    GenerationError,
+    ValidationError,
 )
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
-from besser.generators.web_app.web_app_generator import agent_slug
-from besser.utilities.buml_code_builder.common import safe_var_name
-from besser.utilities.provenance import write_generation_provenance
-from besser.utilities.web_modeling_editor.backend.services.generation.agents import has_agent_components
+from besser.utilities.web_modeling_editor.backend.services.generation.agents import (
+    has_agent_components,
+)
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
     agent_diagram_without_states,
     agent_without_states_message,
@@ -57,18 +78,8 @@ from besser.utilities.web_modeling_editor.backend.services.utils.agent_generatio
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     generate_user_profile_document,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    ConversionError,
-    GenerationError,
-    ValidationError,
-)
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
     ensure_project_not_legacy,
-)
-from besser.utilities.web_modeling_editor.backend.models.responses import (
-    CommitStatus,
-    DeployToGitHubResponse,
-    ResponseModel,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,7 +110,7 @@ class DeployToGitHubRequest(BaseModel):
         max_length=100,
         description="Repository name (alphanumeric, hyphens, underscores)"
     )
-    description: Optional[str] = Field(
+    description: str | None = Field(
         None,
         max_length=350,
         description="Repository description"
@@ -116,7 +127,7 @@ async def deploy_webapp_to_github(
     request: Request,
     backend_settings: SettingsDep,
     body: dict = Body(...),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Deploy generated web application to user's GitHub repository.
@@ -968,7 +979,7 @@ _RENDER_CHATBOT_NAME_RE = re.compile(
 _fit_service_name = render_blueprint.fit_service_name
 
 
-async def _read_existing_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:
+async def _read_existing_service_suffix(github, owner: str, repo_name: str) -> str | None:
     """Return the suffix used by the repo's current render.yaml, if any.
 
     Tries ``main`` then ``master`` as the default branch. Any failure
@@ -997,7 +1008,7 @@ async def _read_existing_service_suffix(github, owner: str, repo_name: str) -> O
     return None
 
 
-async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:
+async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: str) -> str | None:
     """Return the suffix used by the repo's current chatbot service in render.yaml, if any."""
     for branch in ("main", "master"):
         try:
@@ -1213,19 +1224,19 @@ class GitHubRepoResponse(ResponseModel):
     id: int
     name: str
     full_name: str
-    description: Optional[str]
+    description: str | None
     html_url: str
     private: bool
     updated_at: str
     default_branch: str
-    topics: List[str] = []
+    topics: list[str] = []
     # False for a repo the user may only read (e.g. an organization repo they are not a writer on).
     can_push: bool = True
 
 
 class GitHubReposListResponse(ResponseModel):
     """Response for list of repositories."""
-    repositories: List[GitHubRepoResponse]
+    repositories: list[GitHubRepoResponse]
     # True when the account has more repositories than the listing covers.
     truncated: bool = False
 
@@ -1235,17 +1246,17 @@ class GitHubCommitResponse(ResponseModel):
     sha: str
     message: str
     author: str
-    author_login: Optional[str] = None
+    author_login: str | None = None
     is_merge: bool = False
     date: str
     html_url: str
     # The BESSER-Origin trailer ("spec-driven-agent", "editor"); None for a person's commit.
-    origin: Optional[str] = None
+    origin: str | None = None
 
 
 class GitHubCommitsListResponse(ResponseModel):
     """Response for list of commits."""
-    commits: List[GitHubCommitResponse]
+    commits: list[GitHubCommitResponse]
 
 
 class SaveProjectRequest(BaseModel):
@@ -1256,18 +1267,18 @@ class SaveProjectRequest(BaseModel):
     # Where the old editor sidebar saved this project (``<dir>/<project>.json``).
     # When that file holds a BESSER project it is removed in the same commit,
     # since ``buml/diagrams.json`` is now the model file.
-    legacy_file_path: Optional[str] = repo_model.LEGACY_PROJECT_FILE
+    legacy_file_path: str | None = repo_model.LEGACY_PROJECT_FILE
     commit_message: str
     project_data: dict
     # The V2 export envelope written as ``buml/diagrams.json``. Falls back to
     # ``project_data`` for a client that does not send it.
-    project_export: Optional[dict] = None
+    project_export: dict | None = None
     # The commit the editor last synced; newer commits are merged, not reverted.
-    base_commit_sha: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    base_commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
     @field_validator("legacy_file_path")
     @classmethod
-    def _legacy_file_path_in_repo(cls, value: Optional[str]) -> Optional[str]:
+    def _legacy_file_path_in_repo(cls, value: str | None) -> str | None:
         if value is not None and not is_repo_json_path(value):
             raise ValueError("legacy_file_path must be a relative repo path to a .json file, without '..'")
         return value
@@ -1279,12 +1290,12 @@ class SaveProjectResponse(ResponseModel):
     commit_sha: str
     message: str
     status: CommitStatus = "pushed"
-    conflict_branch: Optional[str] = None
+    conflict_branch: str | None = None
     # What the user should know about a merged save (see GitHubService.commit_tree).
-    warnings: List[str] = []
+    warnings: list[str] = []
     # Who added each class and attribute of the saved model, by element id:
     # ``{"addedBy": <login>, "addedAt": <UTC time>}``. Not what a merge brought in.
-    attribution: Dict[str, Dict[str, str]] = {}
+    attribution: dict[str, dict[str, str]] = {}
 
 
 class LoadProjectResponse(ResponseModel):
@@ -1309,7 +1320,7 @@ class CreateRepoForProjectRequest(BaseModel):
     description: str = ""
     is_private: bool = True
     project_data: dict
-    project_export: Optional[dict] = None
+    project_export: dict | None = None
 
 
 class CreateRepoForProjectResponse(ResponseModel):
@@ -1325,7 +1336,7 @@ class CreateRepoForProjectResponse(ResponseModel):
 @router.get("/repos", response_model=GitHubReposListResponse)
 async def get_user_repositories(
     github_sessions: GitHubSessionsDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     The repositories the signed-in user can open: their own, those they
@@ -1347,7 +1358,7 @@ async def get_user_repositories(
 
 class GitHubBranchesListResponse(ResponseModel):
     """Response for list of branches."""
-    branches: List[str]
+    branches: list[str]
 
 
 @router.get("/branches", response_model=GitHubBranchesListResponse)
@@ -1355,7 +1366,7 @@ async def get_repository_branches(
     github_sessions: GitHubSessionsDep,
     owner: str = Query(..., description="Repository owner"),
     repo: str = Query(..., description="Repository name"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Get list of branches for a repository.
@@ -1384,7 +1395,7 @@ async def check_file_exists(
     repo: str = Query(..., description="Repository name"),
     branch: str = Query("main", description="Branch name"),
     file_path: str = Query(..., description="File path to check"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Check if a file exists in a GitHub repository.
@@ -1414,13 +1425,13 @@ class GitHubContentItem(ResponseModel):
     name: str
     path: str
     type: str  # "file" or "dir"
-    size: Optional[int] = 0
+    size: int | None = 0
     sha: str
 
 
 class GitHubContentsResponse(ResponseModel):
     """Response for repository contents."""
-    contents: List[GitHubContentItem]
+    contents: list[GitHubContentItem]
 
 
 @router.get("/contents", response_model=GitHubContentsResponse)
@@ -1430,7 +1441,7 @@ async def get_repository_contents(
     repo: str = Query(..., description="Repository name"),
     path: str = Query("", description="Path to directory"),
     branch: str = Query("main", description="Branch name"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Get contents of a repository path.
@@ -1470,8 +1481,8 @@ async def get_repository_commits(
     github_sessions: GitHubSessionsDep,
     owner: str = Query(..., description="Repository owner"),
     repo: str = Query(..., description="Repository name"),
-    path: Optional[str] = Query(None, description="File path to filter commits"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    path: str | None = Query(None, description="File path to filter commits"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Get commit history for a repository or specific file.
@@ -1497,7 +1508,7 @@ async def get_repository_commits(
         raise HTTPException(status_code=500, detail="An internal error occurred while fetching commits.")
 
 
-def _github_for(github_sessions: GitHubSessions, github_session: Optional[str]):
+def _github_for(github_sessions: GitHubSessions, github_session: str | None):
     """The GitHubService for a request's session header; 401 when there is none."""
     if not github_session:
         raise HTTPException(status_code=401, detail="GitHub authentication required")
@@ -1520,7 +1531,7 @@ def _commit_response(commit: dict) -> "GitHubCommitResponse":
     )
 
 
-def _checked_model_path(model_path: Optional[str]) -> Optional[str]:
+def _checked_model_path(model_path: str | None) -> str | None:
     if model_path is not None and not is_repo_json_path(model_path):
         raise HTTPException(status_code=400, detail="model_path must be a relative repo path to a .json file")
     return model_path
@@ -1554,8 +1565,8 @@ async def _find_models(github, owner: str, repo: str, ref: str, *, first_only: b
 
 
 async def _find_model(
-    github, owner: str, repo: str, ref: str, model_path: Optional[str] = None,
-) -> Optional[tuple[str, dict]]:
+    github, owner: str, repo: str, ref: str, model_path: str | None = None,
+) -> tuple[str, dict] | None:
     """The repo's model at commit ``ref`` and its path: ``model_path`` when it holds one, else the first found."""
     if model_path:
         document = await repo_model.read_project_file(github, owner, repo, model_path, ref)
@@ -1567,7 +1578,7 @@ async def _find_model(
     return found[0] if found else None
 
 
-async def _read_model(github, owner: str, repo: str, ref: str, model_path: Optional[str] = None) -> Optional[dict]:
+async def _read_model(github, owner: str, repo: str, ref: str, model_path: str | None = None) -> dict | None:
     """The repo's model at ``ref`` (see ``_find_model``)."""
     found = await _find_model(github, owner, repo, ref, model_path)
     return found[1] if found else None
@@ -1595,7 +1606,7 @@ async def _model_tree_entries(github, owner: str, repo: str, files: dict[str, by
 async def save_project_to_github(
     github_sessions: GitHubSessionsDep,
     request: SaveProjectRequest,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Save a BESSER project to a GitHub repository.
@@ -1660,8 +1671,8 @@ async def load_project_from_github(
     owner: str = Query(..., description="Repository owner"),
     repo: str = Query(..., description="Repository name"),
     branch: str = Query("main", description="Branch name"),
-    model_path: Optional[str] = Query(None, description="The model file to read; the first found when omitted"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    model_path: str | None = Query(None, description="The model file to read; the first found when omitted"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Load a BESSER project from a GitHub repository.
@@ -1694,8 +1705,8 @@ async def load_project_from_commit(
     owner: str = Query(..., description="Repository owner"),
     repo: str = Query(..., description="Repository name"),
     commit_sha: str = Query(..., description="Commit SHA to load from"),
-    model_path: Optional[str] = Query(None, description="The model file to read; the first found when omitted"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    model_path: str | None = Query(None, description="The model file to read; the first found when omitted"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Load a BESSER project from a specific commit in a GitHub repository.
@@ -1748,7 +1759,7 @@ _README_TEMPLATE = """# {project_name}
 async def create_repository_for_project(
     github_sessions: GitHubSessionsDep,
     request: CreateRepoForProjectRequest,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Create a new GitHub repository and save the project to it.
@@ -1810,17 +1821,17 @@ class RepoSummaryResponse(ResponseModel):
     branch: str
     head_sha: str
     project_name: str = ""
-    project_id: Optional[str] = None
+    project_id: str | None = None
     diagram_counts: dict[str, int] = {}
     class_count: int = 0
-    class_names: List[str] = []
-    last_commit: Optional[GitHubCommitResponse] = None
+    class_names: list[str] = []
+    last_commit: GitHubCommitResponse | None = None
     # Where the model was read: ``buml/diagrams.json``, or a file an older
     # editor saved, which the next save replaces with ``buml/diagrams.json``.
-    model_path: Optional[str] = None
+    model_path: str | None = None
     # Every file in the repo holding a BESSER project, ``model_path`` first
     # when it was found first; more than one lets the user pick.
-    model_paths: List[str] = []
+    model_paths: list[str] = []
 
 
 @router.get("/repo-summary", response_model=RepoSummaryResponse)
@@ -1828,9 +1839,9 @@ async def get_repo_summary(
     github_sessions: GitHubSessionsDep,
     owner: str = Query(...),
     repo: str = Query(...),
-    branch: Optional[str] = Query(None, description="Branch; the repo default when omitted"),
-    model_path: Optional[str] = Query(None, description="The model file to summarize; the first found when omitted"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    branch: str | None = Query(None, description="Branch; the repo default when omitted"),
+    model_path: str | None = Query(None, description="The model file to summarize; the first found when omitted"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """The model a repo holds (name, diagrams, classes), every model file in it, and its last commit."""
     github = _github_for(github_sessions, github_session)
@@ -1868,20 +1879,20 @@ class PendingChangeStatus(ResponseModel):
     branch: str
     # False once the branch was deleted (e.g. after its pull request was merged).
     branch_exists: bool
-    pull_request_number: Optional[int] = None
-    pull_request_url: Optional[str] = None
+    pull_request_number: int | None = None
+    pull_request_url: str | None = None
     # None while no pull request was opened.
-    pull_request_state: Optional[Literal["open", "closed", "merged"]] = None
+    pull_request_state: Literal["open", "closed", "merged"] | None = None
 
 
 class SyncStatusResponse(ResponseModel):
     """How a linked repo's branch relates to the commit the editor last synced."""
     head_sha: str
     # Commits on the branch since ``base_sha``, newest first.
-    commits_since: List[GitHubCommitResponse]
+    commits_since: list[GitHubCommitResponse]
     in_sync: bool
     # Set when the request named a ``pending_branch``.
-    pending: Optional[PendingChangeStatus] = None
+    pending: PendingChangeStatus | None = None
 
 
 # A branch BESSER left for a pull request: a conflict (besser/sync-*) or a pull-request push (besser/update-*).
@@ -1907,9 +1918,9 @@ async def get_sync_status(
     owner: str = Query(...),
     repo: str = Query(...),
     branch: str = Query("main"),
-    base_sha: Optional[str] = Query(None, pattern=r"^[0-9a-f]{40}$"),
-    pending_branch: Optional[str] = Query(None, pattern=_PENDING_BRANCH_PATTERN),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    base_sha: str | None = Query(None, pattern=r"^[0-9a-f]{40}$"),
+    pending_branch: str | None = Query(None, pattern=_PENDING_BRANCH_PATTERN),
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """Commits made on ``branch`` since ``base_sha`` (the editor's last sync).
 
@@ -1939,11 +1950,11 @@ async def get_sync_status(
 
 class ModelHistoryEntry(GitHubCommitResponse):
     """A commit that changed the model, with what it changed."""
-    changes: List[str]
+    changes: list[str]
 
 
 class ModelHistoryResponse(ResponseModel):
-    commits: List[ModelHistoryEntry]
+    commits: list[ModelHistoryEntry]
 
 
 # Each entry costs one file read; the history panel shows recent changes only.
@@ -1958,8 +1969,8 @@ async def get_model_history(
     owner: str = Query(...),
     repo: str = Query(...),
     branch: str = Query("main"),
-    model_path: Optional[str] = Query(None, description="The model file to follow; the first found when omitted"),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    model_path: str | None = Query(None, description="The model file to follow; the first found when omitted"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """Recent commits that changed the model file, each with its class-diagram changes.
 
@@ -1996,9 +2007,9 @@ async def get_model_history(
                 )
                 paths.update({commit["sha"]: before[0] for commit in older})
                 commits += older
-        models: dict[str, Optional[dict]] = {}
+        models: dict[str, dict | None] = {}
 
-        async def model_at(sha: str) -> Optional[dict]:
+        async def model_at(sha: str) -> dict | None:
             if sha not in models:
                 file_data = await github.get_file_content(owner, repo, paths.get(sha, model_path), ref=sha)
                 try:
@@ -2042,7 +2053,7 @@ class CreatePullRequestResponse(ResponseModel):
 async def create_pull_request(
     github_sessions: GitHubSessionsDep,
     request: CreatePullRequestRequest,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """Open a pull request, e.g. for a save GitHub could not merge on its own.
 
@@ -2099,10 +2110,10 @@ class GoLiveResponse(ResponseModel):
     changed: bool
     render_deploy_url: str
     backend_url: str
-    frontend_url: Optional[str] = None
+    frontend_url: str | None = None
     backend_dir: str
-    frontend_dir: Optional[str] = None
-    warnings: List[str] = []
+    frontend_dir: str | None = None
+    warnings: list[str] = []
 
 
 @router.post("/app/go-live", response_model=GoLiveResponse)
@@ -2110,7 +2121,7 @@ async def go_live(
     github_sessions: GitHubSessionsDep,
     request: GoLiveRequest,
     settings: SettingsDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """Commit Render deploy files for the app in ``owner/repo`` into that repo.
 
@@ -2183,9 +2194,9 @@ async def go_live(
         raise HTTPException(status_code=500, detail="An internal error occurred while preparing the app to go live.")
 
 
-def _read_text(path: str) -> Optional[str]:
+def _read_text(path: str) -> str | None:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return fh.read()
     except OSError:
         return None
@@ -2214,7 +2225,7 @@ class CreateGistResponse(ResponseModel):
 async def create_gist_from_project(
     github_sessions: GitHubSessionsDep,
     request: CreateGistRequest,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session")
+    github_session: str | None = Header(None, alias="X-GitHub-Session")
 ):
     """
     Create a GitHub Gist from project data.

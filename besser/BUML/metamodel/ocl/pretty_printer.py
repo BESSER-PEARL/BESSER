@@ -11,13 +11,20 @@ between a node and its parent.
 """
 
 from besser.BUML.metamodel.ocl.ocl import (
-    OCLConstraint, OperationCallExpression, LoopExp, IfExp,
-    PropertyCallExpression, VariableExp, TypeExp,
-    IntegerLiteralExpression, RealLiteralExpression,
-    BooleanLiteralExpression, StringLiteralExpression, DateLiteralExpression,
+    BooleanLiteralExpression,
+    DateLiteralExpression,
+    IfExp,
     InfixOperator,
+    IntegerLiteralExpression,
+    LoopExp,
+    OCLConstraint,
+    OperationCallExpression,
+    PropertyCallExpression,
+    RealLiteralExpression,
+    StringLiteralExpression,
+    TypeExp,
+    VariableExp,
 )
-
 
 # Precedence — higher binds tighter.
 _PREC_TOP = 0

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
-
-from besser.BUML.metamodel.kg.constants import RDF as RDF_NS, RDFS as RDFS_NS, XSD as XSD_NS
-
+from besser.BUML.metamodel.kg.constants import (
+    RDF as RDF_NS,
+    RDFS as RDFS_NS,
+    XSD as XSD_NS,
+)
 from besser.BUML.metamodel.structural import (
     AnyType,
     BooleanType,
@@ -18,7 +19,6 @@ from besser.BUML.metamodel.structural import (
     TimeDeltaType,
     TimeType,
 )
-
 
 _XSD = XSD_NS
 
@@ -88,7 +88,7 @@ PRIMITIVE_BY_NAME: dict[str, PrimitiveDataType] = {
 }
 
 
-def xsd_to_primitive(datatype_iri: Optional[str]) -> Tuple[PrimitiveDataType, bool]:
+def xsd_to_primitive(datatype_iri: str | None) -> tuple[PrimitiveDataType, bool]:
     """Map an XSD datatype IRI to a BESSER ``PrimitiveDataType``.
 
     Returns ``(primitive, is_known)``: when the IRI isn't recognised, falls

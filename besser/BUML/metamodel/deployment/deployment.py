@@ -1,5 +1,6 @@
 from enum import Enum
-from besser.BUML.metamodel.structural import NamedElement, DomainModel, Model
+
+from besser.BUML.metamodel.structural import DomainModel, Model, NamedElement
 
 
 class Hypervisor(Enum):

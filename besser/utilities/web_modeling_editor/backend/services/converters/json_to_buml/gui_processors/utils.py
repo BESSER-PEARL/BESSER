@@ -4,12 +4,12 @@ Utility functions for GUI diagram processing.
 
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-def sanitize_name(raw_name: Optional[str]) -> str:
+def sanitize_name(raw_name: str | None) -> str:
     """
     Convert an arbitrary string into a valid BUML element name.
     Args:
@@ -31,7 +31,7 @@ def sanitize_name(raw_name: Optional[str]) -> str:
         name = f"_{name}"
     return name
 
-def parse_style_string(style_string: str) -> Dict[str, str]:
+def parse_style_string(style_string: str) -> dict[str, str]:
     """
     Parse an inline CSS string into a dictionary of property/value pairs.
     Args:
@@ -40,7 +40,7 @@ def parse_style_string(style_string: str) -> Dict[str, str]:
     Returns:
         Dictionary of CSS properties
     """
-    properties: Dict[str, str] = {}
+    properties: dict[str, str] = {}
     # Handle non-string inputs (dict, None, etc.)
     if not style_string:
         return properties
@@ -159,7 +159,7 @@ def get_element_by_id(class_model, element_id):
 
     return None
 
-def css_class_names(component: Dict[str, Any]) -> List[str]:
+def css_class_names(component: dict[str, Any]) -> list[str]:
     """
     CSS class names of a GrapesJS component.
     GrapesJS saves them as ``classes``. A component it has not saved again,
@@ -174,7 +174,7 @@ def css_class_names(component: Dict[str, Any]) -> List[str]:
         return attributes["class"].split()
     return []
 
-def html_attributes(attributes: Any) -> Dict[str, Any]:
+def html_attributes(attributes: Any) -> dict[str, Any]:
     """
     A component's attributes without ``class``, which belongs in ``classes``
     (GrapesJS moves it there on load), so a class is never kept twice.
@@ -183,7 +183,7 @@ def html_attributes(attributes: Any) -> Dict[str, Any]:
         return {}
     return {key: value for key, value in attributes.items() if key != "class"}
 
-def extract_text_content(component: Dict[str, Any]) -> str:
+def extract_text_content(component: dict[str, Any]) -> str:
     """
     Collect text content from a GrapesJS component (including nested text nodes).
     Converts <br> tags to newlines. Recursively extracts all text content.

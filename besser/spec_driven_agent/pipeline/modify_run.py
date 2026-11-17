@@ -31,8 +31,10 @@ from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
     mark_rules_broken_by_model_change,
 )
-from besser.spec_driven_agent.planning.requirements_ledger import latest_user_message, original_request
-from besser.spec_driven_agent.planning.user_request import user_request
+from besser.spec_driven_agent.planning.requirements_ledger import (
+    latest_user_message,
+    original_request,
+)
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.planning.target import (
     MODIFY_RULES,
@@ -40,12 +42,13 @@ from besser.spec_driven_agent.planning.target import (
     TARGET_RULES,
     Target,
 )
+from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.run_recap import (
-    NO_REQUEST,
-    load_recipe,
     MAX_RUNS,
+    NO_REQUEST,
     RECORD_NOT_INSTRUCTIONS,
+    load_recipe,
     next_run_notes,
     one_line,
     recorded_requests,
@@ -60,8 +63,14 @@ from besser.spec_driven_agent.state.tracing import (
     EVENT_SNAPSHOT,
     EVENT_VALIDATION_ISSUE,
 )
-from besser.spec_driven_agent.validation.issues import ValidationIssue, _check_did_not_run, unresolved_defects
-from besser.spec_driven_agent.validation.model_conformance import model_conformance_issues
+from besser.spec_driven_agent.validation.issues import (
+    ValidationIssue,
+    _check_did_not_run,
+    unresolved_defects,
+)
+from besser.spec_driven_agent.validation.model_conformance import (
+    model_conformance_issues,
+)
 from besser.spec_driven_agent.validation.user_wording import user_sentence
 from besser.utilities.workspace_fs import open_plain
 

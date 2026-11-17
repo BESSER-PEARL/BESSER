@@ -1,8 +1,21 @@
 import warnings
-from besser.BUML.metamodel.structural import DomainModel, Class, Multiplicity, Property, \
-    BinaryAssociation, Generalization, Enumeration, EnumerationLiteral, Method, Parameter
-from .PlantUMLParser import PlantUMLParser
+
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation,
+    Class,
+    DomainModel,
+    Enumeration,
+    EnumerationLiteral,
+    Generalization,
+    Method,
+    Multiplicity,
+    Parameter,
+    Property,
+)
+
 from .PlantUMLListener import PlantUMLListener
+from .PlantUMLParser import PlantUMLParser
+
 
 class BUMLGenerationListener(PlantUMLListener):
     """
@@ -24,7 +37,7 @@ class BUMLGenerationListener(PlantUMLListener):
         classes = self.find_descendant_nodes_by_type(node=ctx,
                                                 target_type=PlantUMLParser.ClassContext)
         for cl in classes:
-            abstract = True if cl.abstract() else False
+            abstract = bool(cl.abstract())
             new_class: Class = Class(name=cl.ID().getText(), is_abstract=abstract)
             self.__buml_model.add_type(new_class)
             # check extends
@@ -100,7 +113,7 @@ class BUMLGenerationListener(PlantUMLListener):
             else "public"
         abstract = False
         if ctx.modifier():
-            abstract = True if ctx.modifier().getText() == "{abstract}" else False
+            abstract = ctx.modifier().getText() == "{abstract}"
 
         method_type = None
         if ctx.dType():

@@ -31,6 +31,7 @@ import os
 import re
 import tokenize
 from dataclasses import dataclass, field
+
 from besser.spec_driven_agent.parsed_source import parse_source
 
 # Model type names that serialize to a string on the wire.
@@ -1120,7 +1121,7 @@ def _walk_python(app_dir: str) -> tuple:
             try:
                 if os.path.getsize(path) > 1_000_000:
                     continue
-                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                with open(path, encoding="utf-8", errors="ignore") as handle:
                     content = handle.read()
             except OSError:
                 continue

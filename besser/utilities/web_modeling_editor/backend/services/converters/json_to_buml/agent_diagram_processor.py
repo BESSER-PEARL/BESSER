@@ -16,54 +16,56 @@ import operator
 
 from deep_translator import GoogleTranslator
 
+from besser.BUML.metamodel.state_machine.agent import (
+    Agent,
+    AgentReply,
+    DBReply,
+    DummyEvent,
+    GUIEvent,
+    GUIReplyAction,
+    Intent,
+    IntentMatcher,
+    LLMChatReply,
+    LLMReply,
+    RAGReply,
+    RAGTextSplitter,
+    RAGVectorStore,
+    ReceiveFileEvent,
+    ReceiveJSONEvent,
+    ReceiveMessageEvent,
+    ReceiveTextEvent,
+    WebCrawlLLMReply,
+    WebSocketReplyDataframe,
+    WebSocketReplyFile,
+    WebSocketReplyHTML,
+    WebSocketReplyImage,
+    WebSocketReplyLocation,
+    WebSocketReplyMarkdown,
+    WebSocketReplyOptions,
+    WebSocketReplyPlotly,
+    WebSocketReplySpeech,
+    WildcardEvent,
+)
 from besser.BUML.metamodel.state_machine.state_machine import (
     Body,
     Condition,
     CustomCodeAction,
     TransitionBuilder,
 )
-from besser.BUML.metamodel.state_machine.agent import (
-    Agent,
-    Intent,
-    DummyEvent,
-    IntentMatcher,
-    ReceiveFileEvent,
-    ReceiveJSONEvent,
-    ReceiveMessageEvent,
-    ReceiveTextEvent,
-    WildcardEvent,
-    AgentReply,
-    LLMReply,
-    LLMChatReply,
-    RAGReply,
-    DBReply,
-    WebCrawlLLMReply,
-    WebSocketReplyMarkdown,
-    WebSocketReplyHTML,
-    WebSocketReplySpeech,
-    WebSocketReplyOptions,
-    WebSocketReplyLocation,
-    WebSocketReplyFile,
-    WebSocketReplyImage,
-    WebSocketReplyDataframe,
-    WebSocketReplyPlotly,
-    RAGVectorStore,
-    RAGTextSplitter,
-    GUIReplyAction,
-    GUIEvent,
-)
 from besser.BUML.metamodel.structural import DomainModel, Metadata
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
+    reject_unreadable_model,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.parsers import sanitize_text
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
+    sanitize_name,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.parsers import (
+    sanitize_text,
+)
 from besser.utilities.web_modeling_editor.backend.services.validators.python_code_validator import (
     validate_custom_code_action,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    reject_unreadable_model,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
 
 logger = logging.getLogger(__name__)
 
@@ -528,7 +530,7 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
                 ndata["conditionValue"].get("events") or ndata["conditionValue"].get("conditions")
             ))
         )
-        if ndata.get("transitionType") == "predefined" and not ndata.get("condition") == "custom_transition":
+        if ndata.get("transitionType") == "predefined" and ndata.get("condition") != "custom_transition":
             is_custom = False
 
         if is_custom:

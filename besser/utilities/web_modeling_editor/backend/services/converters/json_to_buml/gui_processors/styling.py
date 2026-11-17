@@ -4,7 +4,7 @@ Styling and CSS processing for GUI components.
 
 import copy
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from besser.BUML.metamodel.gui import (
     Alignment,
@@ -66,7 +66,7 @@ def ensure_styling_parts(styling: Styling) -> Styling:
     return styling
 
 
-def styling_from_css(style_dict: Dict[str, Any]) -> Styling:
+def styling_from_css(style_dict: dict[str, Any]) -> Styling:
     """
     Build a Styling object from a CSS dictionary.
 
@@ -81,7 +81,7 @@ def styling_from_css(style_dict: Dict[str, Any]) -> Styling:
     return styling
 
 
-def merge_styling_with_overrides(styling: Styling, overrides: Dict[str, Any]) -> None:
+def merge_styling_with_overrides(styling: Styling, overrides: dict[str, Any]) -> None:
     """
     Apply CSS overrides to a Styling object.
     Handles standard CSS properties plus flexbox and grid layout.
@@ -372,7 +372,7 @@ def parse_color(value, default="#000000"):
         a = value.get('a', 1)
         if a != 1:
             return f"rgba({r},{g},{b},{a})"
-        return "#{:02x}{:02x}{:02x}".format(r, g, b)
+        return f"#{r:02x}{g:02x}{b:02x}"
     if isinstance(value, str):
         return value
     return default
@@ -391,7 +391,7 @@ def _selector_name(selector) -> str:
     return "." + re.sub(r"([^\w-])", r"\\\1", name)
 
 
-def _is_element_rule(style_entry: Dict[str, Any]) -> bool:
+def _is_element_rule(style_entry: dict[str, Any]) -> bool:
     """True for a plain rule on one element id: it becomes that element's Styling."""
     selectors = style_entry.get("selectors") or []
     return (
@@ -404,7 +404,7 @@ def _is_element_rule(style_entry: Dict[str, Any]) -> bool:
     )
 
 
-def build_style_map(styles_list) -> Dict[str, Styling]:
+def build_style_map(styles_list) -> dict[str, Styling]:
     """
     Build a style map keyed by element id selector (``#id``) from GrapesJS styles.
 
@@ -418,7 +418,7 @@ def build_style_map(styles_list) -> Dict[str, Styling]:
     Returns:
         Dictionary mapping id selectors to Styling objects
     """
-    style_map: Dict[str, Styling] = {}
+    style_map: dict[str, Styling] = {}
 
     for style_entry in styles_list or []:
         if _is_element_rule(style_entry):
@@ -428,7 +428,7 @@ def build_style_map(styles_list) -> Dict[str, Styling]:
     return style_map
 
 
-def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]]) -> str:
+def build_stylesheet(styles_list: list[dict[str, Any]] | None) -> str:
     """
     Render every GrapesJS rule not tied to a single element id as CSS text.
 
@@ -477,7 +477,7 @@ def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]]) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def resolve_component_styling(component: Dict[str, Any], style_map: Dict[str, Styling]) -> Styling:
+def resolve_component_styling(component: dict[str, Any], style_map: dict[str, Styling]) -> Styling:
     """
     Resolve styling for a component by merging its element-id rule and inline styles.
 
@@ -530,7 +530,7 @@ def resolve_component_styling(component: Dict[str, Any], style_map: Dict[str, St
         base = ensure_styling_parts(base)
 
     # Apply inline style overrides
-    overrides: Dict[str, Any] = {}
+    overrides: dict[str, Any] = {}
     inline_style = component.get("style")
     if inline_style:
         overrides.update(parse_style_string(inline_style))

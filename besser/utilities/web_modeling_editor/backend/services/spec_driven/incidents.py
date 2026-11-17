@@ -18,8 +18,8 @@ import re
 import threading
 
 from besser.utilities.secret_redaction import redact_text
-from besser.utilities.workspace_fs import copy_plain_file
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
+from besser.utilities.workspace_fs import copy_plain_file
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ def record_incident(
         if not path:
             return
         entry = {
-            "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
             "kind": kind,
             "run_id": run_id,
             "provider": provider,
@@ -72,9 +72,8 @@ def record_incident(
         }
         line = json.dumps({k: v for k, v in entry.items() if v is not None},
                           ensure_ascii=False)
-        with _LOCK:
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+        with _LOCK, open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
     except Exception:  # pragma: no cover — must never break a run
         logger.debug("Could not record incident", exc_info=True)
 

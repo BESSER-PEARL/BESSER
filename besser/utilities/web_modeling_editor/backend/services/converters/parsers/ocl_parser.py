@@ -27,13 +27,11 @@ call it.
 """
 
 import re
-from typing import Optional
 
-from besser.BUML.metamodel.structural import Class, DomainModel, Method
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
+from besser.BUML.metamodel.structural import Class, DomainModel, Method
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
-
 
 _KIND_FROM_KW = {"inv": "invariant", "pre": "precondition", "post": "postcondition"}
 _KW_FROM_KIND = {v: k for k, v in _KIND_FROM_KW.items()}
@@ -66,8 +64,8 @@ _MISSING_PROPERTY_RE = re.compile(r"^Property '(?P<name>[^']+)' not found in con
 
 
 def _suggest_property_fix(
-    domain_model: DomainModel, class_name: Optional[str], error_text: str,
-) -> Optional[str]:
+    domain_model: DomainModel, class_name: str | None, error_text: str,
+) -> str | None:
     """Point a failed ``self.X`` at the property it probably meant.
 
     Covers the one UML gotcha behind most "not found" failures: an
@@ -104,7 +102,7 @@ def _suggest_property_fix(
     return None
 
 
-def _suggest_case_fix(domain_model: DomainModel, error_text: str) -> Optional[str]:
+def _suggest_case_fix(domain_model: DomainModel, error_text: str) -> str | None:
     """Point a failed navigation at a property that differs only in case.
 
     An association end drawn without a role name is named after the
@@ -176,7 +174,7 @@ def _extract_inline_description(block: str) -> tuple[str, str]:
 def parse_constraint_text(
     text: str,
     domain_model: DomainModel,
-) -> tuple[str, OCLConstraint, Optional[str], Optional[str]]:
+) -> tuple[str, OCLConstraint, str | None, str | None]:
     """Parse one OCL block and report enough routing context to attach it.
 
     Returns a 4-tuple:
@@ -242,11 +240,11 @@ def process_ocl_constraints(
     ocl_text: str,
     domain_model: DomainModel,
     counter: int,
-    default_description: Optional[str] = None,
+    default_description: str | None = None,
     *,
-    issues: Optional[list[dict]] = None,
-    source_blocks: Optional[dict[int, dict]] = None,
-) -> tuple[list[tuple[str, OCLConstraint, Optional[str], Optional[str]]], list[str]]:
+    issues: list[dict] | None = None,
+    source_blocks: dict[int, dict] | None = None,
+) -> tuple[list[tuple[str, OCLConstraint, str | None, str | None]], list[str]]:
     """Split a textarea blob on ``context`` boundaries and parse each block.
 
     The WME's OCL constraint element holds free text that may contain
@@ -271,7 +269,7 @@ def process_ocl_constraints(
     if not ocl_text:
         return [], []
 
-    routing: list[tuple[str, OCLConstraint, Optional[str], Optional[str]]] = []
+    routing: list[tuple[str, OCLConstraint, str | None, str | None]] = []
     warnings: list[str] = []
 
     blocks = re.split(r"(?i)(?=\bcontext\b)", ocl_text)
@@ -373,9 +371,9 @@ def process_ocl_constraints(
 def legacy_body_only_to_text(
     body: str,
     kind: str,
-    name: Optional[str],
+    name: str | None,
     context_class: Class,
-    method: Optional[Method] = None,
+    method: Method | None = None,
 ) -> str:
     """Reconstruct full-text OCL from the body-only intermediate JSON shape.
 

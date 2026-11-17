@@ -20,7 +20,6 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     make_node,
 )
 
-
 _NN_JSON_NAMESPACE = uuid.UUID('7a1a0c7e-0e9d-4e1c-a0e6-6e5b4e0c7e00')
 
 _id_state = threading.local()

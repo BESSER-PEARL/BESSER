@@ -131,16 +131,52 @@ max-line-length = 120
 
 [tool.ruff]
 extend-exclude = ["*/BESSERActionLanguageParser.py"]
+target-version = "py311"
 
 [tool.ruff.lint]
 # F821 catches undefined names that `from __future__ import annotations`
-# hides from every other rule here.
-select = ["F841", "F401", "F541", "F811", "F821", "E711", "E721", "E731", "E741"]
-ignore = ["E501"]
+# hides from every other rule here. I (import order), B (bugbear), UP
+# (pyupgrade, for the py311 target) and SIM (simplify) are on as families.
+select = ["F841", "F401", "F541", "F811", "F821", "E711", "E721", "E731", "E741", "I", "B", "UP", "SIM"]
+ignore = [
+    "E501",
+    # Rules of the families above whose findings need a judgement per site,
+    # not a mechanical rewrite; each is left for a follow-up that reviews them.
+    "B904",    # raise ... from err inside except: decide per site whether the cause is kept
+    "B905",    # zip(strict=): decide per call whether unequal lengths are an error
+    "B008",    # call in a default argument: FastAPI Depends()/Query() use it by design
+    "B007",    # unused loop variable: renaming changes no behaviour, left to the next edit of each loop
+    "B023",    # closure over a loop variable: the six sites call it within the same iteration
+    "B024",    # abstract class without abstract method: marker bases in the metamodel
+    "B027",    # empty method without @abstractmethod: optional hooks with a no-op default
+    "B028",    # warnings.warn without stacklevel
+    "SIM102",  # collapsible if: nested ifs often read better with their comments
+    "SIM105",  # contextlib.suppress instead of try/except/pass
+    "SIM108",  # ternary instead of if/else block
+    "SIM115",  # open() without a context manager: the handle is returned or closed later
+    "SIM116",  # dict lookup instead of if/elif chain
+    "SIM117",  # one with statement for nested ones
+    "UP028",   # yield from instead of a for loop
+    "UP031",   # f-string instead of % formatting
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["besser", "tests"]
+combine-as-imports = true
 
 [tool.ruff.lint.per-file-ignores]
 # Few-shot prompt snippets, not importable modules.
 "besser/BUML/notations/mockup_to_buml/llm_assistant/**" = ["F821"]
+# A package __init__ often orders its imports to break a cycle (the editor
+# converters: json_to_buml before buml_to_json, project_converter last), so
+# isort does not reorder them.
+"**/__init__.py" = ["I001"]
+# Generated ANTLR lexers, parsers, listeners and visitors: regenerated from the
+# .g4 grammars, so they are not restyled.
+"besser/BUML/notations/**/*Lexer.py" = ["I", "B", "UP", "SIM"]
+"besser/BUML/notations/**/*Parser.py" = ["I", "B", "UP", "SIM"]
+"besser/BUML/notations/**/*Listener.py" = ["I", "B", "UP", "SIM"]
+"besser/BUML/notations/**/*Visitor.py" = ["I", "B", "UP", "SIM"]
 
 [tool.importlinter]
 root_package = "besser"

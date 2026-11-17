@@ -38,8 +38,9 @@ processor, the generated code) accepts it too.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
@@ -55,7 +56,6 @@ from besser.BUML.metamodel.structural import (
     Property,
     StringType,
 )
-
 from besser.BUML.notations.kg_to_buml._common import (
     KGConversionWarning,
     _unique_name,
@@ -64,13 +64,13 @@ from besser.BUML.notations.kg_to_buml._common import (
 )
 from besser.BUML.notations.kg_to_buml.datatype_mapping import PRIMITIVE_BY_NAME
 from besser.BUML.notations.kg_to_buml.owl2uml import naming
-from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.kg_to_buml.owl2uml.plan import (
     ModelPlan,
     PlannedAssociation,
     PlannedClass,
     PlannedInvariant,
 )
+from besser.BUML.notations.ocl.api import parse_ocl
 
 __all__ = ["build_domain_model", "ClassConversionResult"]
 
@@ -88,18 +88,18 @@ class ClassConversionResult:
     """
 
     domain_model: DomainModel
-    iri_to_class: Dict[str, Class] = field(default_factory=dict)
-    property_iri_to_attribute: Dict[str, Property] = field(default_factory=dict)
-    property_iri_to_association: Dict[str, BinaryAssociation] = field(default_factory=dict)
+    iri_to_class: dict[str, Class] = field(default_factory=dict)
+    property_iri_to_attribute: dict[str, Property] = field(default_factory=dict)
+    property_iri_to_association: dict[str, BinaryAssociation] = field(default_factory=dict)
     # For each derived BinaryAssociation, the Property end that represents the
     # *source* (KG triple subject) side. Important for self-referential
     # associations where both ends share the same type and would otherwise be
     # indistinguishable.
-    assoc_source_end: Dict[int, Property] = field(default_factory=dict)
-    warnings: List[KGConversionWarning] = field(default_factory=list)
+    assoc_source_end: dict[int, Property] = field(default_factory=dict)
+    warnings: list[KGConversionWarning] = field(default_factory=list)
     # Classifications BUML has nowhere to store — class name → ["aux"],
     # ["external"], ["deprecated"], ["dataType"]. See ``_report_stereotypes``.
-    class_stereotypes: Dict[str, List[str]] = field(default_factory=dict)
+    class_stereotypes: dict[str, list[str]] = field(default_factory=dict)
 
 
 def build_domain_model(
@@ -107,7 +107,7 @@ def build_domain_model(
     *,
     model_name: str,
     emit_ocl: bool = True,
-    warnings: Optional[List[KGConversionWarning]] = None,
+    warnings: list[KGConversionWarning] | None = None,
 ) -> ClassConversionResult:
     """Build a ``DomainModel`` (plus OCL constraints) from ``model``."""
     # The result is filled in as the model is built (the passes record the IRI
@@ -152,7 +152,7 @@ def _safe_model_name(raw: str) -> str:
     return name or "KGClassDiagram"
 
 
-def _plan_renames(model: ModelPlan, warnings) -> Dict[str, str]:
+def _plan_renames(model: ModelPlan, warnings) -> dict[str, str]:
     """Map UML type name → BUML-safe type name.
 
     ``naming.sanitize`` already satisfies ``NamedElement.name`` (no spaces, no
@@ -161,8 +161,8 @@ def _plan_renames(model: ModelPlan, warnings) -> Dict[str, str]:
     type as "primitives already supplied", suppresses its own injection, and
     then raises on the duplicate name.
     """
-    renames: Dict[str, str] = {}
-    taken: Set[str] = set()
+    renames: dict[str, str] = {}
+    taken: set[str] = set()
     names = sorted(set(model.classes) | set(model.enumerations))
     for name in names:
         safe = naming.sanitize(name) or "_"
@@ -178,7 +178,7 @@ def _plan_renames(model: ModelPlan, warnings) -> Dict[str, str]:
     return renames
 
 
-def _resolve(name: str, renames: Dict[str, str]) -> str:
+def _resolve(name: str, renames: dict[str, str]) -> str:
     return renames.get(name, naming.sanitize(name) or "_")
 
 
@@ -187,7 +187,7 @@ def _resolve(name: str, renames: Dict[str, str]) -> str:
 # ----------------------------------------------------------------------
 
 
-def _break_cycles(model: ModelPlan, renames, warnings) -> List[Tuple[str, str]]:
+def _break_cycles(model: ModelPlan, renames, warnings) -> list[tuple[str, str]]:
     """Return ``(subclass, superclass)`` pairs with cycle-forming edges removed.
 
     BUML forbids inheritance cycles: the ``Generalization`` that would close one
@@ -200,11 +200,11 @@ def _break_cycles(model: ModelPlan, renames, warnings) -> List[Tuple[str, str]]:
         {(_resolve(sub, renames), _resolve(sup, renames))
          for sub, sup in model.generalizations}
     )
-    parents: Dict[str, List[str]] = {}
+    parents: dict[str, list[str]] = {}
     for sub, sup in edges:
         parents.setdefault(sub, []).append(sup)
 
-    dropped: Set[Tuple[str, str]] = set()
+    dropped: set[tuple[str, str]] = set()
     for node, parent, _cycle in find_back_edges(parents):
         dropped.add((node, parent))
         add_warning(
@@ -215,8 +215,8 @@ def _break_cycles(model: ModelPlan, renames, warnings) -> List[Tuple[str, str]]:
     return [(sub, sup) for sub, sup in edges if sub != sup and (sub, sup) not in dropped]
 
 
-def _build_generalizations(pairs, classes) -> List[Generalization]:
-    out: List[Generalization] = []
+def _build_generalizations(pairs, classes) -> list[Generalization]:
+    out: list[Generalization] = []
     for sub, sup in pairs:
         specific, general = classes.get(sub), classes.get(sup)
         if specific is None or general is None:
@@ -230,7 +230,7 @@ def _build_generalizations(pairs, classes) -> List[Generalization]:
 # ----------------------------------------------------------------------
 
 
-def _build_classes(model: ModelPlan, renames, out: ClassConversionResult) -> Dict[str, Class]:
+def _build_classes(model: ModelPlan, renames, out: ClassConversionResult) -> dict[str, Class]:
     """Create one ``Class`` per UML class, plus one per materialised data range.
 
     Materialised data ranges (``DataUnionOf`` and friends, O01-O05) are the
@@ -238,7 +238,7 @@ def _build_classes(model: ModelPlan, renames, out: ClassConversionResult) -> Dic
     ``DataType`` objects: ``Property.owner`` raises for a ``DataType`` owner, so
     a ``DataType`` cannot carry the ``value`` attribute the rule requires.
     """
-    classes: Dict[str, Class] = {}
+    classes: dict[str, Class] = {}
 
     for name in sorted(model.classes):
         uml_class = model.classes[name]
@@ -275,7 +275,7 @@ def _build_classes(model: ModelPlan, renames, out: ClassConversionResult) -> Dic
     return classes
 
 
-def _metadata_for(uml_class: PlannedClass) -> Optional[Metadata]:
+def _metadata_for(uml_class: PlannedClass) -> Metadata | None:
     return Metadata(uri=uml_class.uri) if uml_class.uri else None
 
 
@@ -287,7 +287,7 @@ def _report_stereotypes(out: ClassConversionResult) -> None:
     as authored prose. The classification is exposed on the result object and
     summarised as warnings instead.
     """
-    buckets: Dict[str, List[str]] = {}
+    buckets: dict[str, list[str]] = {}
     for name, stereotypes in out.class_stereotypes.items():
         for stereotype in stereotypes:
             buckets.setdefault(stereotype, []).append(name)
@@ -307,7 +307,7 @@ def _report_stereotypes(out: ClassConversionResult) -> None:
         )
 
 
-def _build_enumerations(model: ModelPlan, renames, warnings) -> Dict[str, Enumeration]:
+def _build_enumerations(model: ModelPlan, renames, warnings) -> dict[str, Enumeration]:
     """Create one ``Enumeration`` per planned enumeration, with BUML-valid literal names.
 
     A literal value is not necessarily a valid name (``"extra large"``), and two
@@ -315,7 +315,7 @@ def _build_enumerations(model: ModelPlan, renames, warnings) -> Dict[str, Enumer
     BUML has nowhere to keep the original value -- and the renames are reported,
     since an instance holding the original value no longer matches by name.
     """
-    enumerations: Dict[str, Enumeration] = {}
+    enumerations: dict[str, Enumeration] = {}
     for name in sorted(model.enumerations):
         uml_enum = model.enumerations[name]
         safe = _resolve(name, renames)
@@ -408,14 +408,14 @@ def _build_attributes(model: ModelPlan, renames, classes, enumerations, out: Cla
     Warnings are collected per class and emitted in class-name order, so they do
     not depend on the fill order.
     """
-    by_name: Dict[str, Tuple[Class, Any]] = {}
+    by_name: dict[str, tuple[Class, Any]] = {}
     for name in sorted(model.classes):
         uml_class = model.classes[name]
         buml_class = classes.get(_resolve(name, renames))
         if buml_class is not None and uml_class.attributes:
             by_name[name] = (buml_class, uml_class)
 
-    warnings_of: Dict[str, List[KGConversionWarning]] = {}
+    warnings_of: dict[str, list[KGConversionWarning]] = {}
     for name in sorted(by_name, key=lambda n: (len(by_name[n][0].all_parents()), n)):
         buml_class, uml_class = by_name[name]
         warnings_of[name] = []
@@ -438,11 +438,11 @@ def _build_attributes(model: ModelPlan, renames, classes, enumerations, out: Cla
 
 
 def _attach_attributes(buml_class, attributes, renames, classes, enumerations, out,
-                       inherited: Optional[Set[str]] = None, *,
-                       warnings: Optional[List[KGConversionWarning]] = None) -> None:
+                       inherited: set[str] | None = None, *,
+                       warnings: list[KGConversionWarning] | None = None) -> None:
     warnings = out.warnings if warnings is None else warnings
-    built: List[Property] = []
-    taken: Set[str] = set(inherited or ())
+    built: list[Property] = []
+    taken: set[str] = set(inherited or ())
     for attribute in attributes:
         attr_name = naming.sanitize(attribute.name) or "_"
         if attr_name in taken:
@@ -483,7 +483,7 @@ def _attach_attributes(buml_class, attributes, renames, classes, enumerations, o
 
 def _build_associations(
     model: ModelPlan, renames, classes, generalizations, out: ClassConversionResult
-) -> Tuple[List[BinaryAssociation], List[PlannedInvariant]]:
+) -> tuple[list[BinaryAssociation], list[PlannedInvariant]]:
     """Build the associations, and the invariants restating what merging them moved.
 
     BUML lets a class reach one association end per name, own and inherited
@@ -501,14 +501,14 @@ def _build_associations(
     return _instantiate_associations(resolved, classes, out), restated
 
 
-def _resolve_association_types(model, renames, classes) -> List[PlannedAssociation]:
+def _resolve_association_types(model, renames, classes) -> list[PlannedAssociation]:
     """Resolve each association's names, returning copies the lowering may adjust.
 
     Copies, because :func:`_merge_fanout` retargets and widens them in place and
     the mapper's records must stay as the rules stated them.
     """
-    planned: List[PlannedAssociation] = []
-    seen: Set[Tuple[str, str, str]] = set()
+    planned: list[PlannedAssociation] = []
+    seen: set[tuple[str, str, str]] = set()
     ordered = sorted(
         model.associations,
         key=lambda a: (a.source, a.role or a.name, a.target, a.uri or ""),
@@ -545,11 +545,11 @@ def _merge_fanout(planned, classes, generalizations, out: ClassConversionResult)
     association to an abstract auxiliary class that every former target
     specialises. ``oclIsKindOf(Ti)`` still holds, so the invariants stay true.
     """
-    groups: Dict[Tuple[str, str], List[PlannedAssociation]] = {}
+    groups: dict[tuple[str, str], list[PlannedAssociation]] = {}
     for assoc in planned:
         groups.setdefault((assoc.source, assoc.role), []).append(assoc)
 
-    merged: List[PlannedAssociation] = []
+    merged: list[PlannedAssociation] = []
     for (source, role), group in sorted(groups.items()):
         targets = sorted({a.target for a in group})
         if len(targets) <= 1:
@@ -585,7 +585,7 @@ def _ensure_union_class(targets, classes, generalizations, out) -> str:
     return aux_name
 
 
-def _widest(bounds: Sequence[Tuple[int, Any]]) -> Tuple[int, Any]:
+def _widest(bounds: Sequence[tuple[int, Any]]) -> tuple[int, Any]:
     lower = min(b[0] for b in bounds)
     if any(b[1] == "*" for b in bounds):
         return lower, "*"
@@ -617,12 +617,12 @@ def _hoist_shared_ends(planned, classes, generalizations, out: ClassConversionRe
 
     Returns the associations to build and the restated invariants.
     """
-    by_role: Dict[str, List[PlannedAssociation]] = {}
+    by_role: dict[str, list[PlannedAssociation]] = {}
     for assoc in planned:
         by_role.setdefault(assoc.role, []).append(assoc)
 
-    kept: List[PlannedAssociation] = []
-    restated: List[PlannedInvariant] = []
+    kept: list[PlannedAssociation] = []
+    restated: list[PlannedInvariant] = []
     for role, declarations in sorted(by_role.items()):
         for group in _overlapping_groups(declarations, classes):
             if len(group) == 1:
@@ -634,7 +634,7 @@ def _hoist_shared_ends(planned, classes, generalizations, out: ClassConversionRe
     return kept, restated
 
 
-def _overlapping_groups(declarations, classes) -> List[List[PlannedAssociation]]:
+def _overlapping_groups(declarations, classes) -> list[list[PlannedAssociation]]:
     """Partition one role's declarations into the groups whose source hierarchies meet.
 
     Two declarations clash when one class is, or specialises, both sources: it
@@ -649,7 +649,7 @@ def _overlapping_groups(declarations, classes) -> List[List[PlannedAssociation]]
             index = parent[index]
         return index
 
-    first_reached_by: Dict[str, int] = {}
+    first_reached_by: dict[str, int] = {}
     for index, assoc in enumerate(declarations):
         source = classes[assoc.source]
         for cls in {source} | source.all_specializations():
@@ -658,7 +658,7 @@ def _overlapping_groups(declarations, classes) -> List[List[PlannedAssociation]]
             else:
                 first_reached_by[cls.name] = index
 
-    groups: Dict[int, List[PlannedAssociation]] = {}
+    groups: dict[int, list[PlannedAssociation]] = {}
     for index, assoc in enumerate(declarations):
         groups.setdefault(find(index), []).append(assoc)
     return sorted(
@@ -725,7 +725,7 @@ def _hoist(role: str, group, classes, generalizations, out: ClassConversionResul
     return head, restated
 
 
-def _common_target(targets: List[str], classes, generalizations, out) -> str:
+def _common_target(targets: list[str], classes, generalizations, out) -> str:
     """The class every one of ``targets`` is or specialises: one of them, else their D19 union class."""
     tops = [
         name for name in targets
@@ -736,7 +736,7 @@ def _common_target(targets: List[str], classes, generalizations, out) -> str:
     return _ensure_union_class(tops, classes, generalizations, out)
 
 
-def _restate_end(assoc: PlannedAssociation, head: PlannedAssociation, classes) -> List[PlannedInvariant]:
+def _restate_end(assoc: PlannedAssociation, head: PlannedAssociation, classes) -> list[PlannedInvariant]:
     """Invariants saying what ``assoc``'s own end said beyond the ``head`` end it now inherits.
 
     The end ``source --role--> target [lower..upper]`` says that every linked
@@ -747,7 +747,7 @@ def _restate_end(assoc: PlannedAssociation, head: PlannedAssociation, classes) -
     O22 states inverse functionality.
     """
     role, source, target = assoc.role, assoc.source, assoc.target
-    invariants: List[PlannedInvariant] = []
+    invariants: list[PlannedInvariant] = []
 
     def restate(context: str, body: str, hint: str) -> None:
         invariants.append(PlannedInvariant(context=context, body=body, name=f"{role}_{hint}",
@@ -763,7 +763,7 @@ def _restate_end(assoc: PlannedAssociation, head: PlannedAssociation, classes) -
     return invariants
 
 
-def _narrower_bounds(bounds: Tuple[int, Any], inherited: Tuple[int, Any]) -> List[Tuple[str, Any, str]]:
+def _narrower_bounds(bounds: tuple[int, Any], inherited: tuple[int, Any]) -> list[tuple[str, Any, str]]:
     """``(operator, bound, hint)`` for each of ``bounds`` tighter than the ``inherited`` one."""
     (lower, upper), (inherited_lower, inherited_upper) = bounds, inherited
     narrower = []
@@ -784,8 +784,8 @@ class _ReachableEndNames:
     name an association built after it needs.
     """
 
-    def __init__(self, planned: List[PlannedAssociation]) -> None:
-        self._declared: Dict[str, Set[str]] = {}
+    def __init__(self, planned: list[PlannedAssociation]) -> None:
+        self._declared: dict[str, set[str]] = {}
         for assoc in planned:
             self._declared.setdefault(assoc.source, set()).add(assoc.role)
 
@@ -804,7 +804,7 @@ class _ReachableEndNames:
         return name
 
 
-def _instantiate_associations(planned, classes, out: ClassConversionResult) -> List[BinaryAssociation]:
+def _instantiate_associations(planned, classes, out: ClassConversionResult) -> list[BinaryAssociation]:
     """Build one ``BinaryAssociation`` per planned association.
 
     The forward end names are settled by now (:func:`_merge_fanout`,
@@ -812,8 +812,8 @@ def _instantiate_associations(planned, classes, out: ClassConversionResult) -> L
     end-name rule in whichever order things are built. The one name chosen
     here is the reverse end's, which the paper's model leaves anonymous.
     """
-    associations: List[BinaryAssociation] = []
-    used_names: Set[str] = set()
+    associations: list[BinaryAssociation] = []
+    used_names: set[str] = set()
     reachable = _ReachableEndNames(planned)
 
     for assoc in sorted(planned, key=lambda a: (a.source, a.role, a.target)):
@@ -881,7 +881,7 @@ def _default_source_role(assoc: PlannedAssociation) -> str:
     return naming.sanitize(base) or "source"
 
 
-def _unique_association_name(assoc: PlannedAssociation, used: Set[str]) -> str:
+def _unique_association_name(assoc: PlannedAssociation, used: set[str]) -> str:
     """The association's own name, else qualified by its source class, else numbered."""
     if assoc.name not in used:
         used.add(assoc.name)
@@ -915,7 +915,7 @@ def _build_constraints(model: ModelPlan, renames, classes, domain_model, out: Cl
     warning rather than shipped in a form no evaluator can read.
     """
     type_names = {t.name for t in domain_model.types}
-    used_names: Set[str] = set()
+    used_names: set[str] = set()
 
     invariants = [(_resolve(invariant.context, renames), invariant) for invariant in model.ocl_constraints()]
     stated = {(context_name, " ".join(invariant.body.split())) for context_name, invariant in invariants}
@@ -1009,6 +1009,6 @@ def _types_resolve(body, type_names, out, label) -> bool:
     return True
 
 
-def _unique_constraint_name(context_name, invariant, used: Set[str]) -> str:
+def _unique_constraint_name(context_name, invariant, used: set[str]) -> str:
     hint = invariant.name or invariant.origin_rule or "inv"
     return _unique_name(naming.sanitize(f"{context_name}_{hint}") or f"{context_name}_inv", used)

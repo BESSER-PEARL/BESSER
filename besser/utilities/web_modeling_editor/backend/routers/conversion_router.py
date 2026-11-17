@@ -5,44 +5,68 @@ Handles all conversion, export, and import endpoints for the BESSER web modeling
 """
 
 import asyncio
+import json
 import logging
 import os
 import tempfile
 import uuid
-import json
+from copy import deepcopy
+from datetime import UTC, datetime
 
 import requests
-from copy import deepcopy
-from datetime import datetime, timezone
-
-from fastapi import APIRouter, HTTPException, File, UploadFile, Body, Form
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
-# Backend response models
-from besser.utilities.web_modeling_editor.backend.models.responses import (
-    DiagramExportResponse,
-    ProjectExportResponse,
+from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
+from besser.utilities.buml_code_builder.bpmn_model_builder import bpmn_model_to_code
+from besser.utilities.buml_code_builder.component_model_builder import (
+    component_model_to_code,
+)
+from besser.utilities.buml_code_builder.deployment_model_builder import (
+    deployment_model_to_code,
+)
+
+# BESSER utilities
+from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
+from besser.utilities.buml_code_builder.kg_model_builder import kg_model_to_code
+from besser.utilities.buml_code_builder.nn_model_builder import nn_model_to_code
+from besser.utilities.buml_code_builder.project_builder import project_to_code
+from besser.utilities.buml_code_builder.state_machine_builder import (
+    state_machine_to_code,
 )
 
 # BESSER image-to-UML and BUML utilities
 from besser.utilities.image_to_buml import image_to_buml
 from besser.utilities.secret_redaction import sanitize_config
 
-# Custom exception types translated to HTTP codes by @handle_endpoint_errors.
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    ConversionError,
+# Backend configuration
+from besser.utilities.web_modeling_editor.backend.config import (
+    get_generator_info,
 )
 
-# BESSER utilities
-from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
-from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
-from besser.utilities.buml_code_builder.project_builder import project_to_code
-from besser.utilities.buml_code_builder.state_machine_builder import state_machine_to_code
-from besser.utilities.buml_code_builder.nn_model_builder import nn_model_to_code
-from besser.utilities.buml_code_builder.bpmn_model_builder import bpmn_model_to_code
-from besser.utilities.buml_code_builder.kg_model_builder import kg_model_to_code
-from besser.utilities.buml_code_builder.component_model_builder import component_model_to_code
-from besser.utilities.buml_code_builder.deployment_model_builder import deployment_model_to_code
+# Backend constants
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    AGENT_TEMP_DIR_PREFIX,
+    ALLOWED_BUML_EXTENSIONS,
+    ALLOWED_IMAGE_EXTENSIONS,
+    ALLOWED_SPREADSHEET_EXTENSIONS,
+    API_VERSION,
+    BPMN_DIAGRAM_TYPE,
+    BPMN_DIAGRAM_TYPES,
+    BPMN_PROJECT_DIAGRAM_KEY,
+    CSV_TEMP_DIR_PREFIX,
+    DEPLOYMENT_DIAGRAM_TYPE,
+    KG_DIAGRAM_TYPE,
+    MAX_BUML_SIZE,
+    MAX_CSV_SIZE,
+    MAX_IMAGE_SIZE,
+    OUTPUT_DIR_NAME,
+    TEMP_DIR_PREFIX,
+)
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    SdmxImportSlotsDep,
+    SettingsDep,
+)
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
@@ -52,41 +76,56 @@ from besser.utilities.web_modeling_editor.backend.models import (
     SdmxProvidersResponse,
 )
 
+# Backend response models
+from besser.utilities.web_modeling_editor.backend.models.responses import (
+    DiagramExportResponse,
+    ProjectExportResponse,
+)
+
+# Centralized error handling
+from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
+    handle_endpoint_errors,
+)
+
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
-    # JSON to BUML converters
-    process_class_diagram,
-    process_bpmn_diagram,
-    process_state_machine,
-    process_agent_diagram,
+    agent_buml_to_json,
     annotate_agent_with_a2a,
-    process_object_diagram,
-    process_nn_diagram,
-    process_component_diagram,
-    process_deployment_diagram,
-    json_to_buml_project,
+    bpmn_buml_to_json,
     # BUML to JSON converters
     class_buml_to_json,
-    parse_buml_content,
-    bpmn_buml_to_json,
-    state_machine_to_json,
-    agent_buml_to_json,
-    gui_buml_to_json,
-    project_to_json,
-    nn_buml_to_json,
-    kg_buml_to_json,
     component_buml_to_json,
     deployment_buml_to_json,
+    gui_buml_to_json,
+    json_to_buml_project,
+    kg_buml_to_json,
+    nn_buml_to_json,
+    parse_buml_content,
+    process_agent_diagram,
+    process_bpmn_diagram,
+    # JSON to BUML converters
+    process_class_diagram,
+    process_component_diagram,
+    process_deployment_diagram,
+    process_nn_diagram,
+    process_object_diagram,
+    process_state_machine,
+    project_to_json,
+    state_machine_to_json,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import adopt_element_ids
-from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import adopt_existing_layout
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    adopt_element_ids,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import (
+    adopt_existing_layout,
+)
 
-# Backend services - Other services
-from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
-    extract_openai_api_key,
+# Custom exception types translated to HTTP codes by @handle_endpoint_errors.
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
 )
-from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
-    generate_user_profile_document,
+from besser.utilities.web_modeling_editor.backend.services.kg.payloads import (
+    parse_kg_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
     csv_to_domain_model,
@@ -97,34 +136,11 @@ from besser.utilities.web_modeling_editor.backend.services.reverse_engineering i
 from besser.utilities.web_modeling_editor.backend.services.svg_postprocess import (
     fit_svg_viewbox_to_content,
 )
-from besser.utilities.web_modeling_editor.backend.services.kg.payloads import parse_kg_diagram
 
-# Backend configuration
-from besser.utilities.web_modeling_editor.backend.config import (
-    get_generator_info,
+# Backend services - Other services
+from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
+    extract_openai_api_key,
 )
-
-# Backend constants
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    API_VERSION,
-    TEMP_DIR_PREFIX,
-    AGENT_TEMP_DIR_PREFIX,
-    CSV_TEMP_DIR_PREFIX,
-    OUTPUT_DIR_NAME,
-    BPMN_DIAGRAM_TYPES,
-    BPMN_DIAGRAM_TYPE,
-    BPMN_PROJECT_DIAGRAM_KEY,
-    DEPLOYMENT_DIAGRAM_TYPE,
-    KG_DIAGRAM_TYPE,
-    MAX_CSV_SIZE,
-    MAX_IMAGE_SIZE,
-    MAX_BUML_SIZE,
-    ALLOWED_SPREADSHEET_EXTENSIONS,
-    ALLOWED_IMAGE_EXTENSIONS,
-    ALLOWED_BUML_EXTENSIONS,
-)
-from besser.utilities.web_modeling_editor.backend.dependencies import SdmxImportSlotsDep, SettingsDep
-from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 # Upload validation and async file I/O, shared with kg_router
 from besser.utilities.web_modeling_editor.backend.services.utils.upload_validation import (
@@ -133,14 +149,13 @@ from besser.utilities.web_modeling_editor.backend.services.utils.upload_validati
     validate_upload,
     write_file_async,
 )
-
-# Centralized error handling
-from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
-    handle_endpoint_errors,
+from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+    generate_user_profile_document,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
     ensure_not_legacy_payload,
 )
+from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +206,7 @@ def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
 async def _read_json_file(path: str) -> dict:
     """Read and parse a JSON file without blocking the event loop."""
     def _do_read():
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     return await asyncio.to_thread(_do_read)
 
@@ -402,7 +417,7 @@ async def get_project_json_model(buml_file: UploadFile = File(...)):
 
     return {
         "project": parsed_project,
-        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "exportedAt": datetime.now(UTC).isoformat(),
         "version": API_VERSION,
         "warnings": _import_repair_warnings(repairs),
     }
@@ -681,7 +696,7 @@ async def get_single_json_model(buml_file: UploadFile = File(...), existing_mode
         "title": diagram_title,
         "model": model,
         "diagramType": diagram_type,
-        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "exportedAt": datetime.now(UTC).isoformat(),
         "version": API_VERSION,
         "warnings": warnings or None,
     }
@@ -797,7 +812,7 @@ async def csv_to_domain_model_endpoint(files: list[UploadFile] = File(...)):
                 "type": diagram_type
             },
             "diagramType": diagram_type,
-            "exportedAt": datetime.now(timezone.utc).isoformat(),
+            "exportedAt": datetime.now(UTC).isoformat(),
             "version": API_VERSION
         }
 
@@ -832,7 +847,7 @@ async def sdmx_to_domain_model_endpoint(request: SdmxImportRequest, slots: SdmxI
         "title": domain_model.name,
         "model": {**diagram_json, "type": diagram_type},
         "diagramType": diagram_type,
-        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "exportedAt": datetime.now(UTC).isoformat(),
         "version": API_VERSION,
     }
 
@@ -901,7 +916,7 @@ async def get_json_model_from_image(
             "title": diagram_title,
             "model": {**diagram_json, "type": diagram_type},
             "diagramType": diagram_type,
-            "exportedAt": datetime.now(timezone.utc).isoformat(),
+            "exportedAt": datetime.now(UTC).isoformat(),
             "version": API_VERSION,
         }
 
@@ -970,7 +985,7 @@ async def transform_agent_model_json(input_data: DiagramInput):
         return {
             "model": personalized_json,
             "diagramType": "AgentDiagram",
-            "exportedAt": datetime.now(timezone.utc).isoformat(),
+            "exportedAt": datetime.now(UTC).isoformat(),
             "version": API_VERSION,
         }
 

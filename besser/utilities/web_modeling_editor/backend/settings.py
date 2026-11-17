@@ -18,7 +18,7 @@ from __future__ import annotations
 import functools
 import hmac
 import os
-from typing import Annotated, Optional
+from typing import Annotated
 
 from pydantic import BeforeValidator, Field, SecretStr, model_validator
 from pydantic_core import PydanticUseDefault
@@ -72,7 +72,7 @@ def _flag_or_default(value) -> bool:
     return raw in _TRUTHY
 
 
-def _abspath(value) -> Optional[str]:
+def _abspath(value) -> str | None:
     """Absolute path with ``~`` expanded; blank is unset."""
     raw = str(value).strip()
     return os.path.abspath(os.path.expanduser(raw)) if raw else None
@@ -94,10 +94,10 @@ _PositiveInt = Annotated[int, BeforeValidator(_positive(int))]
 _PositiveFloat = Annotated[float, BeforeValidator(_positive(float))]
 _Flag = Annotated[bool, BeforeValidator(_flag)]
 _FlagOrDefault = Annotated[bool, BeforeValidator(_flag_or_default)]
-_FlagOrUnset = Annotated[Optional[bool], BeforeValidator(_flag_or_default)]
-_IntOrDefault = Annotated[Optional[int], BeforeValidator(_number_or_default(int))]
-_FloatOrDefault = Annotated[Optional[float], BeforeValidator(_number_or_default(float))]
-_AbsPath = Annotated[Optional[str], BeforeValidator(_abspath)]
+_FlagOrUnset = Annotated[bool | None, BeforeValidator(_flag_or_default)]
+_IntOrDefault = Annotated[int | None, BeforeValidator(_number_or_default(int))]
+_FloatOrDefault = Annotated[float | None, BeforeValidator(_number_or_default(float))]
+_AbsPath = Annotated[str | None, BeforeValidator(_abspath)]
 
 
 class BackendSettings(BaseSettings):
@@ -222,13 +222,13 @@ class BackendSettings(BaseSettings):
     telemetry_enabled: Annotated[bool, BeforeValidator(_one_or_true)] = Field(
         False, validation_alias="BESSER_TELEMETRY_ENABLED",
         description="Study telemetry master switch, on only for 1 or true. Read per call.")
-    telemetry_dir: Optional[str] = Field(
+    telemetry_dir: str | None = Field(
         None, validation_alias="BESSER_TELEMETRY_DIR",
         description="Study telemetry directory (unset: /app/telemetry). Read per call.")
     telemetry_admin_token: SecretStr = Field(
         SecretStr(""), validation_alias="BESSER_TELEMETRY_ADMIN_TOKEN",
         description="Token GET /telemetry/report requires; unset answers 404. Read per call.")
-    incident_log_dir: Optional[str] = Field(
+    incident_log_dir: str | None = Field(
         None, validation_alias="BESSER_INCIDENT_LOG_DIR",
         description="Incident log directory (unset: /app/incidents); set, it also keeps run traces. "
                     "Read per call.")
@@ -317,13 +317,13 @@ class BackendSettings(BaseSettings):
     deployment_url: str = Field(
         "http://localhost:8080", validation_alias="DEPLOYMENT_URL",
         description="Editor URL the OAuth flow redirects back to.")
-    oauth_sessions_path: Optional[str] = Field(
+    oauth_sessions_path: str | None = Field(
         None, validation_alias="OAUTH_SESSIONS_PATH",
         description="Encrypted store of pending OAuth states (unset: SESSION_STORE_PATH).")
-    user_tokens_path: Optional[str] = Field(
+    user_tokens_path: str | None = Field(
         None, validation_alias="USER_TOKENS_PATH",
         description="Encrypted store of signed-in GitHub sessions (unset: SESSION_STORE_PATH).")
-    session_store_path: Optional[str] = Field(
+    session_store_path: str | None = Field(
         None, validation_alias="SESSION_STORE_PATH",
         description="Session store used when no path is given (unset: <tempdir>/besser_sessions.enc). "
                     "Read per store.")
@@ -345,7 +345,7 @@ class BackendSettings(BaseSettings):
     smtp_port: str = Field(
         "587", validation_alias="SMTP_PORT",
         description="SMTP port for feedback mail. Read per call.")
-    smtp_username: Optional[str] = Field(
+    smtp_username: str | None = Field(
         None, validation_alias="SMTP_USERNAME",
         description="SMTP user (unset: the first FEEDBACK_EMAIL recipient). Read per call.")
     smtp_password: SecretStr = Field(
@@ -353,7 +353,7 @@ class BackendSettings(BaseSettings):
         description="SMTP password; unset, feedback is only stored locally. Read per call.")
 
     @model_validator(mode="after")
-    def _defaults_within_hard_caps(self) -> "BackendSettings":
+    def _defaults_within_hard_caps(self) -> BackendSettings:
         self.llm_default_max_cost_usd = min(self.llm_default_max_cost_usd, self.llm_max_cost_usd_hard_cap)
         self.llm_default_max_runtime_seconds = min(
             self.llm_default_max_runtime_seconds, self.llm_max_runtime_seconds_hard_cap)

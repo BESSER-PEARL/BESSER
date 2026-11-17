@@ -2,29 +2,55 @@
 Chart component parsers for GUI diagrams.
 """
 
-import logging
 import json
+import logging
 import re
 
 logger = logging.getLogger(__name__)
-from typing import Dict, Any, List, Optional
+from typing import Any
+
 from besser.BUML.metamodel.gui import (
-    Alignment, BarChart, DataBinding, LineChart,
-    PieChart, RadarChart, RadialBarChart, Table,
-    Color, Position, Size, Styling, MetricCard
+    Alignment,
+    BarChart,
+    Color,
+    DataBinding,
+    LineChart,
+    MetricCard,
+    PieChart,
+    Position,
+    RadarChart,
+    RadialBarChart,
+    Size,
+    Styling,
+    Table,
 )
-from besser.BUML.metamodel.gui.dashboard import (
-    AgentComponent, Column, FieldColumn, LookupColumn, ExpressionColumn,
-    Map, MapLayer, MapLayerType,
-)
-from besser.BUML.metamodel.gui.dashboard import Series
 from besser.BUML.metamodel.gui.binding import DataAggregation, is_valid_endpoint
+from besser.BUML.metamodel.gui.dashboard import (
+    AgentComponent,
+    Column,
+    ExpressionColumn,
+    FieldColumn,
+    LookupColumn,
+    Map,
+    MapLayer,
+    MapLayerType,
+    Series,
+)
 from besser.generators.structural_utils import display_attribute
 from besser.utilities import sort_by_timestamp
-from .styling import ensure_styling_parts
-from .utils import clean_attribute_name, css_class_names, get_element_by_id, html_attributes, parse_bool, sanitize_name
 
-def _parse_aggregation(*sources: Dict[str, Any]):
+from .styling import ensure_styling_parts
+from .utils import (
+    clean_attribute_name,
+    css_class_names,
+    get_element_by_id,
+    html_attributes,
+    parse_bool,
+    sanitize_name,
+)
+
+
+def _parse_aggregation(*sources: dict[str, Any]):
     """The ``aggregation`` (sum, avg, count, min, max, ...) of the first source
     that names a known one, e.g. a series and then its chart."""
     for source in sources:
@@ -35,7 +61,7 @@ def _parse_aggregation(*sources: Dict[str, Any]):
     return None
 
 
-def _parse_endpoint(attrs: Dict[str, Any], owner: str = "component") -> Optional[str]:
+def _parse_endpoint(attrs: dict[str, Any], owner: str = "component") -> str | None:
     """The ``data-endpoint`` a series, chart or metric card reads its records from, if any.
 
     A path typed without its leading ``/`` (``stats/exports``) gets one, as the
@@ -56,7 +82,7 @@ def _parse_endpoint(attrs: Dict[str, Any], owner: str = "component") -> Optional
     return value
 
 
-def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optional[Styling]:
+def _series_styling(s_attrs: dict[str, Any], color_role: str | None) -> Styling | None:
     """A series' styling: its ``color`` (as ``primary_color``, ``background_color``
     and the chart's own ``color_role``, e.g. ``line_color``), else its CSS ``styling``."""
     series_color = s_attrs.get('color')
@@ -71,8 +97,8 @@ def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optio
     return None
 
 
-def _parse_series(view_comp: Dict[str, Any], attrs: Dict[str, Any], class_model, domain_model,
-                  color_role: Optional[str] = None, field_aliases: Optional[Dict[str, str]] = None) -> List[Series]:
+def _parse_series(view_comp: dict[str, Any], attrs: dict[str, Any], class_model, domain_model,
+                  color_role: str | None = None, field_aliases: dict[str, str] | None = None) -> list[Series]:
     """The chart's ``series`` attribute (a JSON list) as ``Series`` objects.
 
     ``field_aliases`` maps a binding key to the series key a chart type uses for it
@@ -103,7 +129,7 @@ def _parse_series(view_comp: Dict[str, Any], attrs: Dict[str, Any], class_model,
     return series_objs
 
 
-def _apply_chart_level_binding(chart, attrs: Dict[str, Any], class_model, domain_model) -> None:
+def _apply_chart_level_binding(chart, attrs: dict[str, Any], class_model, domain_model) -> None:
     """Rebuild a chart's own ``data_binding`` (as opposed to its series' bindings).
 
     ``buml_to_json`` writes a chart-level binding as ``data-source`` / ``label-field`` /
@@ -118,9 +144,9 @@ def _apply_chart_level_binding(chart, attrs: Dict[str, Any], class_model, domain
         chart.data_binding = data_binding
 
 
-def _build_data_binding(binding_attrs: Dict[str, Any], class_model, domain_model,
-                        *aggregation_fallbacks: Dict[str, Any], owner: str = "component",
-                        reads_endpoint: bool = True) -> Optional[DataBinding]:
+def _build_data_binding(binding_attrs: dict[str, Any], class_model, domain_model,
+                        *aggregation_fallbacks: dict[str, Any], owner: str = "component",
+                        reads_endpoint: bool = True) -> DataBinding | None:
     """Build the ``DataBinding`` described by a series' (or a chart's own) attributes.
 
     Returns ``None`` when the data source does not resolve to a domain class. The
@@ -153,7 +179,7 @@ def _build_data_binding(binding_attrs: Dict[str, Any], class_model, domain_model
     )
 
 
-def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) -> tuple:
+def _parse_chart_data_binding(attrs: dict[str, Any], class_model, domain_model) -> tuple:
     """
     Parse common chart data binding attributes.
 
@@ -233,7 +259,7 @@ def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) 
     return domain_class, label_field, data_field, label_field_path, data_field_path
 
 
-def _attach_chart_metadata(chart, component: Dict[str, Any]) -> None:
+def _attach_chart_metadata(chart, component: dict[str, Any]) -> None:
     """Helper to attach GrapesJS metadata to chart component for code generation fidelity."""
     if not chart:
         return
@@ -250,7 +276,7 @@ def _attach_chart_metadata(chart, component: Dict[str, Any]) -> None:
     chart.custom_attributes = html_attributes(attributes)
 
 
-def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> LineChart:
+def parse_line_chart(view_comp: dict[str, Any], class_model, domain_model) -> LineChart:
     """
     Parses a line chart component, resolving data binding from class_model and domain_model.
 
@@ -299,7 +325,7 @@ def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Li
     return line_chart
 
 
-def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> BarChart:
+def parse_bar_chart(view_comp: dict[str, Any], class_model, domain_model) -> BarChart:
     """
     Parses a bar chart component, resolving data binding from class_model and domain_model.
 
@@ -349,7 +375,7 @@ def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Bar
     return bar_chart
 
 
-def parse_pie_chart(view_comp: Dict[str, Any], class_model, domain_model) -> PieChart:
+def parse_pie_chart(view_comp: dict[str, Any], class_model, domain_model) -> PieChart:
     """
     Parses a pie chart component, resolving data binding from class_model and domain_model.
 
@@ -418,7 +444,7 @@ def parse_pie_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Pie
     return pie_chart
 
 
-def parse_radar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> RadarChart:
+def parse_radar_chart(view_comp: dict[str, Any], class_model, domain_model) -> RadarChart:
     """
     Parses a radar chart component, resolving data binding from class_model and domain_model.
 
@@ -466,7 +492,7 @@ def parse_radar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> R
     return radar_chart
 
 
-def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> RadialBarChart:
+def parse_radial_bar_chart(view_comp: dict[str, Any], class_model, domain_model) -> RadialBarChart:
     """
     Parses a radial bar chart component, mapping features/values to label/data fields.
 
@@ -515,7 +541,7 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     return radial_bar_chart
 
 
-def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column]:
+def _parse_table_columns(columns_json, domain_class, class_model) -> list[Column]:
     """
     Parse the columns data from table traits into Column objects.
     Handles both array (new format) and JSON string (legacy format).
@@ -645,7 +671,7 @@ def _names_end(label: str, end_name: str) -> bool:
     return bool(end_key) and (end_key == "".join(words) or end_key in words)
 
 
-def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
+def parse_table(view_comp: dict[str, Any], class_model, domain_model) -> Table:
     """
     Parses a table component, resolving data binding, columns, and presentation options.
     """
@@ -697,7 +723,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     _attach_chart_metadata(table, view_comp)
     return table
 
-def apply_chart_colors(element, attributes: Dict[str, Any]) -> None:
+def apply_chart_colors(element, attributes: dict[str, Any]) -> None:
     """
     Apply chart-specific color styling based on chart type.
 
@@ -730,7 +756,7 @@ def apply_chart_colors(element, attributes: Dict[str, Any]) -> None:
         element.styling.color.primary_color = color_value
 
 
-def parse_metric_card(view_comp: Dict[str, Any], class_model, domain_model) -> MetricCard:
+def parse_metric_card(view_comp: dict[str, Any], class_model, domain_model) -> MetricCard:
     """
     Parse a metric card component from JSON to BUML MetricCard.
 
@@ -777,7 +803,7 @@ def parse_metric_card(view_comp: Dict[str, Any], class_model, domain_model) -> M
     return metric_card
 
 
-def _parse_map_layer(layer_entry: Dict[str, Any], class_model, domain_model) -> MapLayer:
+def _parse_map_layer(layer_entry: dict[str, Any], class_model, domain_model) -> MapLayer:
     """Parse a single layer dict (from the editor's layer-manager trait) into a MapLayer.
 
     Args:
@@ -840,7 +866,7 @@ def _parse_map_layer(layer_entry: Dict[str, Any], class_model, domain_model) -> 
     )
 
 
-def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
+def parse_map(view_comp: dict[str, Any], class_model, domain_model) -> Map:
     """Parse a map component from GrapesJS JSON into a BUML Map instance.
 
     Reads static positioning attributes (``map-title``, ``map-latitude``,
@@ -877,7 +903,7 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
         zoom = 10
 
     # --- layers (emitted as a JSON string by the layer-manager trait) ---
-    layers: List[MapLayer] = []
+    layers: list[MapLayer] = []
     raw_layers = attrs.get("map-layers")
     if raw_layers:
         try:
@@ -905,7 +931,7 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
     return map_component
 
 
-def parse_agent_component(view_comp: Dict[str, Any], class_model, domain_model) -> AgentComponent:
+def parse_agent_component(view_comp: dict[str, Any], class_model, domain_model) -> AgentComponent:
     """
     Parse an agent component from JSON to BUML AgentComponent.
 

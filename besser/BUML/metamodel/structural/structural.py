@@ -1,16 +1,18 @@
-from abc import ABC
-from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
-from datetime import datetime, timedelta, timezone
-from enum import Enum
-from typing import Any, Union, List, TYPE_CHECKING, Literal
 import keyword
 import logging
 import threading
+from abc import ABC
+from collections import (
+    Counter as _Counter,  # aliased: `from .structural import *` would re-export it
+)
+from datetime import UTC, datetime, timedelta
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from besser.BUML.metamodel.state_machine import StateMachine
-    from besser.BUML.metamodel.quantum import QuantumCircuit
     from besser.BUML.metamodel.nn import NN
+    from besser.BUML.metamodel.quantum import QuantumCircuit
+    from besser.BUML.metamodel.state_machine import StateMachine
 
 # constant
 UNLIMITED_MAX_MULTIPLICITY = 9999
@@ -85,7 +87,7 @@ class Element(ABC):
         does, since sorting cannot compare it with the naive clock default.
         """
         if isinstance(timestamp, datetime) and timestamp.tzinfo is not None:
-            timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
+            timestamp = timestamp.astimezone(UTC).replace(tzinfo=None)
         self.__timestamp = timestamp
         self.__timestamp_explicit = True
 
@@ -144,12 +146,12 @@ class Metadata(Element):
         timestamp (datetime): Object creation datetime (default is current time).
     """
 
-    def __init__(self, description: str = None, uri: str = None, synonyms: List[str] = None, icon: str = None,
+    def __init__(self, description: str = None, uri: str = None, synonyms: list[str] = None, icon: str = None,
                  timestamp: datetime = None):
         super().__init__(timestamp)
         self.description: str = description
         self.uri: str = uri
-        self.synonyms: List[str] = synonyms
+        self.synonyms: list[str] = synonyms
         self.icon: str = icon
 
     @property
@@ -173,12 +175,12 @@ class Metadata(Element):
         self.__uri = uri
 
     @property
-    def synonyms(self) -> List[str]:
+    def synonyms(self) -> list[str]:
         """List[str]: Get the list of synonyms of the metadata."""
         return self.__synonyms
 
     @synonyms.setter
-    def synonyms(self, synonyms: List[str]):
+    def synonyms(self, synonyms: list[str]):
         """List[str]: Set the list of synonyms of the metadata."""
         self.__synonyms = synonyms
 
@@ -538,7 +540,7 @@ class TypedElement(NamedElement):
         "timedelta": TimeDeltaType
     }
 
-    def __init__(self, name: str, type: Union[Type, str], timestamp: datetime = None, metadata: Metadata = None,
+    def __init__(self, name: str, type: Type | str, timestamp: datetime = None, metadata: Metadata = None,
                  visibility: str="public", is_derived: bool = False, uncertainty: float = 0.0, id: str = None):
         super().__init__(name, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.type = self.type_mapping.get(type, type)
@@ -913,9 +915,9 @@ class Method(TypedElement):
         self.parameters: list[Parameter] = parameters if parameters is not None else []
         self.owner: Type = owner
         self.code: str = code
-        self.state_machine: "StateMachine" = state_machine
-        self.quantum_circuit: "QuantumCircuit" = quantum_circuit
-        self.neural_network: "NN" = neural_network
+        self.state_machine: StateMachine = state_machine
+        self.quantum_circuit: QuantumCircuit = quantum_circuit
+        self.neural_network: NN = neural_network
         self.pre = pre
         self.post = post
         # Auto-detect implementation type if not provided

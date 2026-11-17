@@ -10,24 +10,29 @@ likewise).
 
 import logging
 
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.BUML.metamodel.object import ObjectModel
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 logger = logging.getLogger(__name__)
-from besser.BUML.metamodel.object.builder import ObjectBuilder
+from datetime import datetime, timedelta
+
 from besser.BUML.metamodel.object import Link, LinkEnd
+from besser.BUML.metamodel.object.builder import ObjectBuilder
 from besser.BUML.metamodel.structural import Metadata
-from besser.utilities.web_modeling_editor.backend.services.converters.parsers import parse_attribute
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    node_data,
-)
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
-from datetime import datetime, timedelta
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    node_data,
     reject_unreadable_model,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
+    sanitize_name,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.parsers import (
+    parse_attribute,
 )
 
 # The React Flow frontend creates ``comment`` nodes tethered by

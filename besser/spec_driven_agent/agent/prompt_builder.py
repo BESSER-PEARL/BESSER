@@ -10,9 +10,8 @@ import os
 import re
 from typing import Any
 
-from besser.spec_driven_agent.validation.contract_checks import build_data_contract
+from besser.spec_driven_agent.agent.runbook import runbook_section
 from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
-from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest
 from besser.spec_driven_agent.model_serializer import (
     serialize_agent_model,
     serialize_bpmn_model,
@@ -24,12 +23,13 @@ from besser.spec_driven_agent.model_serializer import (
     serialize_state_machines,
     to_prompt_json,
 )
-from besser.spec_driven_agent.agent.runbook import runbook_section
 from besser.spec_driven_agent.planning.model_rules import is_dropped_by_model_change
+from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section
-from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
-from besser.utilities.workspace_fs import walk_plain
 from besser.spec_driven_agent.planning.target import OTHER, Target
+from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
+from besser.spec_driven_agent.validation.contract_checks import build_data_contract
+from besser.utilities.workspace_fs import walk_plain
 
 logger = logging.getLogger(__name__)
 
@@ -1226,7 +1226,7 @@ def build_scaffold_snapshot(
                 size = os.path.getsize(fpath)
                 if size > total_char_budget:
                     continue
-                with open(fpath, "r", encoding="utf-8") as fh:
+                with open(fpath, encoding="utf-8") as fh:
                     content = fh.read()
             except (OSError, UnicodeDecodeError):
                 continue
@@ -1285,7 +1285,7 @@ def _symbol_map(path: str) -> str:
     if pattern is None:
         return ""
     try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
             text = fh.read()
     except OSError:
         return ""

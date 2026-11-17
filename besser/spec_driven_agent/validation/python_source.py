@@ -6,14 +6,14 @@ import re as _re
 import warnings
 from collections.abc import Iterator
 
-from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
-from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 from besser.spec_driven_agent.parsed_source import parse_source
+from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
+from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.validation.contract_checks import (
-    _INHERITED_MEMBERS, _injected_parameters,
+    _INHERITED_MEMBERS,
+    _injected_parameters,
 )
 from besser.utilities.workspace_fs import walk_plain
-
 
 # Kept only because ``orchestrator`` re-exports them for external callers.
 # The check itself reads the syntax tree, not these text patterns.
@@ -59,7 +59,7 @@ def _class_index(output_dir: str) -> dict:
     classes: dict = {}
     for path in _python_files(output_dir):
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 tree = parse_source(handle.read())
         except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
             continue
@@ -295,7 +295,7 @@ def _create_schema_router_mismatches(output_dir: str) -> list[str]:
         if "/routers/" not in f"/{rel}" and not rel.startswith("routers/"):
             continue
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 tree = parse_source(handle.read())
         except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
             continue

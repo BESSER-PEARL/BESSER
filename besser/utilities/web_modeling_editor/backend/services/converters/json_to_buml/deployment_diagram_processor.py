@@ -15,7 +15,6 @@ skipped, as in the BPMN processor.
 """
 
 import logging
-from typing import Optional
 
 from besser.BUML.metamodel.uml_deployment import (
     Artifact,
@@ -37,6 +36,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     edge_layout,
     node_data,
     node_layout,
+    reject_unreadable_model,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.multiplicity_format import (
     parse_from_name,
@@ -47,9 +47,6 @@ from besser.utilities.web_modeling_editor.backend.services.converters.stereotype
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    reject_unreadable_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,7 +270,7 @@ def _build_relationships(edges: list, objects_by_id: dict,
 
 def _build_deployment_relationship(
     edge: dict, source, target, source_multiplicity,
-) -> Optional[DeploymentRelationship]:
+) -> DeploymentRelationship | None:
     """Build one relationship object from a v4 edge.
 
     Branches on the edge ``type`` and, for ``DeploymentAssociation``, on the

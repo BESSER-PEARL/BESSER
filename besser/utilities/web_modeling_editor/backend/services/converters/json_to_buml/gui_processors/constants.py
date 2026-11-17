@@ -96,7 +96,9 @@ INPUT_TYPE_MAP = {
 }
 
 # Mapping data-severity values to AlertSeverity
-from besser.BUML.metamodel.gui import AlertSeverity  # noqa: E402 – local import to avoid circular
+from besser.BUML.metamodel.gui import (
+    AlertSeverity,  # noqa: E402 – local import to avoid circular
+)
 
 ALERT_SEVERITY_MAP = {
     "Info": AlertSeverity.Info,

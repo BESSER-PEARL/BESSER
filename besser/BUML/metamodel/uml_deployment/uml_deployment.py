@@ -55,11 +55,10 @@ on ``DeploymentRelation``.
 """
 
 from enum import Enum
-from typing import List, Optional
+from typing import Optional
 
 from besser.BUML.metamodel._checks import checked_set, checked_str_list
 from besser.BUML.metamodel.structural import Model, Multiplicity, NamedElement
-
 
 # ---------------------------------------------------------------------------
 # Enumerations (plain enum.Enum; .value strings match the
@@ -127,7 +126,7 @@ class DeploymentElement(NamedElement):
         layout (dict): Opaque DI passthrough, or None.
     """
 
-    def __init__(self, name: str = "", stereotypes: List[str] = None,
+    def __init__(self, name: str = "", stereotypes: list[str] = None,
                  layout: dict = None, metadata=None, timestamp=None):
         super().__init__(name=name, metadata=metadata, timestamp=timestamp)
         self.stereotypes = stereotypes if stereotypes is not None else []
@@ -151,12 +150,12 @@ class DeploymentElement(NamedElement):
         self._NamedElement__name = name
 
     @property
-    def stereotypes(self) -> List[str]:
+    def stereotypes(self) -> list[str]:
         """List[str]: Get the free-form stereotype strings."""
         return self.__stereotypes
 
     @stereotypes.setter
-    def stereotypes(self, stereotypes: List[str]):
+    def stereotypes(self, stereotypes: list[str]):
         """List[str]: Set the free-form stereotype strings.
 
         Raises:
@@ -165,12 +164,12 @@ class DeploymentElement(NamedElement):
         self.__stereotypes = checked_str_list(stereotypes, "stereotypes")
 
     @property
-    def layout(self) -> Optional[dict]:
+    def layout(self) -> dict | None:
         """dict: Get the opaque DI passthrough, or None."""
         return self.__layout
 
     @layout.setter
-    def layout(self, layout: Optional[dict]):
+    def layout(self, layout: dict | None):
         """dict: Set the opaque DI passthrough.
 
         Raises:
@@ -216,7 +215,7 @@ class Node(DeploymentElement):
     def __init__(self, name: str = "", kind: NodeKind = None,
                  locality: Locality = None,
                  nested_artifacts: set = None, nested_nodes: set = None,
-                 stereotypes: List[str] = None, layout: dict = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
         super().__init__(name=name, stereotypes=stereotypes, layout=layout,
                          metadata=metadata, timestamp=timestamp)
@@ -224,7 +223,7 @@ class Node(DeploymentElement):
         self.locality = locality if locality is not None else Locality.LOCAL
         self.__nested_artifacts: set = set()
         self.__nested_nodes: set = set()
-        self.__parent: Optional["Node"] = None
+        self.__parent: Node | None = None
         self.nested_artifacts = (nested_artifacts
                                  if nested_artifacts is not None else set())
         self.nested_nodes = nested_nodes if nested_nodes is not None else set()
@@ -439,9 +438,9 @@ class Artifact(DeploymentElement):
     """
 
     def __init__(self, name: str = "", locality: Locality = None,
-                 manifests: List[str] = None,
-                 agent_model_ref: Optional[str] = None,
-                 stereotypes: List[str] = None, layout: dict = None,
+                 manifests: list[str] = None,
+                 agent_model_ref: str | None = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
         super().__init__(name=name, stereotypes=stereotypes, layout=layout,
                          metadata=metadata, timestamp=timestamp)
@@ -451,7 +450,7 @@ class Artifact(DeploymentElement):
         # ``agentModelRef``). Drives BAF agent baking in the Docker Compose
         # generator; None when the artifact is not an agent.
         self.agent_model_ref = agent_model_ref
-        self.__parent: Optional[Node] = None
+        self.__parent: Node | None = None
 
     @property
     def locality(self) -> Locality:
@@ -470,12 +469,12 @@ class Artifact(DeploymentElement):
         self.__locality = locality
 
     @property
-    def manifests(self) -> List[str]:
+    def manifests(self) -> list[str]:
         """List[str]: Cross-diagram IDs of Components this artifact manifests."""
         return self.__manifests
 
     @manifests.setter
-    def manifests(self, manifests: List[str]):
+    def manifests(self, manifests: list[str]):
         """List[str]: Set the cross-diagram Component IDs.
 
         Raises:
@@ -484,12 +483,12 @@ class Artifact(DeploymentElement):
         self.__manifests = checked_str_list(manifests, "manifests")
 
     @property
-    def agent_model_ref(self) -> Optional[str]:
+    def agent_model_ref(self) -> str | None:
         """Optional[str]: UUID of the Agent diagram this artifact deploys."""
         return self.__agent_model_ref
 
     @agent_model_ref.setter
-    def agent_model_ref(self, agent_model_ref: Optional[str]):
+    def agent_model_ref(self, agent_model_ref: str | None):
         """Optional[str]: Set the Agent-diagram UUID.
 
         Raises:
@@ -500,12 +499,12 @@ class Artifact(DeploymentElement):
         self.__agent_model_ref = agent_model_ref
 
     @property
-    def parent(self) -> Optional[Node]:
+    def parent(self) -> Node | None:
         """Node: The containing node, or None if at model root."""
         return self.__parent
 
     @parent.setter
-    def parent(self, parent: Optional[Node]):
+    def parent(self, parent: Node | None):
         """Node: Set the containing node.
 
         Raises:
@@ -558,7 +557,7 @@ class DeploymentRelationship(DeploymentElement):
     """
 
     def __init__(self, source, target, name: str = "",
-                 stereotypes: List[str] = None, layout: dict = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
         if type(self) is DeploymentRelationship:
             raise TypeError(
@@ -644,7 +643,7 @@ class DeploymentRelation(DeploymentRelationship):
     """
 
     def __init__(self, source, target, multiplicity: Multiplicity = None,
-                 name: str = "", stereotypes: List[str] = None,
+                 name: str = "", stereotypes: list[str] = None,
                  layout: dict = None, metadata=None, timestamp=None):
         super().__init__(source=source, target=target, name=name,
                          stereotypes=stereotypes, layout=layout,

@@ -2,12 +2,12 @@
 Helper functions for component detection and extraction.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .constants import TEXT_TAGS
 
 
-def has_menu_structure(component: Dict[str, Any]) -> bool:
+def has_menu_structure(component: dict[str, Any]) -> bool:
     """
     Check if a component has menu-like structure (nav with links/list items).
 
@@ -23,7 +23,7 @@ def has_menu_structure(component: Dict[str, Any]) -> bool:
 
     has_links = False
 
-    def is_menu_node(node: Dict[str, Any]) -> bool:
+    def is_menu_node(node: dict[str, Any]) -> bool:
         nonlocal has_links
         if not isinstance(node, dict):
             return False
@@ -55,7 +55,7 @@ def has_menu_structure(component: Dict[str, Any]) -> bool:
     return has_links and all_menu
 
 
-def extract_menu_items(component: Dict[str, Any]) -> List[Dict[str, Optional[str]]]:
+def extract_menu_items(component: dict[str, Any]) -> list[dict[str, str | None]]:
     """
     Extract menu items (labels and links) from a navigation component.
 
@@ -97,13 +97,7 @@ def extract_menu_items(component: Dict[str, Any]) -> List[Dict[str, Optional[str
             menu_items.append(extract_from_link(comp))
 
         # List item containing link
-        elif tag == "li":
-            children = comp.get("components", []) or []
-            for child in children:
-                process_component(child)
-
-        # Container with children
-        elif comp.get("components"):
+        elif tag == "li" or comp.get("components"):
             children = comp.get("components", []) or []
             for child in children:
                 process_component(child)
@@ -114,7 +108,7 @@ def extract_menu_items(component: Dict[str, Any]) -> List[Dict[str, Optional[str
     return menu_items if menu_items else [{"label": "Menu", "url": None, "target": None, "rel": None}]
 
 
-def has_data_binding(component: Dict[str, Any]) -> bool:
+def has_data_binding(component: dict[str, Any]) -> bool:
     """
     Check if a component has data binding attributes.
 
@@ -154,7 +148,7 @@ def collect_input_fields_recursive(elements):
     return input_fields
 
 
-def extract_parameters_from_attributes(attributes: Dict[str, Any]) -> set:
+def extract_parameters_from_attributes(attributes: dict[str, Any]) -> set:
     """
     Extract Parameter objects from data-param-* attributes.
 

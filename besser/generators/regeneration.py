@@ -19,7 +19,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME
-from besser.utilities.three_way_merge import lf, merge_available, merge_trees, same_text, with_endings_of
+from besser.utilities.three_way_merge import (
+    lf,
+    merge_available,
+    merge_trees,
+    same_text,
+    with_endings_of,
+)
 from besser.utilities.workspace_fs import (
     is_link,
     is_plain_entry,

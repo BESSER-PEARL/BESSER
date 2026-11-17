@@ -2,17 +2,47 @@
 Quantum diagram processing for converting JSON to BUML format.
 """
 
-from besser.BUML.metamodel.quantum.quantum import (
-    QuantumCircuit, GateDefinition,
-    HadamardGate, PauliXGate, PauliYGate, PauliZGate,
-    SGate, TGate, SwapGate, RXGate, RYGate, RZGate,
-    ControlState, Measurement, InputGate, QFTGate, PhaseGradientGate,
-    ArithmeticGate, ModularArithmeticGate, ComparisonGate, CustomGate,
-    DisplayOperation, TimeDependentGate, SpacerGate, PostSelection,
-    ParametricGate, OrderGate, ScalarGate, FunctionGate,
-    RXXGate, RZZGate, RZXGate, RYYGate, BellGate, iSwapGate, SqrtSwapGate, PhaseGate
-)
 import math
+
+from besser.BUML.metamodel.quantum.quantum import (
+    ArithmeticGate,
+    BellGate,
+    ComparisonGate,
+    ControlState,
+    CustomGate,
+    DisplayOperation,
+    FunctionGate,
+    GateDefinition,
+    HadamardGate,
+    InputGate,
+    Measurement,
+    ModularArithmeticGate,
+    OrderGate,
+    ParametricGate,
+    PauliXGate,
+    PauliYGate,
+    PauliZGate,
+    PhaseGate,
+    PhaseGradientGate,
+    PostSelection,
+    QFTGate,
+    QuantumCircuit,
+    RXGate,
+    RXXGate,
+    RYGate,
+    RYYGate,
+    RZGate,
+    RZXGate,
+    RZZGate,
+    ScalarGate,
+    SGate,
+    SpacerGate,
+    SqrtSwapGate,
+    SwapGate,
+    TGate,
+    TimeDependentGate,
+    iSwapGate,
+)
 
 from .utils import sanitize_name
 

@@ -1,15 +1,20 @@
 import configparser
 import logging
 import os
+
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
-from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.rest_api import RESTAPIGenerator
-from besser.generators.sql_alchemy import SQLAlchemyGenerator
-from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_generator import generate_modular_api
 from besser.generators.backend.docker_files import generate_docker_files
-from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
+from besser.generators.backend.nn_methods import (
+    NN_PACKAGE,
+    TORCH_REQUIREMENT,
+    generate_nn_methods,
+)
+from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.pydantic_classes import PydanticGenerator
+from besser.generators.rest_api import RESTAPIGenerator
+from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
 logger = logging.getLogger(__name__)
 

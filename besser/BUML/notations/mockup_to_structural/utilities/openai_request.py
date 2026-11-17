@@ -1,6 +1,5 @@
 """The OpenAI request every mockup-to-B-UML step makes, through :mod:`besser.llm`."""
 
-from typing import Optional
 
 from besser.llm import LLMUpstreamError, post_openai_chat
 
@@ -8,7 +7,7 @@ from besser.llm import LLMUpstreamError, post_openai_chat
 _MAX_RETRIES = 2
 
 
-def request_completion(api_key: str, payload: dict) -> Optional[str]:
+def request_completion(api_key: str, payload: dict) -> str | None:
     """The reply text of the chat-completions ``payload``, or ``None``.
 
     ``None`` when OpenAI answered with an HTTP error status or without content;

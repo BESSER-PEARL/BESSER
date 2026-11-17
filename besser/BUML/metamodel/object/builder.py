@@ -1,4 +1,5 @@
-from besser.BUML.metamodel.object import Object, AttributeLink, DataValue
+from besser.BUML.metamodel.object import AttributeLink, DataValue, Object
+
 
 class ObjectBuilder:
     def __init__(self, classifier):

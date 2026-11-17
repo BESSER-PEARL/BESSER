@@ -10,11 +10,11 @@ import os
 import re
 import tomllib
 import zipfile
-from datetime import datetime, timezone
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
 from urllib.parse import quote
 
 from besser.utilities.workspace_fs import open_plain, open_plain_write
@@ -57,7 +57,7 @@ def get_besser_version() -> str:
         return "unknown"
 
 
-def get_build_sha() -> Optional[str]:
+def get_build_sha() -> str | None:
     """The commit the Docker image was built from, or None when not stamped."""
     sha = os.environ.get("BESSER_BUILD_SHA", "").strip()
     return sha if sha and sha != "unknown" else None
@@ -73,7 +73,7 @@ def inline_code(value) -> str:
     return f"`{_inline(value)}`"
 
 
-def readme_about(description: Optional[str], done: str) -> str:
+def readme_about(description: str | None, done: str) -> str:
     """The project description and today's date (UTC), when ``done`` (e.g. "Generated") happened, as README paragraphs.
 
     The description is the project's own markdown; a missing or blank one is left out. The README
@@ -82,14 +82,14 @@ def readme_about(description: Optional[str], done: str) -> str:
     text = description.strip() if isinstance(description, str) else ""
     for marker in (BESSER_BLOCK_BEGIN, BESSER_BLOCK_END):
         text = text.replace(marker, marker.replace("<", "&lt;"))
-    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
     stamp = f"{done} with [BESSER]({BESSER_URL}) on {day}."
     return f"{text}\n\n{stamp}\n" if text else f"{stamp}\n"
 
 
 def generation_provenance_markdown(
     generator: str,
-    options: Optional[Mapping[str, object]] = None,
+    options: Mapping[str, object] | None = None,
     details: Sequence[str] = (),
 ) -> str:
     """The ``BESSER_GENERATION.md`` text for one generation.
@@ -128,7 +128,7 @@ def generation_provenance_markdown(
 def write_generation_provenance(
     directory: str,
     generator: str,
-    options: Optional[Mapping[str, object]] = None,
+    options: Mapping[str, object] | None = None,
     details: Sequence[str] = (),
 ) -> str:
     """Write ``BESSER_GENERATION.md`` at the root of ``directory``; returns its path."""
@@ -143,7 +143,7 @@ def readme_besser_block(
     owner: str,
     repo: str,
     branch: str,
-    model_source: Optional[str] = None,
+    model_source: str | None = None,
     has_provenance: bool = False,
 ) -> str:
     """The "Built with BESSER" block a GitHub push keeps at the end of the README.
@@ -197,7 +197,7 @@ def with_besser_block(text: str, block: str) -> str:
     return f"{body}{newline}{newline}{block}{newline}" if body else f"{block}{newline}"
 
 
-def _root_readme(directory: str) -> Optional[str]:
+def _root_readme(directory: str) -> str | None:
     """The root README.md of ``directory``, whatever its case, or None."""
     for name in sorted(os.listdir(directory)):
         if name.lower() == README_FILENAME.lower() and os.path.isfile(os.path.join(directory, name)):
@@ -205,7 +205,7 @@ def _root_readme(directory: str) -> Optional[str]:
     return None
 
 
-def _read_text(path: str, root: str) -> Optional[str]:
+def _read_text(path: str, root: str) -> str | None:
     try:
         with open_plain(path, "rb", root=root) as handle:
             return handle.read().decode("utf-8")
@@ -219,7 +219,7 @@ def _write_text(path: str, root: str, text: str) -> None:
 
 
 def add_readme_block(
-    directory: str, block: str, title: Optional[str] = None, about: Optional[str] = None,
+    directory: str, block: str, title: str | None = None, about: str | None = None,
 ) -> None:
     """Put ``block`` into the root README of ``directory``.
 
@@ -286,7 +286,7 @@ def remove_agents_block(directory: str) -> None:
 def add_generation_provenance_to_zip(
     zip_buffer: io.BytesIO,
     generator: str,
-    options: Optional[Mapping[str, object]] = None,
+    options: Mapping[str, object] | None = None,
 ) -> io.BytesIO:
     """Append ``BESSER_GENERATION.md`` to the root of an in-memory zip, unless present."""
     zip_buffer.seek(0)

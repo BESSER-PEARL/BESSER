@@ -24,14 +24,16 @@ node-and-edge representation.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING
 
 from besser.BUML.metamodel.kg import KnowledgeGraph
-from besser.BUML.notations.kg_to_buml._common import KGConversionWarning
 from besser.BUML.notations.kg_rdf import kg_to_rdf
-from besser.BUML.notations.kg_to_buml.owl2uml import plan_domain_model
-from besser.BUML.notations.kg_to_buml.owl2uml import naming
-from besser.BUML.notations.kg_to_buml.to_buml import ClassConversionResult, build_domain_model
+from besser.BUML.notations.kg_to_buml._common import KGConversionWarning
+from besser.BUML.notations.kg_to_buml.owl2uml import naming, plan_domain_model
+from besser.BUML.notations.kg_to_buml.to_buml import (
+    ClassConversionResult,
+    build_domain_model,
+)
 
 if TYPE_CHECKING:  # avoids the import cycle the lazy import below sidesteps
     from besser.BUML.notations.kg_to_buml.resolutions import KGResolution
@@ -42,8 +44,8 @@ __all__ = ["ClassConversionResult", "kg_to_class_diagram"]
 def kg_to_class_diagram(
     kg: KnowledgeGraph,
     *,
-    model_name: Optional[str] = None,
-    resolutions: Optional[List["KGResolution"]] = None,
+    model_name: str | None = None,
+    resolutions: list[KGResolution] | None = None,
     emit_ocl: bool = True,
 ) -> ClassConversionResult:
     """Convert ``kg`` into a BUML class diagram enriched with OCL constraints.
@@ -61,7 +63,7 @@ def kg_to_class_diagram(
         ClassConversionResult: The domain model, the IRI maps the object
         diagram needs, and every warning (resolution notes included).
     """
-    warnings: List[KGConversionWarning] = []
+    warnings: list[KGConversionWarning] = []
     if resolutions:
         from besser.BUML.notations.kg_to_buml.resolutions import apply_resolutions
 
@@ -79,6 +81,6 @@ def kg_to_class_diagram(
     return result
 
 
-def _model_name(kg: KnowledgeGraph, override: Optional[str]) -> str:
+def _model_name(kg: KnowledgeGraph, override: str | None) -> str:
     raw = override or kg.name or "KGClassDiagram"
     return naming.sanitize(raw.strip()) or "KGClassDiagram"

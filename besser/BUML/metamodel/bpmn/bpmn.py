@@ -31,7 +31,6 @@ from enum import Enum
 
 from besser.BUML.metamodel.structural import Model, NamedElement
 
-
 # ---------------------------------------------------------------------------
 # Enumerations (plain enum.Enum; .value strings match the WME enums)
 # ---------------------------------------------------------------------------

@@ -15,7 +15,8 @@ GUI (GrapesJS), quantum-circuit and Knowledge Graph diagrams keep their own
 formats and are never treated as legacy UML.
 """
 
-from typing import Any, Iterable, Mapping, Optional
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
@@ -33,7 +34,7 @@ LEGACY_V3_HINT = (
 )
 
 
-def _is_non_uml(model: Mapping[str, Any], diagram_type: Optional[str]) -> bool:
+def _is_non_uml(model: Mapping[str, Any], diagram_type: str | None) -> bool:
     """The project bucket / ``diagram_type`` decides when one is given, so a
     model cannot exempt itself by its own ``type``; ``model['type']`` is used
     only without one."""
@@ -42,7 +43,7 @@ def _is_non_uml(model: Mapping[str, Any], diagram_type: Optional[str]) -> bool:
     return model.get("type") in NON_UML_DIAGRAM_TYPES
 
 
-def is_legacy_v3_model(model: Any, diagram_type: Optional[str] = None) -> bool:
+def is_legacy_v3_model(model: Any, diagram_type: str | None = None) -> bool:
     """Return True when ``model`` is a UML diagram in the legacy v3 shape.
 
     ``nodes`` content decides first: a model with a non-empty ``nodes`` list is
@@ -77,8 +78,8 @@ def is_legacy_v3_model(model: Any, diagram_type: Optional[str] = None) -> bool:
 
 def ensure_v4_shape(
     model: Any,
-    diagram_type: Optional[str] = None,
-    title: Optional[str] = None,
+    diagram_type: str | None = None,
+    title: str | None = None,
 ) -> None:
     """Raise :class:`ConversionError` (HTTP 400) when a UML model's ``nodes`` /
     ``edges`` are not lists of objects with a string ``id`` and an object
@@ -110,8 +111,8 @@ def ensure_v4_shape(
 
 def legacy_v3_message(
     model: Mapping[str, Any],
-    diagram_type: Optional[str] = None,
-    title: Optional[str] = None,
+    diagram_type: str | None = None,
+    title: str | None = None,
 ) -> str:
     """Build the user-facing rejection message for a legacy v3 model."""
     dtype = model.get("type") or diagram_type
@@ -129,8 +130,8 @@ def legacy_v3_message(
 
 def ensure_not_legacy_model(
     model: Any,
-    diagram_type: Optional[str] = None,
-    title: Optional[str] = None,
+    diagram_type: str | None = None,
+    title: str | None = None,
 ) -> None:
     """Raise :class:`LegacyDiagramFormatError` if ``model`` is a legacy v3 UML model."""
     if is_legacy_v3_model(model, diagram_type):
@@ -139,8 +140,8 @@ def ensure_not_legacy_model(
 
 def ensure_not_legacy_payload(
     payload: Any,
-    diagram_type: Optional[str] = None,
-    title: Optional[str] = None,
+    diagram_type: str | None = None,
+    title: str | None = None,
 ) -> None:
     """Check a model nested in a request config, given bare or wrapped as
     ``{title, model: <model>}`` (the converters unwrap the same way)."""
@@ -181,8 +182,8 @@ def ensure_project_not_legacy(diagrams: Any) -> None:
 
 def ensure_diagram_not_legacy(
     model: Any,
-    diagram_type: Optional[str] = None,
-    title: Optional[str] = None,
+    diagram_type: str | None = None,
+    title: str | None = None,
     reference: Any = None,
 ) -> None:
     """Check one diagram: its model (legacy format and v4 shape), the model's
@@ -194,7 +195,7 @@ def ensure_diagram_not_legacy(
     ensure_not_legacy_reference(reference, title)
 
 
-def ensure_not_legacy_reference(reference: Any, title: Optional[str] = None) -> None:
+def ensure_not_legacy_reference(reference: Any, title: str | None = None) -> None:
     """Check a ``referenceDiagramData`` payload (a bare model or a ``{model}`` wrapper)."""
     if not isinstance(reference, Mapping):
         return

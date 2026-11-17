@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple, Union
+from collections.abc import Callable, Iterable
+from typing import Any
 
 import rdflib
-from rdflib import BNode, Literal, Namespace, RDF, RDFS, OWL, URIRef, XSD
+from rdflib import OWL, RDF, RDFS, XSD, BNode, Literal, Namespace, URIRef
 
 from besser.BUML.metamodel.kg import (
     KGBlank,
@@ -88,7 +89,7 @@ logger = logging.getLogger(__name__)
 #: would give the predicate several objects instead of one list head, so both
 #: writers skip them in their edge loop and rebuild each list with
 #: :func:`emit_flattened_lists`.
-FLATTENED_LIST_PREDICATES: FrozenSet[str] = frozenset({
+FLATTENED_LIST_PREDICATES: frozenset[str] = frozenset({
     str(OWL.unionOf), str(OWL.intersectionOf), str(OWL.oneOf),
     str(OWL.hasKey), str(OWL.disjointUnionOf), str(OWL.propertyChainAxiom),
     str(OWL.members),
@@ -97,13 +98,13 @@ FLATTENED_LIST_PREDICATES: FrozenSet[str] = frozenset({
 #: Flattened lists whose member order carries no meaning: a key is a set of
 #: properties, ``owl:members`` a set of pairwise-disjoint terms. They are
 #: rebuilt in member-id order, which is canonical whatever the edge ids are.
-_UNORDERED_LIST_PREDICATES: FrozenSet[str] = frozenset({str(OWL.hasKey), str(OWL.members)})
+_UNORDERED_LIST_PREDICATES: frozenset[str] = frozenset({str(OWL.hasKey), str(OWL.members)})
 
 
 #: Spec kind -> predicate, for each vocabulary. Derived from the metamodel's
 #: predicate -> kind tables (:mod:`besser.BUML.metamodel.kg.constraint_specs`),
 #: which the importer reads with, so the two directions cannot drift.
-OWL_RESTRICTION_KINDS: Dict[str, URIRef] = {
+OWL_RESTRICTION_KINDS: dict[str, URIRef] = {
     kind: URIRef(predicate) for kind, predicate in OWL_RESTRICTION_PREDICATES.items()
 }
 
@@ -112,13 +113,13 @@ OWL_RESTRICTION_KINDS: Dict[str, URIRef] = {
 # existential-quantification predicate, so someValuesFrom is owl-only. The
 # qualified counts are written (with a sh:qualifiedValueShape) but not read
 # into specs.
-SHACL_PROPERTY_KINDS: Dict[str, URIRef] = {
+SHACL_PROPERTY_KINDS: dict[str, URIRef] = {
     **{kind: URIRef(predicate) for predicate, kind in SHACL_PROPERTY_COMPONENTS.items()},
     "minQualifiedCardinality": SH.qualifiedMinCount,
     "maxQualifiedCardinality": SH.qualifiedMaxCount,
 }
 
-SHACL_NODE_KINDS: Dict[str, URIRef] = {
+SHACL_NODE_KINDS: dict[str, URIRef] = {
     kind: URIRef(predicate) for predicate, kind in SHACL_NODE_COMPONENTS.items()
 }
 
@@ -130,7 +131,7 @@ def slugify(text: str) -> str:
     return cleaned or "node"
 
 
-def term_for_node(node: KGNode, default_ns: str) -> Union[URIRef, BNode, Literal]:
+def term_for_node(node: KGNode, default_ns: str) -> URIRef | BNode | Literal:
     """Map a KGNode to the appropriate rdflib term."""
     if isinstance(node, KGLiteral):
         if node.datatype:
@@ -167,7 +168,7 @@ def predicate_for_edge(edge: KGEdge, default_ns: str) -> URIRef:
 _NUM_RE = re.compile(r"(\d+)")
 
 
-def natural_key(text: str) -> Tuple:
+def natural_key(text: str) -> tuple:
     """Sort key that orders embedded integers numerically.
 
     Editor-made ids can look like ``edge:9`` / ``edge:10``; plain lexicographic
@@ -177,10 +178,10 @@ def natural_key(text: str) -> Tuple:
 
 
 #: A spec's name for an anonymous node -> that node's RDF term; see :func:`blank_handles`.
-BlankHandles = Dict[str, Any]
+BlankHandles = dict[str, Any]
 
 
-def blank_handles(nodes: Iterable[KGNode], terms: Dict[str, Any]) -> BlankHandles:
+def blank_handles(nodes: Iterable[KGNode], terms: dict[str, Any]) -> BlankHandles:
     """Map the bare label a spec uses for an anonymous node to that node's term.
 
     A spec stores an anonymous class it refers to (a union filler, a restriction
@@ -201,7 +202,7 @@ def blank_handles(nodes: Iterable[KGNode], terms: Dict[str, Any]) -> BlankHandle
     return out
 
 
-def spec_folded_by_term(nodes: Iterable[KGNode], terms: Dict[str, Any]) -> Dict[Any, FrozenSet[str]]:
+def spec_folded_by_term(nodes: Iterable[KGNode], terms: dict[str, Any]) -> dict[Any, frozenset[str]]:
     """Per constraint-node term, the predicates whose value lives in its specs.
 
     Keyed by *term*, not node: a punned shape shares its IRI with a class, and a
@@ -209,7 +210,7 @@ def spec_folded_by_term(nodes: Iterable[KGNode], terms: Dict[str, Any]) -> Dict[
     shape's parameter all the same. An edge with such a predicate on such a
     subject is never written as it is: the spec is.
     """
-    out: Dict[Any, Set[str]] = {}
+    out: dict[Any, set[str]] = {}
     for node in nodes:
         predicates = spec_folded_predicates(node)
         term = terms.get(node.id)
@@ -223,20 +224,20 @@ class ConstraintIndexes:
 
     def __init__(self) -> None:
         #: Node constraint id -> the classes it targets, in edge order.
-        self.nc_targets: Dict[str, List[Any]] = {}
+        self.nc_targets: dict[str, list[Any]] = {}
         #: Property constraint id -> the property it constrains.
-        self.pc_property: Dict[str, Any] = {}
+        self.pc_property: dict[str, Any] = {}
         #: Property constraint id -> the object of its raw ``owl:onProperty`` edge.
         #: The importer records a property IRI as ``onPropertyIri`` too, but an
         #: anonymous property expression (``[ owl:inverseOf :p ]``) only as this
         #: edge, to the expression's blank node.
-        self.pc_on_property: Dict[str, Any] = {}
+        self.pc_on_property: dict[str, Any] = {}
         #: Node constraint id -> the property constraints it lists (``sh:property``).
-        self.nc_pcs: Dict[str, List[str]] = {}
+        self.nc_pcs: dict[str, list[str]] = {}
         #: Node constraints with a target that is no usable RDF subject (a literal).
-        self.nc_unresolved_targets: Set[str] = set()
+        self.nc_unresolved_targets: set[str] = set()
 
-    def restricted_property(self, pc: KGPropertyConstraint) -> Optional[Any]:
+    def restricted_property(self, pc: KGPropertyConstraint) -> Any | None:
         """The property an OWL restriction of ``pc`` is ``owl:onProperty``, as an IRI string or term.
 
         The editor wiring and ``onPropertyIri`` name it when it is a property;
@@ -249,16 +250,16 @@ class ConstraintIndexes:
             or self.pc_on_property.get(pc.id)
         )
 
-    def pc_owners(self) -> Dict[str, List[Any]]:
+    def pc_owners(self) -> dict[str, list[Any]]:
         """Property constraint id -> the classes of the node constraints listing it."""
-        owners: Dict[str, List[Any]] = {}
+        owners: dict[str, list[Any]] = {}
         for nc_id, pc_ids in self.nc_pcs.items():
             for pc_id in pc_ids:
                 owners.setdefault(pc_id, []).extend(self.nc_targets.get(nc_id, []))
         return owners
 
 
-def build_constraint_indexes(edges: Iterable[KGEdge], terms: Dict[str, Any]) -> ConstraintIndexes:
+def build_constraint_indexes(edges: Iterable[KGEdge], terms: dict[str, Any]) -> ConstraintIndexes:
     """Index the constraint wiring of a KG, for the exporter and the projection alike.
 
     Both the editor wiring (``constraintTargetClass`` / ``constraintTargetProperty``)
@@ -272,7 +273,7 @@ def build_constraint_indexes(edges: Iterable[KGEdge], terms: Dict[str, Any]) -> 
     are read in id order, so the result does not depend on set iteration order.
     """
     idx = ConstraintIndexes()
-    targeted: Set[str] = set()
+    targeted: set[str] = set()
     for edge in sorted(edges, key=lambda e: natural_key(e.id)):
         # ``str`` because rdflib term equality is type-sensitive: a URIRef never
         # compares equal to the plain string an editor payload carries.
@@ -302,7 +303,7 @@ def build_constraint_indexes(edges: Iterable[KGEdge], terms: Dict[str, Any]) -> 
     return idx
 
 
-def spec_to_literal(value: Any) -> Optional[Literal]:
+def spec_to_literal(value: Any) -> Literal | None:
     """Convert a spec value to an rdflib Literal, picking an XSD datatype."""
     if value is None:
         return None
@@ -324,7 +325,7 @@ def spec_to_literal(value: Any) -> Optional[Literal]:
     return Literal(str(value))
 
 
-def _as_term(value: Any, handles: Optional[BlankHandles] = None) -> Any:
+def _as_term(value: Any, handles: BlankHandles | None = None) -> Any:
     """The RDF term a spec value names: a term as is, a blank-node label as that
     blank node, a string with a ``:`` as an IRI, anything else as a literal
     (``{"value", "datatype", "language"}`` dicts keep their datatype)."""
@@ -338,7 +339,7 @@ def _as_term(value: Any, handles: Optional[BlankHandles] = None) -> Any:
     return spec_to_literal(value)
 
 
-def emit_rdf_list(g: rdflib.Graph, items: Iterable[Any], handles: Optional[BlankHandles] = None) -> BNode:
+def emit_rdf_list(g: rdflib.Graph, items: Iterable[Any], handles: BlankHandles | None = None) -> BNode:
     """Emit an ``rdf:List`` for an iterable of items, returning the list head.
 
     Each item becomes a term as :func:`_as_term` decides, so an ``owl:oneOf`` of
@@ -364,7 +365,7 @@ def emit_rdf_list(g: rdflib.Graph, items: Iterable[Any], handles: Optional[Blank
 
 def _emit_restriction_value(
     g: rdflib.Graph, restriction, predicate: URIRef, spec: dict,
-    blank_handles: Optional[BlankHandles] = None,
+    blank_handles: BlankHandles | None = None,
 ) -> None:
     """Add the value triple(s) of one OWL restriction spec to ``restriction``.
 
@@ -409,11 +410,11 @@ def _emit_restriction_value(
 def emit_owl_restriction(
     g: rdflib.Graph,
     pc: KGPropertyConstraint,
-    property_iri: Optional[Any],
-    owner_class_iris: List[Any],
+    property_iri: Any | None,
+    owner_class_iris: list[Any],
     *,
     subject=None,
-    blank_handles: Optional[BlankHandles] = None,
+    blank_handles: BlankHandles | None = None,
 ) -> None:
     """Emit an ``owl:Restriction`` per OWL-compatible spec of ``pc``.
 
@@ -445,7 +446,7 @@ def emit_owl_restriction(
 
 #: SHACL logical operators → predicates. shaclNot takes a single shape
 #: object; the others take an ``rdf:List`` of shapes.
-SHACL_LOGICAL_KINDS: Dict[str, URIRef] = {
+SHACL_LOGICAL_KINDS: dict[str, URIRef] = {
     "shaclNot": SH["not"],
     "shaclAnd": SH["and"],
     "shaclOr": SH["or"],
@@ -455,16 +456,16 @@ SHACL_LOGICAL_KINDS: Dict[str, URIRef] = {
 # The metamodel owns the set of logical-operator kinds (the four above); this
 # module only maps each to its SHACL predicate. Fail at import, not at export
 # time, if the two ever disagree.
-if LOGICAL_KINDS != set(SHACL_LOGICAL_KINDS):
+if set(SHACL_LOGICAL_KINDS) != LOGICAL_KINDS:
     raise RuntimeError("LOGICAL_KINDS drifted from SHACL_LOGICAL_KINDS")
 
 
 def _emit_inline_shape(
     g: rdflib.Graph,
-    entry: Dict[str, Any],
+    entry: dict[str, Any],
     resolve_ref,
     inner_shape_type: URIRef,
-) -> Optional[Any]:
+) -> Any | None:
     """Resolve one nested-shape entry to an rdflib term.
 
     ``entry`` is either ``{"ref": node-id}`` (pointer to an existing
@@ -487,7 +488,7 @@ def _emit_inline_shape(
 def emit_shacl_constraint(
     g: rdflib.Graph,
     shape_subject: Any,
-    spec: Dict[str, Any],
+    spec: dict[str, Any],
     resolve_ref,
     inner_shape_type: URIRef,
 ) -> None:
@@ -581,7 +582,7 @@ def emit_shacl_constraint(
 def emit_shacl_node_constraint(
     g: rdflib.Graph,
     shape: Any,
-    spec: Dict[str, Any],
+    spec: dict[str, Any],
     resolve_ref,
 ) -> bool:
     """Emit one node-shape-level spec (a ``SHACL_NODE_KINDS`` kind or a logical
@@ -612,7 +613,7 @@ def emit_shacl_node_constraint(
 
 
 #: Class-axiom spec kinds -> the OWL predicate they are written with.
-_CLASS_AXIOM_PREDICATES: Dict[str, URIRef] = {
+_CLASS_AXIOM_PREDICATES: dict[str, URIRef] = {
     "equivalentClasses": OWL.equivalentClass,
     "disjointWith": OWL.disjointWith,
     "subClassOf": RDFS.subClassOf,
@@ -625,8 +626,8 @@ _LIST_AXIOM_KINDS = frozenset({"disjointUnionOf", "hasKey"})
 def emit_nodeconstraint_owl_axioms(
     g: rdflib.Graph,
     nc: KGNodeConstraint,
-    target_class_iris: List[Any],
-    handles: Optional[BlankHandles] = None,
+    target_class_iris: list[Any],
+    handles: BlankHandles | None = None,
 ) -> None:
     """Write a node constraint's class-axiom specs as OWL triples on its first target.
 
@@ -654,7 +655,7 @@ def emit_nodeconstraint_owl_axioms(
 
 
 #: Spec kinds of an anonymous class expression -> their OWL predicate.
-CLASS_EXPRESSION_PREDICATES: Dict[str, URIRef] = {
+CLASS_EXPRESSION_PREDICATES: dict[str, URIRef] = {
     "unionOf": OWL.unionOf,
     "intersectionOf": OWL.intersectionOf,
     "oneOf": OWL.oneOf,
@@ -663,7 +664,7 @@ CLASS_EXPRESSION_PREDICATES: Dict[str, URIRef] = {
 
 
 def emit_owl_class_expression(
-    g: rdflib.Graph, nc: KGNodeConstraint, subject: Any, handles: Optional[BlankHandles] = None,
+    g: rdflib.Graph, nc: KGNodeConstraint, subject: Any, handles: BlankHandles | None = None,
 ) -> None:
     """Write a node constraint's class-expression specs onto ``subject``.
 
@@ -694,10 +695,10 @@ def emit_flattened_lists(
     g: rdflib.Graph,
     nodes: Iterable[KGNode],
     edges: Iterable[KGEdge],
-    terms: Dict[str, Any],
-    folded: Dict[Any, FrozenSet[str]],
+    terms: dict[str, Any],
+    folded: dict[Any, frozenset[str]],
     axioms: Iterable[Any],
-    on_inferred_order: Optional[Callable[[str, str], None]] = None,
+    on_inferred_order: Callable[[str, str], None] | None = None,
 ) -> None:
     """Rebuild one ``rdf:List`` per ``(subject, predicate)`` the importer flattened.
 
@@ -716,13 +717,13 @@ def emit_flattened_lists(
     chained = {
         a.property_id for a in axioms if isinstance(a, PropertyChainAxiom) and a.property_id
     }
-    recorded: Dict[tuple, List[str]] = {}
+    recorded: dict[tuple, list[str]] = {}
     for node in nodes:
         combinator, members = node.metadata.get("combinator"), node.metadata.get("members")
         if isinstance(node, KGBlank) and combinator and isinstance(members, list):
             recorded[(node.id, str(OWL) + combinator)] = [str(m) for m in members]
 
-    groups: Dict[tuple, List[KGEdge]] = {}
+    groups: dict[tuple, list[KGEdge]] = {}
     for edge in edges:
         predicate = str(edge.iri or "")
         if predicate not in FLATTENED_LIST_PREDICATES:
@@ -750,7 +751,7 @@ def emit_flattened_lists(
             g.add((terms[node_id], URIRef(predicate), emit_rdf_list(g, members)))
 
 
-def emit_property_chains(g: rdflib.Graph, axioms: Iterable[Any], terms: Dict[str, Any]) -> None:
+def emit_property_chains(g: rdflib.Graph, axioms: Iterable[Any], terms: dict[str, Any]) -> None:
     """One ``owl:propertyChainAxiom`` list per :class:`PropertyChainAxiom` record.
 
     The flattened member edges cannot carry a chain: a KG holds one edge per

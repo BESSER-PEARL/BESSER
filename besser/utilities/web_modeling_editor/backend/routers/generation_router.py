@@ -12,23 +12,38 @@ import logging
 import os
 import re
 import urllib.parse
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Body, Header, HTTPException
-from fastapi.responses import StreamingResponse, Response
-
-from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
-    get_user_token,
-)
+from fastapi.responses import Response, StreamingResponse
 
 # BESSER utilities
 from besser.generators.agents.agent_personalization import call_openai_chat
+from besser.utilities.web_modeling_editor.backend.dependencies import GitHubSessionsDep
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
     DiagramInput,
     ProjectInput,
+)
+
+# Centralized error handling and shared auth gate
+from besser.utilities.web_modeling_editor.backend.routers.auth import (
+    require_github_session,
+)
+from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
+    handle_endpoint_errors,
+)
+from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
+    get_user_token,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
+    GitHubSessions,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    GenerationError,
+    ValidationError,
 )
 
 # Backend services
@@ -37,38 +52,24 @@ from besser.utilities.web_modeling_editor.backend.services.generation import (
     generate_from_diagram,
     generate_from_project,
 )
-from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
-    extract_openai_api_key,
+from besser.utilities.web_modeling_editor.backend.services.utils.agent_config_manual_mapping_utils import (
+    build_manual_mapping_recommendation,
+    get_manual_agent_config_mapping,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_config_recommendation_utils import (
     RECOMMENDATION_ALLOWED_VALUES,
-    load_default_agent_recommendation_config,
     extract_json_object,
+    load_default_agent_recommendation_config,
     normalize_recommended_agent_config,
 )
-from besser.utilities.web_modeling_editor.backend.services.utils.agent_config_manual_mapping_utils import (
-    get_manual_agent_config_mapping,
-    build_manual_mapping_recommendation,
-)
-from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
-    generate_user_profile_document as _generate_user_profile_document,
+from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
+    extract_openai_api_key,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils import (
     personalize_gui_page as run_gui_personalization,
 )
-
-# Centralized error handling and shared auth gate
-from besser.utilities.web_modeling_editor.backend.routers.auth import require_github_session
-from besser.utilities.web_modeling_editor.backend.dependencies import GitHubSessionsDep
-from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
-    GitHubSessions,
-)
-from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
-    handle_endpoint_errors,
-)
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    GenerationError,
-    ValidationError,
+from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+    generate_user_profile_document as _generate_user_profile_document,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
     ensure_not_legacy_payload,
@@ -80,7 +81,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/besser_api", tags=["generation"])
 
 
-def _require_github_session(github_sessions: GitHubSessions, github_session: Optional[str]) -> None:
+def _require_github_session(github_sessions: GitHubSessions, github_session: str | None) -> None:
     """Verify a GitHub OAuth session is present and active (HTTP 401 otherwise).
 
     Delegates to the shared ``routers.auth.require_github_session`` and passes
@@ -91,15 +92,15 @@ def _require_github_session(github_sessions: GitHubSessions, github_session: Opt
 
 def _utc_now_iso() -> str:
     """Return the current UTC time as an ISO-8601 string."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 @router.post("/recommend-agent-config-llm")
 @handle_endpoint_errors("recommend_agent_config_llm")
 async def recommend_agent_config_llm(
     github_sessions: GitHubSessionsDep,
-    payload: Dict[str, Any] = Body(...),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    payload: dict[str, Any] = Body(...),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Recommend a structured agent configuration from a user profile using an LLM.
 
@@ -182,7 +183,7 @@ async def recommend_agent_config_llm(
 
 @router.post("/personalize-gui-page")
 @handle_endpoint_errors("personalize_gui_page")
-async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
+async def personalize_gui_page(payload: dict[str, Any] = Body(...)):
     """Personalize a GUI page (GrapesJS) for a user profile using an LLM.
 
     Open endpoint (no GitHub session required). The OpenAI API key is resolved
@@ -225,7 +226,7 @@ async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
 @handle_endpoint_errors("get_agent_config_manual_mapping")
 async def get_agent_config_manual_mapping(
     github_sessions: GitHubSessionsDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Return the complete rule mapping used for deterministic recommendations.
 
@@ -243,8 +244,8 @@ async def get_agent_config_manual_mapping(
 @handle_endpoint_errors("recommend_agent_config_mapping")
 async def recommend_agent_config_mapping(
     github_sessions: GitHubSessionsDep,
-    payload: Dict[str, Any] = Body(...),
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    payload: dict[str, Any] = Body(...),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Recommend a structured agent configuration using deterministic mapping rules.
 

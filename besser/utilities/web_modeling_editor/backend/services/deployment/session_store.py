@@ -13,9 +13,12 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
-from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
+from besser.utilities.web_modeling_editor.backend.settings import (
+    BackendSettings,
+    get_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +66,7 @@ class SessionStore:
             )
             self._key = self._get_or_create_key()
             self._fernet = Fernet(self._key)
-            self._memory: Optional[Dict[str, Any]] = None
+            self._memory: dict[str, Any] | None = None
             logger.info(
                 "SessionStore using encrypted file backend at %s",
                 self._store_path,
@@ -72,7 +75,7 @@ class SessionStore:
             self._store_path = None
             self._fernet = None
             self._key = None
-            self._memory: Dict[str, Any] = {}
+            self._memory: dict[str, Any] = {}
             logger.info("SessionStore using in-memory fallback (no encryption)")
 
     # ------------------------------------------------------------------
@@ -126,7 +129,7 @@ class SessionStore:
     # Public API
     # ------------------------------------------------------------------
 
-    def get(self, key: str) -> Optional[Dict[str, Any]]:
+    def get(self, key: str) -> dict[str, Any] | None:
         """
         Retrieve a session value by key.
 
@@ -145,7 +148,7 @@ class SessionStore:
             self._save(data)
             return None
 
-    def set(self, key: str, value: Dict[str, Any]):
+    def set(self, key: str, value: dict[str, Any]):
         """Store a session value with the current timestamp."""
         with self._lock:
             data = self._load()
@@ -186,7 +189,7 @@ class GitHubSessions:
     user_tokens: SessionStore
 
     @classmethod
-    def create(cls, settings: Optional[BackendSettings] = None) -> "GitHubSessions":
+    def create(cls, settings: BackendSettings | None = None) -> "GitHubSessions":
         settings = settings or get_settings()
         return cls(
             oauth_states=SessionStore(store_path=settings.oauth_sessions_path, ttl=600),

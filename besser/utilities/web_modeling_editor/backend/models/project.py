@@ -1,18 +1,21 @@
-from typing import Optional, Dict, Any, List
+from typing import Any
+
 from pydantic import BaseModel, model_validator
+
 from besser.utilities.web_modeling_editor.backend.models import DiagramInput
+
 
 class ProjectInput(BaseModel):
     id: str
     type: str
     name: str
-    description: Optional[str] = None
-    owner: Optional[str] = None
+    description: str | None = None
+    owner: str | None = None
     createdAt: str
-    currentDiagramType: Optional[str] = None
-    currentDiagramIndices: Optional[Dict[str, int]] = None
-    diagrams: Dict[str, List[DiagramInput]]
-    settings: Optional[Dict[str, Any]] = None
+    currentDiagramType: str | None = None
+    currentDiagramIndices: dict[str, int] | None = None
+    diagrams: dict[str, list[DiagramInput]]
+    settings: dict[str, Any] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -39,7 +42,7 @@ class ProjectInput(BaseModel):
                 ensure_project_not_legacy(normalized)
         return data
 
-    def get_active_diagram(self, diagram_type: str) -> Optional[DiagramInput]:
+    def get_active_diagram(self, diagram_type: str) -> DiagramInput | None:
         """Get the active diagram for a type using currentDiagramIndices."""
         diagrams = self.diagrams.get(diagram_type, [])
         if not diagrams:
@@ -50,9 +53,9 @@ class ProjectInput(BaseModel):
 
     def get_referenced_diagram(
         self,
-        from_diagram: Optional[DiagramInput],
+        from_diagram: DiagramInput | None,
         ref_type: str,
-    ) -> Optional[DiagramInput]:
+    ) -> DiagramInput | None:
         """Get the diagram that `from_diagram` references for `ref_type`.
 
         Looks up by diagram ID (stable across deletions/reordering).

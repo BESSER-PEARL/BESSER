@@ -5,7 +5,7 @@ Main GUI diagram processor - orchestrates the conversion of GrapesJS JSON to BUM
 import html
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
+from besser.generators.react.routes import page_route
 
 from .chart_parsers import (
     apply_chart_colors,
@@ -65,7 +66,7 @@ from .utils import (
     html_attributes,
     sanitize_name,
 )
-from besser.generators.react.routes import page_route
+
 
 def _is_not_a_page_href(href: str) -> bool:
     """Whether an href cannot name a page of the app: a URL with a scheme
@@ -103,7 +104,7 @@ def _is_stored_route(route: str) -> bool:
         for segment in route[1:].split("/"))
 
 
-def _screen_fallback(page: Dict[str, Any], page_index: int, frame_index: int) -> str:
+def _screen_fallback(page: dict[str, Any], page_index: int, frame_index: int) -> str:
     """The name of a page's frame when the page has none of its own (or several frames)."""
     fallback = page.get("name", f"Page_{page_index + 1}") or f"Screen_{page_index + 1}"
     if len(page.get("frames", [])) > 1:
@@ -111,7 +112,7 @@ def _screen_fallback(page: Dict[str, Any], page_index: int, frame_index: int) ->
     return fallback
 
 
-def _page_routes(pages: List[Dict[str, Any]]) -> Dict[tuple, str]:
+def _page_routes(pages: list[dict[str, Any]]) -> dict[tuple, str]:
     """The route of each frame of each page, by ``(page index, frame index)``.
 
     A page keeps the ``route_path`` stored on it when it is URL-safe, else its
@@ -119,8 +120,8 @@ def _page_routes(pages: List[Dict[str, Any]]) -> Dict[tuple, str]:
     gets ``-2``, ``-3``...; pages are taken in id order, so reordering or
     exporting the pages does not swap the routes of two pages with one name.
     """
-    routes: Dict[tuple, str] = {}
-    used: Set[str] = set()
+    routes: dict[tuple, str] = {}
+    used: set[str] = set()
     for page_index in sorted(range(len(pages)), key=lambda i: (str(pages[i].get("id") or ""), i)):
         page = pages[page_index]
         stored = str(page.get("route_path") or "")
@@ -143,7 +144,7 @@ def _page_routes(pages: List[Dict[str, Any]]) -> Dict[tuple, str]:
     return routes
 
 
-def _holds_only_text(component: Dict[str, Any]) -> bool:
+def _holds_only_text(component: dict[str, Any]) -> bool:
     """Whether the element has text and no child element (``<div>128</div>``).
     Whitespace (``&nbsp;`` included) and template placeholders (``{{ name }}``) are not text."""
     children = component.get("components") or []
@@ -209,9 +210,9 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
     style_map = build_style_map(gui_model_json.get("styles", []))
 
     # Track used names to ensure uniqueness
-    used_names: Set[str] = set()
+    used_names: set[str] = set()
 
-    def register_name(raw_value: Optional[str], fallback: str) -> str:
+    def register_name(raw_value: str | None, fallback: str) -> str:
         """Register and return a unique name."""
         sanitized = sanitize_name(raw_value)
         if not sanitized:
@@ -226,7 +227,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
         used_names.add(candidate)
         return candidate
 
-    def get_unique_name(component: Optional[Dict[str, Any]], fallback: str) -> str:
+    def get_unique_name(component: dict[str, Any] | None, fallback: str) -> str:
         """Extract and register a unique name from component metadata, preserving original IDs.
 
         Priority order:
@@ -265,7 +266,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
 
         return register_name(fallback, fallback)
 
-    def attach_meta(element, meta: Dict[str, Any]) -> None:
+    def attach_meta(element, meta: dict[str, Any]) -> None:
         """
         Attach comprehensive metadata to component for code generation fidelity.
         This function is a SAFETY NET that fills in missing metadata after component parsing.
@@ -308,9 +309,9 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
         if not hasattr(element, 'component_type') or element.component_type is None:
             element.component_type = meta.get("type")
 
-    def parse_component_list(components: Optional[List[Dict[str, Any]]]) -> List[ViewComponent]:
+    def parse_component_list(components: list[dict[str, Any]] | None) -> list[ViewComponent]:
         """Parse a list of GrapesJS components into BUML ViewComponents."""
-        parsed_children: List[ViewComponent] = []
+        parsed_children: list[ViewComponent] = []
         for index, child in enumerate(components or []):
             result = parse_component_node(child)
             if not result:
@@ -319,20 +320,20 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
                 for sub_index, item in enumerate(result):
                     # Preserve JSON order with display_order
                     if not hasattr(item, 'display_order'):
-                        setattr(item, 'display_order', index + (sub_index * 0.01))
+                        item.display_order = index + sub_index * 0.01
                     else:
                         item.display_order = index + (sub_index * 0.01)
                 parsed_children.extend(result)
             else:
                 # Preserve JSON order with display_order
                 if not hasattr(result, 'display_order'):
-                    setattr(result, 'display_order', index)
+                    result.display_order = index
                 else:
                     result.display_order = index
                 parsed_children.append(result)
         return parsed_children
 
-    def parse_component_node(component: Dict[str, Any]):
+    def parse_component_node(component: dict[str, Any]):
         """
         Parse a single GrapesJS component into a BUML ViewComponent.
         Dispatches to specialized parsers based on component type.
@@ -635,8 +636,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
 
     # Parse pages/screens
     pages = gui_model_json.get("pages", [])
-    screen_list: List[Screen] = []
-    page_id_to_screen: Dict[str, Screen] = {}  # Map page IDs to Screen objects
+    screen_list: list[Screen] = []
+    page_id_to_screen: dict[str, Screen] = {}  # Map page IDs to Screen objects
     routes = _page_routes(pages)
 
     for page_index, page in enumerate(pages):
@@ -676,7 +677,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
             if hasattr(screen, 'component_id'):
                 screen.component_id = page_id
             else:
-                setattr(screen, 'page_id', page_id)
+                screen.page_id = page_id
 
             # Set layout if present in styling
             if hasattr(screen, 'styling') and screen.styling and hasattr(screen.styling, 'layout') and screen.styling.layout:
@@ -730,8 +731,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
             if isinstance(element, Button):
                 # Resolve method_btn for Run Method action
                 if hasattr(element, '_method_class_id') and hasattr(element, '_method_id'):
-                    method_class_id = getattr(element, '_method_class_id')
-                    method_id = getattr(element, '_method_id')
+                    method_class_id = element._method_class_id
+                    method_id = element._method_id
 
                     # Step 1: Get the class node from class_model (JSON) by ID
                     method_class_el = get_element_by_id(class_model, method_class_id)
@@ -764,7 +765,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
 
                 # Resolve entity_class for CRUD operations
                 if hasattr(element, '_entity_class_id'):
-                    entity_class = resolve_class(getattr(element, '_entity_class_id'))
+                    entity_class = resolve_class(element._entity_class_id)
                     if entity_class:
                         element.entity_class = entity_class
 
@@ -785,7 +786,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
                         for event in element.events:
                             for action in event.actions:
                                 if isinstance(action, Transition) and hasattr(action, '_target_screen_id'):
-                                    target_id = getattr(action, '_target_screen_id')
+                                    target_id = action._target_screen_id
                                     target_screen = page_id_to_screen.get(target_id)
                                     if not target_screen:
                                         target_screen = next((s for s in screen_list if s.name == target_id), None)
@@ -800,7 +801,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
                         for action in event.actions:
                             # Resolve Transition target_screen
                             if isinstance(action, Transition) and hasattr(action, '_target_screen_id'):
-                                target_id = getattr(action, '_target_screen_id')
+                                target_id = action._target_screen_id
                                 # Try to resolve by page ID first (e.g., "page:nvPCYoWq2RVUadd9w")
                                 target_screen = page_id_to_screen.get(target_id)
                                 # Fall back to matching by screen name if ID lookup fails
@@ -811,7 +812,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
 
                             # Resolve CRUD target_class (the editor stores the class id)
                             if isinstance(action, (Create, Read, Update, Delete)) and hasattr(action, '_target_class_name'):
-                                target_class = resolve_class(getattr(action, '_target_class_name'))
+                                target_class = resolve_class(action._target_class_name)
                                 if target_class:
                                     action.target_class = target_class
 
@@ -820,7 +821,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
                 resolve_action_references(element.view_elements)
 
     # Every way a link may name a page: its id, route, name or screen name.
-    screens_by_key: Dict[str, Screen] = {}
+    screens_by_key: dict[str, Screen] = {}
     for page_id, screen in page_id_to_screen.items():
         screens_by_key.setdefault(_page_key(page_id), screen)
     for screen in screen_list:

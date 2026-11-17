@@ -26,10 +26,10 @@ from __future__ import annotations
 import itertools
 import logging
 import os
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 import rdflib
-from rdflib import RDF, RDFS, OWL, BNode, Literal, Namespace, URIRef
+from rdflib import OWL, RDF, RDFS, BNode, Literal, Namespace, URIRef
 
 from besser.BUML.metamodel.kg import (
     DisjointClassesAxiom,
@@ -51,8 +51,6 @@ from besser.BUML.metamodel.kg import (
     PropertyChainAxiom,
     SubPropertyOfAxiom,
 )
-from besser.BUML.metamodel.kg.ids import short_digest
-from besser.BUML.metamodel.kg.iri import local_name as _local_name
 from besser.BUML.metamodel.kg.constants import (
     CONSTRAINT_TARGET_CLASS,
     CONSTRAINT_TARGET_PROPERTY,
@@ -64,6 +62,8 @@ from besser.BUML.metamodel.kg.constraint_specs import (
     SHACL_PROPERTY_COMPONENTS,
     spec_folded_predicates,
 )
+from besser.BUML.metamodel.kg.ids import short_digest
+from besser.BUML.metamodel.kg.iri import local_name as _local_name
 from besser.BUML.notations.kg_rdf._common import looks_like_datatype_iri
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ _CLASS_TYPES = {OWL.Class, RDFS.Class}
 
 # OWL property characteristics: each maps a term type to a metadata flag
 # stored on KGProperty.metadata.characteristics (a set of strings).
-_PROPERTY_CHARACTERISTIC_TYPES: Dict[Any, str] = {
+_PROPERTY_CHARACTERISTIC_TYPES: dict[Any, str] = {
     OWL.FunctionalProperty: "Functional",
     OWL.InverseFunctionalProperty: "InverseFunctional",
     OWL.TransitiveProperty: "Transitive",
@@ -120,7 +120,7 @@ def _literal_id(lit: Literal) -> str:
     return f"lit:{short_digest(raw, 16)}"
 
 
-def _term_str(term) -> Optional[str]:
+def _term_str(term) -> str | None:
     """Return the IRI string of a URIRef, or None for non-URIRefs."""
     if isinstance(term, URIRef):
         return str(term)
@@ -152,7 +152,7 @@ def _classify(term, classes: set, properties: set) -> str:
 # ----------------------------------------------------------------------
 
 
-def _collect_property_kinds(g: rdflib.Graph) -> Dict[URIRef, Dict[str, Any]]:
+def _collect_property_kinds(g: rdflib.Graph) -> dict[URIRef, dict[str, Any]]:
     """Detect OWL property characteristics for each property IRI.
 
     Returns a mapping ``{property_term: {"characteristics": {"Functional", ...},
@@ -160,7 +160,7 @@ def _collect_property_kinds(g: rdflib.Graph) -> Dict[URIRef, Dict[str, Any]]:
     any explicit characteristic still appear in the map if they have a
     declared ``rdf:type`` matching ``_PROPERTY_TYPES``.
     """
-    out: Dict[URIRef, Dict[str, Any]] = {}
+    out: dict[URIRef, dict[str, Any]] = {}
     for char_type, label in _PROPERTY_CHARACTERISTIC_TYPES.items():
         for s, _, _ in g.triples((None, RDF.type, char_type)):
             if not isinstance(s, URIRef):
@@ -186,27 +186,27 @@ def _collect_property_kinds(g: rdflib.Graph) -> Dict[URIRef, Dict[str, Any]]:
     return out
 
 
-def _decode_lists(g: rdflib.Graph) -> Dict[BNode, List[Any]]:
+def _decode_lists(g: rdflib.Graph) -> dict[BNode, list[Any]]:
     """Resolve every ``rdf:List`` head into a Python list of items.
 
     Walks ``rdf:first`` / ``rdf:rest`` chains. Loops or malformed lists
     short-circuit with whatever we have so far (RDF lists are well-formed
     in practice, but we don't trust the input).
     """
-    list_heads: Set[BNode] = set()
+    list_heads: set[BNode] = set()
     for s, _, _ in g.triples((None, RDF.first, None)):
         if isinstance(s, BNode):
             list_heads.add(s)
     # Only true *heads* — those that aren't the rest of another list.
-    rests: Set[BNode] = set()
+    rests: set[BNode] = set()
     for _, _, o in g.triples((None, RDF.rest, None)):
         if isinstance(o, BNode):
             rests.add(o)
     heads = list_heads - rests
-    out: Dict[BNode, List[Any]] = {}
+    out: dict[BNode, list[Any]] = {}
     for head in heads:
-        items: List[Any] = []
-        seen: Set[BNode] = set()
+        items: list[Any] = []
+        seen: set[BNode] = set()
         cursor: Any = head
         while isinstance(cursor, BNode) and cursor not in seen:
             seen.add(cursor)
@@ -246,14 +246,14 @@ _ALL_DISJOINT_TYPES = (OWL.AllDisjointClasses, OWL.AllDisjointProperties)
 
 
 def _flatten_owl_list_valued_triples(
-    g: rdflib.Graph, list_resolutions: Dict[BNode, List[Any]]
-) -> List[Tuple[Any, str, List[Any]]]:
+    g: rdflib.Graph, list_resolutions: dict[BNode, list[Any]]
+) -> list[tuple[Any, str, list[Any]]]:
     """For every OWL list-valued triple (see :data:`_OWL_LIST_VALUED_PREDICATES`),
     return ``(subject, predicate_iri, ordered_members)`` — flattening the
     rdf:List encoding into a form that can be re-expressed as direct
     subject->member edges once the list spine itself is swept away.
     """
-    out: List[Tuple[Any, str, List[Any]]] = []
+    out: list[tuple[Any, str, list[Any]]] = []
     for pred in _OWL_LIST_VALUED_PREDICATES:
         for s, _, o in g.triples((None, pred, None)):
             if isinstance(o, BNode):
@@ -270,7 +270,7 @@ def _flatten_owl_list_valued_triples(
     return out
 
 
-def _consumed_list_heads(g: rdflib.Graph) -> Set[BNode]:
+def _consumed_list_heads(g: rdflib.Graph) -> set[BNode]:
     """Every ``rdf:List`` head BNode referenced by a predicate this importer
     already decodes (see :data:`_LIST_VALUED_PREDICATES`), plus
     ``owl:AllDisjointClasses``' ``owl:members`` list.
@@ -281,7 +281,7 @@ def _consumed_list_heads(g: rdflib.Graph) -> Set[BNode]:
     must not survive into the KG as bare, untagged ``KGBlank`` nodes (they'd
     otherwise look like unexplained instances with no domain content).
     """
-    heads: Set[BNode] = set()
+    heads: set[BNode] = set()
     for pred in _LIST_VALUED_PREDICATES:
         for _, _, o in g.triples((None, pred, None)):
             if isinstance(o, BNode):
@@ -296,9 +296,9 @@ def _consumed_list_heads(g: rdflib.Graph) -> Set[BNode]:
 
 def _decode_restrictions(
     g: rdflib.Graph,
-    lists: Dict[BNode, List[Any]],
-    warnings: Optional[List[Dict[str, str]]] = None,
-) -> Dict[BNode, Dict[str, Any]]:
+    lists: dict[BNode, list[Any]],
+    warnings: list[dict[str, str]] | None = None,
+) -> dict[BNode, dict[str, Any]]:
     """Decode every ``owl:Restriction`` blank node into a structured payload.
 
     Each restriction must carry an ``owl:onProperty`` and one restriction-
@@ -313,14 +313,14 @@ def _decode_restrictions(
             "on_class": iri | None,   # for qualified cardinality
         }
     """
-    out: Dict[BNode, Dict[str, Any]] = {}
-    unreadable: List[Tuple[Any, Any, Any]] = []
+    out: dict[BNode, dict[str, Any]] = {}
+    unreadable: list[tuple[Any, Any, Any]] = []
     for restriction, _, _ in g.triples((None, RDF.type, OWL.Restriction)):
         if not isinstance(restriction, BNode):
             continue
         on_prop = next(g.objects(restriction, OWL.onProperty), None)
         on_class = next(g.objects(restriction, OWL.onClass), None)
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "kind": "restriction",
             "on_property": _term_str(on_prop),
             "on_class": _term_str(on_class),
@@ -369,14 +369,14 @@ def _decode_restrictions(
 
 def _decode_class_combinators(
     g: rdflib.Graph,
-    lists: Dict[BNode, List[Any]],
-) -> Dict[BNode, Dict[str, Any]]:
+    lists: dict[BNode, list[Any]],
+) -> dict[BNode, dict[str, Any]]:
     """Annotate anonymous classes built with unionOf/intersectionOf/oneOf/complementOf.
 
     Each combinator references either an ``rdf:List`` (union/intersection/oneOf)
     or a single class (complementOf).
     """
-    out: Dict[BNode, Dict[str, Any]] = {}
+    out: dict[BNode, dict[str, Any]] = {}
     list_combinators = {
         OWL.unionOf: "unionOf",
         OWL.intersectionOf: "intersectionOf",
@@ -400,9 +400,9 @@ def _decode_class_combinators(
     return out
 
 
-def _collect_descriptions(g: rdflib.Graph) -> Dict[Any, Dict[str, str]]:
+def _collect_descriptions(g: rdflib.Graph) -> dict[Any, dict[str, str]]:
     """Map terms to a description payload using ``rdfs:comment`` / ``rdfs:isDefinedBy``."""
-    out: Dict[Any, Dict[str, str]] = {}
+    out: dict[Any, dict[str, str]] = {}
     for s, _, o in g.triples((None, RDFS.comment, None)):
         if isinstance(o, Literal):
             out.setdefault(s, {})["description"] = str(o)
@@ -411,9 +411,9 @@ def _collect_descriptions(g: rdflib.Graph) -> Dict[Any, Dict[str, str]]:
     return out
 
 
-def _emit_axioms(g: rdflib.Graph, lists: Dict[BNode, List[Any]]) -> List[Any]:
+def _emit_axioms(g: rdflib.Graph, lists: dict[BNode, list[Any]]) -> list[Any]:
     """Decode OWL axioms that don't fit on a single node/edge."""
-    axioms: List[Any] = []
+    axioms: list[Any] = []
     # equivalentClass: pairwise.
     for s, _, o in g.triples((None, OWL.equivalentClass, None)):
         a = _term_str(s)
@@ -471,9 +471,9 @@ def _emit_axioms(g: rdflib.Graph, lists: Dict[BNode, List[Any]]) -> List[Any]:
     return axioms
 
 
-def _decode_keys(g: rdflib.Graph, lists: Dict[BNode, List[Any]]) -> List[Tuple[str, List[str]]]:
+def _decode_keys(g: rdflib.Graph, lists: dict[BNode, list[Any]]) -> list[tuple[str, list[str]]]:
     """``(class IRI, [key property IRIs])`` for every ``owl:hasKey``, in a stable order."""
-    out: List[Tuple[str, List[str]]] = []
+    out: list[tuple[str, list[str]]] = []
     for s, _, o in g.triples((None, OWL.hasKey, None)):
         keys = lists.get(o, []) if isinstance(o, BNode) else []
         key_ids = [_term_str(k) for k in keys if _term_str(k)]
@@ -483,10 +483,10 @@ def _decode_keys(g: rdflib.Graph, lists: Dict[BNode, List[Any]]) -> List[Tuple[s
     return sorted(out)
 
 
-def _emit_imports(g: rdflib.Graph) -> List[ImportAxiom]:
+def _emit_imports(g: rdflib.Graph) -> list[ImportAxiom]:
     """Emit one :class:`ImportAxiom` per ``owl:imports`` triple. Imports are
     logged but not followed."""
-    out: List[ImportAxiom] = []
+    out: list[ImportAxiom] = []
     for s, _, o in g.triples((None, OWL.imports, None)):
         target = _term_str(o)
         if not target:
@@ -563,7 +563,7 @@ def _shacl_literal_list(_g, o, lists):
 
 
 #: How each spec kind's value is read from its RDF object.
-_SPEC_VALUE_READERS: Dict[str, Any] = {
+_SPEC_VALUE_READERS: dict[str, Any] = {
     **dict.fromkeys(("minCardinality", "maxCardinality", "minLength", "maxLength"), _shacl_literal_int),
     **dict.fromkeys(
         ("minInclusive", "maxInclusive", "minExclusive", "maxExclusive", "hasValue", "shaclOrder"),
@@ -585,17 +585,17 @@ _SPEC_VALUE_READERS: Dict[str, Any] = {
 # SHACL predicate -> (spec kind, value reader). Which predicates map to which
 # kind is the metamodel's (constraint_specs); this module only knows how to read
 # each kind's value.
-_SHACL_PROPERTY_COMPONENTS: Dict[Any, Tuple[str, Any]] = {
+_SHACL_PROPERTY_COMPONENTS: dict[Any, tuple[str, Any]] = {
     URIRef(predicate): (kind, _SPEC_VALUE_READERS[kind])
     for predicate, kind in SHACL_PROPERTY_COMPONENTS.items()
 }
-_SHACL_NODE_COMPONENTS: Dict[Any, Tuple[str, Any]] = {
+_SHACL_NODE_COMPONENTS: dict[Any, tuple[str, Any]] = {
     URIRef(predicate): (kind, _SPEC_VALUE_READERS[kind])
     for predicate, kind in SHACL_NODE_COMPONENTS.items()
 }
 
 
-def _restriction_payload_to_specs(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _restriction_payload_to_specs(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Translate a decoded OWL ``owl:Restriction`` payload into ``constraintSpecs``.
 
     The decoder produces one ``{restriction_type, value, on_class}`` triple per
@@ -620,13 +620,13 @@ def _restriction_payload_to_specs(payload: Dict[str, Any]) -> List[Dict[str, Any
     kind = kind_map.get(rt)
     if not kind:
         return []
-    spec: Dict[str, Any] = {"kind": kind, "value": val}
+    spec: dict[str, Any] = {"kind": kind, "value": val}
     if on_class:
         spec["on_class"] = on_class
     return [spec]
 
 
-def _combinator_payload_to_spec(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _combinator_payload_to_spec(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Translate a decoded class-expression payload (:func:`_decode_class_combinators`)
     into a single ``constraintSpecs`` entry.
 
@@ -646,7 +646,7 @@ def _combinator_payload_to_spec(payload: Dict[str, Any]) -> Optional[Dict[str, A
     return {"kind": combinator, "value": list(members)}
 
 
-def _detect_punning(g: rdflib.Graph, classes: Set[URIRef]) -> Set[URIRef]:
+def _detect_punning(g: rdflib.Graph, classes: set[URIRef]) -> set[URIRef]:
     """Detect IRIs that are explicitly *both* a class and an individual.
 
     Returns the set of URIRefs that are declared via both
@@ -654,7 +654,7 @@ def _detect_punning(g: rdflib.Graph, classes: Set[URIRef]) -> Set[URIRef]:
     owl:NamedIndividual``. These IRIs get **two** nodes — a KGClass and a
     KGIndividual — linked via ``metadata['punned_with']``.
     """
-    named_individuals: Set[URIRef] = set()
+    named_individuals: set[URIRef] = set()
     for s, _, _ in g.triples((None, RDF.type, OWL.NamedIndividual)):
         if isinstance(s, URIRef):
             named_individuals.add(s)
@@ -666,7 +666,7 @@ def _detect_punning(g: rdflib.Graph, classes: Set[URIRef]) -> Set[URIRef]:
 # ----------------------------------------------------------------------
 
 
-def _warn(warnings: Optional[List[Dict[str, str]]], code: str, message: str) -> None:
+def _warn(warnings: list[dict[str, str]] | None, code: str, message: str) -> None:
     """Log an import anomaly and, when the caller collects them, record it for the user."""
     logger.warning("%s: %s", code, message)
     if warnings is not None:
@@ -681,9 +681,9 @@ def _shape_name(term) -> str:
 
 def _decode_shacl_shapes(
     g: rdflib.Graph,
-    lists: Dict[BNode, List[Any]],
-    warnings: Optional[List[Dict[str, str]]] = None,
-) -> Dict[Any, Dict[str, Any]]:
+    lists: dict[BNode, list[Any]],
+    warnings: list[dict[str, str]] | None = None,
+) -> dict[Any, dict[str, Any]]:
     """Decode SHACL shapes (NodeShape / PropertyShape) into structured payloads.
 
     Returns a dict keyed by the shape's RDF term (URIRef or BNode) with shape
@@ -705,11 +705,11 @@ def _decode_shacl_shapes(
     Targets / paths that aren't simple IRIs (e.g. sequence paths) are recorded
     verbatim as strings so the editor can preserve them.
     """
-    out: Dict[Any, Dict[str, Any]] = {}
+    out: dict[Any, dict[str, Any]] = {}
 
     # Identify shape terms.
-    node_shapes: Set[Any] = set()
-    prop_shapes: Set[Any] = set()
+    node_shapes: set[Any] = set()
+    prop_shapes: set[Any] = set()
     for s, _, _ in g.triples((None, RDF.type, SH.NodeShape)):
         node_shapes.add(s)
     for s, _, _ in g.triples((None, RDF.type, SH.PropertyShape)):
@@ -800,7 +800,7 @@ def _decode_shacl_shapes(
 
     # Simple constraint components on property shapes. An unreadable value is
     # reported and its triple dropped, so no edge is left carrying it either.
-    unreadable: List[Tuple[Any, Any, Any]] = []
+    unreadable: list[tuple[Any, Any, Any]] = []
     for pred, (kind, extractor) in _SHACL_PROPERTY_COMPONENTS.items():
         for s, _, o in g.triples((None, pred, None)):
             if s not in out:
@@ -815,7 +815,7 @@ def _decode_shacl_shapes(
                     f"Ignored sh:{_local_name(str(pred))} {str(o)!r} on {where}: not an integer.",
                 )
                 continue
-            spec: Dict[str, Any] = {"kind": kind, "value": spec_value}
+            spec: dict[str, Any] = {"kind": kind, "value": spec_value}
             out[s]["constraint_specs"].append(spec)
     for triple in unreadable:
         g.remove(triple)
@@ -889,7 +889,7 @@ def _decode_shacl_shapes(
     return out
 
 
-def _could_be_class_target(node: Optional[KGNode]) -> bool:
+def _could_be_class_target(node: KGNode | None) -> bool:
     """Whether ``node`` can be the target of a ``constraintTargetClass`` edge.
 
     Mirrors ``kg_to_class_diagram.py``'s ``_ensure_class_for_node`` exclusion
@@ -909,10 +909,10 @@ def _could_be_class_target(node: Optional[KGNode]) -> bool:
 def _lift_to_constraint_nodes(
     kg: KnowledgeGraph,
     g: rdflib.Graph,
-    restriction_terms: Dict[BNode, str],
-    combinator_terms: Dict[BNode, str],
-    shacl_payloads: Dict[Any, Dict[str, Any]],
-    shacl_term_to_id: Dict[Any, str],
+    restriction_terms: dict[BNode, str],
+    combinator_terms: dict[BNode, str],
+    shacl_payloads: dict[Any, dict[str, Any]],
+    shacl_term_to_id: dict[Any, str],
 ) -> None:
     """Mutate the KG in place so OWL restrictions and SHACL shapes appear as
     first-class :class:`KGNodeConstraint` / :class:`KGPropertyConstraint` nodes.
@@ -970,11 +970,11 @@ class _ConstraintLifter:
     def __init__(self, kg: KnowledgeGraph, g: rdflib.Graph) -> None:
         self.kg = kg
         self.g = g
-        self.nodes_by_id: Dict[str, KGNode] = {n.id: n for n in kg.nodes}
+        self.nodes_by_id: dict[str, KGNode] = {n.id: n for n in kg.nodes}
         self.list_resolutions = _decode_lists(g)
         #: ``(subject id, predicate)`` of the OWL lists whose members a spec
         #: holds; those are not flattened into member edges (step 6).
-        self.spec_owned_lists: Set[Tuple[str, str]] = set()
+        self.spec_owned_lists: set[tuple[str, str]] = set()
         # Placeholder ids for the edges added here; _assign_constraint_edge_ids
         # replaces them with content-based ones at the end.
         self._edge_numbers = itertools.count(1)
@@ -1014,16 +1014,16 @@ class _ConstraintLifter:
     def target_class(self, node: KGNode, class_node: KGNode) -> None:
         self.add_edge(node, class_node, "constraintTargetClass", CONSTRAINT_TARGET_CLASS)
 
-    def target_property(self, node: KGNode, property_iri: Optional[str]) -> None:
+    def target_property(self, node: KGNode, property_iri: str | None) -> None:
         prop = self.nodes_by_id.get(property_iri) if property_iri else None
         if isinstance(prop, KGProperty):
             self.add_edge(node, prop, "constraintTargetProperty", CONSTRAINT_TARGET_PROPERTY)
 
     # -- 1, 2: OWL restrictions -------------------------------------------------
 
-    def lift_restrictions(self, restriction_terms: Dict[BNode, str]) -> Dict[str, KGPropertyConstraint]:
+    def lift_restrictions(self, restriction_terms: dict[BNode, str]) -> dict[str, KGPropertyConstraint]:
         """Step 1: replace OWL restriction ``KGBlank`` nodes with ``KGPropertyConstraint``."""
-        blank_to_pc: Dict[str, KGPropertyConstraint] = {}
+        blank_to_pc: dict[str, KGPropertyConstraint] = {}
         for blank_id in restriction_terms.values():
             old = self.nodes_by_id.get(blank_id)
             if not isinstance(old, KGBlank):
@@ -1049,10 +1049,10 @@ class _ConstraintLifter:
             self.target_property(pc, on_property_iri)
         return blank_to_pc
 
-    def wrap_restrictions(self, blank_to_pc: Dict[str, KGPropertyConstraint]) -> None:
+    def wrap_restrictions(self, blank_to_pc: dict[str, KGPropertyConstraint]) -> None:
         """Step 2: a class's ``rdfs:subClassOf`` edges to its restrictions become
         one wrapping node constraint listing them under ``sh:property``."""
-        class_to_pcs: Dict[str, List[KGPropertyConstraint]] = {}
+        class_to_pcs: dict[str, list[KGPropertyConstraint]] = {}
         for e in list(self.kg.edges):
             if e.iri == str(RDFS.subClassOf) and e.target.id in blank_to_pc and _could_be_class_target(e.source):
                 class_to_pcs.setdefault(e.source.id, []).append(blank_to_pc[e.target.id])
@@ -1071,7 +1071,7 @@ class _ConstraintLifter:
 
     # -- 2b: OWL class expressions --------------------------------------------
 
-    def lift_class_expressions(self, combinator_terms: Dict[BNode, str]) -> None:
+    def lift_class_expressions(self, combinator_terms: dict[BNode, str]) -> None:
         """Step 2b: class-expression blanks a class subclasses or is equivalent to
         become node constraints targeting that class.
 
@@ -1088,7 +1088,7 @@ class _ConstraintLifter:
             e.target.id for e in self.kg.edges
             if e.iri in class_axioms and _could_be_class_target(e.source) and e.target.id in combinator_ids
         }
-        lifted: Dict[str, KGNodeConstraint] = {}
+        lifted: dict[str, KGNodeConstraint] = {}
         for blank_id in combinator_terms.values():
             old = self.nodes_by_id.get(blank_id)
             if blank_id not in reached or not isinstance(old, KGBlank):
@@ -1105,7 +1105,7 @@ class _ConstraintLifter:
             self.replace_node(old, nc)
             lifted[old.id] = nc
 
-        class_edges: List[Tuple[KGNode, KGNodeConstraint]] = []
+        class_edges: list[tuple[KGNode, KGNodeConstraint]] = []
         for e in list(self.kg.edges):
             if e.iri in class_axioms and e.target.id in lifted and _could_be_class_target(e.source):
                 class_edges.append((e.source, lifted[e.target.id]))
@@ -1130,7 +1130,7 @@ class _ConstraintLifter:
         for class_id, key_ids in _decode_keys(self.g, self.list_resolutions):
             self._axiom_nc("Has key", class_id, {"kind": "hasKey", "value": key_ids})
 
-    def _axiom_nc(self, label: str, target_class_id: str, spec: Dict[str, Any]) -> None:
+    def _axiom_nc(self, label: str, target_class_id: str, spec: dict[str, Any]) -> None:
         target_node = self.nodes_by_id.get(target_class_id)
         if not _could_be_class_target(target_node):
             return
@@ -1147,8 +1147,8 @@ class _ConstraintLifter:
     # -- 4: SHACL shapes ---------------------------------------------------------
 
     def lift_shacl_shapes(
-        self, shacl_payloads: Dict[Any, Dict[str, Any]], shacl_term_to_id: Dict[Any, str],
-    ) -> Set[str]:
+        self, shacl_payloads: dict[Any, dict[str, Any]], shacl_term_to_id: dict[Any, str],
+    ) -> set[str]:
         """Step 4: materialise the top-level shapes and wire them.
 
         Returns the ids of the nested-only shape blanks (shapes only referenced
@@ -1158,7 +1158,7 @@ class _ConstraintLifter:
         if not shacl_payloads:
             return set()
         top_level_terms = {t for t, p in shacl_payloads.items() if _is_top_level_shape(t, p, shacl_payloads)}
-        shape_term_to_node: Dict[Any, KGNode] = {}
+        shape_term_to_node: dict[Any, KGNode] = {}
         for term, payload in shacl_payloads.items():
             if term in top_level_terms:
                 existing_id = shacl_term_to_id.get(term)
@@ -1189,7 +1189,7 @@ class _ConstraintLifter:
             and isinstance(self.nodes_by_id.get(f"_:{term}"), KGBlank)
         }
 
-    def _materialise_shape(self, term: Any, payload: Dict[str, Any], existing: Optional[KGNode]) -> KGNode:
+    def _materialise_shape(self, term: Any, payload: dict[str, Any], existing: KGNode | None) -> KGNode:
         """The constraint node for one top-level shape, wired to its target."""
         iri = str(term) if isinstance(term, URIRef) else None
         # OWL 2 punning: the same IRI may be both a class (or an
@@ -1226,7 +1226,7 @@ class _ConstraintLifter:
 
     # -- 5, 6: storage cleanup -------------------------------------------------
 
-    def drop_spec_folded_edges(self) -> Set[str]:
+    def drop_spec_folded_edges(self) -> set[str]:
         """Step 5: specs own the constraint parameters; drop the raw edges
         repeating them (see :func:`_drop_spec_folded_edges`)."""
         for node in self.kg.nodes:
@@ -1263,7 +1263,7 @@ class _ConstraintLifter:
                 existing_edge_keys.add(key)
                 self.add_edge(subj_node, mem_node, _local_name(pred_iri), pred_iri)
 
-    def sweep_spines(self, seeds: Set[str]) -> None:
+    def sweep_spines(self, seeds: set[str]) -> None:
         """Drop the ``rdf:first``/``rdf:rest`` "cons cell" blanks behind every
         RDF list whose content is captured elsewhere, plus the ``seeds``.
 
@@ -1302,7 +1302,7 @@ class _ConstraintLifter:
             if node is not None:
                 self.kg.nodes.discard(node)
 
-    def drop_unlinked(self, linked_before: Set[str]) -> None:
+    def drop_unlinked(self, linked_before: set[str]) -> None:
         """Drop the terms only a dropped parameter or a swept spine linked to.
 
         The literal of a cardinality, the ``xsd:`` term of an ``sh:datatype``,
@@ -1331,7 +1331,7 @@ def _is_punned_declaration(node: KGNode) -> bool:
     return isinstance(node, (KGClass, KGProperty))
 
 
-def _is_top_level_shape(term: Any, payload: Dict[str, Any], shacl_payloads: Dict[Any, Dict[str, Any]]) -> bool:
+def _is_top_level_shape(term: Any, payload: dict[str, Any], shacl_payloads: dict[Any, dict[str, Any]]) -> bool:
     """Whether a shape gets a node of its own, or is only inlined.
 
     "Top-level" shapes are worth materialising as a KGNodeConstraint /
@@ -1359,7 +1359,7 @@ def _is_top_level_shape(term: Any, payload: Dict[str, Any], shacl_payloads: Dict
     )
 
 
-def _shape_label(term: Any, payload: Dict[str, Any]) -> str:
+def _shape_label(term: Any, payload: dict[str, Any]) -> str:
     """The shape's ``sh:name``, else a name derived from its IRI, path or target."""
     for spec in payload["constraint_specs"]:
         if spec["kind"] == "shaclName":
@@ -1377,9 +1377,9 @@ def _shape_label(term: Any, payload: Dict[str, Any]) -> str:
 
 
 def _append_logical_specs(
-    top_level_terms: Set[Any],
-    shacl_payloads: Dict[Any, Dict[str, Any]],
-    shape_term_to_node: Dict[Any, KGNode],
+    top_level_terms: set[Any],
+    shacl_payloads: dict[Any, dict[str, Any]],
+    shape_term_to_node: dict[Any, KGNode],
 ) -> None:
     """Append shaclNot / shaclAnd / shaclOr / shaclXone specs to each materialised shape.
 
@@ -1389,8 +1389,8 @@ def _append_logical_specs(
     SHACL combinator trees round-trip.
     """
 
-    def logical_specs(payload: Dict[str, Any], visited: Set[Any]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
+    def logical_specs(payload: dict[str, Any], visited: set[Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         for kind, terms in (payload.get("logical_terms") or {}).items():
             nested = [resolve_nested(t, visited) for t in terms]
             # shaclNot must have exactly one entry; the importer never
@@ -1400,7 +1400,7 @@ def _append_logical_specs(
             out.append({"kind": kind, "value": nested})
         return out
 
-    def resolve_nested(term: Any, visited: Set[Any]) -> Dict[str, Any]:
+    def resolve_nested(term: Any, visited: set[Any]) -> dict[str, Any]:
         if term in visited:
             # Cyclic reference: bail out with an empty inline shape; the
             # rdflib graph can express cycles via blank-node loops, but
@@ -1427,17 +1427,17 @@ def _append_logical_specs(
 
 
 #: Class-axiom spec kinds whose value is an OWL list on the target class.
-_SPEC_OWNED_CLASS_LISTS: Dict[str, str] = {
+_SPEC_OWNED_CLASS_LISTS: dict[str, str] = {
     "hasKey": str(OWL.hasKey),
     "disjointUnionOf": str(OWL.disjointUnionOf),
 }
 
 
-def _linked_node_ids(kg: KnowledgeGraph) -> Set[str]:
+def _linked_node_ids(kg: KnowledgeGraph) -> set[str]:
     return {e.source.id for e in kg.edges} | {e.target.id for e in kg.edges}
 
 
-def _drop_spec_folded_edges(kg: KnowledgeGraph) -> Set[str]:
+def _drop_spec_folded_edges(kg: KnowledgeGraph) -> set[str]:
     """Remove every raw edge whose value a constraint node's spec already holds.
 
     The edge is matched by its subject's IRI (or id, for a blank node), not by
@@ -1447,7 +1447,7 @@ def _drop_spec_folded_edges(kg: KnowledgeGraph) -> Set[str]:
     ``sh:in`` list, say), so the spine sweep can remove them. A blank node that
     is a value in its own right (an anonymous class used as a filler) stays.
     """
-    folded: Dict[str, Set[str]] = {}
+    folded: dict[str, set[str]] = {}
     for node in kg.nodes:
         predicates = spec_folded_predicates(node)
         if predicates:
@@ -1476,7 +1476,7 @@ def _assign_constraint_edge_ids(kg: KnowledgeGraph) -> None:
     if not lifted:
         return
     kept = {e for e in kg.edges if not e.id.startswith("cedge:")}
-    seen: Dict[str, int] = {}
+    seen: dict[str, int] = {}
     for edge in lifted:
         base = "cedge:" + short_digest(f"{edge.source.id}\0{edge.iri or ''}\0{edge.target.id}", 16)
         n = seen.get(base, 0)
@@ -1485,13 +1485,13 @@ def _assign_constraint_edge_ids(kg: KnowledgeGraph) -> None:
     kg.edges = kept | set(lifted)
 
 
-def _triple_sort_key(triple) -> Tuple[str, str, str]:
+def _triple_sort_key(triple) -> tuple[str, str, str]:
     return tuple(term.n3() for term in triple)
 
 
 def owl_file_to_knowledge_graph(
     path: str,
-    warnings: Optional[List[Dict[str, str]]] = None,
+    warnings: list[dict[str, str]] | None = None,
 ) -> KnowledgeGraph:
     """Parse an OWL/RDF file and return a populated ``KnowledgeGraph``.
 
@@ -1551,7 +1551,7 @@ def owl_file_to_knowledge_graph(
     shacl_payloads = _decode_shacl_shapes(g, list_resolutions, warnings)
 
     # Second pass: build nodes.
-    nodes_by_key: Dict[str, KGNode] = {}
+    nodes_by_key: dict[str, KGNode] = {}
 
     def _attach_metadata(term, node: KGNode) -> None:
         # Common: rdfs:comment / isDefinedBy → metadata.
@@ -1604,7 +1604,7 @@ def owl_file_to_knowledge_graph(
 
     # Build the punning twins eagerly so they're available regardless of
     # whether the IRI also appears as the object of a triple later.
-    punned_twins: Dict[str, KGIndividual] = {}
+    punned_twins: dict[str, KGIndividual] = {}
     for iri_term in punned:
         # Make sure the class node exists first.
         cls_node = _get_or_create_node(iri_term)
@@ -1652,7 +1652,7 @@ def owl_file_to_knowledge_graph(
     axioms.extend(_emit_imports(g))
     # Same reason: the decoders walk the store, so order the records by content
     # (keeping each kind's group where the decoder put it).
-    group: Dict[type, int] = {}
+    group: dict[type, int] = {}
     for axiom in axioms:
         group.setdefault(type(axiom), len(group))
     axioms.sort(key=lambda a: (group[type(a)], repr(a)))
@@ -1664,19 +1664,19 @@ def owl_file_to_knowledge_graph(
     # Track which terms correspond to which node ids so the lifter can swap
     # them in place: OWL restriction blank nodes already in nodes_by_key as
     # ``_:<bnode>`` ids, SHACL shapes via their term -> node-id mapping.
-    restriction_terms: Dict[BNode, str] = {}
+    restriction_terms: dict[BNode, str] = {}
     for bnode_term in restriction_payloads:
         nid = f"_:{str(bnode_term)}"
         if nid in nodes_by_key:
             restriction_terms[bnode_term] = nid
 
-    combinator_terms: Dict[BNode, str] = {}
+    combinator_terms: dict[BNode, str] = {}
     for bnode_term in combinator_payloads:
         nid = f"_:{str(bnode_term)}"
         if nid in nodes_by_key:
             combinator_terms[bnode_term] = nid
 
-    shacl_term_to_id: Dict[Any, str] = {}
+    shacl_term_to_id: dict[Any, str] = {}
     for shape_term in shacl_payloads:
         if isinstance(shape_term, URIRef):
             shacl_term_to_id[shape_term] = str(shape_term)
@@ -1719,8 +1719,8 @@ def _with_deterministic_blank_nodes(g: rdflib.Graph) -> rdflib.Graph:
     by :func:`owl_file_to_knowledge_graph`, from the relabelled triples.
     """
     triples = list(g)
-    blanks: List[BNode] = []
-    seen: Set[BNode] = set()
+    blanks: list[BNode] = []
+    seen: set[BNode] = set()
     for triple in triples:
         for term in (triple[0], triple[2]):
             if isinstance(term, BNode) and term not in seen:
@@ -1729,15 +1729,15 @@ def _with_deterministic_blank_nodes(g: rdflib.Graph) -> rdflib.Graph:
     if not blanks:
         return g
 
-    out_edges: Dict[BNode, List[Tuple[Any, Any]]] = {b: [] for b in blanks}
-    in_edges: Dict[BNode, List[Tuple[Any, Any]]] = {b: [] for b in blanks}
+    out_edges: dict[BNode, list[tuple[Any, Any]]] = {b: [] for b in blanks}
+    in_edges: dict[BNode, list[tuple[Any, Any]]] = {b: [] for b in blanks}
     for s, p, o in triples:
         if isinstance(s, BNode):
             out_edges[s].append((p, o))
         if isinstance(o, BNode):
             in_edges[o].append((s, p))
 
-    color: Dict[BNode, str] = {b: "" for b in blanks}
+    color: dict[BNode, str] = {b: "" for b in blanks}
 
     def key(term) -> str:
         return f"_:{color[term]}" if isinstance(term, BNode) else term.n3()
@@ -1754,8 +1754,8 @@ def _with_deterministic_blank_nodes(g: rdflib.Graph) -> rdflib.Graph:
             for b in blanks
         }
 
-    occurrences: Dict[str, int] = {}
-    mapping: Dict[BNode, BNode] = {}
+    occurrences: dict[str, int] = {}
+    mapping: dict[BNode, BNode] = {}
     for b in blanks:
         base = color[b]
         n = occurrences.get(base, 0)
@@ -1770,7 +1770,7 @@ def _with_deterministic_blank_nodes(g: rdflib.Graph) -> rdflib.Graph:
     return relabelled
 
 
-def _label_for(g: rdflib.Graph, term) -> Optional[str]:
+def _label_for(g: rdflib.Graph, term) -> str | None:
     """Return the first ``rdfs:label`` for a term, if any."""
     for _, _, lbl in g.triples((term, RDFS.label, None)):
         if isinstance(lbl, Literal):

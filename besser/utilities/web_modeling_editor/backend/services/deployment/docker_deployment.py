@@ -1,9 +1,12 @@
 import logging
 import os
 import subprocess
+
 import yaml
 
-from besser.utilities.web_modeling_editor.backend.services.exceptions import UpstreamError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    UpstreamError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +21,7 @@ _DEPLOY_FAILED = "Docker Compose deployment failed; see the server log."
 def remove_volumes(directory: str):
     compose_path = os.path.join(directory, "docker-compose.yml")
     # Load the docker-compose.yml file
-    with open(compose_path, "r", encoding="utf-8") as f:
+    with open(compose_path, encoding="utf-8") as f:
         compose_data = yaml.safe_load(f)
 
     # Remove the volumes section from each service
@@ -40,7 +43,7 @@ def _docker(args: list, cwd: str = None, timeout: int = DOCKER_QUERY_TIMEOUT_SEC
     try:
         result = subprocess.run(
             args, cwd=cwd, check=True, timeout=timeout,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            capture_output=True,
         )
     except FileNotFoundError as exc:
         logger.error("Docker deployment: %s is not installed on this host", args[0])

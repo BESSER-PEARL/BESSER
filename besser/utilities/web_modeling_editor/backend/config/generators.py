@@ -2,7 +2,7 @@
 Generator configuration and metadata for the BESSER backend.
 """
 
-from typing import Dict, Any, NamedTuple, Optional
+from typing import Any, NamedTuple
 
 from besser.generators.registry import GENERATORS
 
@@ -19,23 +19,23 @@ class GeneratorInfo(NamedTuple):
     # generator works off the project's active class diagram. Used by the
     # project endpoint to dispatch to the right diagram without branching
     # on generator-name string literals.
-    required_diagram_type: Optional[str] = None
+    required_diagram_type: str | None = None
     # Name of the downloaded file (``Content-Disposition``). ``None`` falls
     # back to ``<generator_type>_output<file_extension>``; see
     # ``get_filename_for_generator``.
-    download_filename: Optional[str] = None
+    download_filename: str | None = None
     # Single-file generators only: ship the file under the name the generator
     # chose instead of ``download_filename`` (e.g. Supabase's migration-style
     # ``<timestamp>_<slug>.sql``, whose name is meaningful).
     keep_generated_filename: bool = False
     # What the generator needs besides one diagram, so ``/generate-output``
     # refuses it (``GeneratorSpec.needs_beyond_one_diagram``).
-    needs_beyond_one_diagram: Optional[str] = None
+    needs_beyond_one_diagram: str | None = None
 
 
-def _supported_generators() -> Dict[str, GeneratorInfo]:
+def _supported_generators() -> dict[str, GeneratorInfo]:
     """The web editor's generators, from ``besser.generators.registry``."""
-    supported: Dict[str, GeneratorInfo] = {}
+    supported: dict[str, GeneratorInfo] = {}
     for spec in GENERATORS:
         supported[spec.id] = GeneratorInfo(
             generator_class=spec.load_class(),
@@ -51,7 +51,7 @@ def _supported_generators() -> Dict[str, GeneratorInfo]:
     return supported
 
 
-SUPPORTED_GENERATORS: Dict[str, GeneratorInfo] = _supported_generators()
+SUPPORTED_GENERATORS: dict[str, GeneratorInfo] = _supported_generators()
 
 
 # Filename prefix for NN generator output. The NN generator strips the
@@ -60,7 +60,7 @@ SUPPORTED_GENERATORS: Dict[str, GeneratorInfo] = _supported_generators()
 # ``tensorflow`` is e.g. ``pytorch_nn_subclassing.py`` /
 # ``tf_nn_sequential.py``. Centralizing the mapping here keeps the router
 # free of hard-coded string switches.
-_NN_FILENAME_PREFIX: Dict[str, str] = {
+_NN_FILENAME_PREFIX: dict[str, str] = {
     "pytorch": "pytorch",
     "tensorflow": "tf",
 }

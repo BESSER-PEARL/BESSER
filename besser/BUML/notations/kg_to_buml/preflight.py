@@ -20,12 +20,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.kg import (
     EquivalentClassesAxiom,
     InversePropertiesAxiom,
-    SubPropertyOfAxiom,
     KGBlank,
     KGClass,
     KGIndividual,
@@ -34,6 +33,7 @@ from besser.BUML.metamodel.kg import (
     KGProperty,
     KGPropertyConstraint,
     KnowledgeGraph,
+    SubPropertyOfAxiom,
 )
 from besser.BUML.metamodel.kg.constants import (
     CONSTRAINT_TARGET_CLASS,
@@ -42,28 +42,24 @@ from besser.BUML.metamodel.kg.constants import (
     RDF as RDF_NS,
     XSD as XSD_NS,
 )
-
 from besser.BUML.notations.kg_to_buml._common import (
+    RDF_TYPE,
     RDFS_DOMAIN,
     RDFS_RANGE,
     RDFS_SUBCLASS_OF,
-    RDF_TYPE,
+    all_datatype_refs as _all_datatype_refs,
     build_indexes,
     find_cycles,
     is_issue_acknowledged,
-    short_digest,
     is_meta_vocab,
     local_name,
+    looks_like_datatype_iri as _looks_like_datatype_iri,
     normalize_predicate,
     sanitize_python_identifier,
+    short_digest,
     sorted_by_id,
 )
 from besser.BUML.notations.kg_to_buml.datatype_mapping import xsd_to_primitive
-from besser.BUML.notations.kg_to_buml._common import (
-    all_datatype_refs as _all_datatype_refs,
-    looks_like_datatype_iri as _looks_like_datatype_iri,
-)
-
 
 __all__ = [
     "KGAction",
@@ -97,7 +93,7 @@ class KGAction:
     """
 
     key: str
-    parameters: Dict[str, Any] = field(default_factory=dict)
+    parameters: dict[str, Any] = field(default_factory=dict)
     label: str = ""
 
 
@@ -112,17 +108,17 @@ class KGIssue:
     id: str
     code: str
     description: str
-    affected_node_ids: List[str] = field(default_factory=list)
-    affected_edge_ids: List[str] = field(default_factory=list)
-    recommended_action: Optional[KGAction] = None
-    skip_action: Optional[KGAction] = None
+    affected_node_ids: list[str] = field(default_factory=list)
+    affected_edge_ids: list[str] = field(default_factory=list)
+    recommended_action: KGAction | None = None
+    skip_action: KGAction | None = None
 
 
 @dataclass
 class KGPreflightReport:
     """Result of :func:`analyze_kg_for_class_diagram`."""
 
-    issues: List[KGIssue] = field(default_factory=list)
+    issues: list[KGIssue] = field(default_factory=list)
     issue_count: int = 0
     kg_signature: str = ""
     diagram_type: str = "ClassDiagram"
@@ -144,7 +140,7 @@ def kg_signature(kg: KnowledgeGraph) -> str:
 def analyze_kg_for_class_diagram(kg: KnowledgeGraph) -> KGPreflightReport:
     """Walk a KG and return every issue the user should review before
     converting to a Class Diagram."""
-    issues: List[KGIssue] = []
+    issues: list[KGIssue] = []
     indexes = build_indexes(kg)
 
     orphan_issues = _detect_orphan_nodes(kg, indexes)
@@ -195,15 +191,15 @@ def _issue_id(code: str, *parts: str) -> str:
     return short_digest(raw, 12)
 
 
-def _classes_in(kg: KnowledgeGraph) -> List[KGClass]:
+def _classes_in(kg: KnowledgeGraph) -> list[KGClass]:
     return sorted_by_id([n for n in kg.nodes if isinstance(n, KGClass)])
 
 
-def _properties_in(kg: KnowledgeGraph) -> List[KGProperty]:
+def _properties_in(kg: KnowledgeGraph) -> list[KGProperty]:
     return sorted_by_id([n for n in kg.nodes if isinstance(n, KGProperty)])
 
 
-def _domain_targets(prop: KGProperty, indexes) -> List[Any]:
+def _domain_targets(prop: KGProperty, indexes) -> list[Any]:
     return [
         e.target for e in indexes.out_with_predicate(prop.id, RDFS_DOMAIN)
         if not isinstance(e.target, (KGBlank, KGLiteral))
@@ -224,11 +220,11 @@ def _has_any_domain(prop: KGProperty, indexes) -> bool:
     return bool(indexes.out_with_predicate(prop.id, RDFS_DOMAIN))
 
 
-def _range_targets(prop: KGProperty, indexes) -> List[Any]:
+def _range_targets(prop: KGProperty, indexes) -> list[Any]:
     return [e.target for e in indexes.out_with_predicate(prop.id, RDFS_RANGE)]
 
 
-def _has_abox_usage(prop_iri: Optional[str], kg: KnowledgeGraph) -> bool:
+def _has_abox_usage(prop_iri: str | None, kg: KnowledgeGraph) -> bool:
     if not prop_iri:
         return False
     for edge in kg.edges:
@@ -265,7 +261,7 @@ def _is_shape_path(prop: KGProperty, indexes) -> bool:
 # ----------------------------------------------------------------------
 
 
-def _detect_no_domain(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_no_domain(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Properties with no ``rdfs:domain`` that something actually references.
 
     A domain-less property has no class to attach to, so it lands on a synthetic
@@ -276,7 +272,7 @@ def _detect_no_domain(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     Raising every domain-less property instead would bury the ones that matter
     (on BIBO, 14 of 42).
     """
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     for prop in _properties_in(kg):
         if _has_any_domain(prop, indexes):
             continue
@@ -312,15 +308,15 @@ def _detect_no_domain(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_multiple_domains(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
-    out: List[KGIssue] = []
-    parents_of: Dict[str, Set[str]] = defaultdict(set)
+def _detect_multiple_domains(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
+    out: list[KGIssue] = []
+    parents_of: dict[str, set[str]] = defaultdict(set)
     for edge in kg.edges:
         if normalize_predicate(edge.iri) == RDFS_SUBCLASS_OF:
             parents_of[edge.source.id].add(edge.target.id)
 
-    def _ancestors(node_id: str) -> Set[str]:
-        seen: Set[str] = set()
+    def _ancestors(node_id: str) -> set[str]:
+        seen: set[str] = set()
         stack = list(parents_of.get(node_id, ()))
         while stack:
             x = stack.pop()
@@ -375,12 +371,12 @@ def _detect_multiple_domains(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _descendants_of(node_id: str, parents_of: Dict[str, Set[str]]) -> Set[str]:
-    children_of: Dict[str, Set[str]] = defaultdict(set)
+def _descendants_of(node_id: str, parents_of: dict[str, set[str]]) -> set[str]:
+    children_of: dict[str, set[str]] = defaultdict(set)
     for child, parents in parents_of.items():
         for p in parents:
             children_of[p].add(child)
-    seen: Set[str] = set()
+    seen: set[str] = set()
     stack = list(children_of.get(node_id, ()))
     while stack:
         x = stack.pop()
@@ -391,7 +387,7 @@ def _descendants_of(node_id: str, parents_of: Dict[str, Set[str]]) -> Set[str]:
     return seen
 
 
-def _inverse_property_blanks(kg: KnowledgeGraph, indexes) -> Set[str]:
+def _inverse_property_blanks(kg: KnowledgeGraph, indexes) -> set[str]:
     """Ids of the blank nodes that are ``[ owl:inverseOf :p ]`` property expressions.
 
     Schema structure, like a restriction, not data: the conversion reads a
@@ -404,7 +400,7 @@ def _inverse_property_blanks(kg: KnowledgeGraph, indexes) -> Set[str]:
         return isinstance(node, KGProperty) and node.metadata.get("kind") not in ("Datatype", "Annotation")
 
     blanks = [n for n in kg.nodes if isinstance(n, KGBlank)]
-    found: Set[str] = set()
+    found: set[str] = set()
     grew = True
     while grew:
         grew = False
@@ -418,7 +414,7 @@ def _inverse_property_blanks(kg: KnowledgeGraph, indexes) -> Set[str]:
     return found
 
 
-def _detect_unattached_restrictions(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_unattached_restrictions(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Flag restrictions whose target is missing.
 
     A constraint is meaningfully "attached" when it points at something:
@@ -439,7 +435,7 @@ def _detect_unattached_restrictions(kg: KnowledgeGraph, indexes) -> List[KGIssue
     softer warning when an attached property constraint has no owner class
     and therefore won't be lifted into a BUML multiplicity.
     """
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     LINK_PREDS = {RDFS_SUBCLASS_OF, f"{OWL_NS}equivalentClass"}
 
     # PropertyConstraints with at least one outgoing edge to a Property are
@@ -452,13 +448,13 @@ def _detect_unattached_restrictions(kg: KnowledgeGraph, indexes) -> List[KGIssue
     # triples when the canonical IRI is present. An ``owl:onProperty`` edge to
     # an inverse property expression attaches it too: that is a property.
     inverses = _inverse_property_blanks(kg, indexes)
-    pc_with_property: Set[str] = {
+    pc_with_property: set[str] = {
         e.source.id for e in kg.edges
         if isinstance(e.source, KGPropertyConstraint)
         and (isinstance(e.target, KGProperty) or e.target.id in inverses)
     }
     # Class attachment via the legacy KGBlank path.
-    class_attached: Set[str] = set()
+    class_attached: set[str] = set()
     for edge in kg.edges:
         if normalize_predicate(edge.iri) not in LINK_PREDS:
             continue
@@ -509,11 +505,11 @@ def _detect_unattached_restrictions(kg: KnowledgeGraph, indexes) -> List[KGIssue
     return out
 
 
-def _detect_unsupported_restrictions(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_unsupported_restrictions(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Restrictions that *are* attached but use semantics with no clean BUML mapping
     (allValuesFrom, hasValue, hasSelf)."""
     UNSUPPORTED = {"allValuesFrom", "hasValue", "hasSelf"}
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     for blank in sorted_by_id([
         n for n in kg.nodes
         if isinstance(n, KGBlank)
@@ -571,9 +567,9 @@ def _detect_unsupported_restrictions(kg: KnowledgeGraph, indexes) -> List[KGIssu
     return out
 
 
-def _detect_property_name_collisions(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
-    out: List[KGIssue] = []
-    bucket: Dict[Tuple[str, str], List[KGProperty]] = defaultdict(list)
+def _detect_property_name_collisions(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
+    out: list[KGIssue] = []
+    bucket: dict[tuple[str, str], list[KGProperty]] = defaultdict(list)
     for prop in _properties_in(kg):
         if not prop.iri:
             continue
@@ -613,8 +609,8 @@ def _detect_property_name_collisions(kg: KnowledgeGraph, indexes) -> List[KGIssu
     return out
 
 
-def _detect_range_both_datatype_and_class(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
-    out: List[KGIssue] = []
+def _detect_range_both_datatype_and_class(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
+    out: list[KGIssue] = []
     for prop in _properties_in(kg):
         ranges = _range_targets(prop, indexes)
         has_dt = any(_looks_like_datatype_iri(r.iri) for r in ranges)
@@ -664,7 +660,7 @@ def _is_handled_range_combinator(node: KGNode) -> bool:
     return combinator in ("intersectionOf", "complementOf") and _all_datatype_refs(members)
 
 
-def _detect_range_not_type(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_range_not_type(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Property whose rdfs:range targets an individual or blank node — neither
     is a valid class for an association nor a datatype for an attribute.
 
@@ -673,7 +669,7 @@ def _detect_range_not_type(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     direct associations/attributes to each member per D29-D32/O01-O03) are
     not flagged — they're not an error, just not a single named class.
     """
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     for prop in _properties_in(kg):
         ranges = _range_targets(prop, indexes)
         bad_ranges = [
@@ -707,10 +703,10 @@ def _detect_range_not_type(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_cyclic_subclass(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
-    out: List[KGIssue] = []
-    parents_of: Dict[str, Set[str]] = defaultdict(set)
-    parent_edge_id: Dict[Tuple[str, str], str] = {}
+def _detect_cyclic_subclass(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
+    out: list[KGIssue] = []
+    parents_of: dict[str, set[str]] = defaultdict(set)
+    parent_edge_id: dict[tuple[str, str], str] = {}
     for edge in kg.edges:
         if normalize_predicate(edge.iri) != RDFS_SUBCLASS_OF:
             continue
@@ -755,8 +751,8 @@ def _detect_cyclic_subclass(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_no_range(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
-    out: List[KGIssue] = []
+def _detect_no_range(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
+    out: list[KGIssue] = []
     for prop in _properties_in(kg):
         if _range_targets(prop, indexes):
             continue
@@ -783,8 +779,8 @@ def _detect_no_range(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_unmapped_datatypes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
-    out: List[KGIssue] = []
+def _detect_unmapped_datatypes(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
+    out: list[KGIssue] = []
     for prop in _properties_in(kg):
         for rng in _range_targets(prop, indexes):
             iri = rng.iri
@@ -816,8 +812,8 @@ def _detect_unmapped_datatypes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_punning(kg: KnowledgeGraph) -> List[KGIssue]:
-    out: List[KGIssue] = []
+def _detect_punning(kg: KnowledgeGraph) -> list[KGIssue]:
+    out: list[KGIssue] = []
     for node in sorted_by_id([n for n in kg.nodes if isinstance(n, KGClass)]):
         twin = node.metadata.get("punned_with") if node.metadata else None
         if not twin:
@@ -844,8 +840,8 @@ def _detect_punning(kg: KnowledgeGraph) -> List[KGIssue]:
     return out
 
 
-def _detect_equivalent_classes(kg: KnowledgeGraph) -> List[KGIssue]:
-    out: List[KGIssue] = []
+def _detect_equivalent_classes(kg: KnowledgeGraph) -> list[KGIssue]:
+    out: list[KGIssue] = []
     for axiom in kg.axioms:
         if not isinstance(axiom, EquivalentClassesAxiom):
             continue
@@ -871,8 +867,8 @@ def _detect_equivalent_classes(kg: KnowledgeGraph) -> List[KGIssue]:
     return out
 
 
-def _detect_inverse_properties(kg: KnowledgeGraph) -> List[KGIssue]:
-    out: List[KGIssue] = []
+def _detect_inverse_properties(kg: KnowledgeGraph) -> list[KGIssue]:
+    out: list[KGIssue] = []
     for axiom in kg.axioms:
         if not isinstance(axiom, InversePropertiesAxiom):
             continue
@@ -898,10 +894,10 @@ def _detect_inverse_properties(kg: KnowledgeGraph) -> List[KGIssue]:
     return out
 
 
-def _detect_blank_node_instance(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_blank_node_instance(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Blank nodes that act as instances (subject of rdf:type or instance-edge endpoints)
     rather than restriction or class-expression markers."""
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     structural_kinds = {"restriction", "class_expression"}
     inverses = _inverse_property_blanks(kg, indexes)
     for blank in sorted_by_id([n for n in kg.nodes if isinstance(n, KGBlank)]):
@@ -945,7 +941,7 @@ def _detect_blank_node_instance(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_undeclared_class(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_undeclared_class(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Nodes referenced as classes (via rdf:type, rdfs:domain, rdfs:range,
     rdfs:subClassOf, or a SHACL constraint's ``constraintTargetClass`` edge)
     but not explicitly declared as KGClass.
@@ -955,7 +951,7 @@ def _detect_undeclared_class(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     and the importer keeps them only because every triple becomes an edge.
     """
     declared_class_ids = {n.id for n in kg.nodes if isinstance(n, KGClass)}
-    referenced_as_class: Set[str] = set()
+    referenced_as_class: set[str] = set()
     for edge in kg.edges:
         pred = normalize_predicate(edge.iri)
         if pred == RDF_TYPE:
@@ -982,7 +978,7 @@ def _detect_undeclared_class(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
             if not isinstance(tgt, (KGBlank, KGLiteral, KGProperty)):
                 referenced_as_class.add(tgt.id)
     undeclared = referenced_as_class - declared_class_ids
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     for node_id in sorted(undeclared):
         node = kg.get_node(node_id)
         if node is None or isinstance(node, (KGProperty, KGBlank, KGLiteral)):
@@ -997,7 +993,7 @@ def _detect_undeclared_class(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
         # generic reclassifier for the rare node kind that isn't an
         # individual (e.g. a KGNodeConstraint dangling in class position).
         action_key = "promote_individual_to_class" if isinstance(node, KGIndividual) else "reclassify_node"
-        action_params: Dict[str, Any] = {"node_id": node_id}
+        action_params: dict[str, Any] = {"node_id": node_id}
         if action_key == "reclassify_node":
             action_params["target_kind"] = "class"
         out.append(KGIssue(
@@ -1022,16 +1018,16 @@ def _detect_undeclared_class(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     return out
 
 
-def _detect_multivalued_literal(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_multivalued_literal(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Same KGIndividual + predicate has more than one literal value."""
-    counts: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+    counts: dict[tuple[str, str], list[str]] = defaultdict(list)
     for edge in kg.edges:
         if not edge.iri:
             continue
         if isinstance(edge.source, KGIndividual) and isinstance(edge.target, KGLiteral):
             counts[(edge.source.id, edge.iri)].append(edge.id)
-    out: List[KGIssue] = []
-    seen_props: Set[str] = set()
+    out: list[KGIssue] = []
+    seen_props: set[str] = set()
     for (indiv_id, prop_iri), edge_ids in counts.items():
         if len(edge_ids) <= 1:
             continue
@@ -1066,7 +1062,7 @@ def _detect_multivalued_literal(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
 # ----------------------------------------------------------------------
 
 
-def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
+def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> list[KGIssue]:
     """Find Individuals/Literals/Blanks with no transitive class-anchored link.
 
     A node is *class-anchored* if it can reach (undirected) a ``KGClass`` along
@@ -1097,7 +1093,7 @@ def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     eligible_kinds = (KGIndividual, KGBlank)
 
     # Step 1 — class-anchored closure via DFS over the schema-edge subgraph.
-    schema_neighbors: Dict[str, Set[str]] = defaultdict(set)
+    schema_neighbors: dict[str, set[str]] = defaultdict(set)
     for edge in kg.edges:
         if normalize_predicate(edge.iri) not in _CLASS_ANCHOR_PREDICATES:
             continue
@@ -1105,7 +1101,7 @@ def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
         schema_neighbors[edge.target.id].add(edge.source.id)
 
     seeds = {n.id for n in kg.nodes if isinstance(n, KGClass)}
-    anchored: Set[str] = set()
+    anchored: set[str] = set()
     stack = list(seeds)
     while stack:
         nid = stack.pop()
@@ -1119,8 +1115,8 @@ def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
     # instance data hanging off a node that does reach a class, and get
     # their own dedicated issue (``BLANK_NODE_INSTANCE``) rather than an
     # orphan one.
-    node_by_id: Dict[str, KGNode] = {n.id: n for n in kg.nodes}
-    data_neighbors: Dict[str, Set[str]] = defaultdict(set)
+    node_by_id: dict[str, KGNode] = {n.id: n for n in kg.nodes}
+    data_neighbors: dict[str, set[str]] = defaultdict(set)
     for edge in kg.edges:
         data_neighbors[edge.source.id].add(edge.target.id)
         data_neighbors[edge.target.id].add(edge.source.id)
@@ -1140,7 +1136,7 @@ def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
 
     # Step 2 — collect orphan candidates among individuals and blanks.
     inverses = _inverse_property_blanks(kg, indexes)
-    orphan_ids: Set[str] = set()
+    orphan_ids: set[str] = set()
     for node in kg.nodes:
         if not isinstance(node, eligible_kinds):
             continue
@@ -1171,18 +1167,18 @@ def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
         return []
 
     # Step 3 — orphan-induced subgraph + connected components (any predicate).
-    orphan_neighbors: Dict[str, Set[str]] = {nid: set() for nid in orphan_ids}
+    orphan_neighbors: dict[str, set[str]] = {nid: set() for nid in orphan_ids}
     for edge in kg.edges:
         s, t = edge.source.id, edge.target.id
         if s in orphan_ids and t in orphan_ids:
             orphan_neighbors[s].add(t)
             orphan_neighbors[t].add(s)
 
-    components: List[List[str]] = []
+    components: list[list[str]] = []
     unvisited = set(orphan_ids)
     while unvisited:
         seed = next(iter(sorted(unvisited)))
-        comp: List[str] = []
+        comp: list[str] = []
         stack = [seed]
         while stack:
             nid = stack.pop()
@@ -1195,7 +1191,7 @@ def _detect_orphan_nodes(kg: KnowledgeGraph, indexes) -> List[KGIssue]:
 
     components.sort(key=lambda c: (len(c), c[0] if c else ""))
 
-    out: List[KGIssue] = []
+    out: list[KGIssue] = []
     for comp in components:
         node_ids = list(comp)
         n = len(node_ids)

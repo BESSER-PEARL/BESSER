@@ -28,7 +28,8 @@ Content always comes from the import. Nothing here reads B-UML.
 import copy
 import json
 from collections import defaultdict
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Callable, Iterable
+from typing import Any
 
 # Diagram types whose B-UML import rebuilds the layout and that adopt_layout handles.
 # BPMN, Component and Deployment diagrams keep their layout through B-UML already.
@@ -52,7 +53,7 @@ _ROW_FIELDS = {
 _EDGE_LAYOUT_FIELDS = ("points", "isManuallyLayouted")
 
 
-def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def adopt_layout(existing: dict[str, Any], imported: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return ``imported`` laid out like ``existing``, and a report of what was matched.
 
     Both arguments are v4 diagram models (``nodes`` and ``edges`` lists); neither
@@ -112,7 +113,7 @@ def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Di
 # Matching
 # ---------------------------------------------------------------------------
 
-def _match_nodes(old_nodes: List[dict], new_nodes: List[dict], taken_ids: set) -> Dict[str, str]:
+def _match_nodes(old_nodes: list[dict], new_nodes: list[dict], taken_ids: set) -> dict[str, str]:
     """New node id -> existing node id: by id first, then by type and name inside matched parents."""
     old_by_id = {n["id"]: n for n in old_nodes}
     mapping = {n["id"]: n["id"] for n in new_nodes
@@ -121,7 +122,7 @@ def _match_nodes(old_nodes: List[dict], new_nodes: List[dict], taken_ids: set) -
     old_children = _children_index(old_nodes, lambda n: n.get("parentId"))
     new_children = _children_index(new_nodes, lambda n: n.get("parentId"))
 
-    def pair(old_parent: Optional[str], new_parent: Optional[str]) -> None:
+    def pair(old_parent: str | None, new_parent: str | None) -> None:
         mapping.update(_match_items(
             old_children.get(old_parent, []), new_children.get(new_parent, []), taken_ids,
             key=_node_key, already=mapping,
@@ -134,8 +135,8 @@ def _match_nodes(old_nodes: List[dict], new_nodes: List[dict], taken_ids: set) -
     return mapping
 
 
-def _match_renames(existing: dict, result: dict, old_nodes: Dict[str, dict], new_nodes: List[dict],
-                   node_map: Dict[str, str], taken_ids: set) -> List[Tuple[str, str]]:
+def _match_renames(existing: dict, result: dict, old_nodes: dict[str, dict], new_nodes: list[dict],
+                   node_map: dict[str, str], taken_ids: set) -> list[tuple[str, str]]:
     """Pair a renamed node with its old self when nothing else could be meant (see module doc)."""
     matched_old = set(node_map.values())
     old_left = defaultdict(list)
@@ -168,7 +169,7 @@ def _match_renames(existing: dict, result: dict, old_nodes: Dict[str, dict], new
     return renamed
 
 
-def _neighbour_signatures(edges: Iterable[dict], resolve: Callable[[str], Optional[str]]) -> Dict[str, frozenset]:
+def _neighbour_signatures(edges: Iterable[dict], resolve: Callable[[str], str | None]) -> dict[str, frozenset]:
     """Node id -> the (edge type, direction, neighbour, content) of its edges to resolvable neighbours."""
     signatures = defaultdict(set)
     for edge in edges:
@@ -180,7 +181,7 @@ def _neighbour_signatures(edges: Iterable[dict], resolve: Callable[[str], Option
     return {node_id: frozenset(sig) for node_id, sig in signatures.items()}
 
 
-def _match_components(old: Any, new: Any, taken_ids: set) -> Dict[str, str]:
+def _match_components(old: Any, new: Any, taken_ids: set) -> dict[str, str]:
     """Agent components (intents, LLMs, ...) keep their ids, matched by type and name; intent bodies by owner."""
     if not isinstance(old, dict) or not isinstance(new, dict):
         return {}
@@ -202,8 +203,8 @@ def _match_components(old: Any, new: Any, taken_ids: set) -> Dict[str, str]:
     return mapping
 
 
-def _match_items(old_items: List[dict], new_items: List[dict], taken_ids: set, key: Callable[[dict], Any],
-                 already: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def _match_items(old_items: list[dict], new_items: list[dict], taken_ids: set, key: Callable[[dict], Any],
+                 already: dict[str, str] | None = None) -> dict[str, str]:
     """New id -> old id for items with equal keys, in order.
 
     An old id is given once, and never when the import already uses it for something else.
@@ -225,7 +226,7 @@ def _match_items(old_items: List[dict], new_items: List[dict], taken_ids: set, k
     return mapping
 
 
-def _match_edges(existing: dict, result: dict, resized: set, taken_ids: set) -> Tuple[Dict[str, str], Dict[str, int]]:
+def _match_edges(existing: dict, result: dict, resized: set, taken_ids: set) -> tuple[dict[str, str], dict[str, int]]:
     """Give matched edges their existing id and layout; returns (new id -> old id, edge counts)."""
     old_edges = list(_edges(existing))
     new_edges = list(_edges(result))
@@ -265,7 +266,7 @@ def _match_edges(existing: dict, result: dict, resized: set, taken_ids: set) -> 
 # Layout
 # ---------------------------------------------------------------------------
 
-def _keep_place(node: dict, old: dict, node_map: Dict[str, str], resized: set) -> None:
+def _keep_place(node: dict, old: dict, node_map: dict[str, str], resized: set) -> None:
     """Give a matched node the existing position, and the existing size unless its content needs more."""
     parent = node.get("parentId")
     if node_map.get(parent, parent) == old.get("parentId"):
@@ -279,7 +280,7 @@ def _keep_place(node: dict, old: dict, node_map: Dict[str, str], resized: set) -
     node["measured"] = {"width": width, "height": height}
 
 
-def _place_new_nodes(result: dict, kept_ids: set) -> List[Dict[str, Any]]:
+def _place_new_nodes(result: dict, kept_ids: set) -> list[dict[str, Any]]:
     """Move every new top-level node next to a neighbour; returns what was placed where."""
     nodes = {n["id"]: n for n in _nodes(result)}
     top_level = [n for n in nodes.values() if n.get("parentId") is None]
@@ -289,7 +290,7 @@ def _place_new_nodes(result: dict, kept_ids: set) -> List[Dict[str, Any]]:
         # Nothing matched: the existing diagram tells nothing about where things go.
         return [{**_describe(n), "placedNextTo": None} for n in new_top]
 
-    def top_ancestor(node_id: Optional[str]) -> Optional[str]:
+    def top_ancestor(node_id: str | None) -> str | None:
         seen = set()
         while node_id in nodes and nodes[node_id].get("parentId") and node_id not in seen:
             seen.add(node_id)
@@ -303,7 +304,7 @@ def _place_new_nodes(result: dict, kept_ids: set) -> List[Dict[str, Any]]:
             neighbours[a].append(b)
             neighbours[b].append(a)
 
-    placed: List[Dict[str, Any]] = []
+    placed: list[dict[str, Any]] = []
     placed_ids = set()
     for node in new_top:
         candidates = neighbours.get(node["id"], [])
@@ -321,7 +322,7 @@ def _place_new_nodes(result: dict, kept_ids: set) -> List[Dict[str, Any]]:
     return placed
 
 
-def _free_slot(width: float, height: float, anchor: dict, taken: List[dict]) -> Optional[dict]:
+def _free_slot(width: float, height: float, anchor: dict, taken: list[dict]) -> dict | None:
     """The first slot around ``anchor``, nearest ring first, that overlaps nothing in ``taken``."""
     step_x = max(anchor["width"], width) + PLACEMENT_GAP
     step_y = max(anchor["height"], height) + PLACEMENT_GAP
@@ -334,7 +335,7 @@ def _free_slot(width: float, height: float, anchor: dict, taken: List[dict]) -> 
     return None
 
 
-def _slot_right_of(width: float, height: float, taken: List[dict]) -> dict:
+def _slot_right_of(width: float, height: float, taken: list[dict]) -> dict:
     """A slot right of everything in ``taken``, moved down until it overlaps nothing."""
     slot = {"x": max(t["x"] + t["width"] for t in taken) + PLACEMENT_GAP,
             "y": min(t["y"] for t in taken), "width": width, "height": height}
@@ -354,20 +355,20 @@ def _overlaps(a: dict, b: dict) -> bool:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _nodes(model: dict) -> List[dict]:
+def _nodes(model: dict) -> list[dict]:
     return [n for n in model.get("nodes") or [] if isinstance(n, dict) and n.get("id")]
 
 
-def _edges(model: dict) -> List[dict]:
+def _edges(model: dict) -> list[dict]:
     return [e for e in model.get("edges") or [] if isinstance(e, dict) and e.get("id")]
 
 
-def _rows(node: dict, field: str) -> List[dict]:
+def _rows(node: dict, field: str) -> list[dict]:
     rows = (node.get("data") or {}).get(field)
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def _children_index(items: Iterable[dict], parent_of: Callable[[dict], Optional[str]]) -> Dict[Optional[str], list]:
+def _children_index(items: Iterable[dict], parent_of: Callable[[dict], str | None]) -> dict[str | None, list]:
     index = defaultdict(list)
     for item in items:
         index[parent_of(item)].append(item)
@@ -397,7 +398,7 @@ def _edge_content(edge: dict) -> str:
     return json.dumps(data, sort_keys=True, default=str)
 
 
-def _size(node: dict) -> Tuple[float, float]:
+def _size(node: dict) -> tuple[float, float]:
     measured = node.get("measured") or {}
     width = node.get("width") or measured.get("width") or 0
     height = node.get("height") or measured.get("height") or 0
@@ -410,7 +411,7 @@ def _bounds(node: dict) -> dict:
     return {"x": position.get("x", 0), "y": position.get("y", 0), "width": width, "height": height}
 
 
-def _describe(node: dict) -> Dict[str, Any]:
+def _describe(node: dict) -> dict[str, Any]:
     return {"id": node["id"], "type": node.get("type"), "name": _name(node)}
 
 
@@ -429,7 +430,7 @@ def _all_ids(value: Any) -> set:
     return ids
 
 
-def _replace_ids(value: Any, mapping: Dict[str, str]) -> Any:
+def _replace_ids(value: Any, mapping: dict[str, str]) -> Any:
     """``value`` with every string (and dict key) found in ``mapping`` replaced: ids and references to them."""
     if not mapping:
         return value
@@ -446,8 +447,8 @@ def _replace_ids(value: Any, mapping: Dict[str, str]) -> Any:
 # Import endpoint glue
 # ---------------------------------------------------------------------------
 
-def adopt_existing_layout(existing_model: str, imported: Dict[str, Any],
-                          diagram_type: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+def adopt_existing_layout(existing_model: str, imported: dict[str, Any],
+                          diagram_type: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Lay ``imported`` out like the editor's ``existing_model`` (JSON text); returns (model, warnings).
 
     ``existing_model`` is the diagram being updated: a v4 model, or a project
@@ -463,7 +464,7 @@ def adopt_existing_layout(existing_model: str, imported: Dict[str, Any],
                            "message": f"The diagram is imported with a new layout: {reason}"}]
 
     model, report = adopt_layout(existing, imported)
-    warnings: List[Dict[str, Any]] = [{
+    warnings: list[dict[str, Any]] = [{
         "code": "layout-adopted",
         "message": (f"Kept the place and id of {report['matched']} element(s) of the existing diagram; "
                     f"{len(report['added'])} new, {len(report['notInImport'])} not in the imported file."),
@@ -495,7 +496,7 @@ def adopt_existing_layout(existing_model: str, imported: Dict[str, Any],
     return model, warnings
 
 
-def _read_existing_model(text: str, diagram_type: str) -> Tuple[Optional[Dict[str, Any]], str]:
+def _read_existing_model(text: str, diagram_type: str) -> tuple[dict[str, Any] | None, str]:
     """The v4 model in ``text``, or None and the reason it cannot be used."""
     if diagram_type not in LAYOUT_ADOPTION_DIAGRAM_TYPES:
         return None, f"keeping the layout of an existing {diagram_type} is not supported."

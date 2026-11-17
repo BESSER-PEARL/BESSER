@@ -25,7 +25,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import yaml
 
@@ -71,7 +71,7 @@ _UID_SWEEP_TIMEOUT_SECONDS = 5.0
 # Credentials the user may supply for one session, mapped to where BAF reads
 # them in config.yaml. They reach the agent both as environment variables and
 # in the config, overriding any placeholder the generated config contains.
-SESSION_CREDENTIAL_CONFIG_PATHS: Dict[str, Tuple[str, ...]] = {
+SESSION_CREDENTIAL_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "OPENAI_API_KEY": ("nlp", "openai", "api_key"),
     "HUGGINGFACEHUB_API_TOKEN": ("nlp", "huggingface", "token"),
     "REPLICATE_API_TOKEN": ("nlp", "replicate", "api_key"),
@@ -100,9 +100,9 @@ def _apply_rlimits() -> None:
     resource.setrlimit(resource.RLIMIT_NOFILE, (_RLIMIT_NOFILE, _RLIMIT_NOFILE))
 
 
-def _live_pids_owned_by(uid: int) -> List[int]:
+def _live_pids_owned_by(uid: int) -> list[int]:
     """PIDs of every non-zombie process whose real UID is ``uid`` (Linux /proc)."""
-    pids: List[int] = []
+    pids: list[int] = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -151,7 +151,7 @@ class Session:
     process: subprocess.Popen
     work_dir: str
     started_at: float
-    event_list: List[str] = field(default_factory=list)
+    event_list: list[str] = field(default_factory=list)
 
     def is_expired(self) -> bool:
         """True once the session outlived ``SESSION_LIFETIME_SECONDS``."""
@@ -201,7 +201,7 @@ class SessionManager:
     """
 
     def __init__(self):
-        self._sessions: Dict[str, Session] = {}
+        self._sessions: dict[str, Session] = {}
         self._used_ports: set = set()
         self._used_uids: set = set()
         self._starting: set = set()  # ids between slot reservation and registration
@@ -223,7 +223,7 @@ class SessionManager:
             raise ValueError("Invalid session_id path")
         return target
 
-    def _acquire_slot(self, session_id: str) -> Tuple[int, int]:
+    def _acquire_slot(self, session_id: str) -> tuple[int, int]:
         """Reserve a free (port, uid) pair for ``session_id``. Caller holds ``self._lock``."""
         if session_id in self._sessions or session_id in self._starting:
             raise ValueError(f"Session {session_id} already exists")
@@ -267,7 +267,7 @@ class SessionManager:
         with self._lock:
             return len(self._sessions)
 
-    def get_session(self, session_id: str) -> Optional[Session]:
+    def get_session(self, session_id: str) -> Session | None:
         """Return the running session with this id, or ``None``."""
         with self._lock:
             return self._sessions.get(session_id)
@@ -280,19 +280,19 @@ class SessionManager:
             raise ValueError(f"Path escapes session directory: {rel_path}")
         return target
 
-    def _write_support_files(self, work_dir: str, support_files: Dict[str, str]) -> None:
+    def _write_support_files(self, work_dir: str, support_files: dict[str, str]) -> None:
         for raw_path, content in support_files.items():
             target_path = self._safe_join(work_dir, normalize_relative_path(raw_path))
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             with open(target_path, "w", encoding="utf-8") as f:
                 f.write(content or "")
 
-    def _create_workspace_dirs(self, work_dir: str, workspace_paths: List[str]) -> None:
+    def _create_workspace_dirs(self, work_dir: str, workspace_paths: list[str]) -> None:
         for raw_path in workspace_paths:
             os.makedirs(self._safe_join(work_dir, normalize_relative_path(raw_path)), exist_ok=True)
 
     @staticmethod
-    def _build_config(config_yaml: str, port: int, env_vars: Dict[str, str]) -> Dict[str, Any]:
+    def _build_config(config_yaml: str, port: int, env_vars: dict[str, str]) -> dict[str, Any]:
         """Parse the generated config.yaml and pin the session's WebSocket endpoint.
 
         Credentials the user supplied override whatever the generated config
@@ -319,7 +319,7 @@ class SessionManager:
         return config
 
     @staticmethod
-    def _session_env(env_vars: Dict[str, str], port: int, work_dir: str) -> Dict[str, str]:
+    def _session_env(env_vars: dict[str, str], port: int, work_dir: str) -> dict[str, str]:
         runtime_tmp = os.path.join(work_dir, "tmp")
         extra = {
             "PYTHONUNBUFFERED": "1",
@@ -340,10 +340,10 @@ class SessionManager:
         session_id: str,
         agent_code: str,
         config_yaml: str,
-        env_vars: Dict[str, str],
-        event_list: List[str],
-        support_files: Optional[Dict[str, str]] = None,
-        workspace_paths: Optional[List[str]] = None,
+        env_vars: dict[str, str],
+        event_list: list[str],
+        support_files: dict[str, str] | None = None,
+        workspace_paths: list[str] | None = None,
     ) -> Session:
         """Materialise a work directory and start the agent inside the sandbox.
 
@@ -408,9 +408,9 @@ class SessionManager:
         uid: int,
         agent_code: str,
         config_yaml: str,
-        env_vars: Dict[str, str],
-        support_files: Dict[str, str],
-        workspace_paths: List[str],
+        env_vars: dict[str, str],
+        support_files: dict[str, str],
+        workspace_paths: list[str],
     ) -> subprocess.Popen:
         # Resolve the sandbox first: when it is unavailable nothing is written.
         argv = sandboxed_argv(
@@ -474,7 +474,7 @@ class SessionManager:
             logger.debug("Removed stale work dir for unknown session %s", normalized_session_id)
 
     @staticmethod
-    def _read_regular_file(abs_path: str, work_root: str) -> Optional[str]:
+    def _read_regular_file(abs_path: str, work_root: str) -> str | None:
         """Read one file of the work dir without ever following a symlink.
 
         Returns ``None`` for anything that is not a regular file inside the
@@ -501,7 +501,7 @@ class SessionManager:
             return f"[File too large to display: {opened.st_size} bytes]"
         return data.decode("utf-8", errors="replace")
 
-    def get_session_files(self, session_id: str) -> Dict[str, Any]:
+    def get_session_files(self, session_id: str) -> dict[str, Any]:
         """Return the regular files and directories under the session work dir.
 
         Symlinks (to files or directories) are never followed nor returned:

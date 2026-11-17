@@ -21,8 +21,8 @@ import keyword
 import logging
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from typing import Iterable, Optional
 
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
@@ -107,13 +107,13 @@ class DimensionMapping:
     id: str                          # SDMX dimension id, e.g. "REF_AREA"
     kind: str                        # "enum" | "class" | "string"
     attr: str                        # Observation attribute or association end name
-    type_name: Optional[str] = None  # Enumeration or Class name
+    type_name: str | None = None  # Enumeration or Class name
     literals: dict[str, str] = field(default_factory=dict)  # code -> enum literal (enum only)
-    hierarchy: Optional[str] = None  # "sdmx" | "prefix" | "hcl" (class only)
+    hierarchy: str | None = None  # "sdmx" | "prefix" | "hcl" (class only)
     role: str = "breakdown"          # see roles.py
     label: str = ""                  # human-readable name of the dimension (SDMX concept)
-    total_code: Optional[str] = None
-    default_code: Optional[str] = None
+    total_code: str | None = None
+    default_code: str | None = None
 
 
 @dataclass
@@ -122,7 +122,7 @@ class ImportMapping:
     dataflow: str
     agency: str
     observation_class: str
-    time_attr: Optional[str]
+    time_attr: str | None
     value_attr: str
     dimensions: list[DimensionMapping]
     attributes: dict[str, str]       # SDMX attribute id -> Observation attribute
@@ -144,7 +144,7 @@ class ImportMapping:
         return found
 
 
-def _describe(dim: Component, role: DimensionRole, codelist: Optional[str] = None) -> str:
+def _describe(dim: Component, role: DimensionRole, codelist: str | None = None) -> str:
     parts = [f"{dim.id} ({role.label}): role={role.role}"]
     if role.hierarchy:
         parts.append(f"hierarchy={role.hierarchy}")
@@ -299,11 +299,11 @@ def _validated(model: DomainModel) -> DomainModel:
 
 def structure_to_buml(
     dsd: DataStructure,
-    model_name: Optional[str] = None,
+    model_name: str | None = None,
     enum_max: int = DEFAULT_ENUM_MAX,
-    prefix_hierarchy: Optional[Iterable[str]] = None,
+    prefix_hierarchy: Iterable[str] | None = None,
     observation_class: str = "Observation",
-    class_names: Optional[dict[str, str]] = None,
+    class_names: dict[str, str] | None = None,
 ) -> tuple[DomainModel, ImportMapping]:
     """Build a validated B-UML domain model from a parsed SDMX data structure.
 

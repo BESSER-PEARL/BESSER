@@ -1,9 +1,11 @@
 import logging
 import os
+
 from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.structural import DomainModel
-from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
+from besser.generators.default_literals import register_default_literals
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.structural_utils import normalize_method_code
 from besser.utilities import sort_by_timestamp

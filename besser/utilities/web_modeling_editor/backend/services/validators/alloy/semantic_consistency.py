@@ -27,15 +27,26 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.alloy import AlloyTranslationError
 from besser.utilities.buml_code_builder.domain_model_builder import object_model_to_code
 from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
-from besser.utilities.web_modeling_editor.backend.models.responses import SemanticCheckEvent
+from besser.utilities.web_modeling_editor.backend.models.responses import (
+    SemanticCheckEvent,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     object_buml_to_json,
     process_class_diagram,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConfigurationError, UpstreamError
-from besser.utilities.web_modeling_editor.backend.services.validators.alloy.alloy_analyzer_executor import AlloyResult
-from besser.utilities.web_modeling_editor.backend.services.validators.alloy.alloy_solver import AlloySolver
-from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import check_ocl_constraint
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConfigurationError,
+    UpstreamError,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.alloy.alloy_analyzer_executor import (
+    AlloyResult,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.alloy.alloy_solver import (
+    AlloySolver,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import (
+    check_ocl_constraint,
+)
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -162,7 +173,7 @@ async def _search(
                                     asyncio.shield(analysis), HEARTBEAT_SECONDS
                                 )
                                 break
-                            except asyncio.TimeoutError:
+                            except TimeoutError:
                                 yield _heartbeat()
                     finally:
                         if not analysis.done():  # the stream was cancelled: the client went away

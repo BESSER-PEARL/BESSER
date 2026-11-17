@@ -1,12 +1,13 @@
 import os
+
 from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators import GeneratorInterface
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
-from besser.generators import GeneratorInterface
 from besser.utilities.buml_code_builder.common import safe_var_name
-
 
 WEBAPP_DB_MOUNT = "/app/webapp_data"
 """Where each agent container mounts the backend's ``sqlite_data`` volume.
@@ -119,7 +120,9 @@ class WebAppGenerator(GeneratorInterface):
         self.env.filters['agent_slug'] = agent_slug
 
     def _regeneration_refusal(self) -> "str | None":
-        from besser.generators.agents.baf_generator import _config_has_personalization_content
+        from besser.generators.agents.baf_generator import (
+            _config_has_personalization_content,
+        )
 
         for agent in self.agent_models:
             if _config_has_personalization_content(self.agent_configs.get(getattr(agent, "name", None))):

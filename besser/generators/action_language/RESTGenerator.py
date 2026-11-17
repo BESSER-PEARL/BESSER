@@ -1,14 +1,84 @@
-from besser.BUML.metamodel.action_language.action_language import Condition, Block, ConditionalBranch, DoWhile, While, \
-    CondLoop, Iterator, RangeLiteral, SequenceLiteral, EnumLiteral, NullLiteral, RealLiteral, BoolLiteral, \
-    StringLiteral, IntLiteral, Literal, Reference, InstanceOf, Concatenation, Minus, Plus, Mult, Remain, Div, \
-    BinaryArithmetic, UnaryMinus, Arithmetic, Ternary, NullCoalessing, Cast, ArrayAccess, FieldAccess, This, \
-    ProcedureCall, StandardLibCall, MethodCall, New, Call, Not, GreaterEq, Unequal, Less, Greater, Equal, Or, And, \
-    LessEq, BinaryBoolean, Boolean, Expression, Return, For, ImplicitDecl, ExplicitDecl, NameDecl, Statement, \
-    Assignment, BoolType, EnumType, IntType, StringType, RealType, Type, FunctionType, SequenceType, ObjectType, \
-    Multiplicity, AnyType, OptionalType, FunctionDefinition, Parameter, AssignTarget, Nothing
+from besser.BUML.metamodel.action_language.action_language import (
+    And,
+    AnyType,
+    Arithmetic,
+    ArrayAccess,
+    Assignment,
+    AssignTarget,
+    BinaryArithmetic,
+    BinaryBoolean,
+    Block,
+    Boolean,
+    BoolLiteral,
+    BoolType,
+    Call,
+    Cast,
+    Concatenation,
+    Condition,
+    ConditionalBranch,
+    CondLoop,
+    Div,
+    DoWhile,
+    EnumLiteral,
+    EnumType,
+    Equal,
+    ExplicitDecl,
+    Expression,
+    FieldAccess,
+    For,
+    FunctionDefinition,
+    FunctionType,
+    Greater,
+    GreaterEq,
+    ImplicitDecl,
+    InstanceOf,
+    IntLiteral,
+    IntType,
+    Iterator,
+    Less,
+    LessEq,
+    Literal,
+    MethodCall,
+    Minus,
+    Mult,
+    Multiplicity,
+    NameDecl,
+    New,
+    Not,
+    Nothing,
+    NullCoalessing,
+    NullLiteral,
+    ObjectType,
+    OptionalType,
+    Or,
+    Parameter,
+    Plus,
+    ProcedureCall,
+    RangeLiteral,
+    RealLiteral,
+    RealType,
+    Reference,
+    Remain,
+    Return,
+    SequenceLiteral,
+    SequenceType,
+    StandardLibCall,
+    Statement,
+    StringLiteral,
+    StringType,
+    Ternary,
+    This,
+    Type,
+    UnaryMinus,
+    Unequal,
+    While,
+)
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
-from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
-    check_bal
+from besser.generators.action_language.ActionLanguageTypeChecker import (
+    BALTypeChecker,
+    TypeCheckingContext,
+    check_bal,
+)
 
 
 def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:

@@ -8,8 +8,8 @@ both editor formats, whose elements keep their ids across a migration.
 """
 
 import re
-from datetime import datetime, timezone
-from typing import Iterator, Optional
+from collections.abc import Iterator
+from datetime import UTC, datetime
 
 ATTRIBUTION_KEY = "attribution"
 # GitHub's managed users have an underscore in their login.
@@ -79,7 +79,7 @@ def with_well_formed_records(project: dict) -> dict:
     return {**project, ATTRIBUTION_KEY: attribution_records(project)} if ATTRIBUTION_KEY in project else project
 
 
-def attribute_project(project: dict, base_project: Optional[dict], login: str, now: Optional[datetime] = None) -> dict:
+def attribute_project(project: dict, base_project: dict | None, login: str, now: datetime | None = None) -> dict:
     """``project`` with what it adds over ``base_project`` attributed to ``login``.
 
     The records of ``base_project`` stand, whatever the sender says: a sender can
@@ -90,7 +90,7 @@ def attribute_project(project: dict, base_project: Optional[dict], login: str, n
     known = attributed_ids(base_project) if base_project else set()
     base_records = attribution_records(base_project or {})
     records = dict(base_records)
-    added_at = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    added_at = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for element_id in current - known:
         records.setdefault(element_id, {"addedBy": login, "addedAt": added_at})
     records = {element_id: records[element_id] for element_id in sorted(records) if element_id in current}

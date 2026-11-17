@@ -17,7 +17,6 @@ import re
 import shutil
 import tempfile
 import uuid
-from typing import Optional
 
 from besser.utilities.secret_redaction import sanitize_config
 from besser.utilities.web_modeling_editor.backend.config import (
@@ -46,7 +45,10 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
 )
-from besser.utilities.web_modeling_editor.backend.models import DiagramInput, ProjectInput
+from besser.utilities.web_modeling_editor.backend.models import (
+    DiagramInput,
+    ProjectInput,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     annotate_agent_with_a2a,
     link_method_neural_networks,
@@ -491,7 +493,7 @@ def _extract_reference_class_diagram(json_data: dict):
     }
 
 
-def _get_diagram_type(json_data: dict) -> Optional[str]:
+def _get_diagram_type(json_data: dict) -> str | None:
     """Safely extract the diagram type label from the payload."""
     explicit_type = json_data.get("diagramType")
     if isinstance(explicit_type, str):

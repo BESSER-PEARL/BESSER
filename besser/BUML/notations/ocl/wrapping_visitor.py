@@ -25,15 +25,20 @@ should parse via ``WrappingVisitor`` (or via :func:`parse_ocl`, which uses it).
 """
 
 from besser.BUML.metamodel.ocl.ocl import (
-    IteratorExp, LoopExp, OperationCallExpression,
-    OrderedSetType, PropertyCallExpression, SequenceType, SetType, TypeExp,
+    IteratorExp,
+    LoopExp,
+    OperationCallExpression,
+    OrderedSetType,
+    PropertyCallExpression,
+    SequenceType,
+    SetType,
+    TypeExp,
     VariableExp,
 )
 from besser.BUML.metamodel.structural import Class, Property
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
-
 
 # Operations whose result is a Sequence or an OrderedSet.
 _ORDERED_OPERATIONS = {"SUBSEQUENCE", "SUBORDEREDSET", "APPEND", "PREPEND"}

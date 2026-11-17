@@ -19,6 +19,9 @@ from besser.BUML.metamodel.uml_deployment import (
     Locality,
 )
 from besser.generators import GeneratorInterface
+
+# Tested tally engine; its source is baked into governed agents.
+from besser.generators.agents import governance_engine as _gov_engine
 from besser.generators.agents.baf_generator import BAFGenerator
 from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
 from besser.generators.docker_compose.runtime_config import (
@@ -26,8 +29,6 @@ from besser.generators.docker_compose.runtime_config import (
     human_listener_ports,
     resolve_runtime_yaml,
 )
-# Tested tally engine; its source is baked into governed agents.
-from besser.generators.agents import governance_engine as _gov_engine
 from besser.utilities import sort_by_timestamp
 
 logger = logging.getLogger(__name__)

@@ -19,7 +19,8 @@ The endpoint never includes user API keys in any event — there is no
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Literal, Optional
+from collections.abc import Iterable
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -71,7 +72,7 @@ class PhaseUpdateEvent(BaseSseEvent):
     event: Literal["phase_update"] = "phase_update"
     phase: PhaseName
     details: str
-    message: Optional[str] = None
+    message: str | None = None
 
 
 class TextDeltaEvent(BaseSseEvent):
@@ -96,12 +97,12 @@ class ToolCallEvent(BaseSseEvent):
     turn: int
     tool: str
     status: ToolCallStatus = "executing"
-    summary: Optional[str] = None
+    summary: str | None = None
     # What the call was about (path / action / ids) plus how many calls the model
     # batched into this turn. Without it a finished run cannot be diagnosed from
     # the durable store (e.g. many task_list calls: bookkeeping or a
     # livelock?). Never contains file content.
-    detail: Optional[str] = None
+    detail: str | None = None
 
 
 class ModelUpdateEvent(BaseSseEvent):
@@ -120,7 +121,7 @@ class ModelUpdateEvent(BaseSseEvent):
 
     event: Literal["model_update"] = "model_update"
     model: str
-    previousModel: Optional[str] = None
+    previousModel: str | None = None
     reason: str = "primary_unavailable"
 
 
@@ -138,7 +139,7 @@ class CostEvent(BaseSseEvent):
     usd: float
     turns: int
     elapsedSeconds: float
-    servedModel: Optional[str] = None
+    servedModel: str | None = None
 
 
 VerificationKind = Literal["requirement", "ocl_constraint", "api_workflow", "check"]
@@ -156,8 +157,8 @@ class VerificationItem(BaseModel):
     kind: VerificationKind
     id: str = ""
     what: str
-    how: Optional[str] = None
-    why: Optional[str] = None
+    how: str | None = None
+    why: str | None = None
 
 
 class VerificationCounts(BaseModel):
@@ -221,7 +222,7 @@ class DoneEvent(BaseSseEvent):
     # cap, or turn cap cut it short). Clients should warn that the output
     # may be incomplete rather than report an unqualified success.
     incomplete: bool = False
-    incompleteReason: Optional[str] = None
+    incompleteReason: str | None = None
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
@@ -239,14 +240,14 @@ class DoneEvent(BaseSseEvent):
     # ``{generator_untouched, generator_llm_modified, llm_authored, total,
     # *_pct}`` — how much of the app the deterministic pipeline carried vs.
     # the LLM. Best-effort: ``None`` when the split could not be computed.
-    fileSplit: Optional[dict[str, Any]] = None
+    fileSplit: dict[str, Any] | None = None
     # Line-level authorship from the run's Agent Trace record
     # (``.agent-trace/<runId>.json``): ``{aiLines, aiLinesThisRun, totalLines,
     # aiPct, fileCount, tracePath, files: [{path, aiLines, totalLines, aiPct}]}``
     # with ``files`` sorted by AI lines and capped. ``aiLines`` counts lines
     # written by any run's LLM, ``aiLinesThisRun`` only this run's. Best-effort:
     # ``None`` when the record could not be built.
-    aiShare: Optional[dict[str, Any]] = None
+    aiShare: dict[str, Any] | None = None
     # What this run changed, for the card's "What changed" summary.
     # ``mode`` is "create" for a new app and "modify" for an update of an
     # existing one; ``changedFiles`` are the paths the agent wrote, edited or
@@ -291,8 +292,8 @@ class ErrorEvent(BaseSseEvent):
     event: Literal["error"] = "error"
     code: ErrorCode
     message: str
-    reason: Optional[Literal["user", "abandoned"]] = None
-    resumeAvailable: Optional[bool] = None
+    reason: Literal["user", "abandoned"] | None = None
+    resumeAvailable: bool | None = None
 
 
 def format_sse(event: BaseSseEvent, secrets: Iterable[str] = ()) -> bytes:

@@ -25,7 +25,6 @@ from urllib.parse import urlsplit
 from besser.spec_driven_agent.agent.prompt_builder import build_endpoint_manifest
 from besser.utilities.workspace_fs import walk_plain
 
-
 _FRONTEND_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx")
 _SKIP_DIRS = {"node_modules", "dist", "build", ".next", ".git", ".besser_snapshot"}
 # ``build_endpoint_manifest`` writes "  " + methods padded to 20 + " " + path.
@@ -188,7 +187,7 @@ def collect_endpoint_coherence_issues(
             try:
                 if os.path.getsize(full_path) > 1_000_000:
                     continue
-                with open(full_path, "r", encoding="utf-8", errors="ignore") as handle:
+                with open(full_path, encoding="utf-8", errors="ignore") as handle:
                     content = handle.read()
             except OSError:
                 continue

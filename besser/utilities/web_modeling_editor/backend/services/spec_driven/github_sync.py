@@ -16,18 +16,24 @@ import logging
 import os
 import re
 import shutil
-import tempfile
 import stat
+import tempfile
 import time
 import uuid
 import zipfile
 import zlib
-from typing import Optional
 
 import httpx
 
-from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
-from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
+from besser.spec_driven_agent.providers.llm_client import (
+    FREE_TIER_PROVIDER,
+    SPONSORED_PROVIDER,
+)
+from besser.spec_driven_agent.run_recap import (
+    COMMITS_SINCE_RUN,
+    agents_block,
+    build_recap,
+)
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
@@ -39,28 +45,32 @@ from besser.utilities.provenance import (
     readme_besser_block,
 )
 from besser.utilities.secret_redaction import scrub_secret_files
-from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, open_plain_write
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    MAX_REQUEST_SIZE,
+    SMART_PUSH_TEMP_DIR_PREFIX,
+)
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     ImportGitHubRunRequest,
     ImportGitHubRunResponse,
     PushSmartToGitHubRequest,
     PushSmartToGitHubResponse,
 )
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    MAX_REQUEST_SIZE,
-    SMART_PUSH_TEMP_DIR_PREFIX,
-)
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
     class_buml_to_json,
 )
-from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment import (
+    render_blueprint,
+    repo_model,
+)
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     MAX_ARCHIVE_MEMBERS,
     MAX_EXTRACTED_ARCHIVE_BYTES,
     content_hash,
     create_github_service,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import UpstreamError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    UpstreamError,
+)
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
     AI_READ_TIMEOUT_SECONDS,
     ai_reading_available,
@@ -82,6 +92,12 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace
     write_run_json,
 )
 from besser.utilities.web_modeling_editor.backend.settings import is_demo_token
+from besser.utilities.workspace_fs import (
+    copy_plain_file,
+    copytree_plain,
+    is_plain_entry,
+    open_plain_write,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,8 +131,8 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
 
 
 def _resolve_target_branch(
-    requested: Optional[str],
-    available: Optional[list[str]],
+    requested: str | None,
+    available: list[str] | None,
     default_branch: str,
 ) -> str:
     """Pick the push target branch.
@@ -382,7 +398,7 @@ async def push_run_to_github(
 
 
 async def _hold_repo_agents_md(
-    github, owner: str, repo: str, branch: str, workdir: str, *, seeded: bool, base_sha: Optional[str],
+    github, owner: str, repo: str, branch: str, workdir: str, *, seeded: bool, base_sha: str | None,
 ) -> bool:
     """Make sure a push adds to the repo's ``AGENTS.md`` rather than replacing it; False when it cannot.
 
@@ -450,7 +466,7 @@ async def _refresh_deploy_files(github, owner: str, repo: str, branch: str, work
     return warnings
 
 
-def _run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+def _run_seed(run_dir: str, owner: str, repo: str) -> tuple[str | None, dict[str, str | None] | None]:
     """The commit of ``owner/repo`` the run's files were derived from, and the files it held then.
 
     Import writes them (``GITHUB_SOURCE_FILENAME``), a push updates them, and
@@ -709,7 +725,7 @@ async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_anal
             asyncio.to_thread(propose_model_with_ai, extract_dir, ai_analysis, provider),
             timeout=AI_READ_TIMEOUT_SECONDS,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("import-github-run: AI reading of %s/%s timed out after %ss",
                        owner, repo, AI_READ_TIMEOUT_SECONDS)
         model = None
@@ -755,11 +771,11 @@ async def import_run_from_github(
     run_id, extract_dir = await _import_repo_as_run(github, owner, repo, commit_sha, registry)
 
     # ---- 5. Read the re-importable model (buml/diagrams.json) ----
-    project: Optional[dict] = None
+    project: dict | None = None
     has_model = False
-    message: Optional[str] = None
+    message: str | None = None
     diagrams_path = os.path.join(extract_dir, *repo_model.MODEL_FILE.split("/"))
-    model_path: Optional[str] = None
+    model_path: str | None = None
     if req.model_path not in (None, repo_model.MODEL_FILE):
         # The file the user picked; when it is gone, the usual order below.
         saved = await asyncio.to_thread(repo_model.find_saved_project, extract_dir, req.model_path)
@@ -768,7 +784,7 @@ async def import_run_from_github(
             has_model = True
     if not has_model and os.path.isfile(diagrams_path):
         try:
-            with open(diagrams_path, "r", encoding="utf-8") as fh:
+            with open(diagrams_path, encoding="utf-8") as fh:
                 project = json.load(fh)
             has_model = True
             model_path = repo_model.MODEL_FILE

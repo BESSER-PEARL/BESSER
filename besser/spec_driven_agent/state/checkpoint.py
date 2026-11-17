@@ -40,13 +40,14 @@ then ``os.replace`` so partial writes don't corrupt the checkpoint.
 
 from __future__ import annotations
 
-import hashlib
 import copy
+import hashlib
 import json
 import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any
+
 from besser.utilities.workspace_fs import open_plain, write_atomic_plain
 
 logger = logging.getLogger(__name__)

@@ -1,5 +1,6 @@
 from enum import Enum
 
+
 # LayoutType
 class LayoutType(Enum):
     """

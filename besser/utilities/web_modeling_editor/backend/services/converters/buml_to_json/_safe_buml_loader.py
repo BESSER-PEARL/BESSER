@@ -23,8 +23,8 @@ import ast
 import datetime as _datetime
 import sys
 import types
-from typing import Any, Dict, Mapping, Set
-
+from collections.abc import Mapping
+from typing import Any
 
 # Stand-in for the ``datetime`` module, for ``allowed_names``. Generated BUML
 # rebuilds element timestamps (and object slot values) with
@@ -63,7 +63,7 @@ _MAX_AST_DEPTH = 80                    # recursion depth for validator walk
 # chains for ``x.items.add(...)`` patterns, negative numeric literals, simple
 # ``"a" + "b"`` string concatenation for composed names, and subscripting for
 # indexing into dicts or lists.
-_ALLOWED_NODE_TYPES: Set[type] = {
+_ALLOWED_NODE_TYPES: set[type] = {
     ast.Module,
     ast.Expr,
     ast.Assign,
@@ -111,15 +111,15 @@ _ALLOWED_NODE_TYPES: Set[type] = {
 
 # Inside ``UnaryOp`` we only allow the operators needed for signed numeric
 # literals (``-1``, ``+1``) and the occasional boolean negation flag.
-_ALLOWED_UNARY_OPS: Set[type] = {ast.USub, ast.UAdd, ast.Not}
+_ALLOWED_UNARY_OPS: set[type] = {ast.USub, ast.UAdd, ast.Not}
 
 # Resolvable in the sandbox only so `except NameError:` works.
-_EXCEPTION_NAMES: Set[str] = {"NameError"}
+_EXCEPTION_NAMES: set[str] = {"NameError"}
 
 # ``BinOp`` is limited to addition (identifier parts, ``prefix + name``) and
 # ``|`` (set union, ``types={...} | {...}``). The only metamodel ``__or__``
 # builds a BAL ``TypeUnion``. All other binary operators are rejected.
-_ALLOWED_BINOPS: Set[type] = {ast.Add, ast.BitOr}
+_ALLOWED_BINOPS: set[type] = {ast.Add, ast.BitOr}
 
 
 # String formatting resolves attribute and index lookups from inside the
@@ -127,7 +127,7 @@ _ALLOWED_BINOPS: Set[type] = {ast.Add, ast.BitOr}
 # hierarchy. The property accessors (``PrimitiveDataType.name.fset``) write
 # to any object, bypassing the attribute-write guard, and ``type_mapping`` is
 # a class-level dict shared by the whole process. No BUML file needs any of them.
-_FORBIDDEN_ATTRIBUTES: Set[str] = {
+_FORBIDDEN_ATTRIBUTES: set[str] = {
     "format", "format_map", "mro",
     "fget", "fset", "fdel", "getter", "setter", "deleter",
     "type_mapping",
@@ -185,7 +185,7 @@ def _attribute_root_name(node: ast.AST) -> str | None:
 def _validate_write_target(
     node: ast.AST,
     allowed_names: Mapping[str, Any],
-    declared_vars: Set[str],
+    declared_vars: set[str],
 ) -> None:
     """Refuse a write (``x.attr = v`` / ``x[k] = v``) that can reach shared state.
 
@@ -217,7 +217,7 @@ def _validate_write_target(
 def _validate_node(
     node: ast.AST,
     allowed_names: Mapping[str, Any],
-    declared_vars: Set[str],
+    declared_vars: set[str],
     depth: int = 0,
     in_nameerror_guard: bool = False,
 ) -> None:
@@ -365,13 +365,13 @@ _SHARED_OBJECT_TYPES = (
 )
 
 
-def _metamodel_singleton_ids() -> Set[int]:
+def _metamodel_singleton_ids() -> set[int]:
     """Ids of the metamodel's module-level instances (``StringType`` & co.).
 
     An upload can reach them without naming them, e.g. as the ``type`` of
     ``Property(name="a", type="str")``.
     """
-    ids: Set[int] = set()
+    ids: set[int] = set()
     for module_name, module in list(sys.modules.items()):
         if module is None or not module_name.startswith("besser.BUML.metamodel"):
             continue
@@ -455,13 +455,13 @@ def _as_load(node: ast.expr) -> ast.expr:
     return node
 
 
-def _import_aliases(stmt: ast.Import | ast.ImportFrom, allowed_names: Mapping[str, Any]) -> Dict[str, Any]:
+def _import_aliases(stmt: ast.Import | ast.ImportFrom, allowed_names: Mapping[str, Any]) -> dict[str, Any]:
     """Return the names an ``X as Y`` import binds to an allowed object.
 
     The import itself never runs. An alias of a name outside ``allowed_names``
     binds nothing, so using it fails like any unknown name.
     """
-    aliases: Dict[str, Any] = {}
+    aliases: dict[str, Any] = {}
     for alias in stmt.names:
         if alias.asname is None or alias.asname == alias.name:
             continue
@@ -474,14 +474,14 @@ def _import_aliases(stmt: ast.Import | ast.ImportFrom, allowed_names: Mapping[st
     return aliases
 
 
-def _collect_assigned_names(module: ast.Module) -> Set[str]:
+def _collect_assigned_names(module: ast.Module) -> set[str]:
     """
     Pre-scan the module for top-level assignments and collect every variable
     name they bind. This lets later expressions reference ``domain_model``,
     ``cls1``, etc. even if the assignment comes lexically later in the file
     (which doesn't happen for BUML output, but is safe to permit).
     """
-    names: Set[str] = set()
+    names: set[str] = set()
     for stmt in module.body:
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
@@ -501,7 +501,7 @@ def _collect_assigned_names(module: ast.Module) -> Set[str]:
 def safe_load_buml(
     content: str,
     allowed_names: Mapping[str, Any],
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Parse ``content`` as Python, validate against the allowlist, and execute
     the validated tree in a frozen namespace. Returns the dict of local
@@ -591,7 +591,7 @@ def safe_load_buml(
     # this loader and is not validated, so it adds zero attack surface.
     # Top-level imports are dropped the same way; see _import_aliases.
     kept_body = []
-    aliases: Dict[str, Any] = {}
+    aliases: dict[str, Any] = {}
     for stmt in tree.body:
         if _is_main_guard(stmt):
             continue
@@ -634,7 +634,7 @@ def safe_load_buml(
     # The one exception is the ``NameError`` class, which the guard our builders
     # emit must resolve. It is an exception type, not a callable that reaches
     # anything, and the validator pins that handler to a literal ``pass``.
-    globals_ns: Dict[str, Any] = {"__builtins__": {"NameError": NameError}}
+    globals_ns: dict[str, Any] = {"__builtins__": {"NameError": NameError}}
     globals_ns.update(allowed_names)
     # A fresh ``datetime`` stand-in per load, so nothing an upload does to it
     # can be seen by another upload.
@@ -642,6 +642,6 @@ def safe_load_buml(
         if value is SAFE_DATETIME_MODULE:
             globals_ns[name] = make_safe_datetime_module()
     globals_ns[_SETATTR_GUARD_NAME] = _make_guarded_setattr(globals_ns)
-    locals_ns: Dict[str, Any] = {}
+    locals_ns: dict[str, Any] = {}
     exec(code, globals_ns, locals_ns)  # noqa: S102 - AST pre-validated above
     return locals_ns

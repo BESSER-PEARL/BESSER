@@ -28,8 +28,9 @@ deadline, and nothing is attempted after it.
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, List, TypeVar
+from typing import Any, TypeVar
 
 from besser.BUML.notations.kg_to_buml import Completer
 from besser.llm import LLMUpstreamError, call_openai_chat_json
@@ -98,7 +99,7 @@ async def run_with_deadline(deadline: RequestDeadline, func: Callable[..., _T], 
     timeout = max(deadline.expires_at - time.monotonic(), 0.0)
     try:
         return await asyncio.wait_for(asyncio.to_thread(func, *args, **kwargs), timeout=timeout)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise UpstreamError(deadline.exceeded_message()) from exc
 
 
@@ -170,7 +171,7 @@ def _provider_completer(provider: str, api_key: str, model: str, deadline: Reque
     return complete
 
 
-def _text_of(blocks: List[object]) -> str:
+def _text_of(blocks: list[object]) -> str:
     """The concatenated text blocks of a provider reply (tool blocks are ignored)."""
     return "".join(
         block.text for block in blocks

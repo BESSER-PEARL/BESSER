@@ -1,6 +1,9 @@
 import os
+
+from besser.BUML.notations.mockup_to_buml.multiple_images import (
+    mockup_to_buml_multiple_pages,
+)
 from besser.BUML.notations.mockup_to_buml.one_page import mockup_to_buml_one_page
-from besser.BUML.notations.mockup_to_buml.multiple_images import mockup_to_buml_multiple_pages
 
 
 def count_images(folder_path):

@@ -15,12 +15,11 @@ import fnmatch
 
 from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
 from besser.spec_driven_agent.state.checkpoint import (
-    CHECKPOINT_FILENAME,
     _SNAPSHOT_DIR,
+    CHECKPOINT_FILENAME,
 )
 from besser.spec_driven_agent.state.tracing import TRACE_FILENAME
 from besser.spec_driven_agent.validation.issues import RUNTIME_CHECK_UNVERIFIED
-
 
 # Where a rollback parks the current tree while it restores. Living inside
 # output_dir keeps the move on one filesystem, so it is a rename, not a copy.

@@ -22,11 +22,10 @@ import sys
 import tomllib
 from typing import Any
 
+from besser.spec_driven_agent.parsed_source import parse_source
 from besser.spec_driven_agent.validation import frontend_source
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
-from besser.spec_driven_agent.parsed_source import parse_source
 from besser.utilities.workspace_fs import is_plain_file, open_plain, walk_plain
-
 
 logger = logging.getLogger(__name__)
 

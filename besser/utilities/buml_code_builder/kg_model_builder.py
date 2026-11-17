@@ -33,9 +33,9 @@ whose ``repr`` is the undefined name ``nan`` / ``inf``.
 """
 
 import math
-from typing import Any, Dict, List, Mapping, Optional, Set, TextIO
+from collections.abc import Mapping
+from typing import Any, TextIO
 
-from besser.BUML.metamodel.kg import axioms as _axioms
 from besser.BUML.metamodel.kg import (
     KGBlank,
     KGClass,
@@ -46,10 +46,15 @@ from besser.BUML.metamodel.kg import (
     KGProperty,
     KGPropertyConstraint,
     KnowledgeGraph,
+    axioms as _axioms,
 )
 from besser.BUML.metamodel.kg.ids import short_digest
-from besser.utilities.buml_code_builder.common import _comment_safe, buml_header, safe_var_name, section_banner
-
+from besser.utilities.buml_code_builder.common import (
+    _comment_safe,
+    buml_header,
+    safe_var_name,
+    section_banner,
+)
 
 __all__ = ["kg_model_to_code"]
 
@@ -75,7 +80,7 @@ def kg_model_to_code(
     model: KnowledgeGraph,
     file_path: str,
     model_var_name: str = "kg_model",
-    title: Optional[str] = None,
+    title: str | None = None,
 ):
     """
     Generates Python code for a KnowledgeGraph model.
@@ -115,10 +120,10 @@ def _write_imports(f: TextIO) -> None:
     f.write(")\n\n")
 
 
-def _write_nodes(f: TextIO, model: KnowledgeGraph) -> Dict[str, str]:
+def _write_nodes(f: TextIO, model: KnowledgeGraph) -> dict[str, str]:
     """Emit one constructor per node; return a mapping of node id -> variable name."""
-    node_vars: Dict[str, str] = {}
-    used: Set[str] = set()
+    node_vars: dict[str, str] = {}
+    used: set[str] = set()
 
     f.write("# Nodes\n")
     for node in _sorted_nodes(model.nodes):
@@ -146,10 +151,10 @@ def _write_nodes(f: TextIO, model: KnowledgeGraph) -> Dict[str, str]:
     return node_vars
 
 
-def _write_edges(f: TextIO, model: KnowledgeGraph, node_vars: Dict[str, str]) -> List[str]:
+def _write_edges(f: TextIO, model: KnowledgeGraph, node_vars: dict[str, str]) -> list[str]:
     """Emit one constructor per edge; return the variable names in emission order."""
-    edge_vars: List[str] = []
-    used: Set[str] = set()
+    edge_vars: list[str] = []
+    used: set[str] = set()
 
     f.write("# Edges\n")
     for edge in _sorted_edges(model.edges):
@@ -178,8 +183,8 @@ def _write_edges(f: TextIO, model: KnowledgeGraph, node_vars: Dict[str, str]) ->
 def _write_graph(
     f: TextIO,
     model: KnowledgeGraph,
-    node_vars: Dict[str, str],
-    edge_vars: List[str],
+    node_vars: dict[str, str],
+    edge_vars: list[str],
     model_var_name: str,
 ) -> None:
     f.write(f"# Knowledge Graph: {_comment_safe(model.name)}\n")
@@ -222,7 +227,7 @@ def _axiom_expr(axiom: Any) -> str:
     return f"{type(axiom).__name__}({', '.join(args)})"
 
 
-def _var_set(var_names: List[str]) -> str:
+def _var_set(var_names: list[str]) -> str:
     if not var_names:
         return "set()"
     return "{" + ", ".join(var_names) + "}"
@@ -271,7 +276,7 @@ def _literal(value: Any) -> str:
     )
 
 
-def _unique_var(prefix: str, hint: str, used: Set[str]) -> str:
+def _unique_var(prefix: str, hint: str, used: set[str]) -> str:
     """Build a collision-free variable name from an arbitrary label.
 
     KG identifiers are IRIs, blank-node ids and literal values, none of which

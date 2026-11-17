@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any
 
 
 def clean_json_response(response: str) -> str:
@@ -19,7 +19,7 @@ def clean_json_response(response: str) -> str:
     return json_text.strip()
 
 
-def parse_json_safely(json_text: str) -> Optional[Any]:
+def parse_json_safely(json_text: str) -> Any | None:
     """Parse JSON, returning ``None`` on decode errors instead of raising."""
     try:
         return json.loads(json_text)
@@ -53,7 +53,7 @@ def _closes(text: str, start: int) -> bool:
     return False
 
 
-def extract_json(text: str, kind: type = dict) -> Optional[Any]:
+def extract_json(text: str, kind: type = dict) -> Any | None:
     """The JSON value of type ``kind`` (``dict`` or ``list``) an LLM reply holds.
 
     The whole reply or a fenced block is the answer when it parses, even an

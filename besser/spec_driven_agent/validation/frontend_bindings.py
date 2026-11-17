@@ -7,7 +7,6 @@ lookup column's entity. This is deliberately not a general-purpose JSX parser.
 import json
 import re
 
-
 _COMPONENT = re.compile(r"<(TableBlock|MethodButton)\b")
 _ATTRIBUTE = re.compile(r"[\w:-]+")
 # Ignore JSX-looking examples in comments/string literals. Actual props are

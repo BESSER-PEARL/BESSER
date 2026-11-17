@@ -3,18 +3,33 @@ Neural Network Model Builder: Generates Python code for BESSER NN models.
 """
 
 import inspect
-from functools import lru_cache
+from functools import cache
 
 from besser.BUML.metamodel.nn import (
-    NN, Configuration, TensorOp,
-    Conv1D, Conv2D, Conv3D, PoolingLayer,
-    SimpleRNNLayer, LSTMLayer, GRULayer,
-    LinearLayer, FlattenLayer, EmbeddingLayer,
-    DropoutLayer, LayerNormLayer, BatchNormLayer,
+    NN,
+    BatchNormLayer,
+    Configuration,
+    Conv1D,
+    Conv2D,
+    Conv3D,
     Dataset,
+    DropoutLayer,
+    EmbeddingLayer,
+    FlattenLayer,
+    GRULayer,
+    LayerNormLayer,
+    LinearLayer,
+    LSTMLayer,
+    PoolingLayer,
+    SimpleRNNLayer,
+    TensorOp,
 )
 from besser.utilities.buml_code_builder.common import (
-    _comment_safe, _escape_python_string, buml_header, safe_var_name, section_banner,
+    _comment_safe,
+    _escape_python_string,
+    buml_header,
+    safe_var_name,
+    section_banner,
 )
 from besser.utilities.buml_code_builder.nn_explicit_attrs import is_explicit
 
@@ -28,7 +43,7 @@ _NORMALIZED_DEFAULTS = {
 }
 
 
-@lru_cache(maxsize=None)
+@cache
 def _declared_defaults(cls: type) -> dict:
     """Map ``{parameter name: default}`` for every optional ``cls.__init__`` arg.
 

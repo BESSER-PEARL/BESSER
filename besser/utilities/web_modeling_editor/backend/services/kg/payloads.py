@@ -6,13 +6,20 @@ router so ``routers/kg_router.py`` holds only endpoints (the same split as
 ``services/spec_driven``).
 """
 
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 from besser.BUML.metamodel.kg import KnowledgeGraph
 from besser.BUML.notations.kg_to_buml import KGAction, KGPreflightReport, kg_signature
-from besser.utilities.web_modeling_editor.backend.constants.constants import KG_DIAGRAM_TYPE
-from besser.utilities.web_modeling_editor.backend.models import DiagramInput, KGDiagramInput
-from besser.utilities.web_modeling_editor.backend.services.converters import process_kg_diagram
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    KG_DIAGRAM_TYPE,
+)
+from besser.utilities.web_modeling_editor.backend.models import (
+    DiagramInput,
+    KGDiagramInput,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    process_kg_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
     ValidationError,
@@ -22,7 +29,7 @@ if TYPE_CHECKING:
     from besser.BUML.notations.kg_to_buml.consistency import ConsistencyReport
 
 
-def parse_kg_diagram(json_data: Dict[str, Any]) -> KnowledgeGraph:
+def parse_kg_diagram(json_data: dict[str, Any]) -> KnowledgeGraph:
     """Build the :class:`KnowledgeGraph` of a dumped KG diagram payload.
 
     Raises:
@@ -64,14 +71,14 @@ def enforce_signature(input_data: KGDiagramInput, kg: KnowledgeGraph) -> None:
         )
 
 
-def action_to_dict(action: Optional[KGAction]) -> Optional[Dict[str, Any]]:
+def action_to_dict(action: KGAction | None) -> dict[str, Any] | None:
     """The ``KGActionResponse`` body of ``action`` (``None`` stays ``None``)."""
     if action is None:
         return None
     return {"key": action.key, "parameters": action.parameters, "label": action.label}
 
 
-def report_to_response(report: KGPreflightReport) -> Dict[str, Any]:
+def report_to_response(report: KGPreflightReport) -> dict[str, Any]:
     """Shape a ``KGPreflightReport`` into the ``KGPreflightReportResponse`` body."""
     return {
         "kgSignature": report.kg_signature,
@@ -92,7 +99,7 @@ def report_to_response(report: KGPreflightReport) -> Dict[str, Any]:
     }
 
 
-def consistency_report_to_response(report: "ConsistencyReport") -> Dict[str, Any]:
+def consistency_report_to_response(report: "ConsistencyReport") -> dict[str, Any]:
     """Shape a ``ConsistencyReport`` into the ``KGConsistencyReportResponse`` body.
 
     The dataclass keeps Python's snake_case; the wire format is camelCase.

@@ -1,10 +1,14 @@
-import os
 import importlib.util
+import os
+
 from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker
+
 from besser.BUML.metamodel.nn import NN
+
+from .nn_buml_listener import NeuralNetworkASTListener
 from .NNLexer import NNLexer
 from .NNParser import NNParser
-from .nn_buml_listener import NeuralNetworkASTListener
+
 
 def buml_neural_network(nn_path: str, output_dir: str = "buml", buml_model_file_name: str = "nn_model"):
     """Transforms a neural network textual model into a B-UML model.

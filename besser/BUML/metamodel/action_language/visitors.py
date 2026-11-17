@@ -1,14 +1,81 @@
 from abc import ABC, abstractmethod
-from typing import TypeVar, Generic
+from typing import Generic, TypeVar
 
-from besser.BUML.metamodel.action_language.action_language import Parameter, FunctionDefinition, AnyType, Multiplicity, \
-    ObjectType, SequenceType, Type, RealType, StringType, IntType, EnumType, BoolType, Assignment, Statement, \
-    NameDecl, ExplicitDecl, ImplicitDecl, For, Expression, Boolean, BinaryBoolean, LessEq, And, Or, Equal, Greater, \
-    Less, Unequal, GreaterEq, Not, Call, New, This, FieldAccess, Cast, NullCoalessing, Ternary, Arithmetic, UnaryMinus, \
-    BinaryArithmetic, Div, Remain, Mult, Plus, Minus, Concatenation, InstanceOf, Reference, Literal, IntLiteral, \
-    StringLiteral, BoolLiteral, RealLiteral, NullLiteral, EnumLiteral, SequenceLiteral, RangeLiteral, Iterator, \
-    CondLoop, While, DoWhile, ConditionalBranch, Block, Condition, ArrayAccess, MethodCall, StandardLibCall, Return, \
-    AssignTarget, ProcedureCall, FunctionType, OptionalType, Nothing
+from besser.BUML.metamodel.action_language.action_language import (
+    And,
+    AnyType,
+    Arithmetic,
+    ArrayAccess,
+    Assignment,
+    AssignTarget,
+    BinaryArithmetic,
+    BinaryBoolean,
+    Block,
+    Boolean,
+    BoolLiteral,
+    BoolType,
+    Call,
+    Cast,
+    Concatenation,
+    Condition,
+    ConditionalBranch,
+    CondLoop,
+    Div,
+    DoWhile,
+    EnumLiteral,
+    EnumType,
+    Equal,
+    ExplicitDecl,
+    Expression,
+    FieldAccess,
+    For,
+    FunctionDefinition,
+    FunctionType,
+    Greater,
+    GreaterEq,
+    ImplicitDecl,
+    InstanceOf,
+    IntLiteral,
+    IntType,
+    Iterator,
+    Less,
+    LessEq,
+    Literal,
+    MethodCall,
+    Minus,
+    Mult,
+    Multiplicity,
+    NameDecl,
+    New,
+    Not,
+    Nothing,
+    NullCoalessing,
+    NullLiteral,
+    ObjectType,
+    OptionalType,
+    Or,
+    Parameter,
+    Plus,
+    ProcedureCall,
+    RangeLiteral,
+    RealLiteral,
+    RealType,
+    Reference,
+    Remain,
+    Return,
+    SequenceLiteral,
+    SequenceType,
+    StandardLibCall,
+    Statement,
+    StringLiteral,
+    StringType,
+    Ternary,
+    This,
+    Type,
+    UnaryMinus,
+    Unequal,
+    While,
+)
 
 ContextType = TypeVar('ContextType')
 ReturnType = TypeVar('ReturnType')

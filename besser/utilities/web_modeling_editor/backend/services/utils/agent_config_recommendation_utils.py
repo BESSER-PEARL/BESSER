@@ -4,7 +4,7 @@ import json
 import logging
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from besser.llm import extract_json
 
@@ -55,7 +55,7 @@ RECOMMENDATION_ALLOWED_VALUES = {
 }
 
 
-def merge_dicts(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+def merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge two dicts without mutating the inputs."""
     result = deepcopy(base)
     for key, value in (override or {}).items():
@@ -66,7 +66,7 @@ def merge_dicts(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return result
 
 
-def load_default_agent_recommendation_config() -> Dict[str, Any]:
+def load_default_agent_recommendation_config() -> dict[str, Any]:
     """Load default structured agent configuration and complete missing sections.
 
     The file is re-read on every call so hot edits to ``default_config.json``
@@ -116,7 +116,7 @@ def load_default_agent_recommendation_config() -> Dict[str, Any]:
         return fallback
 
     try:
-        with open(config_path, "r", encoding="utf-8") as handle:
+        with open(config_path, encoding="utf-8") as handle:
             loaded = json.load(handle)
         if isinstance(loaded, dict):
             return merge_dicts(fallback, loaded)
@@ -132,7 +132,7 @@ def load_default_agent_recommendation_config() -> Dict[str, Any]:
 load_default_agent_recommendation_config.cache_clear = lambda: None  # type: ignore[attr-defined]
 
 
-def extract_json_object(raw_text: str) -> Dict[str, Any]:
+def extract_json_object(raw_text: str) -> dict[str, Any]:
     """Extract and parse a JSON object from plain or markdown-fenced model output."""
     if not isinstance(raw_text, str) or not raw_text.strip():
         raise ValueError("Empty LLM response")
@@ -143,11 +143,11 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
     return parsed
 
 
-def _pick_allowed(value: Any, allowed: List[Any], default: Any) -> Any:
+def _pick_allowed(value: Any, allowed: list[Any], default: Any) -> Any:
     return value if value in allowed else default
 
 
-def _clamp_number(value: Any, minimum: float, maximum: float, default: float, digits: Optional[int] = None) -> float:
+def _clamp_number(value: Any, minimum: float, maximum: float, default: float, digits: int | None = None) -> float:
     try:
         num = float(value)
     except (TypeError, ValueError):
@@ -159,16 +159,16 @@ def _clamp_number(value: Any, minimum: float, maximum: float, default: float, di
     return num
 
 
-def _normalize_modality(value: Any, default_value: List[str]) -> List[str]:
+def _normalize_modality(value: Any, default_value: list[str]) -> list[str]:
     if not isinstance(value, list):
         return list(default_value)
     return ["text", "speech"] if "speech" in value else ["text"]
 
 
 def normalize_recommended_agent_config(
-    raw_config: Dict[str, Any],
-    selected_profile_name: Optional[str],
-) -> Dict[str, Any]:
+    raw_config: dict[str, Any],
+    selected_profile_name: str | None,
+) -> dict[str, Any]:
     """Normalize recommendation to a safe structured config with allowed frontend values."""
     defaults = load_default_agent_recommendation_config()
     merged = merge_dicts(defaults, raw_config if isinstance(raw_config, dict) else {})

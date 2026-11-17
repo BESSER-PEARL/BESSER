@@ -15,8 +15,9 @@ to surface protocol mismatches loudly.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any
 
 from besser.BUML.metamodel.kg import (
     KGBlank,
@@ -40,10 +41,10 @@ from besser.BUML.metamodel.kg.axioms import (
 )
 from besser.BUML.metamodel.kg.constants import OWL as OWL_NS, XSD as XSD_NS
 from besser.BUML.notations.kg_to_buml._common import (
+    RDF_TYPE,
     RDFS_DOMAIN,
     RDFS_RANGE,
     RDFS_SUBCLASS_OF,
-    RDF_TYPE,
     KGConversionWarning,
     acknowledge_issue,
     is_meta_vocab,
@@ -83,11 +84,11 @@ class DeferredOrphanClassification(Exception):
     stay in place until the user reviews the LLM's per-node suggestions.
     """
 
-    def __init__(self, node_ids: List[str]) -> None:
+    def __init__(self, node_ids: list[str]) -> None:
         super().__init__(
             f"Deferred to LLM classification: {len(node_ids)} node(s)"
         )
-        self.node_ids: List[str] = list(node_ids)
+        self.node_ids: list[str] = list(node_ids)
 
 
 @dataclass
@@ -104,7 +105,7 @@ class KGResolution:
 
     issue_id: str
     choice: str
-    parameters: Dict[str, Any] = field(default_factory=dict)
+    parameters: dict[str, Any] = field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------
@@ -114,9 +115,9 @@ class KGResolution:
 
 def apply_resolutions(
     kg: KnowledgeGraph,
-    resolutions: List[KGResolution],
+    resolutions: list[KGResolution],
     *,
-    warnings: Optional[List[KGConversionWarning]] = None,
+    warnings: list[KGConversionWarning] | None = None,
 ) -> KnowledgeGraph:
     """Apply a list of resolutions to a *deep copy* of ``kg`` and return it.
 
@@ -347,8 +348,8 @@ def _h_split_per_domain(kg: KnowledgeGraph, res: KGResolution) -> None:
         return
     # Keep the first domain on the original property; clone for the rest.
     keep_edge, *other_edges = domain_edges
-    new_nodes: Set[KGNode] = set(kg.nodes)
-    new_edges: Set[KGEdge] = {e for e in kg.edges if e not in other_edges}
+    new_nodes: set[KGNode] = set(kg.nodes)
+    new_edges: set[KGEdge] = {e for e in kg.edges if e not in other_edges}
     for idx, e in enumerate(other_edges, start=2):
         clone_id = f"{prop.id}#split-{idx}"
         clone = KGProperty(
@@ -434,7 +435,7 @@ def _h_drop_restriction(kg: KnowledgeGraph, res: KGResolution) -> None:
     _replace_graph(kg, surviving_nodes, surviving_edges)
 
 
-def _h_break_at_edge(kg: KnowledgeGraph, res: KGResolution) -> Optional[KGConversionWarning]:
+def _h_break_at_edge(kg: KnowledgeGraph, res: KGResolution) -> KGConversionWarning | None:
     """Remove the edge ``edge_id``; idempotent.
 
     Two cycles can recommend breaking the same edge (two cycles sharing it),
@@ -476,7 +477,7 @@ def _h_merge_classes(kg: KnowledgeGraph, res: KGResolution) -> None:
         return
     keep = _require_class(kg, keep_id)
     drop = _require_class(kg, drop_id)
-    new_edges: Set[KGEdge] = set()
+    new_edges: set[KGEdge] = set()
     for e in kg.edges:
         src = keep if e.source.id == drop.id else e.source
         tgt = keep if e.target.id == drop.id else e.target
@@ -494,21 +495,21 @@ def _h_merge_classes(kg: KnowledgeGraph, res: KGResolution) -> None:
 
 def _h_merge_properties(kg: KnowledgeGraph, res: KGResolution) -> None:
     """Merge property-name-collision peers into a single property by IRI of the first one."""
-    affected_iris: List[str] = list(res.parameters.get("property_iris", []))
+    affected_iris: list[str] = list(res.parameters.get("property_iris", []))
     if len(affected_iris) < 2:
         raise ResolutionError("'merge_properties' requires at least two 'property_iris'.")
     keep_iri, *drop_iris = affected_iris
     keep = _find_property_by_iri(kg, keep_iri)
     if keep is None:
         return
-    new_edges: Set[KGEdge] = set()
+    new_edges: set[KGEdge] = set()
     new_nodes = set(kg.nodes)
     for e in kg.edges:
         if e.iri in drop_iris:
             new_edges.add(KGEdge(id=e.id, source=e.source, target=e.target, label=e.label, iri=keep_iri, metadata=dict(e.metadata)))
         else:
             new_edges.add(e)
-    merged_ids: Dict[str, str] = {}
+    merged_ids: dict[str, str] = {}
     for drop_iri in drop_iris:
         drop = _find_property_by_iri(kg, drop_iri)
         if drop is not None:
@@ -620,7 +621,7 @@ def _h_materialize_as_individual(kg: KnowledgeGraph, res: KGResolution) -> None:
     # Rewire incident edges through the new individual.
     new_nodes = {n for n in kg.nodes if n.id != blank.id}
     new_nodes.add(individual)
-    new_edges: Set[KGEdge] = set()
+    new_edges: set[KGEdge] = set()
     for e in kg.edges:
         src = individual if e.source.id == blank.id else e.source
         tgt = individual if e.target.id == blank.id else e.target
@@ -956,7 +957,7 @@ def _swap_node(
     old: KGNode,
     new: KGNode,
     *,
-    drop_outgoing_predicates: Optional[Set[str]] = None,
+    drop_outgoing_predicates: set[str] | None = None,
 ) -> None:
     """Replace ``old`` with ``new`` in ``kg`` and rewire incident edges.
 
@@ -967,7 +968,7 @@ def _swap_node(
     drop_outgoing_predicates = drop_outgoing_predicates or set()
     new_nodes = {n for n in kg.nodes if n.id != old.id}
     new_nodes.add(new)
-    new_edges: Set[KGEdge] = set()
+    new_edges: set[KGEdge] = set()
     for e in kg.edges:
         if e.source.id == old.id and normalize_predicate(e.iri) in drop_outgoing_predicates:
             continue
@@ -983,7 +984,7 @@ def _swap_node(
     _replace_graph(kg, new_nodes, new_edges)
 
 
-def _retarget_axioms(kg: KnowledgeGraph, merged_ids: Dict[str, str]) -> None:
+def _retarget_axioms(kg: KnowledgeGraph, merged_ids: dict[str, str]) -> None:
     """Point every axiom reference to a merged-away node at the node it was merged into.
 
     Called by the merge handlers before :func:`_replace_graph`, so a merge keeps
@@ -1014,7 +1015,7 @@ def _strip_dangling_axioms(kg: KnowledgeGraph) -> None:
     inverse) the axiom is dropped if either endpoint is missing.
     """
     live_ids = {n.id for n in kg.nodes}
-    surviving: List = []
+    surviving: list = []
     for axiom in kg.axioms:
         if isinstance(axiom, (EquivalentClassesAxiom, DisjointClassesAxiom)):
             kept = [c for c in axiom.class_ids if c in live_ids]
@@ -1059,7 +1060,7 @@ def _strip_dangling_axioms(kg: KnowledgeGraph) -> None:
 #: ``choice`` key -> handler. A handler mutates the KG in place and returns
 #: ``None``, or a ``KGConversionWarning`` when the resolution was already
 #: satisfied and nothing was done.
-_HANDLERS: Dict[str, Callable[[KnowledgeGraph, KGResolution], Optional[KGConversionWarning]]] = {
+_HANDLERS: dict[str, Callable[[KnowledgeGraph, KGResolution], KGConversionWarning | None]] = {
     # v1 handlers (still used by accept/skip dispatching)
     "assign_domain": _h_assign_domain,
     "attach_to_thing": _h_attach_to_thing,
@@ -1114,17 +1115,17 @@ _HANDLERS: Dict[str, Callable[[KnowledgeGraph, KGResolution], Optional[KGConvers
 # ----------------------------------------------------------------------
 
 
-def _affected_property_iri(res: KGResolution) -> Optional[str]:
+def _affected_property_iri(res: KGResolution) -> str | None:
     """Some handlers want the property IRI from issue context; fall back to params."""
     iri = res.parameters.get("property_iri")
     return iri
 
 
-def _affected_blank_id(res: KGResolution) -> Optional[str]:
+def _affected_blank_id(res: KGResolution) -> str | None:
     return res.parameters.get("blank_id")
 
 
-def _find_property_by_iri(kg: KnowledgeGraph, iri: str) -> Optional[KGProperty]:
+def _find_property_by_iri(kg: KnowledgeGraph, iri: str) -> KGProperty | None:
     if not iri:
         return None
     for n in kg.nodes:
@@ -1133,7 +1134,7 @@ def _find_property_by_iri(kg: KnowledgeGraph, iri: str) -> Optional[KGProperty]:
     return None
 
 
-def _replace_graph(kg: KnowledgeGraph, nodes: Set[KGNode], edges: Set[KGEdge]) -> None:
+def _replace_graph(kg: KnowledgeGraph, nodes: set[KGNode], edges: set[KGEdge]) -> None:
     """Replace the KG's nodes and edges in place, preserving validation order.
 
     Every handler that removes a node goes through here, so this is also where

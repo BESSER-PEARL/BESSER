@@ -21,7 +21,6 @@ from besser.BUML.metamodel.bpmn import (
     StartEvent,
 )
 
-
 # WME's per-class enums use ``"default"`` for the no-trigger event; the metamodel uses
 # ``EventDefinitionType.NONE``.
 _WME_DEFAULT = "default"

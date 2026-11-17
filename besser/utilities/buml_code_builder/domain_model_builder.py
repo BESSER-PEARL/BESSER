@@ -7,32 +7,32 @@ This module generates Python code for BUML domain models and object models.
 import keyword
 import logging
 import os
-from typing import Optional
+
+from besser.BUML.metamodel.object.object import ObjectModel
 from besser.BUML.metamodel.structural.structural import (
+    UNLIMITED_MAX_MULTIPLICITY,
+    AssociationClass,
     Class,
     DomainModel,
-    AssociationClass,
     Enumeration,
     MethodImplementationType,
-    UNLIMITED_MAX_MULTIPLICITY,
 )
-from besser.BUML.metamodel.object.object import ObjectModel
 from besser.utilities import sort_by_timestamp as sort
 from besser.utilities.buml_code_builder.common import (
     PRIMITIVE_TYPE_MAPPING,
     RESERVED_NAMES,
     NameDispenser,
     _comment_safe,
-    buml_header,
     _escape_python_string,
     attribute_var_name,
+    buml_header,
+    id_kwarg,
     identifier_part,
     method_var_name,
     safe_class_name,
     safe_var_name,
     timestamp_expr,
     timestamp_kwarg,
-    id_kwarg,
 )
 
 logger = logging.getLogger(__name__)
@@ -189,7 +189,7 @@ def domain_model_to_code(
     file_path: str,
     objectmodel: ObjectModel = None,
     model_var_name: str = "domain_model",
-    metadata_var_name: Optional[str] = None,
+    metadata_var_name: str | None = None,
     object_model_var_name: str = "object_model",
     emit_ids: bool = False,
 ):

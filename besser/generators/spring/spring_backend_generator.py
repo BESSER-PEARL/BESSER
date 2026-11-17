@@ -9,11 +9,18 @@ from pathlib import Path
 from besser.BUML.metamodel.structural import DomainModel, IntegerType, Property
 from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.spring._sub_generator import build_environment
-from besser.generators.spring.java_types import to_java_class_name, validate_java_package
-from besser.generators.spring.spring_controller_generator import SpringControllerGenerator
+from besser.generators.spring.java_types import (
+    to_java_class_name,
+    validate_java_package,
+)
+from besser.generators.spring.spring_controller_generator import (
+    SpringControllerGenerator,
+)
 from besser.generators.spring.spring_entity_generator import SpringEntityGenerator
 from besser.generators.spring.spring_http_generator import SpringHttpGenerator
-from besser.generators.spring.spring_repository_generator import SpringRepositoryGenerator
+from besser.generators.spring.spring_repository_generator import (
+    SpringRepositoryGenerator,
+)
 from besser.generators.spring.spring_service_generator import SpringServiceGenerator
 
 #: Defaults for the generated project. They live here rather than in the web

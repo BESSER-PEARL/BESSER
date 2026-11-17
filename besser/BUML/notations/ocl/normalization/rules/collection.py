@@ -7,7 +7,9 @@
 from besser.BUML.metamodel.ocl import clone, is_isempty, is_loop, is_op
 from besser.BUML.metamodel.ocl.ocl import LoopExp, OperationCallExpression
 from besser.BUML.notations.ocl.normalization.rules._helpers import (
-    make_comparison, make_int, make_not,
+    make_comparison,
+    make_int,
+    make_not,
 )
 
 

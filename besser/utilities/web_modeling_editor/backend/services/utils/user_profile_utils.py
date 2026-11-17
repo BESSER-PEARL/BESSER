@@ -19,7 +19,7 @@ import tempfile
 import uuid
 from collections import defaultdict
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     USER_PROFILE_TEMP_DIR_PREFIX,
@@ -51,17 +51,17 @@ def safe_path(base_dir: str, user_filename: str) -> str:
     return full_path
 
 
-def sanitize_object_model_filename(name: Optional[str]) -> str:
+def sanitize_object_model_filename(name: str | None) -> str:
     cleaned = re.sub(r'[^a-zA-Z0-9_-]', '_', (name or "object_model").strip())
     return cleaned or "object_model"
 
 
 def build_user_model_node(
     object_id: str,
-    objects_by_id: Dict[str, Dict[str, Any]],
+    objects_by_id: dict[str, dict[str, Any]],
     include_identity: bool,
-    path: Set[str],
-) -> Optional[Dict[str, Any]]:
+    path: set[str],
+) -> dict[str, Any] | None:
     if object_id in path:
         return None
 
@@ -71,7 +71,7 @@ def build_user_model_node(
 
     path.add(object_id)
     try:
-        node: Dict[str, Any] = {}
+        node: dict[str, Any] = {}
         if include_identity:
             node["id"] = obj.get("id")
             node["class"] = obj.get("class")
@@ -80,7 +80,7 @@ def build_user_model_node(
         if isinstance(attributes, dict):
             node.update(attributes)
 
-        child_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        child_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
         relationships = obj.get("relationships")
         if isinstance(relationships, dict):
@@ -117,12 +117,12 @@ def build_user_model_node(
         path.remove(object_id)
 
 
-def build_user_model_hierarchy(document: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def build_user_model_hierarchy(document: dict[str, Any]) -> dict[str, Any] | None:
     objects = document.get("objects")
     if not isinstance(objects, list):
         return None
 
-    objects_by_id: Dict[str, Dict[str, Any]] = {}
+    objects_by_id: dict[str, dict[str, Any]] = {}
     for obj in objects:
         if not isinstance(obj, dict):
             continue
@@ -152,7 +152,7 @@ def build_user_model_hierarchy(document: Dict[str, Any]) -> Optional[Dict[str, A
 _CRITERIA_COMPARATORS = ("<=", ">=", "<", ">")
 
 
-def user_criteria_comparators(diagram_payload: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
+def user_criteria_comparators(diagram_payload: dict[str, Any]) -> dict[str, dict[str, str]]:
     """Map object name -> {attribute: comparator} for the UserDiagram's non-equality criteria.
 
     The object model keeps only a criterion's value, so without this ``age > 65``
@@ -162,7 +162,7 @@ def user_criteria_comparators(diagram_payload: Dict[str, Any]) -> Dict[str, Dict
     if not isinstance(model_data, dict):
         return {}
     nodes = model_data.get("nodes") or (model_data.get("model") or {}).get("nodes") or []
-    comparators: Dict[str, Dict[str, str]] = defaultdict(dict)
+    comparators: dict[str, dict[str, str]] = defaultdict(dict)
     for node in nodes:
         if not isinstance(node, dict) or node.get("type") != "UserModelName":
             continue
@@ -182,7 +182,7 @@ def user_criteria_comparators(diagram_payload: Dict[str, Any]) -> Dict[str, Dict
 
 
 def normalize_user_model_output(
-    object_model, temp_dir: str, comparators: Optional[Dict[str, Dict[str, str]]] = None,
+    object_model, temp_dir: str, comparators: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """Rewrite the generated JSON so the ``objects`` list is folded into a
     hierarchical ``model`` tree rooted on the ``User`` instance.
@@ -196,7 +196,7 @@ def normalize_user_model_output(
         return
 
     try:
-        with open(json_path, "r", encoding="utf-8") as source:
+        with open(json_path, encoding="utf-8") as source:
             document = json.load(source)
     except (OSError, json.JSONDecodeError):
         return
@@ -217,7 +217,7 @@ def normalize_user_model_output(
         json.dump(normalized_document, target, indent=2, ensure_ascii=False)
 
 
-def generate_user_profile_document(user_profile_model: Dict[str, Any]) -> Dict[str, Any]:
+def generate_user_profile_document(user_profile_model: dict[str, Any]) -> dict[str, Any]:
     """Generate the normalized JSON document for a stored user profile diagram.
 
     Raises:
@@ -274,7 +274,7 @@ def generate_user_profile_document(user_profile_model: Dict[str, Any]) -> Dict[s
             if not os.path.isfile(json_path):
                 raise GenerationError("Failed to render user profile JSON document")
 
-            with open(json_path, "r", encoding="utf-8") as handle:
+            with open(json_path, encoding="utf-8") as handle:
                 return json.load(handle)
     except (ValidationError, GenerationError):
         raise

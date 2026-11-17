@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from besser.spec_driven_agent.state import agent_trace
 from besser.utilities.provenance import get_besser_version, get_build_sha
@@ -98,7 +98,7 @@ def key_tier(provider: str) -> str:
     return provider if provider in ("free", "sponsored") else "own key"
 
 
-def _fixed_warning(message: str) -> Optional[str]:
+def _fixed_warning(message: str) -> str | None:
     if _ASSEMBLY_WARNING in message:
         return "A diagram of the project could not be converted, so the result is not verified complete."
     return next((sentence for start, sentence in _WARNINGS if message.startswith(start)), None)
@@ -110,15 +110,15 @@ class RunFacts:
 
     mode: str = "generate"
     mode_reason: str = FRESH
-    base_run_id: Optional[str] = None
+    base_run_id: str | None = None
     started: float = field(default_factory=time.monotonic)
     phase_started: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
     #: ``PROVIDER_ERROR`` or ``INTERNAL_ERROR`` when the worker failed after writing files.
-    late_error: Optional[str] = None
-    stopped_by: Optional[str] = None
-    stop_message: Optional[str] = None
-    outcome: Optional[str] = None
+    late_error: str | None = None
+    stopped_by: str | None = None
+    stop_message: str | None = None
+    outcome: str | None = None
     blocker_count: int = 0
     estimated_cost_usd: float = 0.0
     archive_written: bool = False
@@ -231,7 +231,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
     }
 
 
-def start_line(run_id: str, facts: RunFacts, *, provider: str, model: Optional[str], generator: Optional[str]) -> str:
+def start_line(run_id: str, facts: RunFacts, *, provider: str, model: str | None, generator: str | None) -> str:
     """The log line of a run's start: ``key=value``, no request text, no key."""
     return (f"spec-driven run start run_id={run_id} mode={facts.mode} base_run_id={facts.base_run_id or '-'} "
             f"key_tier={key_tier(provider).replace(' ', '_')} "

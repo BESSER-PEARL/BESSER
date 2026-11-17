@@ -8,7 +8,7 @@ back into.
 """
 from __future__ import annotations
 
-from rdflib import URIRef, BNode, Literal
+from rdflib import BNode, Literal, URIRef
 from rdflib.collection import Collection as RDFList
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
@@ -20,7 +20,12 @@ from .axioms import AxiomIndex, primitive_for
 from .canonicalize import Canonicalizer
 from .expressions import ExpressionResolver
 from .plan import (
-    ModelPlan, PlannedClass, PlannedAttribute, PlannedDataType, PlannedEnumeration, PlannedAssociation,
+    ModelPlan,
+    PlannedAssociation,
+    PlannedAttribute,
+    PlannedClass,
+    PlannedDataType,
+    PlannedEnumeration,
     PlannedInvariant,
 )
 
@@ -145,7 +150,7 @@ class Mapper:
             self.add_generalization(name, thing)
 
     def _map_shacl(self) -> None:
-        from .shacl import ShaclMapper   # local import to keep shacl.py optional
+        from .shacl import ShaclMapper  # local import to keep shacl.py optional
         ShaclMapper(self, self.shapes).run()
 
     # =====================================================================

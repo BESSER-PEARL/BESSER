@@ -1,8 +1,16 @@
 from typing import Any
+
 from besser.BUML.metamodel.structural import (
-    Class, TypedElement, Type, StringType,
-    Property, Constraint, BooleanType, FloatType,
-    IntegerType, DateType
+    BooleanType,
+    Class,
+    Constraint,
+    DateType,
+    FloatType,
+    IntegerType,
+    Property,
+    StringType,
+    Type,
+    TypedElement,
 )
 
 

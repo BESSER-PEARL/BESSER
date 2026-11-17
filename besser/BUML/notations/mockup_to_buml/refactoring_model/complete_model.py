@@ -1,7 +1,9 @@
 import os
+
+from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.gui import *
 from besser.BUML.metamodel.structural import *
-from jinja2 import Environment, FileSystemLoader
 from besser.generators import GeneratorInterface
 
 
@@ -47,7 +49,7 @@ class CompeletedCodeGenerator(GeneratorInterface):
         env = Environment(loader=FileSystemLoader(templates_path))
         template = env.get_template('complete_code.py.j2')
 
-        with open(self.code_file, 'r') as f:
+        with open(self.code_file) as f:
            code_contnet= f.read()
 
 

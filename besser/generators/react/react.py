@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -62,7 +62,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
             variable_start_string="[[",
             variable_end_string="]]",
         )
-        self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+        self._style_map: dict[tuple[str, ...], dict[str, Any]] = {}
 
     def generate(self):
         """

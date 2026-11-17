@@ -32,11 +32,10 @@ docstring. Everything else in this module is vanilla UML 2.5.
 """
 
 from enum import Enum
-from typing import List, Optional
+from typing import Optional
 
 from besser.BUML.metamodel._checks import checked_set, checked_str_list
 from besser.BUML.metamodel.structural import Model, NamedElement
-
 
 # ---------------------------------------------------------------------------
 # Enumerations
@@ -93,7 +92,7 @@ class ComponentElement(NamedElement):
         layout (dict): Opaque DI passthrough, or None.
     """
 
-    def __init__(self, name: str = "", stereotypes: List[str] = None,
+    def __init__(self, name: str = "", stereotypes: list[str] = None,
                  layout: dict = None, metadata=None, timestamp=None):
         super().__init__(name=name, metadata=metadata, timestamp=timestamp)
         self.stereotypes = stereotypes if stereotypes is not None else []
@@ -117,12 +116,12 @@ class ComponentElement(NamedElement):
         self._NamedElement__name = name
 
     @property
-    def stereotypes(self) -> List[str]:
+    def stereotypes(self) -> list[str]:
         """List[str]: Get the free-form stereotype strings."""
         return self.__stereotypes
 
     @stereotypes.setter
-    def stereotypes(self, stereotypes: List[str]):
+    def stereotypes(self, stereotypes: list[str]):
         """List[str]: Set the free-form stereotype strings.
 
         Raises:
@@ -131,12 +130,12 @@ class ComponentElement(NamedElement):
         self.__stereotypes = checked_str_list(stereotypes, "stereotypes")
 
     @property
-    def layout(self) -> Optional[dict]:
+    def layout(self) -> dict | None:
         """dict: Get the opaque DI passthrough, or None."""
         return self.__layout
 
     @layout.setter
-    def layout(self, layout: Optional[dict]):
+    def layout(self, layout: dict | None):
         """dict: Set the opaque DI passthrough.
 
         Raises:
@@ -184,11 +183,11 @@ class Component(ComponentElement):
     """
 
     def __init__(self, name: str = "", locality: Locality = None,
-                 realizes: List[str] = None,
-                 stereotypes: List[str] = None, layout: dict = None,
+                 realizes: list[str] = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None,
-                 process_model_refs: List[str] = None,
-                 agent_model_ref: Optional[str] = None):
+                 process_model_refs: list[str] = None,
+                 agent_model_ref: str | None = None):
         super().__init__(name=name, stereotypes=stereotypes, layout=layout,
                          metadata=metadata, timestamp=timestamp)
         self.locality = locality if locality is not None else Locality.LOCAL
@@ -196,7 +195,7 @@ class Component(ComponentElement):
         self.process_model_refs = (process_model_refs
                                    if process_model_refs is not None else [])
         self.agent_model_ref = agent_model_ref
-        self.__parent: Optional["Subsystem"] = None
+        self.__parent: Subsystem | None = None
 
     @property
     def locality(self) -> Locality:
@@ -215,12 +214,12 @@ class Component(ComponentElement):
         self.__locality = locality
 
     @property
-    def realizes(self) -> List[str]:
+    def realizes(self) -> list[str]:
         """List[str]: Cross-diagram IDs of structural Classes this component realizes."""
         return self.__realizes
 
     @realizes.setter
-    def realizes(self, realizes: List[str]):
+    def realizes(self, realizes: list[str]):
         """List[str]: Set the cross-diagram Class IDs.
 
         Raises:
@@ -229,12 +228,12 @@ class Component(ComponentElement):
         self.__realizes = checked_str_list(realizes, "realizes")
 
     @property
-    def process_model_refs(self) -> List[str]:
+    def process_model_refs(self) -> list[str]:
         """List[str]: Cross-diagram IDs of the BPMN diagrams this component takes part in."""
         return self.__process_model_refs
 
     @process_model_refs.setter
-    def process_model_refs(self, process_model_refs: List[str]):
+    def process_model_refs(self, process_model_refs: list[str]):
         """List[str]: Set the cross-diagram BPMN diagram IDs.
 
         Raises:
@@ -245,12 +244,12 @@ class Component(ComponentElement):
         )
 
     @property
-    def agent_model_ref(self) -> Optional[str]:
+    def agent_model_ref(self) -> str | None:
         """Optional[str]: Id of the Agent diagram that implements this component."""
         return self.__agent_model_ref
 
     @agent_model_ref.setter
-    def agent_model_ref(self, agent_model_ref: Optional[str]):
+    def agent_model_ref(self, agent_model_ref: str | None):
         """Optional[str]: Set the Agent diagram id.
 
         Raises:
@@ -314,8 +313,8 @@ class Subsystem(Component):
     """
 
     def __init__(self, name: str = "", children: set = None,
-                 locality: Locality = None, realizes: List[str] = None,
-                 stereotypes: List[str] = None, layout: dict = None,
+                 locality: Locality = None, realizes: list[str] = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
         super().__init__(name=name, locality=locality, realizes=realizes,
                          stereotypes=stereotypes, layout=layout,
@@ -428,7 +427,7 @@ class ComponentRelationship(ComponentElement):
     """
 
     def __init__(self, source, target, name: str = "",
-                 stereotypes: List[str] = None, layout: dict = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
         if type(self) is ComponentRelationship:
             raise TypeError(

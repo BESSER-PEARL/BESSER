@@ -20,17 +20,22 @@ import fnmatch
 import json
 import logging
 import os
-from typing import Iterable, Mapping, NamedTuple, Optional
+from collections.abc import Iterable, Mapping
+from typing import NamedTuple
 
 import httpx
 
 from besser.generators.web_app.web_app_generator import agent_slug
-from besser.spec_driven_agent.planning.model_change import describe_model_change, model_summary
+from besser.spec_driven_agent.planning.model_change import (
+    describe_model_change,
+    model_summary,
+)
 from besser.utilities.buml_code_builder import (
     agent_model_to_code,
     domain_model_to_code,
     gui_model_to_code,
 )
+from besser.utilities.secret_redaction import redact_credentials
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import (
     ATTRIBUTION_KEY,
@@ -47,9 +52,13 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_ass
     class_diagram_model,
     generation_class_diagram,
 )
-from besser.utilities.secret_redaction import redact_credentials
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
-from besser.utilities.workspace_fs import is_plain_file, read_plain_text, walk_plain, write_atomic_plain
+from besser.utilities.workspace_fs import (
+    is_plain_file,
+    read_plain_text,
+    walk_plain,
+    write_atomic_plain,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +107,7 @@ def _trailer_value(value: object) -> str:
     return "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(value)).strip()[:_TRAILER_VALUE_LIMIT]
 
 
-def with_origin(message: str, origin: str, ai_headers: Optional[Mapping[str, str]] = None) -> str:
+def with_origin(message: str, origin: str, ai_headers: Mapping[str, str] | None = None) -> str:
     """``message`` with its trailers: the ``ai_headers`` (``AI-Model`` etc.), then ``BESSER-Origin`` last,
     which marks a BESSER commit."""
     trailers = [f"{name}: {_trailer_value(value)}" for name, value in (ai_headers or {}).items() if value]
@@ -106,7 +115,7 @@ def with_origin(message: str, origin: str, ai_headers: Optional[Mapping[str, str
     return f"{message.rstrip()}\n\n" + "\n".join(trailers)
 
 
-def commit_origin(message: str) -> Optional[str]:
+def commit_origin(message: str) -> str | None:
     """The ``BESSER-Origin`` of a commit message's trailer block (its last paragraph), or None for a person's commit."""
     paragraphs = message.replace("\r\n", "\n").rstrip().split("\n\n")
     if len(paragraphs) < 2:
@@ -129,7 +138,7 @@ def _with_project(export: dict, project: dict) -> dict:
     return {**export, "project": project} if isinstance(export.get("project"), dict) else project
 
 
-async def read_project_file(github, owner: str, repo: str, path: str, ref: str) -> Optional[dict]:
+async def read_project_file(github, owner: str, repo: str, path: str, ref: str) -> dict | None:
     """``path`` at ``ref`` when it holds a BESSER project, else None."""
     try:
         file_data = await github.get_file_content(owner, repo, path, ref=ref)
@@ -140,9 +149,9 @@ async def read_project_file(github, owner: str, repo: str, path: str, ref: str) 
 
 
 async def attribute_new_elements(
-    github, owner: str, repo: str, export: Optional[dict],
-    *, login: Optional[str] = None, ref: Optional[str] = None, branch: str = "main", model_path: Optional[str] = None,
-) -> Optional[dict]:
+    github, owner: str, repo: str, export: dict | None,
+    *, login: str | None = None, ref: str | None = None, branch: str = "main", model_path: str | None = None,
+) -> dict | None:
     """``export`` with the classes and members it adds over the repo's model credited to the signed-in user.
 
     ``ref`` is the commit ``export`` was derived from, else the head of ``branch``.
@@ -198,7 +207,7 @@ class ModelFiles(NamedTuple):
     sources_built: bool
 
 
-def model_files(project_export: Optional[dict]) -> dict[str, bytes]:
+def model_files(project_export: dict | None) -> dict[str, bytes]:
     """Every BESSER model file for ``project_export``, as repo path -> content.
 
     The B-UML ``.py`` exports are best effort: a model that fails to build
@@ -207,7 +216,7 @@ def model_files(project_export: Optional[dict]) -> dict[str, bytes]:
     return build_model_files(project_export).files
 
 
-def build_model_files(project_export: Optional[dict]) -> ModelFiles:
+def build_model_files(project_export: dict | None) -> ModelFiles:
     """:func:`model_files`, also saying whether the B-UML sources are among them."""
     if not isinstance(project_export, dict) or not project_export:
         logger.warning("No project export given; the repo gets no BESSER model files")
@@ -255,7 +264,7 @@ def _buml_sources(project_export: dict) -> dict[str, bytes]:
     return sources
 
 
-def write_model_files(workdir: str, project_export: Optional[dict]) -> None:
+def write_model_files(workdir: str, project_export: dict | None) -> None:
     """Write :func:`model_files` into ``workdir`` (a tree about to be pushed)."""
     for repo_path, content in model_files(project_export).items():
         target = os.path.join(workdir, *repo_path.split("/"))
@@ -264,7 +273,7 @@ def write_model_files(workdir: str, project_export: Optional[dict]) -> None:
             fh.write(content)
 
 
-def mark_generated(workdir: str, repo_paths: Iterable[str], repo_text: Optional[str] = None) -> None:
+def mark_generated(workdir: str, repo_paths: Iterable[str], repo_text: str | None = None) -> None:
     """Mark ``repo_paths`` ``linguist-generated`` in ``workdir``'s ``.gitattributes``, so GitHub folds their diffs.
 
     ``repo_paths`` are root-level files. Only paths present in ``workdir`` are
@@ -330,7 +339,7 @@ def summarize(project_export: dict) -> dict:
     }
 
 
-def _domain_summary(project_export: dict) -> Optional[dict]:
+def _domain_summary(project_export: dict) -> dict | None:
     """``model_summary`` of the export's class diagram: ``{}`` when it has none, ``None`` when it cannot be built."""
     # Only the class diagram: assembling the whole project keeps going when it fails and another diagram survives.
     # The old sidebar's files have no ``createdAt``, and nothing here reads it.
@@ -342,7 +351,7 @@ def _domain_summary(project_export: dict) -> Optional[dict]:
         return None
 
 
-def describe_change(old_export: Optional[dict], new_export: dict) -> list[str]:
+def describe_change(old_export: dict | None, new_export: dict) -> list[str]:
     """One line per class-diagram change between two versions of ``diagrams.json``, or ``VERSION_NOT_COMPARED``."""
     new = _domain_summary(new_export)
     old = {} if old_export is None else _domain_summary(old_export)
@@ -364,7 +373,7 @@ def is_model_path(path: str) -> bool:
     )
 
 
-def has_app_code(directory: str, model_path: Optional[str] = None) -> bool:
+def has_app_code(directory: str, model_path: str | None = None) -> bool:
     """True when the repo in ``directory`` holds more than a saved model and the usual project files."""
     for root, dirs, files in walk_plain(directory):
         at_top = os.path.samefile(root, directory)
@@ -398,7 +407,7 @@ def saved_project_candidates(paths: Iterable[str]) -> list[str]:
     return sorted(candidates, key=lambda path: (path.count("/"), path))[:_MAX_SAVED_PROJECT_CANDIDATES]
 
 
-def find_saved_project(root: str, model_path: Optional[str] = None) -> Optional[tuple[str, dict]]:
+def find_saved_project(root: str, model_path: str | None = None) -> tuple[str, dict] | None:
     """The repo path and content of a project an older editor saved in the checkout at ``root``.
 
     ``model_path`` reads that file only (the one the user picked).
@@ -431,7 +440,7 @@ def _builds(project_export: dict) -> bool:
     return True
 
 
-def _keeping_records(document: Optional[dict], base: Optional[dict]) -> Optional[dict]:
+def _keeping_records(document: dict | None, base: dict | None) -> dict | None:
     """``document``, where having no records means nothing was said about them, not that they were deleted."""
     if not is_besser_project(document) or not is_besser_project(base):
         return document
@@ -480,7 +489,7 @@ class ModelMerge:
         # Compared as stored: the repo copy has its credentials redacted.
         self.ours, _ = redact_credentials(ours_export, yaml_fields=AGENT_CONFIG_YAML_FIELDS)
 
-    def merge(self, base_text: Optional[str], theirs_text: Optional[str]) -> Optional[ModelFiles]:
+    def merge(self, base_text: str | None, theirs_text: str | None) -> ModelFiles | None:
         """The model files of the merged model, or None when the two versions conflict."""
         try:
             base = json.loads(base_text) if base_text else None
@@ -500,7 +509,7 @@ class ModelMerge:
         return build_model_files(merged)
 
 
-def pull_request_body(model_changes: list[str], changed_files: Optional[list[str]] = None) -> str:
+def pull_request_body(model_changes: list[str], changed_files: list[str] | None = None) -> str:
     """The description of a pull request BESSER opens: the model changes, then the files."""
     sections = []
     if model_changes:

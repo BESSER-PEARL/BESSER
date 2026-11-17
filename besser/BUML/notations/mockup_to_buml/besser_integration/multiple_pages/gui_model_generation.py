@@ -1,8 +1,10 @@
 import os
-from besser.BUML.notations.mockup_to_structural.utilities.openai_request import request_completion
-from besser.BUML.notations.mockup_to_structural.utilities import *
-from besser.BUML.notations.mockup_to_structural.utilities import *
+
 from besser.BUML.notations.mockup_to_buml.config import *
+from besser.BUML.notations.mockup_to_structural.utilities import *
+from besser.BUML.notations.mockup_to_structural.utilities.openai_request import (
+    request_completion,
+)
 
 
 def gpt4_add_navigation_between_screens(api_key, python_code, navigation_image_path, pages_order_file_path):
@@ -167,7 +169,7 @@ def gpt4_self_improvement_whole_app(api_key, base64_metamodel, gui_models_paths,
         },
     ]
     for file_path in gui_models_paths:
-        with open(file_path, 'r') as file:
+        with open(file_path) as file:
             file_content = file.read()
             file_name = os.path.basename(file_path)
 
@@ -269,7 +271,7 @@ def gpt4o_call_whole_app(api_key, base64_metamodel, prompt, gui_models_paths, fi
         },
     ]
     for file_path in gui_models_paths:
-        with open(file_path, 'r') as file:
+        with open(file_path) as file:
             file_content = file.read()
             file_name = os.path.basename(file_path)
 

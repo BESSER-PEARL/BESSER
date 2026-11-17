@@ -17,12 +17,12 @@ verbatim, and the builder derives variable names separately.
 
 import copy
 from abc import ABC
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Set
+from collections.abc import Iterator, Mapping
+from typing import Any
 
-from besser.BUML.metamodel.structural import Element, Model
 from besser.BUML.metamodel.kg.axioms import KGAxiom
 from besser.BUML.metamodel.kg.constraint_specs import is_valid_spec
-
+from besser.BUML.metamodel.structural import Element, Model
 
 __all__ = [
     "KGNode",
@@ -60,7 +60,7 @@ class _MetadataView(Mapping):
 
     __slots__ = ("__data",)
 
-    def __init__(self, data: Dict[str, Any]):
+    def __init__(self, data: dict[str, Any]):
         self.__data = data
 
     def __getitem__(self, key: str) -> Any:
@@ -99,7 +99,7 @@ class _KGAnnotatedElement(Element):
         return self.__label
 
     @label.setter
-    def label(self, value: Optional[str]) -> None:
+    def label(self, value: str | None) -> None:
         """str | None: Set the display label; ``None`` becomes the empty string.
 
         Raises:
@@ -114,12 +114,12 @@ class _KGAnnotatedElement(Element):
         self.__label = value
 
     @property
-    def iri(self) -> Optional[str]:
+    def iri(self) -> str | None:
         """str | None: Get the IRI, or ``None`` when there is none."""
         return self.__iri
 
     @iri.setter
-    def iri(self, value: Optional[str]) -> None:
+    def iri(self, value: str | None) -> None:
         """str | None: Set the IRI.
 
         Raises:
@@ -156,7 +156,7 @@ class _KGAnnotatedElement(Element):
         return _detached(self.__metadata[key])
 
     @metadata.setter
-    def metadata(self, value: Optional[Mapping[str, Any]]) -> None:
+    def metadata(self, value: Mapping[str, Any] | None) -> None:
         """Mapping | None: Replace the metadata with a deep copy of ``value``; ``None`` empties it.
 
         Raises:
@@ -169,7 +169,7 @@ class _KGAnnotatedElement(Element):
             raise ValueError(f"{type(self).__name__}.metadata must be a dict or None.")
         self.__metadata = copy.deepcopy(self._checked_metadata(dict(value)))
 
-    def _checked_metadata(self, value: Dict[str, Any]) -> Dict[str, Any]:
+    def _checked_metadata(self, value: dict[str, Any]) -> dict[str, Any]:
         """Hook for subclasses that constrain the metadata; raise ``ValueError`` to reject."""
         return value
 
@@ -208,8 +208,8 @@ class KGNode(_KGAnnotatedElement, ABC):
         self,
         id: str,
         label: str = "",
-        iri: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        iri: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ):
         super().__init__(id=id)
         self.label = label
@@ -274,9 +274,9 @@ class KGLiteral(KGNode):
         self,
         id: str,
         value: str,
-        datatype: Optional[str] = None,
+        datatype: str | None = None,
         label: str = "",
-        metadata: Optional[Dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
     ):
         super().__init__(id, label=label if label else str(value), iri=None, metadata=metadata)
         self.value = value
@@ -299,12 +299,12 @@ class KGLiteral(KGNode):
         self.__value = str(value)
 
     @property
-    def datatype(self) -> Optional[str]:
+    def datatype(self) -> str | None:
         """str | None: Get the datatype IRI (e.g. ``xsd:integer``), if any."""
         return self.__datatype
 
     @datatype.setter
-    def datatype(self, value: Optional[str]) -> None:
+    def datatype(self, value: str | None) -> None:
         """str | None: Set the datatype IRI."""
         self.__datatype = value
 
@@ -318,7 +318,7 @@ class _ConstraintNodeMixin:
     converters unchanged.
     """
 
-    def _checked_metadata(self, value: Dict[str, Any]) -> Dict[str, Any]:
+    def _checked_metadata(self, value: dict[str, Any]) -> dict[str, Any]:
         """Reject ``constraintSpecs`` that is not a list of valid specs."""
         specs = value.get("constraintSpecs")
         if specs is not None:
@@ -357,7 +357,7 @@ class _ConstraintNodeMixin:
             specs.pop(index)
             self.set_metadata_item("constraintSpecs", specs)
 
-    def get_specs(self) -> List[Dict[str, Any]]:
+    def get_specs(self) -> list[dict[str, Any]]:
         """list[dict]: Get a deep copy of the node's constraint specs."""
         return self.get_metadata("constraintSpecs", [])
 
@@ -407,8 +407,8 @@ class KGEdge(_KGAnnotatedElement):
         source: KGNode,
         target: KGNode,
         label: str = "",
-        iri: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        iri: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ):
         super().__init__(id=id)
         self.source = source
@@ -496,9 +496,9 @@ class KnowledgeGraph(Model):
     def __init__(
         self,
         name: str = "knowledge_graph",
-        nodes: Optional[Set[KGNode]] = None,
-        edges: Optional[Set[KGEdge]] = None,
-        axioms: Optional[List[KGAxiom]] = None,
+        nodes: set[KGNode] | None = None,
+        edges: set[KGEdge] | None = None,
+        axioms: list[KGAxiom] | None = None,
     ):
         super().__init__(name)
         self.nodes = nodes if nodes is not None else set()
@@ -506,7 +506,7 @@ class KnowledgeGraph(Model):
         self.axioms = axioms
 
     @property
-    def nodes(self) -> Set[KGNode]:
+    def nodes(self) -> set[KGNode]:
         """set[KGNode]: Get the graph's own node set (not a copy).
 
         Adding to it directly skips :meth:`add_node`'s duplicate-id check;
@@ -515,7 +515,7 @@ class KnowledgeGraph(Model):
         return self.__nodes
 
     @nodes.setter
-    def nodes(self, value: Set[KGNode]) -> None:
+    def nodes(self, value: set[KGNode]) -> None:
         """Replace the node set, rejecting duplicate ids.
 
         ``KGNode.__hash__`` keys on ``(type, id)``, so a plain ``set`` happily
@@ -535,7 +535,7 @@ class KnowledgeGraph(Model):
         self._reject_duplicate_node_ids()
 
     @property
-    def edges(self) -> Set[KGEdge]:
+    def edges(self) -> set[KGEdge]:
         """set[KGEdge]: Get the graph's own edge set (not a copy).
 
         Adding to it directly skips :meth:`add_edge`'s endpoint check;
@@ -544,7 +544,7 @@ class KnowledgeGraph(Model):
         return self.__edges
 
     @edges.setter
-    def edges(self, value: Set[KGEdge]) -> None:
+    def edges(self, value: set[KGEdge]) -> None:
         """set[KGEdge] | None: Replace the edge set; ``None`` empties it.
 
         Raises:
@@ -577,8 +577,8 @@ class KnowledgeGraph(Model):
         self.__nodes.add(node)
 
     def _reject_duplicate_node_ids(self) -> None:
-        seen: Dict[str, str] = {}
-        duplicates: Set[str] = set()
+        seen: dict[str, str] = {}
+        duplicates: set[str] = set()
         for n in self.__nodes:
             if n.id in seen:
                 duplicates.add(n.id)
@@ -606,7 +606,7 @@ class KnowledgeGraph(Model):
         self.__edges.add(edge)
 
     @property
-    def axioms(self) -> List[KGAxiom]:
+    def axioms(self) -> list[KGAxiom]:
         """list[KGAxiom]: Get a copy of the OWL axioms that relate several nodes at once.
 
         Unlike :attr:`nodes` and :attr:`edges`, the list is a copy: change it
@@ -615,7 +615,7 @@ class KnowledgeGraph(Model):
         return list(self.__axioms)
 
     @axioms.setter
-    def axioms(self, value: Optional[List[KGAxiom]]) -> None:
+    def axioms(self, value: list[KGAxiom] | None) -> None:
         """list[KGAxiom] | None: Replace the axioms with a copy of ``value``; ``None`` empties them.
 
         Raises:
@@ -641,7 +641,7 @@ class KnowledgeGraph(Model):
             raise ValueError("add_axiom expects a KGAxiom instance.")
         self.__axioms.append(axiom)
 
-    def get_node(self, node_id: str) -> Optional[KGNode]:
+    def get_node(self, node_id: str) -> KGNode | None:
         """Return the node with id ``node_id``.
 
         Returns:
@@ -667,8 +667,8 @@ class KnowledgeGraph(Model):
             dict: ``{"success": bool, "errors": list, "warnings": list}``,
             matching ``DomainModel.validate`` and ``StateMachine.validate``.
         """
-        errors: List[str] = []
-        warnings: List[str] = []
+        errors: list[str] = []
+        warnings: list[str] = []
 
         self._validate_unique_node_ids(errors)
         self._validate_edge_endpoints(errors)
@@ -680,14 +680,14 @@ class KnowledgeGraph(Model):
             raise ValueError("\n".join(errors))
         return result
 
-    def _validate_unique_node_ids(self, errors: List[str]) -> None:
-        seen: Set[str] = set()
+    def _validate_unique_node_ids(self, errors: list[str]) -> None:
+        seen: set[str] = set()
         for n in sorted(self.__nodes, key=lambda x: x.id):
             if n.id in seen:
                 errors.append(f"Duplicate node id {n.id!r} in the knowledge graph.")
             seen.add(n.id)
 
-    def _validate_edge_endpoints(self, errors: List[str]) -> None:
+    def _validate_edge_endpoints(self, errors: list[str]) -> None:
         node_ids = {n.id for n in self.__nodes}
         for e in sorted(self.__edges, key=lambda x: x.id):
             for role, endpoint in (("source", e.source), ("target", e.target)):
@@ -697,7 +697,7 @@ class KnowledgeGraph(Model):
                         f"{endpoint.id!r} is not in the graph."
                     )
 
-    def _validate_constraint_specs(self, errors: List[str]) -> None:
+    def _validate_constraint_specs(self, errors: list[str]) -> None:
         """Constraint nodes validate their specs on assignment; this catches state that got
         around that (an unpickled graph, or one assembled through private attributes)."""
         for n in sorted(self.__nodes, key=lambda x: x.id):
@@ -707,7 +707,7 @@ class KnowledgeGraph(Model):
                 if not is_valid_spec(spec):
                     errors.append(f"{type(n).__name__} {n.id!r} has an invalid constraint spec at index {idx}: {spec!r}")
 
-    def _validate_axiom_references(self, errors: List[str]) -> None:
+    def _validate_axiom_references(self, errors: list[str]) -> None:
         """Report every axiom id that names no node of the graph.
 
         An error, like a dangling edge: nothing legitimate produces one. The

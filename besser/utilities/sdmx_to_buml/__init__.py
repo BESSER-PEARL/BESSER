@@ -18,7 +18,7 @@ See :mod:`.builder` for the mapping rules, :mod:`.roles` for the dimension roles
 metadata records and :mod:`.client` for the limits every import runs under.
 """
 
-from typing import Iterable, Optional
+from collections.abc import Iterable
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.sdmx_to_buml.builder import DEFAULT_ENUM_MAX, structure_to_buml
@@ -53,10 +53,10 @@ __all__ = [
 def sdmx_to_buml(
     provider: "SDMXProvider | str",
     dataflow: "DataflowRef | str",
-    model_name: Optional[str] = None,
+    model_name: str | None = None,
     enum_max: int = DEFAULT_ENUM_MAX,
-    prefix_hierarchy: Optional[Iterable[str]] = None,
-    class_names: Optional[dict[str, str]] = None,
+    prefix_hierarchy: Iterable[str] | None = None,
+    class_names: dict[str, str] | None = None,
     lang: str = "en",
     timeout: float = DEFAULT_TIMEOUT,
     max_bytes: int = DEFAULT_MAX_BYTES,
@@ -94,11 +94,11 @@ def sdmx_to_buml(
 
 def sdmx_xml_to_buml(
     xml: "bytes | str",
-    dataflow_id: Optional[str] = None,
-    model_name: Optional[str] = None,
+    dataflow_id: str | None = None,
+    model_name: str | None = None,
     enum_max: int = DEFAULT_ENUM_MAX,
-    prefix_hierarchy: Optional[Iterable[str]] = None,
-    class_names: Optional[dict[str, str]] = None,
+    prefix_hierarchy: Iterable[str] | None = None,
+    class_names: dict[str, str] | None = None,
     lang: str = "en",
 ) -> DomainModel:
     """Build the B-UML domain model of an SDMX-ML 2.1 structure message (a downloaded file).

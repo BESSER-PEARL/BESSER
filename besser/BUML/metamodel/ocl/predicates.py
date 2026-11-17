@@ -12,9 +12,11 @@ shapes the same way.
 """
 
 from besser.BUML.metamodel.ocl.ocl import (
-    OperationCallExpression, LoopExp, BooleanLiteralExpression, VariableExp,
+    BooleanLiteralExpression,
+    LoopExp,
+    OperationCallExpression,
+    VariableExp,
 )
-
 
 _COMP_OPS = {"<", ">", "<=", ">=", "=", "<>"}
 _TYPE_TEST_OPS = {"OCLISTYPEOF", "OCLISKINDOF", "OCLASTYPE"}

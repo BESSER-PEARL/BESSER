@@ -36,10 +36,9 @@ table in ``constraint-catalog.ts``.
 
 from __future__ import annotations
 
-from typing import Any, Dict, FrozenSet, List, Literal
+from typing import Any, Literal
 
 from besser.BUML.metamodel.kg.constants import OWL, SH
-
 
 __all__ = [
     "Vocab",
@@ -59,7 +58,7 @@ Vocab = Literal["owl", "shacl"]
 # Which vocabularies (OWL, SHACL, or both) can express each constraint kind.
 # Used by the exporter to skip specs whose vocab the user didn't select, and
 # by the inspector to show the OWL/SHACL/OWL+SHACL chip on each spec row.
-CONSTRAINT_VOCAB_MAP: Dict[str, List[str]] = {
+CONSTRAINT_VOCAB_MAP: dict[str, list[str]] = {
     # NodeConstraint kinds
     "equivalentClasses": ["owl"],
     "disjointWith": ["owl", "shacl"],
@@ -188,7 +187,7 @@ def is_valid_spec(spec: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 #: OWL restriction spec kind -> the predicate carrying its value.
-OWL_RESTRICTION_PREDICATES: Dict[str, str] = {
+OWL_RESTRICTION_PREDICATES: dict[str, str] = {
     "minCardinality": f"{OWL}minCardinality",
     "maxCardinality": f"{OWL}maxCardinality",
     "exactCardinality": f"{OWL}cardinality",
@@ -203,7 +202,7 @@ OWL_RESTRICTION_PREDICATES: Dict[str, str] = {
 
 #: SHACL constraint component a shape of either kind can carry -> its spec kind.
 #: The SHACL qualified counts are not here: they stay raw edges.
-SHACL_PROPERTY_COMPONENTS: Dict[str, str] = {
+SHACL_PROPERTY_COMPONENTS: dict[str, str] = {
     f"{SH}minCount": "minCardinality",
     f"{SH}maxCount": "maxCardinality",
     f"{SH}minInclusive": "minInclusive",
@@ -237,7 +236,7 @@ SHACL_PROPERTY_COMPONENTS: Dict[str, str] = {
 
 #: SHACL component only a node shape carries (closure, plus the shape-level
 #: meta it shares with property shapes) -> its spec kind.
-SHACL_NODE_COMPONENTS: Dict[str, str] = {
+SHACL_NODE_COMPONENTS: dict[str, str] = {
     f"{SH}closed": "shaclClosed",
     f"{SH}ignoredProperties": "shaclIgnoredProperties",
     f"{SH}disjoint": "shaclDisjoint",
@@ -248,17 +247,17 @@ SHACL_NODE_COMPONENTS: Dict[str, str] = {
     f"{SH}deactivated": "shaclDeactivated",
 }
 
-_OWL_RESTRICTION_FOLDED: FrozenSet[str] = frozenset(OWL_RESTRICTION_PREDICATES.values()) | {f"{OWL}onClass"}
-_OWL_EXPRESSION_FOLDED: FrozenSet[str] = frozenset(
+_OWL_RESTRICTION_FOLDED: frozenset[str] = frozenset(OWL_RESTRICTION_PREDICATES.values()) | {f"{OWL}onClass"}
+_OWL_EXPRESSION_FOLDED: frozenset[str] = frozenset(
     f"{OWL}{name}" for name in ("complementOf", "unionOf", "intersectionOf", "oneOf")
 )
 # The property components are read on every shape, the node components on node
 # shapes only; sh:not becomes a shaclNot spec.
-_SHACL_PROPERTY_SHAPE_FOLDED: FrozenSet[str] = frozenset(SHACL_PROPERTY_COMPONENTS) | {f"{SH}not"}
-_SHACL_NODE_SHAPE_FOLDED: FrozenSet[str] = _SHACL_PROPERTY_SHAPE_FOLDED | frozenset(SHACL_NODE_COMPONENTS)
+_SHACL_PROPERTY_SHAPE_FOLDED: frozenset[str] = frozenset(SHACL_PROPERTY_COMPONENTS) | {f"{SH}not"}
+_SHACL_NODE_SHAPE_FOLDED: frozenset[str] = _SHACL_PROPERTY_SHAPE_FOLDED | frozenset(SHACL_NODE_COMPONENTS)
 
 
-def spec_folded_predicates(node: Any) -> FrozenSet[str]:
+def spec_folded_predicates(node: Any) -> frozenset[str]:
     """The predicates whose value ``node``'s ``constraintSpecs`` hold.
 
     For an OWL restriction: its cardinality or filler and the qualified
@@ -272,7 +271,10 @@ def spec_folded_predicates(node: Any) -> FrozenSet[str]:
     Empty for any node that is not a constraint node.
     """
     # Imported here: knowledge_graph imports this module (is_valid_spec).
-    from besser.BUML.metamodel.kg.knowledge_graph import KGNodeConstraint, KGPropertyConstraint
+    from besser.BUML.metamodel.kg.knowledge_graph import (
+        KGNodeConstraint,
+        KGPropertyConstraint,
+    )
 
     shacl = node.metadata.get("source") == "shacl"
     if isinstance(node, KGPropertyConstraint):

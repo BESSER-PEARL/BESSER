@@ -28,16 +28,15 @@ from collections import Counter
 from besser.spec_driven_agent.agent.history_eviction import (
     without_rejected_edit_drafts,
 )
-from besser.spec_driven_agent.errors import InvalidApiKeyError
-from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
-from besser.spec_driven_agent.planning.action_inventory import (
-    collect_action_endpoints,
-    format_action_inventory,
+from besser.spec_driven_agent.agent.prompt_builder import (
+    DROPPED_RULES_NOTE,
+    build_inventory,
 )
-from besser.spec_driven_agent.agent.prompt_builder import DROPPED_RULES_NOTE, build_inventory
-from besser.spec_driven_agent.planning.model_rules import DROPPED
-from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest, route_serves
-from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
+from besser.spec_driven_agent.errors import InvalidApiKeyError
+from besser.spec_driven_agent.model_serializer import (
+    serialize_domain_model,
+    to_prompt_json,
+)
 from besser.spec_driven_agent.pipeline.constants import (
     _MAX_TOOLCHAIN_FIX_ITERATIONS,
     _PHASE3_CREATE_EVIDENCE_REMINDER,
@@ -48,13 +47,25 @@ from besser.spec_driven_agent.pipeline.constants import (
     _ROLLBACK_DISCARD_DIR,
     _ROLLBACK_PRESERVED,
     _RUNTIME_FAILED,
-    _RUNTIME_OK,
     _RUNTIME_FATAL_SOURCE_PREFIXES,
     _RUNTIME_OBSERVED_FAILURE_PREFIXES,
+    _RUNTIME_OK,
     _SNAPSHOT_IGNORED_DIRS,
     _SNAPSHOT_STAGING_DIR,
     _WRITE_TOOLS_ON_RECORD,
     _tool_use_blocks,
+)
+from besser.spec_driven_agent.planning import (
+    requirements_ledger as _requirements_ledger,
+)
+from besser.spec_driven_agent.planning.action_inventory import (
+    collect_action_endpoints,
+    format_action_inventory,
+)
+from besser.spec_driven_agent.planning.model_rules import DROPPED
+from besser.spec_driven_agent.planning.mutation_inventory import (
+    build_mutation_manifest,
+    route_serves,
 )
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.state.tracing import (
@@ -658,9 +669,7 @@ class Phase3RepairMixin:
         # or by exhausting the attempt cap. Record whatever the final
         # state is so the recipe surfaces it.
         self._phase3_exit_reason = exit_reason
-        if discarded_unverified:
-            last_issues = list(self._validation_issues)
-        elif self._rollback_phase3_if_worse(best_issues, last_issues, source_ever_changed,
+        if discarded_unverified or self._rollback_phase3_if_worse(best_issues, last_issues, source_ever_changed,
                                             entry_score=best_score):
             last_issues = list(self._validation_issues)
         else:
@@ -1415,7 +1424,7 @@ class Phase3RepairMixin:
             except ValueError:
                 continue
             try:
-                with open(path, "r", encoding="utf-8") as fh:
+                with open(path, encoding="utf-8") as fh:
                     lines = fh.read().splitlines()
             except (OSError, UnicodeError):
                 continue

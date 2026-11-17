@@ -1,15 +1,17 @@
 
 import os
-from besser.BUML.notations.mockup_to_structural.besser_integration.multiple_pages \
-    import run_pipeline_plantuml_generation
-from besser.BUML.notations.mockup_to_structural.besser_integration \
-    import refactor_plantuml_code
-from besser.BUML.notations.mockup_to_buml.besser_integration.multiple_pages \
-    import run_pipeline_gui_models_generation
-from besser.BUML.notations.mockup_to_buml.besser_integration.multiple_pages \
-    import run_pipeline_gui_model_generation
-from besser.BUML.notations.mockup_to_buml.besser_integration \
-    import refactor_gui_code
+
+from besser.BUML.notations.mockup_to_buml.besser_integration import refactor_gui_code
+from besser.BUML.notations.mockup_to_buml.besser_integration.multiple_pages import (
+    run_pipeline_gui_model_generation,
+    run_pipeline_gui_models_generation,
+)
+from besser.BUML.notations.mockup_to_structural.besser_integration import (
+    refactor_plantuml_code,
+)
+from besser.BUML.notations.mockup_to_structural.besser_integration.multiple_pages import (
+    run_pipeline_plantuml_generation,
+)
 from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
 
 

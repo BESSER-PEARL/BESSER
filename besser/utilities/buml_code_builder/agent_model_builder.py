@@ -9,18 +9,42 @@ import os
 import tempfile
 import textwrap
 from re import search
-from typing import Optional
 
 from besser.BUML.metamodel.state_machine.agent import (
-    Agent, AgentReply, LLMReply, LLMChatReply, RAGReply, DBReply,
-    WebCrawlLLMReply, ReasoningState, llm_provider_key,
-    WebSocketReplyMarkdown, WebSocketReplyHTML, WebSocketReplySpeech,
-    WebSocketReplyOptions, WebSocketReplyLocation,
-    WebSocketReplyFile, WebSocketReplyImage, WebSocketReplyDataframe, WebSocketReplyPlotly,
-    GUIReplyAction, GUIEvent, ReceiveMessageEvent,
+    Agent,
+    AgentReply,
+    DBReply,
+    GUIEvent,
+    GUIReplyAction,
+    LLMChatReply,
+    LLMReply,
+    RAGReply,
+    ReasoningState,
+    ReceiveMessageEvent,
+    WebCrawlLLMReply,
+    WebSocketReplyDataframe,
+    WebSocketReplyFile,
+    WebSocketReplyHTML,
+    WebSocketReplyImage,
+    WebSocketReplyLocation,
+    WebSocketReplyMarkdown,
+    WebSocketReplyOptions,
+    WebSocketReplyPlotly,
+    WebSocketReplySpeech,
+    llm_provider_key,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Action, Body, CustomCodeAction, Event
-from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, buml_header, safe_var_name
+from besser.BUML.metamodel.state_machine.state_machine import (
+    Action,
+    Body,
+    CustomCodeAction,
+    Event,
+)
+from besser.utilities.buml_code_builder.common import (
+    _comment_safe,
+    _escape_python_string,
+    buml_header,
+    safe_var_name,
+)
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
 
 logger = logging.getLogger(__name__)
@@ -166,7 +190,7 @@ def _agent_reply_expr(action: AgentReply) -> str:
     return f"AgentReply({', '.join(args)})"
 
 
-def _action_expr(action: Action) -> Optional[str]:
+def _action_expr(action: Action) -> str | None:
     """Return the constructor expression of a predefined body action (None if unsupported)."""
     if isinstance(action, LLMReply):
         return _llm_reply_expr(action)

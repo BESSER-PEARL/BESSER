@@ -171,7 +171,8 @@ def _model_actions(domain_model) -> dict:
         return {}
     try:
         from besser.spec_driven_agent.model_serializer import (
-            _collect_inherited_methods, _method_entry,
+            _collect_inherited_methods,
+            _method_entry,
         )
         classes = list(domain_model.get_classes())
     except Exception:
@@ -226,7 +227,10 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                workspace: str | None = None) -> dict:
     """Execute the child, sandboxed with no network, on a scratch copy of
     ``folder`` (inside the run ``workspace``); never raises."""
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable,
+        run_confined,
+    )
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")

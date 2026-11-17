@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 from .routes import page_route
 
@@ -22,10 +22,10 @@ _SVG_TAGS = {name.lower(): name for name in (
 
 class _PageRenderContext:
     def __init__(self) -> None:
-        self.imports: Set[str] = set()
+        self.imports: set[str] = set()
         self.needs_navigate: bool = False
         # Named input components imported from InputComponents
-        self.input_components: Set[str] = set()
+        self.input_components: set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
 
@@ -41,8 +41,8 @@ class PageBuilderMixin:
         page_infos = self._write_page_components(pages, selector_style_map)
         self._write_app_tsx(page_infos, meta)
 
-    def _build_selector_style_map(self) -> Dict[str, Dict[str, Any]]:
-        selector_style_map: Dict[str, Dict[str, Any]] = {}
+    def _build_selector_style_map(self) -> dict[str, dict[str, Any]]:
+        selector_style_map: dict[str, dict[str, Any]] = {}
         for entry in self._style_map.values():
             for selector in entry.get("selectors", []) or []:
                 if selector not in selector_style_map:
@@ -50,13 +50,13 @@ class PageBuilderMixin:
         return selector_style_map
 
     def _write_page_components(
-        self, pages: List[Dict[str, Any]], selector_style_map: Dict[str, Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
+        self, pages: list[dict[str, Any]], selector_style_map: dict[str, dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         pages_dir = self.build_generation_path("src/pages")
         os.makedirs(pages_dir, exist_ok=True)
 
-        used_names: Set[str] = set()
-        page_infos: List[Dict[str, Any]] = []
+        used_names: set[str] = set()
+        page_infos: list[dict[str, Any]] = []
 
         for idx, page in enumerate(pages):
             raw_name = page.get("name") or page.get("id") or f"Page{idx + 1}"
@@ -110,8 +110,8 @@ class PageBuilderMixin:
         return page_infos
 
     @staticmethod
-    def _build_page_path_map(pages: List[Dict[str, Any]]) -> Dict[str, str]:
-        page_path_map: Dict[str, str] = {}
+    def _build_page_path_map(pages: list[dict[str, Any]]) -> dict[str, str]:
+        page_path_map: dict[str, str] = {}
         for page in pages or []:
             page_id = page.get("id")
             route_path = page.get("route_path")
@@ -128,7 +128,7 @@ class PageBuilderMixin:
         return page_path_map
 
     def _build_page_imports(self, context: _PageRenderContext) -> str:
-        imports: List[str] = []
+        imports: list[str] = []
         if "ChartBlock" in context.imports:
             imports.append("import { ChartBlock } from \"../components/runtime/ChartBlock\";")
         if "TableBlock" in context.imports:
@@ -151,7 +151,7 @@ class PageBuilderMixin:
             imports.append("import { LookupSelect } from \"../components/runtime/LookupSelect\";")
 
         # Specialized input / alert components
-        all_input_components: List[str] = sorted(context.input_components)
+        all_input_components: list[str] = sorted(context.input_components)
         if context.needs_alert_block:
             all_input_components = ["AlertBlock"] + all_input_components
         if all_input_components:
@@ -168,8 +168,8 @@ class PageBuilderMixin:
 
     def _render_page_jsx(
         self,
-        page: Dict[str, Any],
-        selector_style_map: Dict[str, Dict[str, Any]],
+        page: dict[str, Any],
+        selector_style_map: dict[str, dict[str, Any]],
         context: _PageRenderContext,
     ) -> str:
         page_id = page.get("id") or ""
@@ -201,8 +201,8 @@ class PageBuilderMixin:
 
     def _render_component_list(
         self,
-        components: List[Dict[str, Any]],
-        selector_style_map: Dict[str, Dict[str, Any]],
+        components: list[dict[str, Any]],
+        selector_style_map: dict[str, dict[str, Any]],
         context: _PageRenderContext,
         indent: int,
     ) -> str:
@@ -215,8 +215,8 @@ class PageBuilderMixin:
 
     def _render_component(
         self,
-        node: Dict[str, Any],
-        selector_style_map: Dict[str, Dict[str, Any]],
+        node: dict[str, Any],
+        selector_style_map: dict[str, dict[str, Any]],
         context: _PageRenderContext,
         indent: int,
     ) -> str:
@@ -539,13 +539,13 @@ class PageBuilderMixin:
 
     def _render_alert(
         self,
-        node: Dict[str, Any],
+        node: dict[str, Any],
         component_id: str,
-        class_list: List[str],
-        style: Dict[str, Any],
-        attributes: Dict[str, Any],
+        class_list: list[str],
+        style: dict[str, Any],
+        attributes: dict[str, Any],
         indent_str: str,
-        context: Optional[_PageRenderContext] = None,
+        context: _PageRenderContext | None = None,
     ) -> str:
         if context is not None:
             context.needs_alert_block = True
@@ -577,13 +577,13 @@ class PageBuilderMixin:
 
     def _render_input(
         self,
-        node: Dict[str, Any],
+        node: dict[str, Any],
         component_id: str,
-        class_list: List[str],
-        style: Dict[str, Any],
-        attributes: Dict[str, Any],
+        class_list: list[str],
+        style: dict[str, Any],
+        attributes: dict[str, Any],
         indent_str: str,
-        context: Optional[_PageRenderContext] = None,
+        context: _PageRenderContext | None = None,
     ) -> str:
         input_type = node.get("input_type") or attributes.get("type") or "Text"
         label = node.get("label") or ""
@@ -600,10 +600,10 @@ class PageBuilderMixin:
         base_attrs.pop("type", None)
         base_attrs.pop("placeholder", None)
 
-        def ep(**kw: Any) -> Dict[str, Any]:
+        def ep(**kw: Any) -> dict[str, Any]:
             return {k: v for k, v in kw.items() if v is not None and v is not False and v != ""}
 
-        input_style: Dict[str, Any] = {**self._FORM_CONTROL_STYLE, **style}
+        input_style: dict[str, Any] = {**self._FORM_CONTROL_STYLE, **style}
 
         def with_label(inner_jsx: str) -> str:
             """Wrap input in label+div when a label is present."""
@@ -709,7 +709,7 @@ class PageBuilderMixin:
         if input_type == "MultiSelect":
             if context is not None:
                 context.input_components.add("MultiSelectInput")
-            dv_list: List[str] = []
+            dv_list: list[str] = []
             if isinstance(default_value, str) and default_value:
                 dv_list = [s.strip() for s in default_value.split(",") if s.strip()]
             props = self._build_component_props(
@@ -893,8 +893,8 @@ class PageBuilderMixin:
         inner = f'{indent_str}<input type={json.dumps(html_type)}{props} />'
         return with_label(inner) if label else inner
 
-    def _render_form_field(self, field: Dict[str, Any], indent_str: str, named: bool = False,
-                           context: Optional[_PageRenderContext] = None) -> str:
+    def _render_form_field(self, field: dict[str, Any], indent_str: str, named: bool = False,
+                           context: _PageRenderContext | None = None) -> str:
         field_id = field.get("id") or ""
         label = field.get("label") or field_id
         field_type = field.get("type") or "Text"
@@ -917,7 +917,7 @@ class PageBuilderMixin:
 
         label_jsx = f"{indent_str}<label htmlFor={json.dumps(field_id)} {label_style}>{label_inner}</label>"
 
-        field_node: Dict[str, Any] = {
+        field_node: dict[str, Any] = {
             "input_type": field_type,
             "placeholder": placeholder,
             "required": required,
@@ -953,11 +953,11 @@ class PageBuilderMixin:
 
     def _render_button(
         self,
-        node: Dict[str, Any],
+        node: dict[str, Any],
         component_id: str,
-        class_list: List[str],
-        style: Dict[str, Any],
-        attributes: Dict[str, Any],
+        class_list: list[str],
+        style: dict[str, Any],
+        attributes: dict[str, Any],
         context: _PageRenderContext,
         indent_str: str,
     ) -> str:
@@ -987,11 +987,11 @@ class PageBuilderMixin:
             is_instance_method = attributes.get("is-instance-method")
             instance_source = attributes.get("instance-source")
             input_params = attributes.get("input-parameters") or {}
-            parameters: List[Dict[str, Any]] = []
+            parameters: list[dict[str, Any]] = []
             if isinstance(input_params, dict):
                 for name, param_meta in input_params.items():
                     if isinstance(param_meta, dict):
-                        parameter: Dict[str, Any] = {
+                        parameter: dict[str, Any] = {
                             "name": name,
                             "type": str(param_meta.get("type", "any")),
                             "required": bool(param_meta.get("required", True)),
@@ -1016,7 +1016,7 @@ class PageBuilderMixin:
                     name = item.get("name")
                     if not name:
                         continue
-                    parameter: Dict[str, Any] = {
+                    parameter: dict[str, Any] = {
                         "name": name,
                         "type": str(item.get("type", "any")),
                         "required": bool(item.get("required", True)),
@@ -1070,13 +1070,13 @@ class PageBuilderMixin:
     def _build_element_props(
         self,
         component_id: str,
-        class_list: List[str],
-        style: Dict[str, Any],
-        attributes: Dict[str, Any],
-        on_click_expr: Optional[str],
-        extra_props: Optional[Dict[str, Any]] = None,
+        class_list: list[str],
+        style: dict[str, Any],
+        attributes: dict[str, Any],
+        on_click_expr: str | None,
+        extra_props: dict[str, Any] | None = None,
     ) -> str:
-        props: List[str] = []
+        props: list[str] = []
         if component_id:
             props.append(f" id={json.dumps(component_id)}")
 
@@ -1108,13 +1108,13 @@ class PageBuilderMixin:
     def _build_component_props(
         self,
         component_id: str,
-        class_list: List[str],
-        style: Dict[str, Any],
-        extra_props: Dict[str, Any],
+        class_list: list[str],
+        style: dict[str, Any],
+        extra_props: dict[str, Any],
         style_prop_name: str = "style",
         include_class_name: bool = True,
     ) -> str:
-        props: List[str] = []
+        props: list[str] = []
         if component_id:
             props.append(f" id={json.dumps(component_id)}")
 
@@ -1161,11 +1161,11 @@ class PageBuilderMixin:
     def _compute_style(
         self,
         component_id: str,
-        class_list: List[str],
-        selector_style_map: Dict[str, Dict[str, Any]],
+        class_list: list[str],
+        selector_style_map: dict[str, dict[str, Any]],
         has_children: bool,
-    ) -> Dict[str, Any]:
-        style: Dict[str, Any] = {}
+    ) -> dict[str, Any]:
+        style: dict[str, Any] = {}
         if component_id:
             selector = f"#{component_id}"
             if selector in selector_style_map:
@@ -1199,7 +1199,7 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # Navigation helpers
     # ------------------------------------------------------------------ #
-    def _resolve_target_path(self, node: Dict[str, Any]) -> Optional[str]:
+    def _resolve_target_path(self, node: dict[str, Any]) -> str | None:
         if node.get("target_screen_path"):
             return node.get("target_screen_path")
         target_screen_id = node.get("target_screen_id")
@@ -1230,12 +1230,12 @@ class PageBuilderMixin:
             f"e.preventDefault(); navigate({json.dumps(path)}); }}"
         )
 
-    def _page_route(self, url: Optional[str]) -> Optional[str]:
+    def _page_route(self, url: str | None) -> str | None:
         """``url`` when it is the route of one of the app's own pages."""
         return url if url and url in getattr(self, "_page_path_map", {}).values() else None
 
     @staticmethod
-    def _path_from_name(name: Optional[str]) -> Optional[str]:
+    def _path_from_name(name: str | None) -> str | None:
         if not name:
             return None
         return page_route(name)
@@ -1244,7 +1244,7 @@ class PageBuilderMixin:
     # Tag helpers
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _select_container_tag(tag: Optional[str]) -> str:
+    def _select_container_tag(tag: str | None) -> str:
         valid_tags = {
             "section",
             "article",
@@ -1273,7 +1273,7 @@ class PageBuilderMixin:
     }
 
     @classmethod
-    def _select_text_tag(cls, tag: Optional[str]) -> str:
+    def _select_text_tag(cls, tag: str | None) -> str:
         """The tag of a text element: its own, else the one a container of that tag
         gets (``nav`` stays, ``td`` becomes ``div``); ``p`` when it has none."""
         tag_value = (tag or "").lower()
@@ -1284,7 +1284,7 @@ class PageBuilderMixin:
         return cls._select_container_tag(tag_value)
 
     @staticmethod
-    def _react_svg_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
+    def _react_svg_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
         """SVG attribute names as React expects them: ``stroke-width`` -> ``strokeWidth``."""
         return {
             key if key.startswith(("aria-", "data-"))
@@ -1303,7 +1303,7 @@ class PageBuilderMixin:
         return "".join(part.capitalize() for part in parts if part)
 
     @staticmethod
-    def _to_bool(value: Any) -> Optional[bool]:
+    def _to_bool(value: Any) -> bool | None:
         if value is None:
             return None
         if isinstance(value, bool):
@@ -1315,7 +1315,7 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # App.tsx generation for page routing
     # ------------------------------------------------------------------ #
-    def _write_app_tsx(self, page_infos: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
+    def _write_app_tsx(self, page_infos: list[dict[str, Any]], meta: dict[str, Any]) -> None:
         if not page_infos:
             return
 

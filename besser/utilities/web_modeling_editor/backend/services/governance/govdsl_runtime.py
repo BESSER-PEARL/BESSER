@@ -42,8 +42,8 @@ def _parse_policies(text: str):
         from antlr4 import CommonTokenStream, InputStream, ParseTreeWalker
         from governancedsl.grammar.govdslLexer import govdslLexer
         from governancedsl.grammar.govdslParser import govdslParser
-        from governancedsl.grammar.PolicyCreationListener import PolicyCreationListener
         from governancedsl.grammar.govErrorListener import govErrorListener
+        from governancedsl.grammar.PolicyCreationListener import PolicyCreationListener
     except ImportError as exc:
         raise ConfigurationError(
             "Governance DSL parser dependency is unavailable; install governancedsl==0.1.1."

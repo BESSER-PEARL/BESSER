@@ -2,6 +2,7 @@
 
 import os
 import re
+
 from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import DomainModel

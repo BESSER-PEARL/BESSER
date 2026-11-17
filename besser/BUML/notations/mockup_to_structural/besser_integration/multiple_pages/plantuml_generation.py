@@ -1,8 +1,13 @@
 import os
-from besser.BUML.notations.mockup_to_structural.utilities.openai_request import request_completion
-from besser.BUML.notations.mockup_to_structural.utilities import encode_image
-from besser.BUML.notations.mockup_to_structural.utilities import read_file_contents
+
 from besser.BUML.notations.mockup_to_structural.config import *
+from besser.BUML.notations.mockup_to_structural.utilities import (
+    encode_image,
+    read_file_contents,
+)
+from besser.BUML.notations.mockup_to_structural.utilities.openai_request import (
+    request_completion,
+)
 
 
 # Function to facilitate self-improvement of a PlantUML code representing GUI elements using the GPT-4o model

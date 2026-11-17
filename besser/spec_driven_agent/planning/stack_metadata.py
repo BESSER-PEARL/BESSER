@@ -46,7 +46,8 @@ import json
 import logging
 import os
 import re
-from typing import Iterable
+from collections.abc import Iterable
+
 from besser.utilities.workspace_fs import open_plain_write
 
 logger = logging.getLogger(__name__)

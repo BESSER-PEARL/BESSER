@@ -235,9 +235,7 @@ def _declared_packages(manifest: dict) -> set[str]:
     for key in ("dependencies", "devDependencies", "peerDependencies",
                 "optionalDependencies", "bundledDependencies"):
         block = manifest.get(key)
-        if isinstance(block, dict):
-            names.update(block)
-        elif isinstance(block, list):
+        if isinstance(block, (dict, list)):
             names.update(block)
     return names
 

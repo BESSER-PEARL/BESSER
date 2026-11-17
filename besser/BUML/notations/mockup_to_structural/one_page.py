@@ -1,9 +1,10 @@
 import os
-from besser.BUML.notations.mockup_to_structural.besser_integration.one_page import (
-    run_pipeline_plantuml_generation,
-)
+
 from besser.BUML.notations.mockup_to_structural.besser_integration import (
     refactor_plantuml_code,
+)
+from besser.BUML.notations.mockup_to_structural.besser_integration.one_page import (
+    run_pipeline_plantuml_generation,
 )
 from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
 

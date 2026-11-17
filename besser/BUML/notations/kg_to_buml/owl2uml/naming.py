@@ -9,7 +9,6 @@ from __future__ import annotations
 from besser.BUML.metamodel.kg.iri import local_name as _local_name
 from besser.utilities.identifiers import sanitize_identifier
 
-
 # ``local_name`` lives in the metamodel package so every layer can share it.
 local_name = _local_name
 

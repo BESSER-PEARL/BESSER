@@ -13,7 +13,6 @@ Relates to BESSER-PEARL/BESSER#202.
 
 from antlr4.error.ErrorListener import ErrorListener
 
-
 # Human-friendly token labels. Anything not listed here keeps the ANTLR name.
 _TOKEN_LABELS = {
     "<EOF>": "end of expression",

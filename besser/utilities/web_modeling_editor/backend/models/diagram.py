@@ -1,6 +1,8 @@
-from typing import Dict, Any, Literal, Optional
 from datetime import datetime
+from typing import Any, Literal
+
 from pydantic import BaseModel, model_validator
+
 
 class DjangoConfig(BaseModel):
     project_name: str
@@ -15,15 +17,15 @@ class SQLAlchemyConfig(BaseModel):
 
 
 class DiagramInput(BaseModel):
-    id: Optional[str] = None
+    id: str | None = None
     title: str
-    model: Dict[str, Any]
-    lastUpdate: Optional[datetime] = None
-    generator: Optional[str] = None
-    config: Optional[dict] = None
-    configYaml: Optional[str] = None
-    referenceDiagramData: Optional[Dict[str, Any]] = None
-    references: Optional[Dict[str, str]] = None  # Per-diagram cross-references by ID (e.g. {"ClassDiagram": "uuid-..."})
+    model: dict[str, Any]
+    lastUpdate: datetime | None = None
+    generator: str | None = None
+    config: dict | None = None
+    configYaml: str | None = None
+    referenceDiagramData: dict[str, Any] | None = None
+    references: dict[str, str] | None = None  # Per-diagram cross-references by ID (e.g. {"ClassDiagram": "uuid-..."})
 
     @model_validator(mode="after")
     def reject_legacy_v3_model(self) -> "DiagramInput":
@@ -49,6 +51,6 @@ class FeedbackSubmission(BaseModel):
     satisfaction: Literal["happy", "neutral", "sad"]
     category: str = ""
     feedback: str
-    email: Optional[str] = None
+    email: str | None = None
     timestamp: str
     user_agent: str

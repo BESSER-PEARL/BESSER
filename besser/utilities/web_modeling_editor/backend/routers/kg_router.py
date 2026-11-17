@@ -19,26 +19,18 @@ import asyncio
 import logging
 import os
 import tempfile
+from collections.abc import Awaitable
+from datetime import UTC, datetime
+from typing import Any
 
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Dict, List
-
-from fastapi import APIRouter, File, HTTPException, UploadFile, Body, Form
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import SecretStr
 
-# Backend response models
-from besser.utilities.web_modeling_editor.backend.models.responses import (
-    DiagramExportResponse,
-    KGConfigResponse,
-    KGConsistencyReportResponse,
-    KGPreflightReportResponse,
-    KGRefinementResponse,
+from besser.BUML.notations.kg_rdf import (
+    owl_file_to_knowledge_graph,
+    serialize_knowledge_graph,
 )
-
-# BESSER KG libraries: OWL/RDF import and export, the LLM conversion
-from besser.utilities.kg_llm_to_buml import LLMAnswerError, kg_to_buml
-from besser.BUML.notations.kg_rdf import owl_file_to_knowledge_graph, serialize_knowledge_graph
 
 # BESSER KG → B-UML (deterministic, offline)
 from besser.BUML.notations.kg_to_buml import (
@@ -52,11 +44,25 @@ from besser.BUML.notations.kg_to_buml import (
 from besser.BUML.notations.kg_to_buml.consistency import ConsistencyCheckError
 from besser.llm import LLMUpstreamError
 
-# Custom exception types translated to HTTP codes by @handle_endpoint_errors.
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    ConversionError,
-    UpstreamError,
-    ValidationError,
+# BESSER KG libraries: OWL/RDF import and export, the LLM conversion
+from besser.utilities.kg_llm_to_buml import LLMAnswerError, kg_to_buml
+
+# Backend constants
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    ALLOWED_KG_EXTENSIONS,
+    ALLOWED_OWL_EXTENSIONS,
+    API_VERSION,
+    KG_DIAGRAM_TYPE,
+    KG_LLM_REQUEST_TIMEOUT_SECONDS,
+    MAX_KG_SIZE,
+    MAX_ORPHAN_CLASSIFY_NODES,
+    MAX_OWL_SIZE,
+    TEMP_DIR_PREFIX,
+)
+
+# Centralized error handling
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    KgConsistencySlotsDep,
 )
 
 # Backend models
@@ -66,10 +72,29 @@ from besser.utilities.web_modeling_editor.backend.models import (
     KGOrphanClassifyRequest,
 )
 
+# Backend response models
+from besser.utilities.web_modeling_editor.backend.models.responses import (
+    DiagramExportResponse,
+    KGConfigResponse,
+    KGConsistencyReportResponse,
+    KGPreflightReportResponse,
+    KGRefinementResponse,
+)
+from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
+    handle_endpoint_errors,
+)
+
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     class_buml_to_json,
     kg_to_json,
+)
+
+# Custom exception types translated to HTTP codes by @handle_endpoint_errors.
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+    UpstreamError,
+    ValidationError,
 )
 
 # Backend services - KG
@@ -94,30 +119,11 @@ from besser.utilities.web_modeling_editor.backend.services.kg.validation import 
     run_consistency_check,
 )
 
-# Backend constants
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    API_VERSION,
-    TEMP_DIR_PREFIX,
-    KG_DIAGRAM_TYPE,
-    MAX_OWL_SIZE,
-    MAX_KG_SIZE,
-    MAX_ORPHAN_CLASSIFY_NODES,
-    KG_LLM_REQUEST_TIMEOUT_SECONDS,
-    ALLOWED_KG_EXTENSIONS,
-    ALLOWED_OWL_EXTENSIONS,
-)
-
 # Upload validation and async file I/O, shared with conversion_router
 from besser.utilities.web_modeling_editor.backend.services.utils.upload_validation import (
     validate_file_content,
     validate_upload,
     write_file_async,
-)
-
-# Centralized error handling
-from besser.utilities.web_modeling_editor.backend.dependencies import KgConsistencySlotsDep
-from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
-    handle_endpoint_errors,
 )
 
 logger = logging.getLogger(__name__)
@@ -128,10 +134,10 @@ legacy_router = APIRouter(prefix="/besser_api", tags=["knowledge-graph"])
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
-async def _llm_report(call: Awaitable[KGPreflightReport]) -> Dict[str, Any]:
+async def _llm_report(call: Awaitable[KGPreflightReport]) -> dict[str, Any]:
     """Await one LLM-backed analysis and shape its report, mapping its failures.
 
     A ``ValueError`` / ``TypeError`` is the request's fault (HTTP 400); an
@@ -197,7 +203,7 @@ async def import_owl(owl_file: UploadFile = File(...)):
         await write_file_async(owl_path, owl_content)
         # rdflib's parse is CPU-bound and can run for seconds on a large
         # ontology; on the event loop it stalls every other request.
-        import_warnings: List[Dict[str, str]] = []
+        import_warnings: list[dict[str, str]] = []
         kg = await asyncio.to_thread(owl_file_to_knowledge_graph, owl_path, import_warnings)
         diagram_json = kg_to_json(kg)
 
@@ -402,7 +408,7 @@ async def kg_apply_refinement_endpoint(input_data: KGDiagramInput):
     enforce_signature(input_data, kg)
     base_title = input_data.title or kg.name or "Knowledge Graph"
 
-    deferred_orphan_node_ids: List[str] = []
+    deferred_orphan_node_ids: list[str] = []
     # Both appliers are CPU-bound (the static one re-runs the preflight after
     # every decision), so they run off the event loop.
     if input_data.source == "llm":

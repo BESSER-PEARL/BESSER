@@ -44,24 +44,24 @@ import pickle
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 import rdflib
-from rdflib import BNode, Literal, RDF, URIRef, XSD
+from rdflib import RDF, XSD, BNode, Literal, URIRef
 from rdflib.namespace import OWL, RDFS
 
-from besser.BUML.metamodel.kg.iri import local_name as _local_name
-from besser.utilities.subprocess_env import safe_subprocess_env
 from besser.BUML.metamodel.kg import (
-    KnowledgeGraph,
     KGBlank,
     KGLiteral,
     KGNodeConstraint,
     KGPropertyConstraint,
+    KnowledgeGraph,
 )
-from besser.BUML.notations.kg_to_buml._common import short_digest
+from besser.BUML.metamodel.kg.constants import (
+    SH as SH_NS,
+)
+from besser.BUML.metamodel.kg.iri import local_name as _local_name
 from besser.BUML.notations.kg_rdf import kg_to_rdf
-from besser.BUML.notations.kg_to_buml.preflight import kg_signature
 from besser.BUML.notations.kg_rdf._emit import (
     DEFAULT_NAMESPACE,
     SHACL_LOGICAL_KINDS,
@@ -69,10 +69,9 @@ from besser.BUML.notations.kg_rdf._emit import (
     SHACL_PROPERTY_KINDS,
     slugify as _slugify,
 )
-from besser.BUML.metamodel.kg.constants import (
-    SH as SH_NS,
-)
-
+from besser.BUML.notations.kg_to_buml._common import short_digest
+from besser.BUML.notations.kg_to_buml.preflight import kg_signature
+from besser.utilities.subprocess_env import safe_subprocess_env
 
 __all__ = [
     "ConsistencyCheckError",
@@ -180,26 +179,26 @@ class ConsistencyIssue:
     code: str
     severity: str           # "info" | "warning" | "violation"
     message: str
-    affected_node_ids: List[str]
-    affected_edge_ids: List[str] = field(default_factory=list)
-    constraint_node_id: Optional[str] = None
-    spec_kind: Optional[str] = None
-    path_iri: Optional[str] = None
+    affected_node_ids: list[str]
+    affected_edge_ids: list[str] = field(default_factory=list)
+    constraint_node_id: str | None = None
+    spec_kind: str | None = None
+    path_iri: str | None = None
     #: One-line human-readable summary of the violated constraint
     #: (e.g. "hasPrincipalInvestigator: exactly 1 of SeniorResearcher"). Built
     #: from the source-shape's SHACL triples — gives the UI a clear "this is
     #: the constraint" label without the user having to read the verbose
     #: pyshacl message.
-    constraint_label: Optional[str] = None
+    constraint_label: str | None = None
 
 
 @dataclass
 class ConsistencyReport:
     """The outcome of :func:`check_kg_consistency`: every issue, most severe first."""
 
-    issues: List[ConsistencyIssue]
+    issues: list[ConsistencyIssue]
     issue_count: int
-    severity_counts: Dict[str, int]
+    severity_counts: dict[str, int]
     kg_signature: str
     inference_used: str
 
@@ -209,7 +208,7 @@ class ConsistencyReport:
 # ---------------------------------------------------------------------------
 
 
-_COMPONENT_TO_KIND: Dict[str, str] = {
+_COMPONENT_TO_KIND: dict[str, str] = {
     f"{SH}MinCountConstraintComponent": "minCardinality",
     f"{SH}MaxCountConstraintComponent": "maxCardinality",
     f"{SH}QualifiedMinCountConstraintComponent": "minQualifiedCardinality",
@@ -240,7 +239,7 @@ _COMPONENT_TO_KIND: Dict[str, str] = {
 
 # Most severe first. ``sorted`` on the severity *strings* yields
 # info < violation < warning, which is not a severity order at all.
-_SEVERITY_RANK: Dict[str, int] = {"violation": 0, "warning": 1, "info": 2}
+_SEVERITY_RANK: dict[str, int] = {"violation": 0, "warning": 1, "info": 2}
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +251,7 @@ def check_kg_consistency(
     kg: KnowledgeGraph,
     *,
     inference: str = "owlrl",
-    timeout_seconds: Optional[float] = DEFAULT_CONSISTENCY_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = DEFAULT_CONSISTENCY_TIMEOUT_SECONDS,
 ) -> ConsistencyReport:
     """Validate ``kg``'s ABox against its OWL/SHACL constraints.
 
@@ -321,7 +320,7 @@ def _validate(
     data_graph: rdflib.Graph,
     shapes_graph: rdflib.Graph,
     inference: str,
-    timeout_seconds: Optional[float],
+    timeout_seconds: float | None,
 ) -> rdflib.Graph:
     """Run pyshacl and return its results graph, in a killable child process.
 
@@ -359,7 +358,7 @@ def _validate(
     return _unwrap_outcome(pickle.loads(completed.stdout))
 
 
-def _unwrap_outcome(outcome: Tuple[str, Any]) -> rdflib.Graph:
+def _unwrap_outcome(outcome: tuple[str, Any]) -> rdflib.Graph:
     """The results graph of a worker outcome, or the error it carries."""
     kind, value = outcome
     if kind == "shape_error":
@@ -369,7 +368,7 @@ def _unwrap_outcome(outcome: Tuple[str, Any]) -> rdflib.Graph:
     return value
 
 
-def _drop_unsafe_patterns(shapes_graph: rdflib.Graph) -> List[Tuple[Any, str, str]]:
+def _drop_unsafe_patterns(shapes_graph: rdflib.Graph) -> list[tuple[Any, str, str]]:
     """Remove every ``sh:pattern`` longer than :data:`MAX_SHACL_PATTERN_LENGTH`.
 
     Mutates ``shapes_graph``. A shape whose pattern goes also loses its
@@ -377,7 +376,7 @@ def _drop_unsafe_patterns(shapes_graph: rdflib.Graph) -> List[Tuple[Any, str, st
     reason)`` for each pattern removed, so it can be reported. A short pattern
     that backtracks badly is left to the validator's time budget.
     """
-    skipped: List[Tuple[Any, str, str]] = []
+    skipped: list[tuple[Any, str, str]] = []
     for shape, pattern in list(shapes_graph.subject_objects(SH.pattern)):
         text = str(pattern)
         if len(text) <= MAX_SHACL_PATTERN_LENGTH:
@@ -392,15 +391,15 @@ def _drop_unsafe_patterns(shapes_graph: rdflib.Graph) -> List[Tuple[Any, str, st
 
 
 def _skipped_pattern_issues(
-    skipped: List[Tuple[Any, str, str]],
+    skipped: list[tuple[Any, str, str]],
     kg: KnowledgeGraph,
     data_graph: rdflib.Graph,
-) -> List[ConsistencyIssue]:
+) -> list[ConsistencyIssue]:
     """One warning per pattern :func:`_drop_unsafe_patterns` removed."""
     if not skipped:
         return []
     iri_to_node_id = _build_iri_to_node_id(kg)
-    issues: List[ConsistencyIssue] = []
+    issues: list[ConsistencyIssue] = []
     for shape, text, reason in skipped:
         constraint_node_id = _term_to_node_id(shape, iri_to_node_id)
         path = _shape_value(data_graph, shape, SH.path)
@@ -436,13 +435,13 @@ def _extract_shapes(data_graph: rdflib.Graph) -> rdflib.Graph:
     instances it targets.
     """
     shapes = rdflib.Graph()
-    todo: List[Any] = [
+    todo: list[Any] = [
         node for shape_type in _SHAPE_TYPES for node in data_graph.subjects(RDF.type, shape_type)
     ]
-    seen: Set[Any] = set()
+    seen: set[Any] = set()
 
-    def copy_list(head: Any) -> List[Any]:
-        members: List[Any] = []
+    def copy_list(head: Any) -> list[Any]:
+        members: list[Any] = []
         node = head
         while node is not None and node != RDF.nil and node not in seen:
             seen.add(node)
@@ -489,7 +488,7 @@ def _strip_executable_shacl(g: rdflib.Graph) -> int:
     Mutates ``g`` in place. Returns the number of triples removed, which is 0
     for every KG built through BESSER's own constraint model.
     """
-    doomed: Set[Tuple[Any, Any, Any]] = set()
+    doomed: set[tuple[Any, Any, Any]] = set()
 
     # The link that reaches a SPARQL body, and the body itself.
     for predicate in _EXECUTABLE_SHACL_PREDICATES:
@@ -544,7 +543,7 @@ def _augment_with_owl_shim(g: rdflib.Graph) -> None:
       :p ; sh:property [sh:path :p ; sh:maxCount 1]]``.
     - ``owl:AllDisjointClasses`` axioms expand to all pairwise disjointWith.
     """
-    seen_pairs: Set[Tuple[URIRef, URIRef]] = set()
+    seen_pairs: set[tuple[URIRef, URIRef]] = set()
 
     def _add_disjoint_shape(a: URIRef, b: URIRef) -> None:
         if (a, b) in seen_pairs:
@@ -622,10 +621,10 @@ def _parse_validation_report(
     results_graph: rdflib.Graph,
     kg: KnowledgeGraph,
     data_graph: rdflib.Graph,
-) -> List[ConsistencyIssue]:
+) -> list[ConsistencyIssue]:
     iri_to_node_id = _build_iri_to_node_id(kg)
 
-    issues: List[ConsistencyIssue] = []
+    issues: list[ConsistencyIssue] = []
     for result in results_graph.subjects(RDF.type, SH.ValidationResult):
         focus = next(results_graph.objects(result, SH.focusNode), None)
         path = next(results_graph.objects(result, SH.resultPath), None)
@@ -649,7 +648,7 @@ def _parse_validation_report(
 
         constraint_node_id = _term_to_node_id(source_shape, iri_to_node_id)
 
-        path_iri: Optional[str] = None
+        path_iri: str | None = None
         if isinstance(path, URIRef):
             path_iri = str(path)
 
@@ -693,7 +692,7 @@ def _parse_validation_report(
 
 
 
-def _shape_value(g: rdflib.Graph, shape: Any, predicate: URIRef) -> Optional[Any]:
+def _shape_value(g: rdflib.Graph, shape: Any, predicate: URIRef) -> Any | None:
     """First object of (shape, predicate, *) in the graph, or None."""
     if shape is None:
         return None
@@ -722,11 +721,11 @@ def _format_literal_or_iri(term: Any) -> str:
 
 def _constraint_label_for(
     source_shape: Any,
-    path_iri: Optional[str],
-    spec_kind: Optional[str],
+    path_iri: str | None,
+    spec_kind: str | None,
     component_local: str,
     data_graph: rdflib.Graph,
-) -> Optional[str]:
+) -> str | None:
     """Compose a short human-readable label for the violated constraint.
 
     Reads the source shape's SHACL triples (counts, datatypes, value classes,
@@ -741,7 +740,7 @@ def _constraint_label_for(
     kind = spec_kind or component_local
 
     # Pull the most relevant value(s) for each kind.
-    parts: List[str] = []
+    parts: list[str] = []
     if kind in ("minCardinality", "MinCountConstraintComponent"):
         n = _shape_value(data_graph, source_shape, SH.minCount)
         parts.append(f"at least {n}" if n is not None else "at least N")
@@ -838,7 +837,7 @@ def _constraint_label_for(
     return body
 
 
-def _build_iri_to_node_id(kg: KnowledgeGraph) -> Dict[str, str]:
+def _build_iri_to_node_id(kg: KnowledgeGraph) -> dict[str, str]:
     """Map every rdflib-term-as-string to the KG node id that produced it.
 
     The projection names nodes through the shared
@@ -857,7 +856,7 @@ def _build_iri_to_node_id(kg: KnowledgeGraph) -> Dict[str, str]:
     UI-created individuals (which have no explicit iri) come back with
     empty ``affected_node_ids`` and the "Fix in KG" button never appears.
     """
-    mapping: Dict[str, str] = {}
+    mapping: dict[str, str] = {}
     for node in kg.nodes:
         nid = node.id      # always non-empty: KGNode.id's setter rejects "" / None
         # Identity mapping always.
@@ -889,8 +888,8 @@ def _build_iri_to_node_id(kg: KnowledgeGraph) -> Dict[str, str]:
 
 
 def _term_to_node_id(
-    term: Optional[Any], iri_to_node_id: Dict[str, str]
-) -> Optional[str]:
+    term: Any | None, iri_to_node_id: dict[str, str]
+) -> str | None:
     if term is None:
         return None
     if isinstance(term, URIRef):
@@ -911,7 +910,7 @@ def _term_to_node_id(
     return iri_to_node_id.get(str(term))
 
 
-def _synthesize_message(focus: Any, component_local: str, path_iri: Optional[str]) -> str:
+def _synthesize_message(focus: Any, component_local: str, path_iri: str | None) -> str:
     focus_label = str(focus) if focus is not None else "<unknown>"
     if path_iri:
         return f"{focus_label} violates {component_local} on <{path_iri}>"
@@ -923,7 +922,7 @@ def _hash_id(*terms: Any) -> str:
     return short_digest("".join(f"{t}\x00" for t in terms), 16, algo="md5")
 
 
-def _dedupe(issues: List[ConsistencyIssue]) -> List[ConsistencyIssue]:
+def _dedupe(issues: list[ConsistencyIssue]) -> list[ConsistencyIssue]:
     """Drop issues that merely repeat one already reported.
 
     ``constraint_label`` is part of the key because it is often the only thing
@@ -931,8 +930,8 @@ def _dedupe(issues: List[ConsistencyIssue]) -> List[ConsistencyIssue]:
     ``owl:disjointWith`` breach agree on code, constraint node and affected
     nodes, and differ only in which class the individual must not be.
     """
-    seen: Set[Tuple[str, str, str, Tuple[str, ...]]] = set()
-    out: List[ConsistencyIssue] = []
+    seen: set[tuple[str, str, str, tuple[str, ...]]] = set()
+    out: list[ConsistencyIssue] = []
     for i in issues:
         key = (
             i.code,
@@ -947,7 +946,7 @@ def _dedupe(issues: List[ConsistencyIssue]) -> List[ConsistencyIssue]:
     return out
 
 
-def _count_severities(issues: List[ConsistencyIssue]) -> Dict[str, int]:
+def _count_severities(issues: list[ConsistencyIssue]) -> dict[str, int]:
     counts = {"info": 0, "warning": 0, "violation": 0}
     for i in issues:
         if i.severity in counts:

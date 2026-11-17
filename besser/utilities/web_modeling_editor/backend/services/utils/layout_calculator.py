@@ -54,25 +54,13 @@ def calculate_path_points(source_point, target_point, source_dir, target_dir):
     points = [source_point]
 
     # Calculer les points intermédiaires en fonction des directions
-    if source_dir == "Right" and target_dir == "Left":
+    if source_dir == "Right" and target_dir == "Left" or source_dir == "Left" and target_dir == "Right":
         mid_x = (source_point['x'] + target_point['x']) / 2
         points.extend([
             {'x': mid_x, 'y': source_point['y']},
             {'x': mid_x, 'y': target_point['y']}
         ])
-    elif source_dir == "Left" and target_dir == "Right":
-        mid_x = (source_point['x'] + target_point['x']) / 2
-        points.extend([
-            {'x': mid_x, 'y': source_point['y']},
-            {'x': mid_x, 'y': target_point['y']}
-        ])
-    elif source_dir == "Down" and target_dir == "Up":
-        mid_y = (source_point['y'] + target_point['y']) / 2
-        points.extend([
-            {'x': source_point['x'], 'y': mid_y},
-            {'x': target_point['x'], 'y': mid_y}
-        ])
-    elif source_dir == "Up" and target_dir == "Down":
+    elif source_dir == "Down" and target_dir == "Up" or source_dir == "Up" and target_dir == "Down":
         mid_y = (source_point['y'] + target_point['y']) / 2
         points.extend([
             {'x': source_point['x'], 'y': mid_y},

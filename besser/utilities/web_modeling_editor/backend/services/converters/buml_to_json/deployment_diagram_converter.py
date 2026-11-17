@@ -13,8 +13,8 @@ import logging
 import uuid
 
 from besser.BUML.metamodel.structural import (
-    Multiplicity,
     UNLIMITED_MAX_MULTIPLICITY,
+    Multiplicity,
 )
 from besser.BUML.metamodel.uml_deployment import (
     Artifact,

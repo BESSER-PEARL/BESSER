@@ -16,8 +16,8 @@ from besser.BUML.metamodel.nn.neural_network import GRULayer, LSTMLayer, SimpleR
 from besser.generators import GeneratorInterface
 from besser.generators.nn.pytorch.utils_pytorch import (
     SetupLayerSyntax as SetupLayerTorch,
+    adjust_actv_func_name,
 )
-from besser.generators.nn.pytorch.utils_pytorch import adjust_actv_func_name
 from besser.generators.nn.tf.utils_tf import SetupLayerSyntax as SetupLayerTF
 from besser.generators.nn.utils_nn import (
     add_in_out_var_to_subnn,

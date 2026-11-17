@@ -32,20 +32,24 @@ above leave the same kind of trace comment in the generated file (see
 
 import ast
 import re
-from typing import Optional, Dict, Any, List
-from antlr4 import InputStream, CommonTokenStream
-from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
-from besser.BUML.notations.ocl.BOCLParser import BOCLParser
-from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
-from besser.BUML.notations.ocl.error_handling import BOCLErrorListener
+from typing import Any
+
+from antlr4 import CommonTokenStream, InputStream
 
 from besser.BUML.metamodel.ocl.ocl import (
-    OperationCallExpression, PropertyCallExpression,
-    IntegerLiteralExpression, RealLiteralExpression,
-    StringLiteralExpression, BooleanLiteralExpression,
-    DateLiteralExpression, InfixOperator
+    BooleanLiteralExpression,
+    DateLiteralExpression,
+    InfixOperator,
+    IntegerLiteralExpression,
+    OperationCallExpression,
+    PropertyCallExpression,
+    RealLiteralExpression,
+    StringLiteralExpression,
 )
-
+from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
+from besser.BUML.notations.ocl.BOCLParser import BOCLParser
+from besser.BUML.notations.ocl.error_handling import BOCLErrorListener
+from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
 
 # ---------------------------------------------------------------------------
 # Patterns
@@ -119,7 +123,7 @@ SKIP_COMMENT_TEMPLATE = (
 _NOT_TRANSPILABLE_REASON = "not transpilable into a Pydantic validator on a single Create payload"
 
 
-def _format_unenforced_comment(name: Optional[str], expression: str, reason: str) -> List[str]:
+def _format_unenforced_comment(name: str | None, expression: str, reason: str) -> list[str]:
     """
     Render :data:`SKIP_COMMENT_TEMPLATE` into ready-to-emit ``#``-prefixed lines.
 
@@ -135,7 +139,7 @@ def _format_unenforced_comment(name: Optional[str], expression: str, reason: str
 # Public API
 # ---------------------------------------------------------------------------
 
-def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
+def parse_ocl_constraint(constraint, domain_model) -> dict[str, Any] | None:
     """
     Parse an OCL constraint using the BESSER OCL parser and extract validation info.
 
@@ -178,7 +182,7 @@ def get_constraints_for_class(
     domain_model,
     include_model_level: bool = False,
     include_skipped: bool = False,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Get all parsed constraints for a specific class.
 
@@ -227,9 +231,9 @@ def get_constraints_for_class(
 
 
 def get_rejected_constraints_for_class(
-    conversion_issues: Optional[List[Dict[str, Any]]],
+    conversion_issues: list[dict[str, Any]] | None,
     class_name: str,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Build trace comments for OCL invariants that never reached this module.
 
@@ -278,7 +282,7 @@ def build_constraints_map(
     domain_model,
     include_model_level: bool = False,
     include_skipped: bool = False,
-) -> Dict[str, List[Dict[str, Any]]]:
+) -> dict[str, list[dict[str, Any]]]:
     """
     Build a mapping from class names to their parsed OCL constraints.
 
@@ -320,7 +324,7 @@ def build_constraints_map(
 # ANTLR-based extraction
 # ---------------------------------------------------------------------------
 
-def _parse_with_antlr(constraint, domain_model) -> Optional[Dict[str, Any]]:
+def _parse_with_antlr(constraint, domain_model) -> dict[str, Any] | None:
     """
     Run the ANTLR visitor parser and try to extract validation info from the tree.
 
@@ -355,7 +359,7 @@ def _parse_with_antlr(constraint, domain_model) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _extract_from_tree(tree) -> Optional[Dict[str, Any]]:
+def _extract_from_tree(tree) -> dict[str, Any] | None:
     """
     Extract validation info from a parsed OCL expression tree.
 
@@ -380,7 +384,7 @@ def _extract_from_tree(tree) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _extract_from_operation(op_exp: OperationCallExpression) -> Optional[Dict[str, Any]]:
+def _extract_from_operation(op_exp: OperationCallExpression) -> dict[str, Any] | None:
     """
     Extract validation info from an OperationCallExpression.
 
@@ -639,7 +643,7 @@ def _unique_name(base: str, used: set) -> str:
 # Regex-based parsing
 # ---------------------------------------------------------------------------
 
-def _fallback_parse(expression: str) -> Optional[Dict[str, Any]]:
+def _fallback_parse(expression: str) -> dict[str, Any] | None:
     """
     Fallback regex-based parser for single-property OCL constraint expressions.
     Used when the ANTLR parser doesn't produce usable results.
@@ -704,7 +708,7 @@ def _fallback_parse(expression: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def _model_level_parse(body: str, constraint_name: Optional[str]) -> Optional[Dict[str, Any]]:
+def _model_level_parse(body: str, constraint_name: str | None) -> dict[str, Any] | None:
     """
     Build a model-level validator for constraints referencing 2+ properties
     of the same class (e.g. ``self.check_in <= self.check_out``).
@@ -751,7 +755,7 @@ def _build_compound_message(property_name: str, body: str, python_expression: st
     return f"{property_name} must be {message_expression}"
 
 
-def _build_model_message(constraint_name: Optional[str], readable: str) -> str:
+def _build_model_message(constraint_name: str | None, readable: str) -> str:
     """
     Build a human-readable error message for a model-level constraint.
     """
@@ -760,7 +764,7 @@ def _build_model_message(constraint_name: Optional[str], readable: str) -> str:
     return f"Constraint violated: {readable}"
 
 
-def _parse_value(value_str: str) -> Dict[str, Any]:
+def _parse_value(value_str: str) -> dict[str, Any]:
     """
     Parse an OCL value and determine its type.
     """
@@ -839,8 +843,8 @@ def _is_safe_expression(expression: str, allow_self: bool) -> bool:
 
 
 def _finalize_result(
-    result: Optional[Dict[str, Any]], constraint_name: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
+    result: dict[str, Any] | None, constraint_name: str | None = None
+) -> dict[str, Any] | None:
     """
     Validate a parsed constraint and enrich it with template-ready fields.
 

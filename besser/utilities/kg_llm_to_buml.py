@@ -13,9 +13,11 @@ This module used to be ``besser.utilities.kg_to_buml``, which is kept as a
 deprecated alias of it.
 """
 
-from typing import Any, Callable, Dict, Optional, Set
+from collections.abc import Callable
+from typing import Any
 
 from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY,
     BinaryAssociation,
     Class,
     DomainModel,
@@ -26,7 +28,6 @@ from besser.BUML.metamodel.structural import (
     PrimitiveDataType,
     Property,
     Type,
-    UNLIMITED_MAX_MULTIPLICITY,
     data_types,
 )
 from besser.llm import (
@@ -71,7 +72,7 @@ def _ask_openai(
     kg: str,
     *,
     timeout: float,
-    http_post: Optional[Callable[..., Any]],
+    http_post: Callable[..., Any] | None,
 ) -> str:
     """Send the conversion prompt plus the raw KG text; return the non-empty reply.
 
@@ -234,7 +235,7 @@ def convert_spec_json_to_buml(system_spec, title="KG Imported Diagram"):
 
 
 _VISIBILITIES = {"public", "private", "protected", "package"}
-_PRIMITIVES: Dict[str, PrimitiveDataType] = {t.name: t for t in data_types}
+_PRIMITIVES: dict[str, PrimitiveDataType] = {t.name: t for t in data_types}
 # Spellings models use for the primitives, beyond BESSER's own names.
 _PRIMITIVE_ALIASES = {
     "string": "str", "integer": "int", "long": "int", "double": "float",
@@ -251,7 +252,7 @@ def _visibility(value: Any) -> str:
     return value if value in _VISIBILITIES else "public"
 
 
-def _resolve_type(name: Any, classes: Dict[str, Class]) -> Type:
+def _resolve_type(name: Any, classes: dict[str, Class]) -> Type:
     """A class of the model, else a primitive (case-insensitive, common aliases)."""
     text = str(name or "").strip()
     if text in classes:
@@ -278,7 +279,7 @@ def _multiplicity(text: Any) -> Multiplicity:
     return Multiplicity(minimum, maximum)
 
 
-def _unique(name: str, taken: Set[str]) -> str:
+def _unique(name: str, taken: set[str]) -> str:
     """``name``, suffixed ``_1``, ``_2``... until it is not in ``taken``; then taken."""
     candidate, counter = name, 1
     while candidate in taken:
@@ -288,7 +289,7 @@ def _unique(name: str, taken: Set[str]) -> str:
     return candidate
 
 
-def spec_to_domain_model(system_spec: Dict[str, Any], name: str = "KG_Imported_Diagram") -> DomainModel:
+def spec_to_domain_model(system_spec: dict[str, Any], name: str = "KG_Imported_Diagram") -> DomainModel:
     """Build a :class:`DomainModel` from the JSON class specification the LLM returns.
 
     The specification is the one :func:`kg_to_buml` asks for: ``classes`` (each
@@ -315,10 +316,10 @@ def spec_to_domain_model(system_spec: Dict[str, Any], name: str = "KG_Imported_D
         raise LLMAnswerError(f"The class specification could not be built into a model: {exc}") from exc
 
 
-def _build_domain_model(system_spec: Dict[str, Any], name: str) -> DomainModel:
+def _build_domain_model(system_spec: dict[str, Any], name: str) -> DomainModel:
     class_specs = [c for c in system_spec.get("classes") or [] if isinstance(c, dict)]
     # Keyed by the name as written and as sanitised, so either spelling resolves.
-    classes: Dict[str, Class] = {}
+    classes: dict[str, Class] = {}
     for spec in class_specs:
         cls = Class(name=_identifier(spec["className"]))
         classes[spec["className"]] = classes[cls.name] = cls
@@ -343,11 +344,11 @@ def _build_domain_model(system_spec: Dict[str, Any], name: str) -> DomainModel:
                 type=None if return_type.lower() in ("", "void", "none") else _resolve_type(return_type, classes),
             ))
 
-    associations: Set[BinaryAssociation] = set()
-    generalizations: Set[Generalization] = set()
-    association_names: Set[str] = set()
+    associations: set[BinaryAssociation] = set()
+    generalizations: set[Generalization] = set()
+    association_names: set[str] = set()
     # End names already used per owning class (the class on the other side).
-    end_names: Dict[str, Set[str]] = {}
+    end_names: dict[str, set[str]] = {}
     for rel in system_spec.get("relationships") or []:
         if not isinstance(rel, dict):
             continue
@@ -390,7 +391,7 @@ def kg_to_plantuml(
     openai_model: str = DEFAULT_OPENAI_MODEL,
     *,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    http_post: Optional[Callable[..., Any]] = None,
+    http_post: Callable[..., Any] | None = None,
 ) -> str:
     """
     Transform a Knowledge Graph (KG) into a PlantUML class diagram.
@@ -440,7 +441,7 @@ def kg_to_plantuml(
     kg = ""
 
     try:
-        with open(kg_path, "r", encoding="utf-8") as kg_file:
+        with open(kg_path, encoding="utf-8") as kg_file:
             kg = kg_file.read()  # plain text
     except Exception as e:
         raise RuntimeError(f"Failed to read KG file at {kg_path}: {e}") from e
@@ -491,7 +492,7 @@ def kg_to_buml(
     openai_model: str = DEFAULT_OPENAI_MODEL,
     *,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    http_post: Optional[Callable[..., Any]] = None,
+    http_post: Callable[..., Any] | None = None,
 ) -> DomainModel:
     """
     Convert a Knowledge Graph (KG) into a B-UML class diagram.
@@ -543,7 +544,7 @@ def kg_to_buml(
     kg = ""
 
     try:
-        with open(kg_path, "r", encoding="utf-8") as kg_file:
+        with open(kg_path, encoding="utf-8") as kg_file:
             kg = kg_file.read()  # plain text
     except Exception as e:
         raise RuntimeError(f"Failed to read KG file at {kg_path}: {e}") from e

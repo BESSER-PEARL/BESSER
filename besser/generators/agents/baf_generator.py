@@ -1,27 +1,30 @@
 import copy
+import json
 import logging
 import os
+import re
 import textwrap
 from enum import Enum
-from typing import Optional
 
 from jinja2 import Environment, FileSystemLoader
-import json
-import re
 
 from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
-from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
 from besser.generators import GeneratorInterface
-
-from besser.generators.agents.agent_personalization import configure_agent, flatten_agent_config_structure
-from besser.generators.agents.deployment_components import materialize_deployment_components
+from besser.generators.agents.agent_personalization import (
+    configure_agent,
+    flatten_agent_config_structure,
+)
+from besser.generators.agents.deployment_components import (
+    materialize_deployment_components,
+)
 
 # BESSER utilities
 from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
 from besser.utilities.path_utils import normalize_relative_path
+from besser.utilities.template_escaping import register_escaping_filters
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +75,7 @@ def _config_has_personalization_content(config) -> bool:
         return True
     if config.get("personalizationrules"):
         return True
-    for key in config:
-        if key in _PERSONALIZATION_CONFIG_KEYS:
-            return True
-    return False
+    return any(key in _PERSONALIZATION_CONFIG_KEYS for key in config)
 
 
 def json_literal(value, indent: int = 2) -> str:
@@ -379,12 +379,12 @@ class BAFGenerator(GeneratorInterface):
         config: dict = None,
         openai_api_key: str = None,
         generation_mode: GenerationMode | str = GenerationMode.FULL,
-        config_yaml: Optional[str] = None,
+        config_yaml: str | None = None,
         test_mode: bool = False,
-        a2a_descriptor: Optional[dict] = None,
+        a2a_descriptor: dict | None = None,
         deployment_component_metadata: bool = False,
         bind_host: str = "localhost",
-        default_db: Optional[dict] = None,
+        default_db: dict | None = None,
     ):
         super().__init__(model, output_dir)
         self.bind_host = bind_host
@@ -411,7 +411,7 @@ class BAFGenerator(GeneratorInterface):
         else:
             self.generation_mode = GenerationMode.FULL
         if config_path:
-            with open(config_path, 'r', encoding='utf-8') as f:
+            with open(config_path, encoding='utf-8') as f:
                 loaded_config = json.load(f)
                 self.config = (
                     flatten_agent_config_structure(loaded_config)
@@ -581,7 +581,7 @@ class BAFGenerator(GeneratorInterface):
                     agent_buml_to_json,
                 )
 
-                with open(personalized_agent_path, "r", encoding="utf-8") as f:
+                with open(personalized_agent_path, encoding="utf-8") as f:
                     personalized_code = f.read()
                 personalized_json = agent_buml_to_json(personalized_code)
                 with open(personalized_json_path, "w", encoding="utf-8") as jf:

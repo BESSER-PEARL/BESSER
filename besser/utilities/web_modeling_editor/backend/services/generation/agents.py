@@ -10,11 +10,10 @@ import tempfile
 import uuid
 import zipfile
 from copy import deepcopy
-from typing import Optional
 
 from besser.generators.agents.baf_generator import GenerationMode
-from besser.utilities.secret_redaction import sanitize_config
 from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
+from besser.utilities.secret_redaction import sanitize_config
 from besser.utilities.web_modeling_editor.backend.config import get_generator_info
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     AGENT_MODEL_FILENAME,
@@ -22,8 +21,12 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     AGENT_TEMP_DIR_PREFIX,
     OUTPUT_DIR_NAME,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ValidationError
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    process_agent_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ValidationError,
+)
 from besser.utilities.web_modeling_editor.backend.services.generation.downloads import (
     GeneratedOutput,
     agent_zip_output,
@@ -49,7 +52,7 @@ def generate_agent_files(
     agent_model,
     config,
     generation_mode: GenerationMode = GenerationMode.FULL,
-    config_yaml: Optional[str] = None,
+    config_yaml: str | None = None,
 ):
     """
     Generate agent files from an agent model.
@@ -75,7 +78,7 @@ def generate_agent_files(
             # The file is shipped in the ZIP, never imported: it carries the user's
             # code actions and tool code verbatim, and importing it would run them
             # in this process. A syntax error still means the shipped model is broken.
-            with open(agent_file, "r", encoding="utf-8") as f:
+            with open(agent_file, encoding="utf-8") as f:
                 agent_file_content = f.read()
             try:
                 ast.parse(agent_file_content, filename=agent_file)
@@ -160,7 +163,7 @@ async def generate_agent_output(json_data: dict) -> GeneratedOutput:
     if agent_diagram_without_states(json_data.get('model')):
         raise ValidationError(agent_without_states_message(json_data.get('title')))
     config = json_data.get('config', {})
-    config_yaml: Optional[str] = json_data.get('configYaml') if isinstance(json_data.get('configYaml'), str) else None
+    config_yaml: str | None = json_data.get('configYaml') if isinstance(json_data.get('configYaml'), str) else None
     sanitized_config_log = (
         json.dumps(sanitize_config(config), indent=2, default=str) if config else 'None'
     )

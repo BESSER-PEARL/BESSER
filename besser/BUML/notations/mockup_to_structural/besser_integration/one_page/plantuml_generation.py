@@ -1,7 +1,11 @@
-from besser.BUML.notations.mockup_to_structural.utilities.openai_request import request_completion
-from besser.BUML.notations.mockup_to_structural.utilities import encode_image
-from besser.BUML.notations.mockup_to_structural.utilities import read_file_contents
 from besser.BUML.notations.mockup_to_structural.config import *
+from besser.BUML.notations.mockup_to_structural.utilities import (
+    encode_image,
+    read_file_contents,
+)
+from besser.BUML.notations.mockup_to_structural.utilities.openai_request import (
+    request_completion,
+)
 
 
 def gpt4_self_improvement_plantuml_code(api_key, plantuml_code_content):

@@ -37,8 +37,7 @@ change the BUML output without going through the preflight pipeline.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
-
+from typing import Any, ClassVar
 
 __all__ = [
     "KGAxiom",
@@ -58,10 +57,10 @@ def _id_property(name: str, doc: str, *, optional: bool = False) -> property:
     """A non-empty ``str`` field stored as ``_<name>``; ``optional`` also accepts ``None``."""
     attr = f"_{name}"
 
-    def getter(self) -> Optional[str]:
+    def getter(self) -> str | None:
         return getattr(self, attr)
 
-    def setter(self, value: Optional[str]) -> None:
+    def setter(self, value: str | None) -> None:
         if value is None and optional:
             setattr(self, attr, None)
             return
@@ -83,10 +82,10 @@ def _id_list_property(name: str, doc: str) -> property:
     """
     attr = f"_{name}"
 
-    def getter(self) -> List[str]:
+    def getter(self) -> list[str]:
         return list(getattr(self, attr))
 
-    def setter(self, value: Optional[List[str]]) -> None:
+    def setter(self, value: list[str] | None) -> None:
         if value is None:
             setattr(self, attr, [])
             return
@@ -106,14 +105,14 @@ class KGAxiom:
     """
 
     #: Field names in constructor order. Declared by each subclass.
-    FIELDS: ClassVar[Tuple[str, ...]] = ()
+    FIELDS: ClassVar[tuple[str, ...]] = ()
     #: The fields a serialised axiom may omit (the constructor has a default for them).
-    OPTIONAL_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    OPTIONAL_FIELDS: ClassVar[tuple[str, ...]] = ()
     #: The fields that do not name nodes of the graph (e.g. ontology IRIs).
-    NON_NODE_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    NON_NODE_FIELDS: ClassVar[tuple[str, ...]] = ()
     #: The fields whose ids name nodes of the graph (an id, or a list of them):
     #: ``FIELDS`` minus ``NON_NODE_FIELDS``. Derived, never declared.
-    NODE_REF_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    NODE_REF_FIELDS: ClassVar[tuple[str, ...]] = ()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -128,19 +127,19 @@ class KGAxiom:
                 raise TypeError(f"{cls.__name__}.{attr} names unknown field(s): {sorted(unknown)}.")
         cls.NODE_REF_FIELDS = tuple(f for f in cls.FIELDS if f not in cls.NON_NODE_FIELDS)
 
-    def referenced_ids(self) -> Dict[str, List[str]]:
+    def referenced_ids(self) -> dict[str, list[str]]:
         """The node ids the axiom refers to, by field (a single id as a one-item list).
 
         Returns:
             dict: ``{field name: [node id, ...]}`` for each of ``NODE_REF_FIELDS``.
         """
-        refs: Dict[str, List[str]] = {}
+        refs: dict[str, list[str]] = {}
         for name in self.NODE_REF_FIELDS:
             value = getattr(self, name)
             refs[name] = list(value) if isinstance(value, list) else [value]
         return refs
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """The fields as a plain dict (lists copied), without the axiom's kind."""
         return {name: getattr(self, name) for name in self.FIELDS}
 
@@ -167,7 +166,7 @@ class EquivalentClassesAxiom(KGAxiom):
     FIELDS = ("class_ids",)
     class_ids = _id_list_property("class_ids", "list[str]: Ids of the equivalent classes.")
 
-    def __init__(self, class_ids: Optional[List[str]] = None) -> None:
+    def __init__(self, class_ids: list[str] | None = None) -> None:
         self.class_ids = class_ids
 
 
@@ -181,7 +180,7 @@ class EquivalentPropertiesAxiom(KGAxiom):
     FIELDS = ("property_ids",)
     property_ids = _id_list_property("property_ids", "list[str]: Ids of the equivalent properties.")
 
-    def __init__(self, property_ids: Optional[List[str]] = None) -> None:
+    def __init__(self, property_ids: list[str] | None = None) -> None:
         self.property_ids = property_ids
 
 
@@ -194,7 +193,7 @@ class DisjointClassesAxiom(KGAxiom):
     FIELDS = ("class_ids",)
     class_ids = _id_list_property("class_ids", "list[str]: Ids of the pairwise-disjoint classes.")
 
-    def __init__(self, class_ids: Optional[List[str]] = None) -> None:
+    def __init__(self, class_ids: list[str] | None = None) -> None:
         self.class_ids = class_ids
 
 
@@ -205,7 +204,7 @@ class DisjointUnionAxiom(KGAxiom):
     union_class_id = _id_property("union_class_id", "str: Id of the union class.")
     part_class_ids = _id_list_property("part_class_ids", "list[str]: Ids of the disjoint parts.")
 
-    def __init__(self, union_class_id: str, part_class_ids: Optional[List[str]] = None) -> None:
+    def __init__(self, union_class_id: str, part_class_ids: list[str] | None = None) -> None:
         self.union_class_id = union_class_id
         self.part_class_ids = part_class_ids
 
@@ -246,7 +245,7 @@ class PropertyChainAxiom(KGAxiom):
         "chain_property_ids", "list[str]: Ids of the chained properties, in order."
     )
 
-    def __init__(self, property_id: str, chain_property_ids: Optional[List[str]] = None) -> None:
+    def __init__(self, property_id: str, chain_property_ids: list[str] | None = None) -> None:
         self.property_id = property_id
         self.chain_property_ids = chain_property_ids
 
@@ -258,7 +257,7 @@ class HasKeyAxiom(KGAxiom):
     class_id = _id_property("class_id", "str: Id of the keyed class.")
     property_ids = _id_list_property("property_ids", "list[str]: Ids of the key properties.")
 
-    def __init__(self, class_id: str, property_ids: Optional[List[str]] = None) -> None:
+    def __init__(self, class_id: str, property_ids: list[str] | None = None) -> None:
         self.class_id = class_id
         self.property_ids = property_ids
 
@@ -279,6 +278,6 @@ class ImportAxiom(KGAxiom):
         "source_ontology_iri", "str | None: IRI of the importing ontology, if known.", optional=True
     )
 
-    def __init__(self, target_iri: str, source_ontology_iri: Optional[str] = None) -> None:
+    def __init__(self, target_iri: str, source_ontology_iri: str | None = None) -> None:
         self.target_iri = target_iri
         self.source_ontology_iri = source_ontology_iri

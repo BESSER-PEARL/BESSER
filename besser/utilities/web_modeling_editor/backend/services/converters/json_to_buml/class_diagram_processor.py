@@ -8,30 +8,50 @@ Reads the v4 wire shape (``{nodes, edges}``) natively. See
 import hashlib
 import json
 import logging
-from typing import Any, Callable, Optional, Union
+from collections.abc import Callable
+from typing import Any
 
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 logger = logging.getLogger(__name__)
 
 from besser.BUML.metamodel.structural import (
-    DomainModel, Class, Enumeration, Property, Method, BinaryAssociation,
-    Generalization, PrimitiveDataType, EnumerationLiteral, AssociationClass,
-    Metadata, Parameter, MethodImplementationType, Type
+    AssociationClass,
+    BinaryAssociation,
+    Class,
+    DomainModel,
+    Enumeration,
+    EnumerationLiteral,
+    Generalization,
+    Metadata,
+    Method,
+    MethodImplementationType,
+    Parameter,
+    PrimitiveDataType,
+    Property,
+    Type,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.parsers import (
-    parse_attribute, parse_method, parse_multiplicity,
-    legacy_body_only_to_text, process_ocl_constraints,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    absolute_bounds, node_data,
-)
-from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    VALID_PRIMITIVE_TYPES,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    absolute_bounds,
+    node_data,
     reject_unreadable_model,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
+    sanitize_name,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.parsers import (
+    legacy_body_only_to_text,
+    parse_attribute,
+    parse_method,
+    parse_multiplicity,
+    process_ocl_constraints,
 )
 
 # The React Flow frontend creates ``comment`` nodes tethered by
@@ -55,8 +75,8 @@ def _node_layout(node: dict, nodes_by_id: dict) -> dict:
 def parse_method_signature_from_code(
     method_code: str,
     domain_model: DomainModel,
-    type_lookup: Optional[dict[str, Type]] = None,
-) -> Optional[tuple[str, list[dict[str, str]], Optional[str]]]:
+    type_lookup: dict[str, Type] | None = None,
+) -> tuple[str, list[dict[str, str]], str | None] | None:
     """Extract method signature from code text when diagram name/signature is malformed."""
     if not isinstance(method_code, str) or not method_code.strip():
         return None
@@ -104,7 +124,7 @@ def parse_method_signature_from_code(
     return parsed_name, parsed_parameters, parsed_return_type
 
 
-def _build_type_lookup(domain_model: DomainModel) -> dict[str, Union[Class, Enumeration]]:
+def _build_type_lookup(domain_model: DomainModel) -> dict[str, Class | Enumeration]:
     """Build a name-to-type lookup dict for O(1) type resolution."""
     return {
         t.name: t
@@ -113,7 +133,7 @@ def _build_type_lookup(domain_model: DomainModel) -> dict[str, Union[Class, Enum
     }
 
 
-def _resolve_type(type_name: str, type_lookup: dict[str, Union[Class, Enumeration]]) -> Type:
+def _resolve_type(type_name: str, type_lookup: dict[str, Class | Enumeration]) -> Type:
     """Resolve a type name to a metamodel type object."""
     resolved = type_lookup.get(type_name)
     if resolved is not None:
@@ -228,7 +248,7 @@ def _process_enumerations(
 def _process_classes(
     nodes: list[dict],
     domain_model: DomainModel,
-    type_lookup: dict[str, Union[Class, Enumeration]],
+    type_lookup: dict[str, Class | Enumeration],
     layout_positions: dict[str, Any],
     method_diagram_refs: dict[tuple[str, str], dict[str, str]],
 ) -> tuple[dict[str, Class], dict[str, Method]]:
@@ -802,11 +822,11 @@ def _process_association_classes(
 
 def _ocl_box_to_full_text(
     ocl_row: dict[str, Any],
-    owner_class: Optional[Class],
+    owner_class: Class | None,
     method_id_to_method: dict[str, Method],
     warnings: list[str],
-    on_rejection: Optional[Callable[[str, str], None]] = None,
-) -> Optional[str]:
+    on_rejection: Callable[[str, str], None] | None = None,
+) -> str | None:
     """Coerce an OCL constraint row to its canonical full-text form.
 
     Per the v4 spec, OCL constraints collapse onto the owner class's
@@ -890,7 +910,7 @@ def _process_constraints(
     class_id_to_class: dict[str, Class],
     method_id_to_method: dict[str, Method],
     *,
-    diagram_id: Optional[str] = None,
+    diagram_id: str | None = None,
     diagram_title: str = "",
 ) -> None:
     """Walk every class node's ``data.oclConstraints`` and any free-standing
@@ -911,7 +931,7 @@ def _process_constraints(
     conversion_issues: list[dict[str, Any]] = []
     domain_model.conversion_issues = conversion_issues
 
-    def provenance(row: dict, owner_class: Optional[Class], details: Optional[dict] = None) -> dict:
+    def provenance(row: dict, owner_class: Class | None, details: dict | None = None) -> dict:
         details = details or {}
         element_id = row.get("id")
         original_text = row.get("expression") or row.get("constraint") or ""
@@ -991,7 +1011,7 @@ def _process_constraints(
             ocl_link_targets.setdefault(source_id, target_id)
 
     # Collected OCL rows: (row_dict, owner_class_or_None).
-    ocl_rows: list[tuple[dict, Optional[Class]]] = []
+    ocl_rows: list[tuple[dict, Class | None]] = []
     for node in nodes:
         node_type = node.get("type")
         data = node_data(node)

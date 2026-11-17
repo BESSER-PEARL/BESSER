@@ -18,9 +18,18 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from collections.abc import Callable
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from besser.BUML.metamodel.kg import (
     KGBlank,
@@ -31,7 +40,11 @@ from besser.BUML.metamodel.kg import (
     KGProperty,
     KnowledgeGraph,
 )
-from besser.BUML.notations.kg_to_buml._common import RDF_TYPE, normalize_predicate, short_digest
+from besser.BUML.notations.kg_to_buml._common import (
+    RDF_TYPE,
+    normalize_predicate,
+    short_digest,
+)
 from besser.BUML.notations.kg_to_buml.preflight import (
     KGAction,
     KGIssue,
@@ -46,7 +59,6 @@ from besser.llm import (
     clean_json_response,
     parse_json_safely,
 )
-
 
 __all__ = [
     "LLM_ALLOWED_KEYS",
@@ -66,7 +78,7 @@ __all__ = [
 
 # Action keys the LLM is allowed to emit. Anything else is dropped during
 # validation. These map 1:1 to handler keys registered in resolutions.py.
-LLM_ALLOWED_KEYS: Set[str] = {
+LLM_ALLOWED_KEYS: set[str] = {
     "drop_class",
     "drop_individual",
     "drop_node",
@@ -80,7 +92,7 @@ LLM_ALLOWED_KEYS: Set[str] = {
 # The ordering reflects how impactful the fix is for the eventual class
 # diagram: schema-level fixes (classes / properties) come first, then
 # instance-level (individuals), then literals, then blank nodes.
-_NODE_KIND_PRIORITY: Dict[type, int] = {
+_NODE_KIND_PRIORITY: dict[type, int] = {
     KGClass: 0,
     KGProperty: 0,
     KGIndividual: 1,
@@ -91,7 +103,7 @@ _DEFAULT_NODE_PRIORITY = 4
 
 # When a suggestion's affected_node_ids list is empty (e.g. drop_link),
 # fall back to a per-action priority so it lands in a sensible bucket.
-_ACTION_KEY_PRIORITY: Dict[str, int] = {
+_ACTION_KEY_PRIORITY: dict[str, int] = {
     "drop_class": 0,
     "drop_individual": 1,
     "promote_individual_to_class": 0,  # creates a class — schema-level fix
@@ -109,7 +121,7 @@ MAX_LLM_SUGGESTIONS = 50
 
 # Orphan-classification: per-node LLM pass for nodes with no class anchoring.
 # A small allowed-keys set keeps the LLM focused on classify-or-drop choices.
-ORPHAN_ALLOWED_KEYS: Set[str] = {
+ORPHAN_ALLOWED_KEYS: set[str] = {
     "drop_node",
     "promote_individual_to_class",
     "type_individual_as_class",
@@ -140,7 +152,7 @@ OPENAI_ENDPOINT = OPENAI_CHAT_ENDPOINT
 _STRING_PARAMETERS = ("node_id", "edge_id", "class_id", "target_kind")
 
 
-def _str_or_none(value: Any) -> Optional[str]:
+def _str_or_none(value: Any) -> str | None:
     """``value`` when it is a string, else ``None`` (free text the model got wrong is ignored)."""
     return value if isinstance(value, str) else None
 
@@ -151,12 +163,12 @@ class _LLMAction(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     key: StrictStr
-    parameters: Dict[str, Any] = Field(default_factory=dict)
-    label: Optional[str] = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    label: str | None = None
 
     @field_validator("label", mode="before")
     @classmethod
-    def _label_is_text(cls, value: Any) -> Optional[str]:
+    def _label_is_text(cls, value: Any) -> str | None:
         return _str_or_none(value)
 
     @field_validator("parameters", mode="before")
@@ -166,7 +178,7 @@ class _LLMAction(BaseModel):
 
     @field_validator("parameters")
     @classmethod
-    def _id_parameters_are_strings(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+    def _id_parameters_are_strings(cls, value: dict[str, Any]) -> dict[str, Any]:
         for name in _STRING_PARAMETERS:
             if value.get(name) is not None and not isinstance(value[name], str):
                 raise ValueError(f"parameter {name!r} must be a string")
@@ -178,16 +190,16 @@ class _LLMSuggestion(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    code: Optional[str] = None
-    description: Optional[str] = None
-    affected_node_ids: List[StrictStr] = Field(default_factory=list)
-    affected_edge_ids: List[StrictStr] = Field(default_factory=list)
+    code: str | None = None
+    description: str | None = None
+    affected_node_ids: list[StrictStr] = Field(default_factory=list)
+    affected_edge_ids: list[StrictStr] = Field(default_factory=list)
     confidence: float = 0.5
     recommended_action: _LLMAction
 
     @field_validator("code", "description", mode="before")
     @classmethod
-    def _free_text_is_text(cls, value: Any) -> Optional[str]:
+    def _free_text_is_text(cls, value: Any) -> str | None:
         return _str_or_none(value)
 
     @model_validator(mode="before")
@@ -212,7 +224,7 @@ class _LLMSuggestion(BaseModel):
             return 0.5
 
 
-def build_kg_snapshot(kg: KnowledgeGraph) -> Dict[str, Any]:
+def build_kg_snapshot(kg: KnowledgeGraph) -> dict[str, Any]:
     """Produce a compact, JSON-serialisable snapshot of ``kg`` for the LLM.
 
     Below :data:`SNAPSHOT_FULL_THRESHOLD` total nodes, the full graph is
@@ -243,7 +255,7 @@ def build_kg_snapshot(kg: KnowledgeGraph) -> Dict[str, Any]:
     )
 
     # rdf:type lookup so each individual carries its declared types.
-    types_of: Dict[str, List[str]] = {}
+    types_of: dict[str, list[str]] = {}
     for edge in kg.edges:
         if normalize_predicate(edge.iri) != RDF_TYPE:
             continue
@@ -255,7 +267,7 @@ def build_kg_snapshot(kg: KnowledgeGraph) -> Dict[str, Any]:
     axioms = [_axiom_to_dict(a) for a in kg.axioms]
     full_graph = len(kg.nodes) <= SNAPSHOT_FULL_THRESHOLD
 
-    snapshot: Dict[str, Any] = {
+    snapshot: dict[str, Any] = {
         "mode": "full" if full_graph else "summary",
         "node_count": len(kg.nodes),
         "edge_count": len(kg.edges),
@@ -317,10 +329,10 @@ def build_kg_snapshot(kg: KnowledgeGraph) -> Dict[str, Any]:
     return snapshot
 
 
-def _edges_histogram(kg: KnowledgeGraph) -> List[Dict[str, Any]]:
+def _edges_histogram(kg: KnowledgeGraph) -> list[dict[str, Any]]:
     """Aggregate edges by predicate IRI: count + a handful of sample pairs."""
     pred_counter: Counter[str] = Counter()
-    samples: Dict[str, List[Tuple[str, str]]] = {}
+    samples: dict[str, list[tuple[str, str]]] = {}
     for edge in sorted(kg.edges, key=lambda e: e.id):
         pred = edge.iri or edge.label or ""
         pred_counter[pred] += 1
@@ -336,7 +348,7 @@ def _edges_histogram(kg: KnowledgeGraph) -> List[Dict[str, Any]]:
     ]
 
 
-def _axiom_to_dict(axiom: Any) -> Dict[str, Any]:
+def _axiom_to_dict(axiom: Any) -> dict[str, Any]:
     """Dict view of an axiom for the LLM snapshot."""
     return {"kind": type(axiom).__name__, **axiom.to_dict()}
 
@@ -346,15 +358,15 @@ def _axiom_to_dict(axiom: Any) -> Dict[str, Any]:
 # ----------------------------------------------------------------------
 
 
-def _llm_issue_id(action_key: str, affected_node_ids: List[str], affected_edge_ids: List[str]) -> str:
+def _llm_issue_id(action_key: str, affected_node_ids: list[str], affected_edge_ids: list[str]) -> str:
     parts = [action_key, *sorted(affected_node_ids), *sorted(affected_edge_ids)]
     raw = "LLM_CLEANUP\0" + "\0".join(parts)
     return short_digest(raw, 12)
 
 
-def _dedup_key(action_key: str, parameters: Dict[str, Any]) -> Tuple:
+def _dedup_key(action_key: str, parameters: dict[str, Any]) -> tuple:
     """Stable key for de-duplicating identical suggestions."""
-    flat: List[Tuple[str, str]] = []
+    flat: list[tuple[str, str]] = []
     for k in sorted(parameters):
         v = parameters[k]
         try:
@@ -368,8 +380,8 @@ def parse_llm_suggestions(
     raw_json: str,
     kg: KnowledgeGraph,
     *,
-    allowed_keys: Optional[Set[str]] = None,
-) -> List[KGIssue]:
+    allowed_keys: set[str] | None = None,
+) -> list[KGIssue]:
     """Parse the LLM's raw response into validated :class:`KGIssue` objects.
 
     Drops suggestions that are malformed, reference unknown nodes/edges,
@@ -392,12 +404,12 @@ def parse_llm_suggestions(
     if not isinstance(raw_suggestions, list):
         return []
 
-    nodes_by_id: Dict[str, KGNode] = {n.id: n for n in kg.nodes}
+    nodes_by_id: dict[str, KGNode] = {n.id: n for n in kg.nodes}
     live_node_ids = set(nodes_by_id)
     live_edge_ids = {e.id for e in kg.edges}
 
-    candidates: List[Tuple[KGIssue, int, float, str]] = []
-    seen_keys: Set[Tuple] = set()
+    candidates: list[tuple[KGIssue, int, float, str]] = []
+    seen_keys: set[tuple] = set()
 
     for item in raw_suggestions:
         try:
@@ -506,15 +518,15 @@ def _default_code_for(action_key: str) -> str:
     }.get(action_key, "LLM_CLEANUP")
 
 
-def _node_kind_priority(node: Optional[KGNode]) -> int:
+def _node_kind_priority(node: KGNode | None) -> int:
     if node is None:
         return _DEFAULT_NODE_PRIORITY
     return _NODE_KIND_PRIORITY.get(type(node), _DEFAULT_NODE_PRIORITY)
 
 
 def _issue_node_priority(
-    affected_node_ids: List[str],
-    nodes_by_id: Dict[str, KGNode],
+    affected_node_ids: list[str],
+    nodes_by_id: dict[str, KGNode],
     action_key: str,
 ) -> int:
     """Compute the bucket priority for a single suggestion.
@@ -548,7 +560,7 @@ _NO_DESCRIPTION_NOTE = (
 )
 
 
-def _description_section(description: Optional[str]) -> str:
+def _description_section(description: str | None) -> str:
     """The prompt block carrying the user's optional system description."""
     text = (description or "").strip()
     if text:
@@ -556,7 +568,7 @@ def _description_section(description: Optional[str]) -> str:
     return f"=== Target system description (optional) ===\n{_NO_DESCRIPTION_NOTE}\n\n"
 
 
-def _build_prompt(snapshot: Dict[str, Any], description: Optional[str]) -> Tuple[str, str]:
+def _build_prompt(snapshot: dict[str, Any], description: str | None) -> tuple[str, str]:
     """Compose the system + user messages for the model."""
     allowed = sorted(LLM_ALLOWED_KEYS)
     system = (
@@ -630,10 +642,10 @@ Completer = Callable[[str, str], str]
 
 
 def _resolve_completer(
-    api_key: Optional[str],
+    api_key: str | None,
     model: str,
-    complete: Optional[Completer],
-    http_post: Optional[Callable[..., Any]],
+    complete: Completer | None,
+    http_post: Callable[..., Any] | None,
 ) -> Completer:
     """The caller's ``complete``, else an OpenAI one built from ``api_key``."""
     if complete is not None:
@@ -649,12 +661,12 @@ def _resolve_completer(
 
 def analyze_kg_with_description(
     kg: KnowledgeGraph,
-    description: Optional[str],
-    api_key: Optional[str] = None,
+    description: str | None,
+    api_key: str | None = None,
     model: str = DEFAULT_OPENAI_MODEL,
     *,
-    complete: Optional[Completer] = None,
-    _http_post: Optional[Callable[..., Any]] = None,
+    complete: Completer | None = None,
+    _http_post: Callable[..., Any] | None = None,
 ) -> KGPreflightReport:
     """Ask an LLM for KG cleanup suggestions and wrap them in a preflight report.
 
@@ -712,10 +724,10 @@ def _node_kind(node: KGNode) -> str:
     return "unknown"
 
 
-def _build_orphan_node_snapshot(node: KGNode, kg: KnowledgeGraph) -> Dict[str, Any]:
+def _build_orphan_node_snapshot(node: KGNode, kg: KnowledgeGraph) -> dict[str, Any]:
     """Compact snapshot for one orphan node: id, kind, label, IRI, value, and
     up to :data:`ORPHAN_CONTEXT_NEIGHBORS` incident edges."""
-    incident: List[Dict[str, Any]] = []
+    incident: list[dict[str, Any]] = []
     for edge in kg.edges:
         if edge.source.id == node.id:
             other = edge.target
@@ -736,7 +748,7 @@ def _build_orphan_node_snapshot(node: KGNode, kg: KnowledgeGraph) -> Dict[str, A
         if len(incident) >= ORPHAN_CONTEXT_NEIGHBORS:
             break
 
-    snap: Dict[str, Any] = {
+    snap: dict[str, Any] = {
         "id": node.id,
         "kind": _node_kind(node),
         "label": node.label,
@@ -750,10 +762,10 @@ def _build_orphan_node_snapshot(node: KGNode, kg: KnowledgeGraph) -> Dict[str, A
 
 
 def _build_orphan_classification_prompt(
-    classes: List[Dict[str, Any]],
-    orphans: List[Dict[str, Any]],
-    description: Optional[str],
-) -> Tuple[str, str]:
+    classes: list[dict[str, Any]],
+    orphans: list[dict[str, Any]],
+    description: str | None,
+) -> tuple[str, str]:
     """Compose the system + user messages for per-node orphan classification."""
     allowed = sorted(ORPHAN_ALLOWED_KEYS)
     class_id_list = sorted({c["id"] for c in classes})
@@ -837,13 +849,13 @@ def _synthesize_drop_node_issue(node: KGNode) -> KGIssue:
 
 def classify_orphan_nodes_with_llm(
     kg: KnowledgeGraph,
-    node_ids: List[str],
-    description: Optional[str],
-    api_key: Optional[str] = None,
+    node_ids: list[str],
+    description: str | None,
+    api_key: str | None = None,
     model: str = DEFAULT_OPENAI_MODEL,
     *,
-    complete: Optional[Completer] = None,
-    _http_post: Optional[Callable[..., Any]] = None,
+    complete: Completer | None = None,
+    _http_post: Callable[..., Any] | None = None,
 ) -> KGPreflightReport:
     """Per-node LLM classification for a batch of orphan nodes.
 
@@ -881,8 +893,8 @@ def classify_orphan_nodes_with_llm(
         )
 
     nodes_by_id = {n.id: n for n in kg.nodes}
-    orphan_nodes: List[KGNode] = []
-    seen: Set[str] = set()
+    orphan_nodes: list[KGNode] = []
+    seen: set[str] = set()
     for nid in node_ids:
         if nid in seen:
             continue
@@ -905,7 +917,7 @@ def classify_orphan_nodes_with_llm(
         key=lambda d: d["id"],
     )
 
-    classified: Dict[str, KGIssue] = {}
+    classified: dict[str, KGIssue] = {}
 
     for chunk_start in range(0, len(orphan_nodes), MAX_ORPHAN_BATCH):
         chunk = orphan_nodes[chunk_start: chunk_start + MAX_ORPHAN_BATCH]
@@ -933,7 +945,7 @@ def classify_orphan_nodes_with_llm(
             classified[target] = issue
 
     # Synthesize drop_node for any orphan the LLM did not cover.
-    final_issues: List[KGIssue] = []
+    final_issues: list[KGIssue] = []
     for node in orphan_nodes:
         if node.id in classified:
             final_issues.append(classified[node.id])

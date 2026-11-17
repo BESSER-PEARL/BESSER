@@ -26,11 +26,16 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable, Optional
 
 from besser.utilities.provenance import GENERATOR_OUTPUT_FILENAME
-from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain, write_atomic_plain
+from besser.utilities.workspace_fs import (
+    is_plain_relpath,
+    is_text,
+    open_plain,
+    write_atomic_plain,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,16 +55,16 @@ class GeneratorOutput:
     """One generator's files as it wrote them, by workspace path."""
 
     out_dir: str
-    besser_version: Optional[str]
+    besser_version: str | None
     files: dict[str, bytes]
     # The class diagram (editor JSON) the files were generated from, once attached.
-    model: Optional[dict] = None
+    model: dict | None = None
     # Files a run left behind the model (to the agent): they keep an older base than ``model`` gives.
     pending: frozenset[str] = frozenset()
 
 
 def store_generator_output(
-    workspace: str, out_dir: str, files: dict[str, bytes], besser_version: Optional[str],
+    workspace: str, out_dir: str, files: dict[str, bytes], besser_version: str | None,
     pending: Iterable[str] = (),
 ) -> bool:
     """Store ``files`` (``out_dir``'s whole output) as the base of the next merge.
@@ -86,7 +91,7 @@ def store_generator_output(
         return False
 
 
-def store_written_files(workspace: str, out_dir: str, rel_paths: Iterable[str], besser_version: Optional[str]) -> None:
+def store_written_files(workspace: str, out_dir: str, rel_paths: Iterable[str], besser_version: str | None) -> None:
     """Store the text files a generator call just wrote, read back from the workspace."""
     files = {}
     for rel in rel_paths:
@@ -103,7 +108,7 @@ def store_written_files(workspace: str, out_dir: str, rel_paths: Iterable[str], 
     store_generator_output(workspace, out_dir, files, besser_version)
 
 
-def load_generator_output(workspace: str, out_dir: str) -> Optional[GeneratorOutput]:
+def load_generator_output(workspace: str, out_dir: str) -> GeneratorOutput | None:
     """The stored output of ``out_dir``'s generator; None when the app has none.
 
     Raises :class:`GeneratorOutputError` for a store that is too large,
@@ -159,7 +164,7 @@ def attach_model(workspace: str, model: dict) -> None:
                        "check the stored files or rebuild the merge base: %s", exc)
 
 
-def stored_model(workspace: str) -> Optional[dict]:
+def stored_model(workspace: str) -> dict | None:
     """The class diagram attached to the stored output, or None (no store, none attached, or unreadable)."""
     try:
         data = _read_store(workspace)
@@ -180,7 +185,7 @@ def discard_generator_output(workspace: str) -> None:
         logger.warning("Could not remove a stale %s", GENERATOR_OUTPUT_FILENAME, exc_info=True)
 
 
-def _read_store(workspace: str) -> Optional[dict]:
+def _read_store(workspace: str) -> dict | None:
     """The store's JSON object, or None when there is none. Raises :class:`GeneratorOutputError`
     for a link, a store over ``MAX_STORED_BYTES`` (it may come from an imported repo) or bad JSON."""
     path = os.path.join(workspace, GENERATOR_OUTPUT_FILENAME)

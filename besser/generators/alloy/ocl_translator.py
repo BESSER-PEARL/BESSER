@@ -44,7 +44,10 @@ from besser.BUML.metamodel.structural import Class, Constraint, DomainModel, Pro
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
-from besser.generators.alloy.alloy_specification import INVALID_IDENTIFIER_CHARACTERS, AlloySpecification
+from besser.generators.alloy.alloy_specification import (
+    INVALID_IDENTIFIER_CHARACTERS,
+    AlloySpecification,
+)
 from besser.generators.alloy.exceptions import AlloyTranslationError
 
 

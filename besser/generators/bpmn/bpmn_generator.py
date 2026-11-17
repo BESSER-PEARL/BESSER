@@ -17,7 +17,6 @@ import math
 import os
 import re
 import xml.etree.ElementTree as ET
-from typing import Optional
 
 from besser.BUML.metamodel.bpmn import (
     Activity,
@@ -49,7 +48,6 @@ from besser.BUML.metamodel.bpmn import (
 )
 from besser.generators import GeneratorInterface
 from besser.utilities.utils import sort_by_timestamp
-
 
 # ---------------------------------------------------------------------------
 # XML namespaces — keys become the xmlns prefixes in the emitted file.
@@ -183,7 +181,7 @@ def _fmt_coord(value) -> str:
     return str(int(number)) if number.is_integer() else str(number)
 
 
-def _to_float(value) -> Optional[float]:
+def _to_float(value) -> float | None:
     """``float(value)`` for finite numbers, ``None`` otherwise (``None`` counts as 0)."""
     try:
         number = float(value or 0)
@@ -192,7 +190,7 @@ def _to_float(value) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def _bounds_of(obj) -> Optional[tuple]:
+def _bounds_of(obj) -> tuple | None:
     """``(x, y, width, height)`` of ``obj``'s on-canvas bounds, or ``None``."""
     bounds = (getattr(obj, "layout", None) or {}).get("bounds")
     if not isinstance(bounds, dict):
@@ -201,7 +199,7 @@ def _bounds_of(obj) -> Optional[tuple]:
     return None if any(v is None for v in values) else values
 
 
-def _path_points(path, dx: float = 0.0, dy: float = 0.0) -> Optional[list]:
+def _path_points(path, dx: float = 0.0, dy: float = 0.0) -> list | None:
     """Convert a WME ``path`` (list of ``{"x", "y"}``) to ``(x, y)`` tuples shifted by
     ``(dx, dy)``; ``None`` when the path has fewer than two usable points."""
     if not isinstance(path, list) or len(path) < 2:
@@ -252,7 +250,7 @@ def _route_between(source: tuple, target: tuple) -> list:
     return [start, (start[0], mid_y), (end[0], mid_y), end]
 
 
-def _edge_waypoints(flow) -> Optional[list]:
+def _edge_waypoints(flow) -> list | None:
     """Absolute DI waypoints for ``flow``, or ``None`` when nothing can be placed.
 
     The Web Modeling Editor stores a relationship's ``path`` *relative to the
@@ -299,7 +297,7 @@ class BPMNGenerator(GeneratorInterface):
 
     regenerable = True
 
-    def __init__(self, model: BPMNModel, output_dir: Optional[str] = None,
+    def __init__(self, model: BPMNModel, output_dir: str | None = None,
                  file_name: str = "bpmn_diagram.bpmn"):
         super().__init__(model, output_dir)
         self._file_name = file_name

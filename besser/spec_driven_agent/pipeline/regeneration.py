@@ -63,8 +63,19 @@ from besser.spec_driven_agent.state.generator_output import (
     store_generator_output,
 )
 from besser.utilities.provenance import get_besser_version
-from besser.utilities.three_way_merge import lf, merge_available, merge_trees, same_text, with_endings_of
-from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain_write, walk_plain
+from besser.utilities.three_way_merge import (
+    lf,
+    merge_available,
+    merge_trees,
+    same_text,
+    with_endings_of,
+)
+from besser.utilities.workspace_fs import (
+    is_plain_relpath,
+    is_text,
+    open_plain_write,
+    walk_plain,
+)
 
 logger = logging.getLogger(__name__)
 

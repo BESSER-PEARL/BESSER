@@ -41,7 +41,7 @@ import os
 import shutil
 import subprocess
 import sys
-from typing import Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ _SECRET_SUBSTRINGS = (
     "API_", "AUTH", "CERT", "SESSION",
 )
 
-_selftest_cache: Dict[Optional[int], Tuple[bool, str]] = {}
+_selftest_cache: dict[int | None, tuple[bool, str]] = {}
 _unconfined_warned = False
 
 
@@ -95,7 +95,7 @@ def sandbox_supported_platform() -> bool:
     return sys.platform.startswith("linux")
 
 
-def safe_subprocess_env(extra: Mapping[str, str]) -> Dict[str, str]:
+def safe_subprocess_env(extra: Mapping[str, str]) -> dict[str, str]:
     """Build the environment of an agent process.
 
     Only allowlisted, non-secret variables are copied from the simulator's
@@ -108,7 +108,7 @@ def safe_subprocess_env(extra: Mapping[str, str]) -> Dict[str, str]:
     Returns:
         Dict[str, str]: The environment to pass to :class:`subprocess.Popen`.
     """
-    env: Dict[str, str] = {}
+    env: dict[str, str] = {}
     for name, value in os.environ.items():
         upper = name.upper()
         if upper not in _SAFE_ENV_ALLOWLIST:
@@ -147,9 +147,9 @@ def _top_level(path: str) -> str:
     return "/" + parts[0]
 
 
-def _root_entries() -> List[Tuple[str, Optional[str]]]:
+def _root_entries() -> list[tuple[str, str | None]]:
     """Top-level directories of ``/`` as ``(path, symlink target or None)``."""
-    entries: List[Tuple[str, Optional[str]]] = []
+    entries: list[tuple[str, str | None]] = []
     for entry in sorted(os.listdir("/")):
         path = "/" + entry
         if os.path.islink(path):
@@ -159,7 +159,7 @@ def _root_entries() -> List[Tuple[str, Optional[str]]]:
     return entries
 
 
-def isolation_args() -> List[str]:
+def isolation_args() -> list[str]:
     """Namespace flags shared by the session command and the self-test."""
     return [
         # A user namespace is what buys the rest without any capability.
@@ -177,7 +177,7 @@ def isolation_args() -> List[str]:
     ]
 
 
-def mount_args(work_dir: str, sessions_root: str) -> List[str]:
+def mount_args(work_dir: str, sessions_root: str) -> list[str]:
     """Bind the container filesystem read-only, minus the sessions root.
 
     Args:
@@ -191,7 +191,7 @@ def mount_args(work_dir: str, sessions_root: str) -> List[str]:
     if not _within(_resolve(work_dir), _resolve(sessions_root)):
         raise SandboxUnavailable(f"Session work dir {work_dir!r} is outside the sessions root")
     hidden = _top_level(sessions_root)
-    args: List[str] = []
+    args: list[str] = []
     for path, link_target in _root_entries():
         if path in _VIRTUAL_TOPLEVEL or path == hidden:
             continue
@@ -207,7 +207,7 @@ def mount_args(work_dir: str, sessions_root: str) -> List[str]:
     return args
 
 
-def _selftest(bwrap: str, uid: Optional[int]) -> Tuple[bool, str]:
+def _selftest(bwrap: str, uid: int | None) -> tuple[bool, str]:
     """Can this kernel / container give a process of ``uid`` the namespaces?
 
     Run as the same unprivileged UID the sessions use: a root probe can
@@ -236,7 +236,7 @@ def _selftest(bwrap: str, uid: Optional[int]) -> Tuple[bool, str]:
     return _selftest_cache[uid]
 
 
-def sandbox_selftest_error(uid: Optional[int] = None) -> Optional[str]:
+def sandbox_selftest_error(uid: int | None = None) -> str | None:
     """Return ``None`` when a sandbox can be started here, else the reason.
 
     Operator check after a deploy (probing as the first session UID)::
@@ -253,7 +253,7 @@ def sandbox_selftest_error(uid: Optional[int] = None) -> Optional[str]:
     return None if ok else detail
 
 
-def sandboxed_argv(command: List[str], *, work_dir: str, sessions_root: str, uid: Optional[int]) -> List[str]:
+def sandboxed_argv(command: list[str], *, work_dir: str, sessions_root: str, uid: int | None) -> list[str]:
     """Wrap an agent command for execution inside the sandbox.
 
     Args:

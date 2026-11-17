@@ -14,17 +14,17 @@ B-OCL-Interpreter, with three differences:
 
 import re
 
-from antlr4 import InputStream, CommonTokenStream
+from antlr4 import CommonTokenStream, InputStream
 
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import (
-    BOCLErrorListener, BOCLSyntaxError,
+    BOCLErrorListener,
+    BOCLSyntaxError,
 )
 from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
-
 
 _CONTEXT_RE = re.compile(r"\bcontext\s+(\w+)\s+(?:inv|pre|post|init)\b")
 

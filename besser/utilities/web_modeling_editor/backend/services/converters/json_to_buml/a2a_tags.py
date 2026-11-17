@@ -18,7 +18,6 @@ NOT touched):
 Tolerant by contract: unknown keys ignored; missing optionals → defaults; malformed
 input → None (caller drops it). NEVER raises on user data.
 """
-from typing import Optional
 
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY
 
@@ -28,7 +27,7 @@ _KINDS = {"delegates", "supervises", "revises", "collaborates"}
 _ORDER_SENTINEL = UNLIMITED_MAX_MULTIPLICITY
 
 
-def parse_a2a_line(line: str) -> Optional[dict]:
+def parse_a2a_line(line: str) -> dict | None:
     """Parse ONE `a2a:in`/`a2a:out` line into a dict, or None if it isn't an a2a tag.
 
     Returns: {dir, peer, ref, flow, order, kind} where
@@ -72,7 +71,7 @@ def parse_a2a_line(line: str) -> Optional[dict]:
     }
 
 
-def format_a2a_line(edge: dict) -> Optional[str]:
+def format_a2a_line(edge: dict) -> str | None:
     """Inverse of `parse_a2a_line`: the wire tag for a parsed edge, or None without a peer."""
     if not isinstance(edge, dict) or edge.get("dir") not in ("in", "out") or not edge.get("peer"):
         return None
@@ -86,7 +85,7 @@ def format_a2a_line(edge: dict) -> Optional[str]:
     return ";".join(parts)
 
 
-def parse_a2a_out_block(description: Optional[str]) -> list:
+def parse_a2a_out_block(description: str | None) -> list:
     """Parse an AgentState.description (possibly multi-line) into a list of out-edges,
     sorted by ascending `order`. Non-a2a lines (human comments) are ignored — a state
     description may legitimately mix prose and tags."""

@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 import requests
 
@@ -48,7 +49,7 @@ def post_openai_chat(
     api_key: str,
     payload: dict,
     *,
-    http_post: Optional[Callable[..., Any]] = None,
+    http_post: Callable[..., Any] | None = None,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     endpoint: str = OPENAI_CHAT_ENDPOINT,
     max_retries: int = 0,
@@ -135,7 +136,7 @@ def call_openai_chat_json(
     system_msg: str,
     user_msg: str,
     *,
-    http_post: Optional[Callable[..., Any]] = None,
+    http_post: Callable[..., Any] | None = None,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     endpoint: str = OPENAI_CHAT_ENDPOINT,
     temperature: float = 0.0,

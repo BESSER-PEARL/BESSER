@@ -40,18 +40,16 @@ Deviations from the reference are deliberate and confined to:
 
 from __future__ import annotations
 
-from typing import List, Optional
-
 from besser.BUML.notations.kg_to_buml._common import KGConversionWarning
 from besser.BUML.notations.kg_to_buml.owl2uml.plan import ModelPlan
 
 
 def plan_domain_model(
     graph,
-    base: Optional[str] = None,
+    base: str | None = None,
     *,
     shapes=None,
-    warnings: Optional[List[KGConversionWarning]] = None,
+    warnings: list[KGConversionWarning] | None = None,
 ) -> ModelPlan:
     """Apply the D/O/S rules to ``graph`` and return the plan to lower onto BUML.
 

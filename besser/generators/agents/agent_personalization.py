@@ -5,7 +5,12 @@ import time
 
 from besser.BUML.metamodel.state_machine.agent import AgentReply
 from besser.llm import openai_client
-from besser.llm.retry import backoff_seconds, is_quota_exhausted, is_retryable_status, status_code
+from besser.llm.retry import (
+    backoff_seconds,
+    is_quota_exhausted,
+    is_retryable_status,
+    status_code,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -152,9 +157,9 @@ def translate_text_batch(texts, target_language, model=DEFAULT_OPENAI_MODEL, ope
     # Define the system prompt for translation
     system_prompt = (
         "You are a translation engine. "
-        "Translate each numbered text below into {}. "
+        f"Translate each numbered text below into {target_language}. "
         "Return only the translated texts as a numbered list, matching the input order, with no additional explanation."
-    ).format(target_language)
+    )
 
     # Combine all texts into a single prompt with numbering for clarity
     user_prompt = "\n".join(f"{i+1}. {text}" for i, text in enumerate(texts))
@@ -192,7 +197,9 @@ def translate_text_api(text, target_language):
 
     try:
         # deep_translator uses language codes like 'de' for German. It will auto-detect source by default.
-        from deep_translator import GoogleTranslator  # lazy import – optional dependency
+        from deep_translator import (
+            GoogleTranslator,  # lazy import – optional dependency
+        )
         translated = GoogleTranslator(source='auto', target=target_language).translate(text)
         return translated
     except Exception as e:

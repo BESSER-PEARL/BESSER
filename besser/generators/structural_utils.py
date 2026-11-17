@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
+from besser.BUML.metamodel.structural import (
+    AssociationClass,
+    Class,
+    DomainModel,
+    Property,
+)
 from besser.utilities import sort_by_timestamp
 
 # Last word of an attribute name that marks a stored secret, and the words before a last
@@ -78,7 +82,7 @@ def end_hidden_by_attribute(end: Property, cls: Class) -> bool:
     return not end.is_navigable and end.name in {attribute.name for attribute in cls.all_attributes()}
 
 
-def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
+def create_schema_accepts_end(end: Property, fkeys: dict[str, list[str]],
                               link_associations: frozenset = frozenset()) -> bool:
     """Whether the backend ``<Class>Create`` schema has a field for ``end``.
 
@@ -104,7 +108,7 @@ def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
     return fkeys.get(association.name, [""])[0] == near.type.name
 
 
-def display_attribute(attributes: List[Property]) -> Optional[Property]:
+def display_attribute(attributes: list[Property]) -> Property | None:
     """The attribute that labels a record among others of its class (a lookup's
     options, a lookup column), or ``None`` when there are no attributes.
 
@@ -142,7 +146,7 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
     )
 
 
-def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
+def form_parent_ends(domain_class: Class, model: DomainModel) -> list[Property]:
     """The ends through which a new record of ``domain_class`` references exactly
     one record (an order line's order), oldest first: both ends of the
     association an association class materializes, else each navigable to-one
@@ -165,11 +169,11 @@ def _sorted_association_ends(association) -> list:
     return sorted(association.ends, key=lambda end: (end.type.name, end.name or ""))
 
 
-def get_foreign_keys(model: DomainModel) -> Dict[str, List[str]]:
+def get_foreign_keys(model: DomainModel) -> dict[str, list[str]]:
     """
     Return a mapping of association name -> [class_name_with_fk, fk_property_name].
     """
-    fkeys: Dict[str, List[str]] = {}
+    fkeys: dict[str, list[str]] = {}
 
     for association in model.associations:
         ends = _sorted_association_ends(association)
@@ -227,7 +231,7 @@ def get_deferred_fk_associations(model: DomainModel) -> set:
     # Edge: the table holding the FK depends on the table it points at.
     # Only NOT NULL FKs constrain creation order, so only they can form a
     # blocking cycle — a nullable one is already deferrable.
-    edges: Dict[str, List[tuple]] = {}
+    edges: dict[str, list[tuple]] = {}
     for assoc_name, owner in fkeys.items():
         owner_class, fk_end_name = owner[0], owner[1]
         target = required_by_end.get((assoc_name, fk_end_name))
@@ -244,9 +248,9 @@ def get_deferred_fk_associations(model: DomainModel) -> set:
         deferred.add(max(cycle))
 
 
-def _required_association_ends(model: DomainModel) -> Dict[tuple, str]:
+def _required_association_ends(model: DomainModel) -> dict[tuple, str]:
     """(association name, end name) -> target class, for REQUIRED ends only."""
-    required: Dict[tuple, str] = {}
+    required: dict[tuple, str] = {}
     for association in model.associations:
         ends = _sorted_association_ends(association)
         if len(ends) != 2:
@@ -257,16 +261,16 @@ def _required_association_ends(model: DomainModel) -> Dict[tuple, str]:
     return required
 
 
-def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
+def _find_cycle(edges: dict[str, list[tuple]], deferred: set) -> set:
     """Return the association names on one cycle, or an empty set.
 
     Only the associations actually ON the cycle are returned, not the whole
     search path — deferring an edge that merely leads to a cycle would not
     break it, and would make a second FK nullable for nothing.
     """
-    colour: Dict[str, int] = {}  # 0 = on the current path, 1 = finished
-    path_nodes: List[str] = []
-    path_assocs: List[str] = []  # edge i goes from path_nodes[i] to [i+1]
+    colour: dict[str, int] = {}  # 0 = on the current path, 1 = finished
+    path_nodes: list[str] = []
+    path_assocs: list[str] = []  # edge i goes from path_nodes[i] to [i+1]
 
     def visit(node: str) -> set:
         colour[node] = 0
@@ -303,7 +307,7 @@ def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
 _PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float"}
 
 
-def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
+def get_pk_py_types(model: DomainModel) -> dict[str, str]:
     """Class name -> python type of its primary key (default 'int').
 
     The PK selection mirrors the SQLAlchemy generator: the ``is_id``
@@ -341,7 +345,7 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
                 return inherited
         return None
 
-    pk_types: Dict[str, str] = {}
+    pk_types: dict[str, str] = {}
     for cls in model.get_classes():
         resolved = _resolve(cls, set())
         if resolved is not None:

@@ -3,11 +3,20 @@ __all__ = ["csv_to_domain_model"]
 import csv
 import os
 import re
+
 from besser.BUML.metamodel.structural.structural import (
-    DomainModel, Class, Property, StringType, IntegerType,
-    FloatType, BooleanType, BinaryAssociation, Multiplicity,
-    UNLIMITED_MAX_MULTIPLICITY
+    UNLIMITED_MAX_MULTIPLICITY,
+    BinaryAssociation,
+    BooleanType,
+    Class,
+    DomainModel,
+    FloatType,
+    IntegerType,
+    Multiplicity,
+    Property,
+    StringType,
 )
+
 
 def infer_type(values):
     """Infer the BUML type from a list of values."""

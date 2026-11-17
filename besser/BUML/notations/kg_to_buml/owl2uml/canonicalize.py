@@ -12,7 +12,7 @@ from rdflib.namespace import OWL
 
 from besser.BUML.notations.kg_to_buml._common import _unique_name
 
-from .naming import local_name, sanitize, namespace_hint
+from .naming import local_name, namespace_hint, sanitize
 
 
 class Canonicalizer:

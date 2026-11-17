@@ -9,9 +9,26 @@ associations, generalizations, attributes, methods and their relationships.
 import logging
 import re
 import xml.etree.ElementTree as ET
+
 from besser.BUML.metamodel.structural import (
-    DomainModel, Class, Property, Multiplicity, BinaryAssociation,
-    Enumeration, EnumerationLiteral, Generalization, Method, Parameter, StringType, IntegerType, FloatType, BooleanType, TimeType, DateType, DateTimeType, TimeDeltaType
+    BinaryAssociation,
+    BooleanType,
+    Class,
+    DateTimeType,
+    DateType,
+    DomainModel,
+    Enumeration,
+    EnumerationLiteral,
+    FloatType,
+    Generalization,
+    IntegerType,
+    Method,
+    Multiplicity,
+    Parameter,
+    Property,
+    StringType,
+    TimeDeltaType,
+    TimeType,
 )
 from besser.utilities import domain_model_to_code
 
@@ -471,7 +488,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                                         source_label = f"{source_class}_end"
                                     else:
                                         source_label = clean_value + "_non_navigable" if start else clean_value
-                                    source_multiplicity = multiplicity if not forced_source_multiplicity else forced_source_multiplicity
+                                    source_multiplicity = forced_source_multiplicity if forced_source_multiplicity else multiplicity
                                 else:
                                     # If it starts with capital, it's an association name
                                     if clean_value and clean_value[0].isupper():
@@ -479,7 +496,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                                         target_label = f"{target_class}_end"
                                     else:
                                         target_label = clean_value + "_non_navigable" if not start else clean_value
-                                    target_multiplicity = multiplicity if not forced_target_multiplicity else forced_target_multiplicity
+                                    target_multiplicity = forced_target_multiplicity if forced_target_multiplicity else multiplicity
 
             # Add the association if both classes are found
             if source_class and target_class:
@@ -606,7 +623,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                                         source_label = f"{source_class}_end"
                                     else:
                                         source_label = clean_value + "_composite" if start else clean_value
-                                    source_multiplicity = multiplicity if not forced_source_multiplicity else forced_source_multiplicity
+                                    source_multiplicity = forced_source_multiplicity if forced_source_multiplicity else multiplicity
                                 else:
                                     # If it starts with capital, it's an association name
                                     if clean_value and clean_value[0].isupper():
@@ -614,7 +631,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                                         target_label = f"{target_class}_end"
                                     else:
                                         target_label = clean_value + "_composite" if not start else clean_value
-                                    target_multiplicity = multiplicity if not forced_target_multiplicity else forced_target_multiplicity
+                                    target_multiplicity = forced_target_multiplicity if forced_target_multiplicity else multiplicity
 
             # Add the association if both classes are found
             if source_class and target_class:

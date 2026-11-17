@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 
 # Default values applied when callers omit them. They mirror the spec
 # defaults documented in uml-v4-shape.md.
@@ -32,7 +33,7 @@ _V3_HANDLE_TO_V4 = {
 _V3_CORNER_HANDLE = re.compile(r"^(top|bottom|left|right)(top|bottom|left|right)$", re.IGNORECASE)
 
 
-def normalize_handle(handle: Optional[str]) -> Optional[str]:
+def normalize_handle(handle: str | None) -> str | None:
     """Return the v4 handle id (``right``, ``top-left``...) for a stored handle.
 
     Older exports carry v3 directions (``Right``, ``Up``, ``Topleft``); React
@@ -168,10 +169,10 @@ def make_node(
     type_: str,
     data: dict,
     position: dict,
-    parent_id: Optional[str] = None,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    measured: Optional[dict] = None,
+    parent_id: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    measured: dict | None = None,
     **extra: Any,
 ) -> dict:
     """Build a v4 React-Flow node.
@@ -212,7 +213,7 @@ def make_edge(
     source: str,
     target: str,
     type_: str,
-    data: Optional[dict] = None,
+    data: dict | None = None,
     source_handle: str = "right",
     target_handle: str = "left",
     **extra: Any,

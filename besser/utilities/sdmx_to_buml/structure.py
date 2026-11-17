@@ -12,7 +12,6 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Optional
 from xml.parsers import expat
 
 logger = logging.getLogger(__name__)
@@ -25,7 +24,7 @@ class Code:
     """A code of a codelist, with its name and (optional) parent code."""
     id: str
     name: str
-    parent: Optional[str] = None
+    parent: str | None = None
 
 
 @dataclass
@@ -57,10 +56,10 @@ class Component:
     id: str
     kind: str  # "dimension" | "time" | "attribute" | "measure"
     position: int = 0
-    concept: Optional[str] = None
-    codelist_ref: Optional[str] = None  # codelist id
-    name: Optional[str] = None
-    codelist_source: Optional[StructureRef] = None  # the full codelist reference, to fetch it when missing
+    concept: str | None = None
+    codelist_ref: str | None = None  # codelist id
+    name: str | None = None
+    codelist_source: StructureRef | None = None  # the full codelist reference, to fetch it when missing
 
 
 @dataclass
@@ -73,9 +72,9 @@ class DataStructure:
     dataflow_id: str
     dataflow_name: str
     dimensions: list[Component]
-    time_dimension: Optional[Component]
+    time_dimension: Component | None
     attributes: list[Component]
-    measure: Optional[Component]
+    measure: Component | None
     codelists: dict[str, Codelist]
     # Codes actually present in the data, per dimension (SDMX "Actual" content constraint);
     # falls back to "Allowed" constraints. Empty when the provider sends none.
@@ -83,9 +82,9 @@ class DataStructure:
     # Annotations of the dataflow and the DSD: list of (type, title, text).
     annotations: list[tuple[str, str, str]] = field(default_factory=list)
     # Parent of each code per dimension, from a hierarchical codelist (e.g. .Stat Suite HIER_CONTEXT).
-    hierarchies: dict[str, dict[str, Optional[str]]] = field(default_factory=dict)
+    hierarchies: dict[str, dict[str, str | None]] = field(default_factory=dict)
 
-    def codelist_for(self, comp: Component) -> Optional[Codelist]:
+    def codelist_for(self, comp: Component) -> Codelist | None:
         """The codelist of a component, or None when it is not coded (or not in the message)."""
         return self.codelists.get(comp.codelist_ref) if comp.codelist_ref else None
 
@@ -160,7 +159,7 @@ def _children(el: ET.Element, name: str) -> list[ET.Element]:
     return [c for c in el if _local(c.tag) == name]
 
 
-def _child(el: Optional[ET.Element], name: str) -> Optional[ET.Element]:
+def _child(el: ET.Element | None, name: str) -> ET.Element | None:
     if el is None:
         return None
     for c in el:
@@ -184,7 +183,7 @@ def _name(el: ET.Element, lang: str = "en") -> str:
     return el.get("id", "")
 
 
-def _ref(el: Optional[ET.Element]) -> Optional[StructureRef]:
+def _ref(el: ET.Element | None) -> StructureRef | None:
     """The first <Ref> (or URN) below ``el``, as a reference."""
     if el is None:
         return None
@@ -199,7 +198,7 @@ def _ref(el: Optional[ET.Element]) -> Optional[StructureRef]:
     return None
 
 
-def _ref_id(el: Optional[ET.Element]) -> Optional[str]:
+def _ref_id(el: ET.Element | None) -> str | None:
     ref = _ref(el)
     return ref.id if ref else None
 
@@ -227,11 +226,11 @@ def _parse_codelists(root: ET.Element, lang: str) -> dict[str, Codelist]:
     return out
 
 
-def _text(el: Optional[ET.Element]) -> str:
+def _text(el: ET.Element | None) -> str:
     return (el.text or "").strip() if el is not None else ""
 
 
-def _annotations(el: Optional[ET.Element]) -> list[tuple[str, str, str]]:
+def _annotations(el: ET.Element | None) -> list[tuple[str, str, str]]:
     anns = _child(el, "Annotations")
     if anns is None:
         return []
@@ -243,7 +242,7 @@ def _annotations(el: Optional[ET.Element]) -> list[tuple[str, str, str]]:
     return out
 
 
-def _parse_constraints(root: ET.Element, flow_id: Optional[str]) -> dict[str, list[str]]:
+def _parse_constraints(root: ET.Element, flow_id: str | None) -> dict[str, list[str]]:
     """Codes per dimension from content constraints: "Actual" wins over "Allowed"."""
     by_type: dict[str, dict[str, list[str]]] = {"Actual": {}, "Allowed": {}}
     for cc in _descendants(root, "ContentConstraint"):
@@ -269,12 +268,12 @@ def _parse_constraints(root: ET.Element, flow_id: Optional[str]) -> dict[str, li
     return merged
 
 
-def parse_constraint(xml: bytes | str, dataflow_id: Optional[str] = None) -> dict[str, list[str]]:
+def parse_constraint(xml: bytes | str, dataflow_id: str | None = None) -> dict[str, list[str]]:
     """Codes per dimension from a standalone content-constraint message."""
     return _parse_constraints(_fromstring(xml), dataflow_id)
 
 
-def parse_hierarchy(xml: bytes | str, hierarchy_id: Optional[str] = None) -> dict[str, Optional[str]]:
+def parse_hierarchy(xml: bytes | str, hierarchy_id: str | None = None) -> dict[str, str | None]:
     """Parent of each code in an SDMX 2.1 HierarchicalCodelist (one hierarchy)."""
     root = _fromstring(xml)
     hierarchies = _descendants(root, "Hierarchy")
@@ -284,13 +283,13 @@ def parse_hierarchy(xml: bytes | str, hierarchy_id: Optional[str] = None) -> dic
             logger.warning("Hierarchy %r not in the hierarchical codelist; using %r instead",
                            hierarchy_id, hierarchies[0].get("id"))
         hierarchies = named or hierarchies
-    parents: dict[str, Optional[str]] = {}
+    parents: dict[str, str | None] = {}
 
     def code_of(hc: ET.Element) -> str:
         cid = _ref_id(_child(hc, "CodeID")) or _ref_id(_child(hc, "Code"))
         return cid or hc.get("id", "")
 
-    def walk(hc: ET.Element, parent: Optional[str]) -> None:
+    def walk(hc: ET.Element, parent: str | None) -> None:
         code = code_of(hc)
         parents.setdefault(code, parent)
         for child in _children(hc, "HierarchicalCode"):
@@ -305,7 +304,7 @@ def parse_hierarchy(xml: bytes | str, hierarchy_id: Optional[str] = None) -> dic
 @dataclass
 class _Concept:
     name: str
-    core: Optional[StructureRef]  # the codelist of the concept's core representation
+    core: StructureRef | None  # the codelist of the concept's core representation
 
 
 def _parse_concepts(root: ET.Element, lang: str) -> dict[str, _Concept]:
@@ -344,7 +343,7 @@ def _component(el: ET.Element, kind: str, concepts: dict[str, _Concept]) -> Comp
     )
 
 
-def _select_flow(flows: list[ET.Element], dataflow_id: Optional[str]) -> Optional[ET.Element]:
+def _select_flow(flows: list[ET.Element], dataflow_id: str | None) -> ET.Element | None:
     """The dataflow ``dataflow_id`` (case-insensitive), else the only or first one when no id is asked.
 
     Raises:
@@ -361,8 +360,8 @@ def _select_flow(flows: list[ET.Element], dataflow_id: Optional[str]) -> Optiona
     return flow
 
 
-def dataflow_structure_ref(xml: bytes | str, dataflow_id: Optional[str] = None,
-                           lang: str = "en") -> Optional[tuple[StructureRef, str, str]]:
+def dataflow_structure_ref(xml: bytes | str, dataflow_id: str | None = None,
+                           lang: str = "en") -> tuple[StructureRef, str, str] | None:
     """For a message that holds the dataflow only: (its data structure reference, flow id, flow name).
 
     Raises:
@@ -376,7 +375,7 @@ def dataflow_structure_ref(xml: bytes | str, dataflow_id: Optional[str] = None,
     return (ref, flow.get("id", ""), _name(flow, lang)) if ref else None
 
 
-def parse_structure(xml: bytes | str, dataflow_id: Optional[str] = None, lang: str = "en") -> DataStructure:
+def parse_structure(xml: bytes | str, dataflow_id: str | None = None, lang: str = "en") -> DataStructure:
     """Parse an SDMX-ML 2.1 structure message.
 
     ``xml`` should contain the data structure definition and, ideally, its codelists

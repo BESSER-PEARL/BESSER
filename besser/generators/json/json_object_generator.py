@@ -1,6 +1,6 @@
 import json
 from datetime import date, datetime, time, timedelta
-from typing import Any, Dict, List
+from typing import Any
 
 from besser.BUML.metamodel.object import ObjectModel
 from besser.BUML.metamodel.object.object import DataValue
@@ -24,13 +24,13 @@ class JSONObjectGenerator(GeneratorInterface):
         with open(file_path, "w", encoding="utf-8") as outfile:
             json.dump(payload, outfile, indent=2, ensure_ascii=False)
 
-    def _build_document(self) -> Dict[str, Any]:
+    def _build_document(self) -> dict[str, Any]:
         objects = sorted(self.model.objects, key=lambda obj: obj.name_.lower())
         relationships = self._build_relationship_index(objects)
 
         items = []
         for obj in objects:
-            entry: Dict[str, Any] = {
+            entry: dict[str, Any] = {
                 "id": obj.name_,
                 "class": obj.classifier.name,
             }
@@ -45,7 +45,7 @@ class JSONObjectGenerator(GeneratorInterface):
 
             items.append(entry)
 
-        document: Dict[str, Any] = {
+        document: dict[str, Any] = {
             "name": self.model.name,
             "objects": items,
         }
@@ -56,8 +56,8 @@ class JSONObjectGenerator(GeneratorInterface):
 
         return document
 
-    def _serialize_attributes(self, obj) -> Dict[str, Any]:
-        data: Dict[str, Any] = {}
+    def _serialize_attributes(self, obj) -> dict[str, Any]:
+        data: dict[str, Any] = {}
         for slot in getattr(obj, "slots", []) or []:
             attribute = getattr(slot, "attribute", None)
             if not attribute:
@@ -66,8 +66,8 @@ class JSONObjectGenerator(GeneratorInterface):
             data[attribute.name] = self._serialize_value(value)
         return data
 
-    def _build_relationship_index(self, objects) -> Dict[str, Dict[str, List[str]]]:
-        rel_index: Dict[str, Dict[str, List[str]]] = {obj.name_: {} for obj in objects}
+    def _build_relationship_index(self, objects) -> dict[str, dict[str, list[str]]]:
+        rel_index: dict[str, dict[str, list[str]]] = {obj.name_: {} for obj in objects}
         link_set = getattr(self.model, "links", set()) or []
 
         for link in link_set:

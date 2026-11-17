@@ -19,17 +19,16 @@ stay symmetric.
 """
 
 import re
-from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
+    LLM,
+    RAG,
     AgentCategory,
     AgenticComponent,
     AgenticEdgeKind,
     Component,
     Database,
-    LLM,
     Locality as ComponentLocality,
-    RAG,
     Skill,
     Tool,
 )
@@ -47,7 +46,6 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     NODE_KIND_TOKENS,
 )
 
-
 # Separator pattern: comma OR whitespace runs. WME emits a single token in
 # practice, but the metamodel allows multi-stereotype lists so split tolerantly.
 _TOKEN_SPLIT = re.compile(r"[,\s]+")
@@ -63,7 +61,7 @@ def normalise_token(token: str) -> str:
     return cleaned.lower()
 
 
-def tokenise(raw: Optional[str]) -> list:
+def tokenise(raw: str | None) -> list:
     """Split a raw stereotype string into normalised tokens.
 
     Empty / None / whitespace-only / lone guillemets all return ``[]``.
@@ -76,7 +74,7 @@ def tokenise(raw: Optional[str]) -> list:
     return [p for p in parts if p]
 
 
-def extract_permission_scopes(raw: Optional[str]) -> list:
+def extract_permission_scopes(raw: str | None) -> list:
     """Return the list of permission-scope strings from a stereotype suffix.
 
     Parses one ``{permission: scope1, scope2}`` suffix per stereotype
@@ -93,7 +91,7 @@ def extract_permission_scopes(raw: Optional[str]) -> list:
     return [s.strip() for s in scopes_blob.split(",") if s.strip()]
 
 
-def parse_component_node_subtype(raw: Optional[str]) -> Optional[str]:
+def parse_component_node_subtype(raw: str | None) -> str | None:
     """Return the BUML class name (``"Skill"`` / ``"Tool"`` / ``"LLM"`` /
     ``"Database"`` / ``"RAG"``) if the stereotype string promotes a bare
     ``Component`` to a subclass, else ``None``.
@@ -107,7 +105,7 @@ def parse_component_node_subtype(raw: Optional[str]) -> Optional[str]:
     return None
 
 
-def parse_agentic_edge_kind(raw: Optional[str]) -> Optional[AgenticEdgeKind]:
+def parse_agentic_edge_kind(raw: str | None) -> AgenticEdgeKind | None:
     """Return the ``AgenticEdgeKind`` matching the first agentic-kind token,
     or ``None`` if the stereotype carries no agentic-kind token."""
     for token in tokenise(raw):
@@ -116,13 +114,13 @@ def parse_agentic_edge_kind(raw: Optional[str]) -> Optional[AgenticEdgeKind]:
     return None
 
 
-def agentic_edge_extra_tokens(raw: Optional[str], kind: AgenticEdgeKind) -> list:
+def agentic_edge_extra_tokens(raw: str | None, kind: AgenticEdgeKind) -> list:
     """Return the tokens of an AgenticEdge stereotype other than its kind token
     (the permission suffix is not a token)."""
     return [token for token in tokenise(raw) if token != kind.value]
 
 
-def stereotype_has_agentic_tokens(raw: Optional[str]) -> bool:
+def stereotype_has_agentic_tokens(raw: str | None) -> bool:
     """True if the stereotype string carries any token that requires an
     ``AgenticComponent`` (an agent-category token).
 
@@ -132,10 +130,7 @@ def stereotype_has_agentic_tokens(raw: Optional[str]) -> bool:
     stereotype is likewise *not* agentic: a human has no implementation and
     stays a plain ``Component``.
     """
-    for token in tokenise(raw):
-        if token in AGENT_CATEGORY_TOKENS:
-            return True
-    return False
+    return any(token in AGENT_CATEGORY_TOKENS for token in tokenise(raw))
 
 
 def _keep_free_form(element, tokens: list) -> None:
@@ -147,7 +142,7 @@ def _keep_free_form(element, tokens: list) -> None:
     element.stereotypes = existing
 
 
-def apply_component_stereotype_tokens(component: Component, raw: Optional[str]) -> None:
+def apply_component_stereotype_tokens(component: Component, raw: str | None) -> None:
     """Apply WME stereotype tokens to a Component (or AgenticComponent / Skill /
     Tool / Subsystem).
 
@@ -175,7 +170,7 @@ def apply_component_stereotype_tokens(component: Component, raw: Optional[str]) 
     _keep_free_form(component, leftovers)
 
 
-def apply_node_stereotype_tokens(node: Node, raw: Optional[str]) -> None:
+def apply_node_stereotype_tokens(node: Node, raw: str | None) -> None:
     """Apply WME stereotype tokens to a Deployment Node.
 
     «device» / «executionEnvironment» set ``kind``; locality tokens set
@@ -193,7 +188,7 @@ def apply_node_stereotype_tokens(node: Node, raw: Optional[str]) -> None:
     _keep_free_form(node, leftovers)
 
 
-def apply_artifact_stereotype_tokens(artifact: Artifact, raw: Optional[str]) -> None:
+def apply_artifact_stereotype_tokens(artifact: Artifact, raw: str | None) -> None:
     """Apply WME stereotype tokens to a Deployment Artifact. Only locality is
     typed; everything else lands in ``stereotypes``."""
     leftovers = []

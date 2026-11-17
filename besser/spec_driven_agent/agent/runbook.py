@@ -33,8 +33,8 @@ import json
 import logging
 import os
 import stat
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 from besser.spec_driven_agent.pipeline.constants import (
     _RECIPE_EXCLUDED_DIRS,
@@ -42,7 +42,13 @@ from besser.spec_driven_agent.pipeline.constants import (
     is_excluded_output_file,
 )
 from besser.spec_driven_agent.settings import AgentSettings
-from besser.utilities.workspace_fs import is_plain_relpath, open_plain, open_plain_write, remove_plain, walk_plain
+from besser.utilities.workspace_fs import (
+    is_plain_relpath,
+    open_plain,
+    open_plain_write,
+    remove_plain,
+    walk_plain,
+)
 
 logger = logging.getLogger(__name__)
 

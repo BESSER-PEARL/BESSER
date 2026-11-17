@@ -1,7 +1,7 @@
 from abc import ABC
-from typing import List
 from enum import Enum
-from besser.BUML.metamodel.structural import NamedElement, Model
+
+from besser.BUML.metamodel.structural import Model, NamedElement
 
 
 class ControlState(Enum):
@@ -57,7 +57,7 @@ class QuantumRegister(NamedElement):
     def __init__(self, name: str, size: int):
         super().__init__(name)
         self.size: int = size
-        self.qubits: List['Qubit'] = [Qubit(i, i) for i in range(size)]
+        self.qubits: list[Qubit] = [Qubit(i, i) for i in range(size)]
 
     def __repr__(self):
         return f"QuantumRegister(name='{self.name}', size={self.size})"
@@ -70,7 +70,7 @@ class ClassicalRegister(NamedElement):
     def __init__(self, name: str, size: int):
         super().__init__(name)
         self.size: int = size
-        self.bits: List['ClassicalBit'] = [ClassicalBit(i, i) for i in range(size)]
+        self.bits: list[ClassicalBit] = [ClassicalBit(i, i) for i in range(size)]
 
     def __repr__(self):
         return f"ClassicalRegister(name='{self.name}', size={self.size})"
@@ -114,9 +114,9 @@ class QuantumCircuit(Model):
     """
     def __init__(self, name: str, qubits: int = 0):
         super().__init__(name)
-        self.qregs: List[QuantumRegister] = []
-        self.cregs: List[ClassicalRegister] = []
-        self.operations: List['QuantumOperation'] = []
+        self.qregs: list[QuantumRegister] = []
+        self.cregs: list[ClassicalRegister] = []
+        self.operations: list[QuantumOperation] = []
 
         # Create a default quantum register if qubits > 0
         if qubits > 0:
@@ -172,11 +172,11 @@ class QuantumOperation(NamedElement, ABC):
     """
     Abstract base class for all quantum operations.
     """
-    def __init__(self, name: str, target_qubits: List[int], control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, name: str, target_qubits: list[int], control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(name)
-        self.target_qubits: List[int] = target_qubits
-        self.control_qubits: List[int] = control_qubits if control_qubits else []
-        self.control_states: List[ControlState] = control_states if control_states else [ControlState.CONTROL] * len(self.control_qubits)
+        self.target_qubits: list[int] = target_qubits
+        self.control_qubits: list[int] = control_qubits if control_qubits else []
+        self.control_states: list[ControlState] = control_states if control_states else [ControlState.CONTROL] * len(self.control_qubits)
 
 
 class Measurement(QuantumOperation):
@@ -227,10 +227,10 @@ class CustomGate(Gate):
         control_qubits: Optional list of control qubit indices
         control_states: Optional list of control states
     """
-    def __init__(self, name: str, target_qubits: List[int], definition: GateDefinition = None, gates: List['Gate'] = None, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, name: str, target_qubits: list[int], definition: GateDefinition = None, gates: list['Gate'] = None, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(name, target_qubits, control_qubits, control_states)
         self.definition: GateDefinition = definition
-        self.gates: List['Gate'] = gates if gates else []
+        self.gates: list[Gate] = gates if gates else []
 
     def __repr__(self):
         return f"CustomGate(name='{self.name}', targets={self.target_qubits}, gates={len(self.gates)})"
@@ -240,10 +240,10 @@ class FunctionGate(Gate):
     """
     Represents a function gate defined by a nested circuit.
     """
-    def __init__(self, name: str, target_qubits: List[int], definition: GateDefinition = None, gates: List['Gate'] = None, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, name: str, target_qubits: list[int], definition: GateDefinition = None, gates: list['Gate'] = None, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(name, target_qubits, control_qubits, control_states)
         self.definition: GateDefinition = definition
-        self.gates: List['Gate'] = gates if gates else []
+        self.gates: list[Gate] = gates if gates else []
 
     def __repr__(self):
         return f"FunctionGate(name='{self.name}', targets={self.target_qubits}, gates={len(self.gates)})"
@@ -253,7 +253,7 @@ class InputGate(Gate):
     """
     Represents input setting gates (InputA, InputB, etc.).
     """
-    def __init__(self, input_type: str, target_qubits: List[int], value: str = None):
+    def __init__(self, input_type: str, target_qubits: list[int], value: str = None):
         super().__init__(input_type, target_qubits)
         self.input_type: str = input_type
         self.value: str = value
@@ -270,7 +270,7 @@ class SingleBitGate(Gate, ABC):
     """
     Abstract base class for single-qubit gates.
     """
-    def __init__(self, name: str, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, name: str, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(name, [target_qubit], control_qubits, control_states)
 
 
@@ -285,20 +285,20 @@ class ArithmeticGate(Gate, ABC):
     """
     Abstract base class for arithmetic operations.
     """
-    def __init__(self, operation_type: str, target_qubits: List[int], input_qubits: List[int] = None, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, operation_type: str, target_qubits: list[int], input_qubits: list[int] = None, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(operation_type, target_qubits, control_qubits, control_states)
         self.operation_type: str = operation_type
-        self.input_qubits: List[int] = input_qubits if input_qubits else []
+        self.input_qubits: list[int] = input_qubits if input_qubits else []
 
 
 class ComparisonGate(Gate):
     """
     Represents comparison operations (>, <, ==, etc.).
     """
-    def __init__(self, operation: str, target_qubits: List[int], input_qubits: List[int] = None, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, operation: str, target_qubits: list[int], input_qubits: list[int] = None, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(operation, target_qubits, control_qubits, control_states)
         self.operation: str = operation
-        self.input_qubits: List[int] = input_qubits if input_qubits else []
+        self.input_qubits: list[int] = input_qubits if input_qubits else []
 
     def __repr__(self):
         return f"ComparisonGate(op='{self.operation}', targets={self.target_qubits})"
@@ -310,7 +310,7 @@ class ComparisonGate(Gate):
 
 class PauliXGate(SingleBitGate):
     """Pauli-X gate (NOT gate)."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("X", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -319,7 +319,7 @@ class PauliXGate(SingleBitGate):
 
 class PauliYGate(SingleBitGate):
     """Pauli-Y gate."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("Y", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -328,7 +328,7 @@ class PauliYGate(SingleBitGate):
 
 class PauliZGate(SingleBitGate):
     """Pauli-Z gate."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("Z", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -337,7 +337,7 @@ class PauliZGate(SingleBitGate):
 
 class HadamardGate(SingleBitGate):
     """Hadamard gate."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("H", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -346,7 +346,7 @@ class HadamardGate(SingleBitGate):
 
 class TGate(SingleBitGate):
     """T gate (π/4 phase gate)."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("T", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -355,7 +355,7 @@ class TGate(SingleBitGate):
 
 class SGate(SingleBitGate):
     """S gate (π/2 phase gate)."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("S", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -364,7 +364,7 @@ class SGate(SingleBitGate):
 
 class PhaseGateZ(SingleBitGate):
     """Z phase gate."""
-    def __init__(self, target_qubit: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("Z", target_qubit, control_qubits, control_states)
 
     def __repr__(self):
@@ -373,7 +373,7 @@ class PhaseGateZ(SingleBitGate):
 
 class RXGate(SingleBitGate):
     """Rotation around X-axis gate."""
-    def __init__(self, target_qubit: int, theta: float, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, theta: float, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("RX", target_qubit, control_qubits, control_states)
         self.theta: float = theta
 
@@ -383,7 +383,7 @@ class RXGate(SingleBitGate):
 
 class RYGate(SingleBitGate):
     """Rotation around Y-axis gate."""
-    def __init__(self, target_qubit: int, theta: float, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, theta: float, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("RY", target_qubit, control_qubits, control_states)
         self.theta: float = theta
 
@@ -393,7 +393,7 @@ class RYGate(SingleBitGate):
 
 class RZGate(SingleBitGate):
     """Rotation around Z-axis gate."""
-    def __init__(self, target_qubit: int, theta: float, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, theta: float, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("RZ", target_qubit, control_qubits, control_states)
         self.theta: float = theta
 
@@ -471,7 +471,7 @@ class CHGate(MultiBitGate):
 
 class QFTGate(MultiBitGate):
     """Quantum Fourier Transform gate."""
-    def __init__(self, target_qubits: List[int], inverse: bool = False):
+    def __init__(self, target_qubits: list[int], inverse: bool = False):
         name = "QFT_DAG" if inverse else "QFT"
         super().__init__(name, target_qubits)
         self.inverse: bool = inverse
@@ -550,7 +550,7 @@ class iSwapGate(MultiBitGate):
 
 class SwapGate(MultiBitGate):
     """SWAP gate."""
-    def __init__(self, qubit1: int, qubit2: int, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, qubit1: int, qubit2: int, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("SWAP", [qubit1, qubit2], control_qubits, control_states)
 
     def __repr__(self):
@@ -588,7 +588,7 @@ class RZXGate(MultiBitGate):
 
 class PhaseGate(SingleBitGate):
     """General Phase gate."""
-    def __init__(self, target_qubit: int, angle: float, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, target_qubit: int, angle: float, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__("Phase", target_qubit, control_qubits, control_states)
         self.parameter: float = angle
 
@@ -598,7 +598,7 @@ class PhaseGate(SingleBitGate):
 
 class PhaseGradientGate(MultiBitGate):
     """Phase Gradient gate."""
-    def __init__(self, target_qubits: List[int], inverse: bool = False):
+    def __init__(self, target_qubits: list[int], inverse: bool = False):
         name = "PhaseGradient_DAG" if inverse else "PhaseGradient"
         super().__init__(name, target_qubits)
         self.inverse: bool = inverse
@@ -609,7 +609,7 @@ class PhaseGradientGate(MultiBitGate):
 
 class ModularArithmeticGate(ArithmeticGate):
     """Modular Arithmetic gate."""
-    def __init__(self, operation: str, target_qubits: List[int], modulo: int, input_qubits: List[int] = None, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, operation: str, target_qubits: list[int], modulo: int, input_qubits: list[int] = None, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(operation, target_qubits, input_qubits, control_qubits, control_states)
         self.modulo: int = modulo
 
@@ -619,7 +619,7 @@ class ModularArithmeticGate(ArithmeticGate):
 
 class DisplayOperation(QuantumOperation):
     """Display operation (Bloch sphere, Density matrix, etc.)."""
-    def __init__(self, display_type: str, target_qubits: List[int]):
+    def __init__(self, display_type: str, target_qubits: list[int]):
         super().__init__(display_type, target_qubits)
         self.display_type: str = display_type
 
@@ -629,7 +629,7 @@ class DisplayOperation(QuantumOperation):
 
 class TimeDependentGate(Gate):
     """Time-dependent gate."""
-    def __init__(self, type_name: str, target_qubits: List[int], parameter_expr: str, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, type_name: str, target_qubits: list[int], parameter_expr: str, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(type_name, target_qubits, control_qubits, control_states)
         self.type_name: str = type_name
         self.parameter_expr: str = parameter_expr
@@ -640,7 +640,7 @@ class TimeDependentGate(Gate):
 
 class SpacerGate(Gate):
     """Spacer gate (visual only)."""
-    def __init__(self, target_qubits: List[int]):
+    def __init__(self, target_qubits: list[int]):
         super().__init__("Spacer", target_qubits)
 
     def __repr__(self):
@@ -660,7 +660,7 @@ class PostSelection(QuantumOperation):
 
 class PrimitiveGate(Gate):
     """Generic primitive gate."""
-    def __init__(self, type_name: str, target_qubits: List[int]):
+    def __init__(self, type_name: str, target_qubits: list[int]):
         super().__init__(type_name, target_qubits)
         self.type_name: str = type_name
 
@@ -670,7 +670,7 @@ class PrimitiveGate(Gate):
 
 class ParametricGate(Gate):
     """Generic parametric gate."""
-    def __init__(self, type_name: str, target_qubits: List[int], parameter: float, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+    def __init__(self, type_name: str, target_qubits: list[int], parameter: float, control_qubits: list[int] = None, control_states: list[ControlState] = None):
         super().__init__(type_name, target_qubits, control_qubits, control_states)
         self.type_name: str = type_name
         self.parameter: float = parameter
@@ -681,7 +681,7 @@ class ParametricGate(Gate):
 
 class OrderGate(Gate):
     """Order gate (for QFT ordering etc)."""
-    def __init__(self, order_type: str, target_qubits: List[int]):
+    def __init__(self, order_type: str, target_qubits: list[int]):
         super().__init__(order_type, target_qubits)
         self.order_type: str = order_type
 

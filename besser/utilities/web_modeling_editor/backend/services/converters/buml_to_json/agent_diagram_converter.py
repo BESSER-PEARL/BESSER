@@ -14,23 +14,26 @@ import ast
 import logging
 import textwrap
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from besser.utilities.buml_code_builder.agent_model_builder import GUI_BUILDER_FUNCTION_PREFIX
-from ..json_to_buml.a2a_tags import format_a2a_line
-from .gui_diagram_converter import gui_buml_to_json
-from ._node_builders import make_edge, make_node
+from besser.utilities.buml_code_builder.agent_model_builder import (
+    GUI_BUILDER_FUNCTION_PREFIX,
+)
+
 from ...utils.layout_calculator import (
-    determine_connection_direction,
     calculate_connection_points,
     calculate_path_points,
     calculate_relationship_bounds,
+    determine_connection_direction,
 )
+from ..json_to_buml.a2a_tags import format_a2a_line
+from ._node_builders import make_edge, make_node
+from .gui_diagram_converter import gui_buml_to_json
 
 logger = logging.getLogger(__name__)
 
 
-def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, Any]]:
+def _extract_agent_guis(tree: ast.Module, content: str) -> dict[str, dict[str, Any]]:
     """Pull the agent GUIs out of the parsed agent module.
 
     ``agent_model_builder`` emits each GUI as a builder function followed by
@@ -46,8 +49,8 @@ def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, A
         node.name: node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name.startswith(GUI_BUILDER_FUNCTION_PREFIX)
     }
-    gui_jsons: Dict[str, Dict[str, Any]] = {}
-    consumed: List[ast.stmt] = []
+    gui_jsons: dict[str, dict[str, Any]] = {}
+    consumed: list[ast.stmt] = []
     for node in tree.body:
         call = node.value if isinstance(node, ast.Expr) else None
         if not (
@@ -71,7 +74,7 @@ def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, A
     return gui_jsons
 
 
-def analyze_function_node(node: ast.FunctionDef, source_code: str) -> Dict[str, Any]:
+def analyze_function_node(node: ast.FunctionDef, source_code: str) -> dict[str, Any]:
     """
     Analyze a function node to determine its reply type and content.
 
@@ -146,13 +149,13 @@ def analyze_function_node(node: ast.FunctionDef, source_code: str) -> Dict[str, 
     }
 
 
-def _note_unread(warnings: Optional[List[str]], what: str, error: Exception) -> None:
+def _note_unread(warnings: list[str] | None, what: str, error: Exception) -> None:
     """Record that ``what`` was left out of the diagram because reading it failed."""
     if warnings is not None:
         warnings.append(f"Left out {what} of the agent file that could not be read ({type(error).__name__}: {error}).")
 
 
-def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
+def _agent_buml_to_flat_json(content: str, warnings: list[str] | None = None) -> dict[str, Any]:
     """
     Convert an agent Python file content to JSON format matching the frontend structure.
 
@@ -178,7 +181,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
     tree = ast.parse(content)
     gui_jsons = _extract_agent_guis(tree, content)
     # gui id -> AgentGUI settings (persist/width/is_form) read from the GUIReplyAction calls
-    gui_settings: Dict[str, Dict[str, Any]] = {}
+    gui_settings: dict[str, dict[str, Any]] = {}
     # Track states and functions
     states = {}  # name -> state_id mapping
     functions = {}  # name -> function_node mapping
@@ -489,7 +492,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
     try:
         # Pre-pass: collect RAGVectorStore variable bindings (var_name → {embedding_provider, ...})
         # so they can be emitted back onto AgentRagElement when found in new_rag() calls.
-        rag_vector_store_vars: Dict[str, Dict] = {}
+        rag_vector_store_vars: dict[str, dict] = {}
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Assign)
@@ -499,7 +502,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                 and isinstance(node.value.func, ast.Name)
                 and node.value.func.id == "RAGVectorStore"
             ):
-                vs_info: Dict = {}
+                vs_info: dict = {}
                 for kw in node.value.keywords:
                     try:
                         vs_info[kw.arg] = ast.literal_eval(kw.value)
@@ -695,7 +698,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
             seen_primitive_calls.add(id(call_node))
 
             builder_attr = call_node.func.attr
-            primitive_kwargs: Dict[str, Any] = {}
+            primitive_kwargs: dict[str, Any] = {}
             for kw in call_node.keywords:
                 try:
                     primitive_kwargs[kw.arg] = ast.literal_eval(kw.value)
@@ -829,7 +832,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                         isinstance(node.value.args[0].args[0], ast.Constant) and
                         isinstance(node.value.args[0].args[0].value, str)
                         ):
-                        text_action: Dict[str, Any] = {
+                        text_action: dict[str, Any] = {
                             "type": "text",
                             "message": node.value.args[0].args[0].value,
                             "useSessionVars": False,
@@ -846,7 +849,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                         else:
                             actions[body_var].append(text_action)
                     elif node.value.args[0].func.id == 'LLMReply':
-                        llm_action: Dict[str, Any] = {
+                        llm_action: dict[str, Any] = {
                             "type": "llm",
                             "inputPromptMode": "last_user_message",
                             "customInputPrompt": "",
@@ -880,7 +883,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                         else:
                             actions[body_var].append(llm_action)
                     elif node.value.args[0].func.id == 'LLMChatReply':
-                        llm_chat_action: Dict[str, Any] = {
+                        llm_chat_action: dict[str, Any] = {
                             "type": "llm_chat",
                             "systemPromptUseSessionVars": False,
                             "storeInSession": "",
@@ -913,7 +916,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                             and isinstance(node.value.args[0].args[0].value, str)
                         ):
                             rag_db_name = node.value.args[0].args[0].value
-                        rag_action: Dict[str, Any] = {
+                        rag_action: dict[str, Any] = {
                             "type": "rag",
                             "inputPromptMode": "last_user_message",
                             "customInputPrompt": "",
@@ -995,7 +998,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                         else:
                             actions[body_var].append(db_action)
                     elif node.value.args[0].func.id == 'WebCrawlLLMReply':
-                        web_crawl_action: Dict[str, Any] = {
+                        web_crawl_action: dict[str, Any] = {
                             "type": "web_crawl_llm",
                             "initial_url": "",
                             "max_depth": 2,
@@ -1060,7 +1063,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                             'WebSocketReplyDataframe': 'ws_dataframe',
                             'WebSocketReplyPlotly': 'ws_plotly',
                         }
-                        ws_action: Dict[str, Any] = {"type": type_map[cls_name], "useSessionVars": False}
+                        ws_action: dict[str, Any] = {"type": type_map[cls_name], "useSessionVars": False}
                         for kw in node.value.args[0].keywords:
                             if kw.arg == 'options' and isinstance(kw.value, ast.List):
                                 opts = [elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)]
@@ -1144,9 +1147,9 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
         # their ``llm=...`` kwarg back to the registered LLM name.
         # Also collects full LLM definitions so we can emit AgentLLM elements
         # for each registered LLM.
-        llm_var_to_name: Dict[str, str] = {}
+        llm_var_to_name: dict[str, str] = {}
         # name -> {provider, parameters, num_previous_messages, global_context}
-        llm_definitions: Dict[str, Dict[str, Any]] = {}
+        llm_definitions: dict[str, dict[str, Any]] = {}
 
         _direct_llm_class_to_provider = {
             "LLMOpenAI": "openai",
@@ -1166,8 +1169,8 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
             "LLMOpenRouter": "openrouter",
         }
 
-        def _collect_llm_kwargs(call: ast.Call) -> Dict[str, Any]:
-            collected: Dict[str, Any] = {}
+        def _collect_llm_kwargs(call: ast.Call) -> dict[str, Any]:
+            collected: dict[str, Any] = {}
             for kw in call.keywords:
                 if kw.arg is None:
                     continue
@@ -1277,7 +1280,7 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                     state_id = str(uuid.uuid4())
                     state_name = var_name
                     is_initial = False
-                    rs_kwargs: Dict[str, Any] = {}
+                    rs_kwargs: dict[str, Any] = {}
                     llm_var_ref = None
                     llm_literal_name: str | None = None
 
@@ -2171,8 +2174,8 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
             'AgentIntent', 'AgentIntentBody', 'AgentRagElement',
             'AgentTool', 'AgentSkill', 'AgentWorkspace', 'AgentLLM', 'AgentGUI',
         }
-        canvas_elements: Dict[str, Any] = {}
-        component_elements: Dict[str, Any] = {}
+        canvas_elements: dict[str, Any] = {}
+        component_elements: dict[str, Any] = {}
         for eid, el in elements.items():
             if el.get('type') in _COMPONENT_TYPES:
                 # Strip canvas-only "bounds" – components are not positioned on canvas
@@ -2206,8 +2209,8 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
             'AgentIntent', 'AgentIntentBody', 'AgentRagElement',
             'AgentTool', 'AgentSkill', 'AgentWorkspace', 'AgentLLM', 'AgentGUI',
         }
-        canvas_elements_fb: Dict[str, Any] = {}
-        component_elements_fb: Dict[str, Any] = {}
+        canvas_elements_fb: dict[str, Any] = {}
+        component_elements_fb: dict[str, Any] = {}
         for eid, el in elements.items():
             if el.get('type') in _COMPONENT_TYPES_FALLBACK:
                 component_elements_fb[eid] = {k: v for k, v in el.items() if k != 'bounds'}
@@ -2262,9 +2265,9 @@ _ROW_DROP_KEYS = ("type", "owner", "bounds")
 _COMPONENT_DROP_KEYS = ("bounds", "llm", "numPreviousMessages")
 
 
-def _body_rows(elements: Dict[str, Any], ids: List[str]) -> List[Dict[str, Any]]:
+def _body_rows(elements: dict[str, Any], ids: list[str]) -> list[dict[str, Any]]:
     """Inline the body elements referenced by ``ids`` as v4 ``data.bodies`` rows."""
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     seen = set()
     for body_id in ids or []:
         if body_id in seen:
@@ -2288,11 +2291,11 @@ def _body_rows(elements: Dict[str, Any], ids: List[str]) -> List[Dict[str, Any]]
     return rows
 
 
-def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
+def _flat_to_v4(flat: dict[str, Any]) -> dict[str, Any]:
     """Turn the flat element index built by the parser into the v4 wire shape."""
-    elements: Dict[str, Any] = flat.get("elements") or {}
-    relationships: Dict[str, Any] = flat.get("relationships") or {}
-    components: Dict[str, Any] = dict(flat.get("components") or {})
+    elements: dict[str, Any] = flat.get("elements") or {}
+    relationships: dict[str, Any] = flat.get("relationships") or {}
+    components: dict[str, Any] = dict(flat.get("components") or {})
 
     # Component entries that ended up in ``elements`` (defensive) move out too.
     for element_id, element in list(elements.items()):
@@ -2312,13 +2315,13 @@ def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
             if target_id:
                 initial_state_ids.add(target_id)
 
-    nodes: List[Dict[str, Any]] = []
+    nodes: list[dict[str, Any]] = []
     for element_id, element in elements.items():
         element_type = element.get("type")
         bounds = element.get("bounds") or {}
         position = {"x": bounds.get("x", 0), "y": bounds.get("y", 0)}
         if element_type == "AgentState":
-            data: Dict[str, Any] = {
+            data: dict[str, Any] = {
                 "name": element.get("name", ""),
                 "initial": element_id in initial_state_ids,
                 "stateType": element.get("stateType") or "standard",
@@ -2349,7 +2352,7 @@ def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
                 position=position, width=bounds.get("width", 200), height=bounds.get("height", 100),
             ))
 
-    edges: List[Dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
     for rel_id, rel in relationships.items():
         rel_type = rel.get("type")
         source = rel.get("source") or {}
@@ -2362,7 +2365,7 @@ def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
         }
         if rel_type == "AgentStateTransition" and source_id not in initial_marker_ids:
             transition_type = rel.get("transitionType") or "predefined"
-            edge_data: Dict[str, Any] = {"name": rel.get("name") or "", "transitionType": transition_type}
+            edge_data: dict[str, Any] = {"name": rel.get("name") or "", "transitionType": transition_type}
             if transition_type == "custom":
                 custom = dict(rel.get("custom") or {})
                 custom.setdefault("event", "None")
@@ -2378,7 +2381,7 @@ def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
         elif rel_type == "Link":
             edges.append(make_edge(rel_id, source_id, target_id, "CommentLink", {}, **handles))
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "version": "4.0.0",
         "type": "AgentDiagram",
         "title": "",
@@ -2394,7 +2397,7 @@ def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def agent_buml_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
+def agent_buml_to_json(content: str, warnings: list[str] | None = None) -> dict[str, Any]:
     """Convert agent B-UML Python code to the v4 AgentDiagram wire shape.
 
     Canvas: ``AgentState`` nodes (inline ``data.bodies`` / ``data.fallbackBodies``
@@ -2413,7 +2416,7 @@ def agent_buml_to_json(content: str, warnings: Optional[List[str]] = None) -> Di
     return model
 
 
-def _read_a2a(content: str) -> Dict[str, Any]:
+def _read_a2a(content: str) -> dict[str, Any]:
     """The ``<agent>._a2a = {...}`` literal ``agent_model_to_code`` writes, or {}."""
     for node in ast.parse(content).body:
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -2426,7 +2429,7 @@ def _read_a2a(content: str) -> Dict[str, Any]:
     return {}
 
 
-def _restore_a2a_tags(model: Dict[str, Any], a2a: Dict[str, Any]) -> None:
+def _restore_a2a_tags(model: dict[str, Any], a2a: dict[str, Any]) -> None:
     """Put the a2a tags back where the editor keeps them: ``a2a:out`` lines on the
     state's ``data.description``, ``a2a:in`` on the transition's ``data.name``."""
     states = {n["id"]: n["data"] for n in model["nodes"] if n["type"] == "AgentState"}

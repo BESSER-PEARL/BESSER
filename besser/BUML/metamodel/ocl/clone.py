@@ -11,10 +11,19 @@ through ``Property.owner``.
 """
 
 from besser.BUML.metamodel.ocl.ocl import (
-    OperationCallExpression, LoopExp, IteratorExp, IfExp,
-    PropertyCallExpression, VariableExp, TypeExp, InfixOperator,
-    IntegerLiteralExpression, RealLiteralExpression,
-    BooleanLiteralExpression, StringLiteralExpression, DateLiteralExpression,
+    BooleanLiteralExpression,
+    DateLiteralExpression,
+    IfExp,
+    InfixOperator,
+    IntegerLiteralExpression,
+    IteratorExp,
+    LoopExp,
+    OperationCallExpression,
+    PropertyCallExpression,
+    RealLiteralExpression,
+    StringLiteralExpression,
+    TypeExp,
+    VariableExp,
 )
 
 

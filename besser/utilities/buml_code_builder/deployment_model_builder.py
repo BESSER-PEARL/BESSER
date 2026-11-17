@@ -8,7 +8,6 @@ is deterministic. Layouts pass through verbatim, cross-diagram references
 ``Multiplicity`` imports ``UNLIMITED_MAX_MULTIPLICITY`` only when needed.
 """
 
-from typing import Optional
 
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY
 from besser.BUML.metamodel.uml_deployment import (
@@ -28,7 +27,6 @@ from besser.utilities.buml_code_builder.common import (
     emit_layout_line,
 )
 from besser.utilities.utils import sort_by_timestamp
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -253,7 +251,7 @@ def _emit_relationship(rel, dispenser: NameDispenser, model_var_name: str) -> li
 # ---------------------------------------------------------------------------
 
 def deployment_model_to_code(model: DeploymentModel,
-                             file_path: Optional[str] = None,
+                             file_path: str | None = None,
                              model_var_name: str = "deployment_model") -> str:
     """Generate Python code that re-creates ``model`` on ``exec()``.
 

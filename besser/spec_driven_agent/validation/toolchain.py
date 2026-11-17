@@ -20,18 +20,18 @@ import logging
 import os
 import re as _re
 
-from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, run_bounded
+from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
+from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.validation.issues import (
+    _RUFF_BLOCKER_CODES,
+    _RUFF_LINE_RE,
     ValidationIssue,
     _check_did_not_run,
     required_check_unverified,
     required_dependency_setup,
-    _RUFF_BLOCKER_CODES,
-    _RUFF_LINE_RE,
 )
 from besser.utilities.workspace_fs import is_plain_file, open_plain_write, walk_plain
-from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 
 logger = logging.getLogger(__name__)
 
@@ -433,7 +433,10 @@ def _collect_tsc_issues(
     import shutil as _shutil
     import subprocess
 
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable,
+        run_confined,
+    )
 
     tsconfigs: list[str] = []
     workspace = os.path.realpath(output_dir)
@@ -692,9 +695,7 @@ def _demote_tsc_without_deps(
     demoted = 0
     for line in err_lines:
         match = _TSC_MISSING_MODULE_RE.search(line)
-        if match and match.group("spec").startswith("."):
-            real.append(line)
-        elif _is_real_undefined_name(line):
+        if match and match.group("spec").startswith(".") or _is_real_undefined_name(line):
             real.append(line)
         elif _TSC_SYNTAX_RE.search(line):
             # TS1xxx is the grammar, not the type system: an unparseable file
@@ -743,7 +744,9 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     import subprocess
 
     from besser.spec_driven_agent.execution.sandbox import (
-        SandboxUnavailable, run_confined, sandbox_home,
+        SandboxUnavailable,
+        run_confined,
+        sandbox_home,
     )
 
     cargo_bin = _shutil.which("cargo") or _shutil.which("cargo.exe")

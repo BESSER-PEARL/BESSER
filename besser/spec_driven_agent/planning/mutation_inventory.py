@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import ast
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
+
 from besser.spec_driven_agent.parsed_source import parse_source
 from besser.utilities.workspace_fs import walk_plain
-
 
 _SKIP = {"node_modules", "venv", "env", "dist", "build", "__pycache__", "tests", "test", "fixtures", "verification"}
 _WRITES = {"post", "put", "patch", "delete"}

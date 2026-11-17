@@ -18,7 +18,6 @@ The ``DockerComposeGenerator`` reads these attributes; an agent with none of
 them renders exactly as without a BPMN diagram.
 """
 
-from typing import Optional
 
 from besser.BUML.metamodel.bpmn import (
     AgenticGateway,
@@ -36,12 +35,12 @@ from besser.utilities.web_modeling_editor.backend.services.governance.govdsl_run
 )
 
 
-def _element_id(element) -> Optional[str]:
+def _element_id(element) -> str | None:
     """The editor id of a BPMN element (kept in its layout by the JSON processor)."""
     return element.layout.get("id") if element.layout else None
 
 
-def _agentic_lane(node) -> Optional[AgenticLane]:
+def _agentic_lane(node) -> AgenticLane | None:
     """The agent-linked lane ``node`` belongs to, or None."""
     if not isinstance(node, FlowNode):
         return None
@@ -75,7 +74,7 @@ def producer_agent_names(model: BPMNModel, gateway: AgenticGateway,
     return names
 
 
-def merge_state_for_gateway(agent, gateway_id: Optional[str]) -> Optional[str]:
+def merge_state_for_gateway(agent, gateway_id: str | None) -> str | None:
     """The agent state a governed gateway binds to, or None.
 
     The binding is the ``a2a:in;flow=<gateway-id>`` tag of the agent's guarded

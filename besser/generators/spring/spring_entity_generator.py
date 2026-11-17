@@ -1,7 +1,7 @@
 """Writes the JPA entity and enumeration classes of a generated Spring Boot project."""
 
 from collections import defaultdict
-from typing import Any, List, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation,
@@ -15,12 +15,15 @@ from besser.BUML.metamodel.structural import (
     TimeDeltaType,
     TimeType,
 )
-from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
+from besser.generators.spring._sub_generator import (
+    SpringSubGenerator,
+    build_environment,
+)
 from besser.generators.spring.java_types import (
+    is_many,
     java_type_for,
     java_type_import,
     java_visibility,
-    is_many,
     pluralize,
     to_java_accessor_suffix,
     to_java_class_name,
@@ -30,7 +33,7 @@ from besser.generators.spring.java_types import (
 )
 
 #: An association seen from one of its two sides: (association, source end, target end).
-AssociationView = Tuple[BinaryAssociation, Property, Property]
+AssociationView = tuple[BinaryAssociation, Property, Property]
 
 #: Java types Hibernate can auto-generate an identity value for.
 GENERATED_ID_TYPES = ("Integer", "Long")
@@ -45,7 +48,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         super().__init__(model, output_dir)
 
         self.package_name: str = validate_java_package(package_name)
-        self.association_views: dict[str, List[AssociationView]] = self._build_association_views(model)
+        self.association_views: dict[str, list[AssociationView]] = self._build_association_views(model)
         self.relation_owners: dict[BinaryAssociation, str] = self._get_relation_owner_map(model)
 
     def generate(self):
@@ -60,7 +63,7 @@ class SpringEntityGenerator(SpringSubGenerator):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _build_association_views(model: DomainModel) -> dict[str, List[AssociationView]]:
+    def _build_association_views(model: DomainModel) -> dict[str, list[AssociationView]]:
         """Index every navigable association side by the class that owns the field.
 
         Each binary association yields up to two *directed* views. Handling the
@@ -68,7 +71,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         views land in the same class, but with the two distinct role names
         instead of the same one twice.
         """
-        views: defaultdict[str, List[AssociationView]] = defaultdict(list)
+        views: defaultdict[str, list[AssociationView]] = defaultdict(list)
 
         for assoc in sorted(model.associations, key=lambda a: a.name):
             ends = sorted(assoc.ends, key=lambda end: (end.name, end.type.name))
@@ -112,8 +115,8 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         return owners
 
-    def _prepare_relations(self, views: List[AssociationView]) -> List[dict]:
-        relations: List[dict] = []
+    def _prepare_relations(self, views: list[AssociationView]) -> list[dict]:
+        relations: list[dict] = []
 
         for assoc, source, target in views:
             bidirectional: bool = source.is_navigable and target.is_navigable
@@ -153,7 +156,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             source_column: str = f"{to_snake_case(source.type.name)}_id"
             target_column: str = f"{to_snake_case(target.type.name)}_id"
 
-            annotations: List[str] = [
+            annotations: list[str] = [
                 f"@{relation}" + (f'(mappedBy = "{mapped_by}")' if mapped_by else "")
             ]
             if relation == "ManyToOne" or (owning and relation in ("OneToOne", "OneToMany")):
@@ -187,13 +190,13 @@ class SpringEntityGenerator(SpringSubGenerator):
     # Classes
     # ------------------------------------------------------------------
 
-    def _generate_class_file(self, cls: Class, views: List[AssociationView]):
+    def _generate_class_file(self, cls: Class, views: list[AssociationView]):
         class_name: str = to_java_class_name(cls.name)
         env = build_environment(trim_blocks=True, lstrip_blocks=True)
         entity_template = env.get_template("entity.java.j2")
 
-        relations: List[dict] = self._prepare_relations(views)
-        attributes: List[dict] = sorted(
+        relations: list[dict] = self._prepare_relations(views)
+        attributes: list[dict] = sorted(
             self._prepare_attributes(cls),
             key=lambda a: (not a["is_id"], not a["is_enum"], not a["is_list"], a["name"]),
         )
@@ -216,8 +219,8 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         self.write(f"{class_name}.java", entity_template.render(**context))
 
-    def _prepare_attributes(self, cls: Class) -> List[dict]:
-        attributes: List[dict] = []
+    def _prepare_attributes(self, cls: Class) -> list[dict]:
+        attributes: list[dict] = []
 
         for attr in cls.attributes:
             is_enum: bool = isinstance(attr.type, Enumeration) or any(
@@ -273,8 +276,8 @@ class SpringEntityGenerator(SpringSubGenerator):
             return f"{to_java_class_name(attr.type.name)}.{to_java_field_name(attr.default_value)}"
         return attr.default_value
 
-    def _prepare_methods(self, cls: Class) -> List[dict]:
-        methods: List[dict] = []
+    def _prepare_methods(self, cls: Class) -> list[dict]:
+        methods: list[dict] = []
 
         for method in sorted(cls.methods, key=lambda m: m.name):
             parameters = [
@@ -309,7 +312,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             "name": enum_name,
             # ``literals`` is a set: sorting keeps consecutive runs identical.
             "literals": sorted(
-                (to_java_field_name(literal.name) for literal in enum.literals)
+                to_java_field_name(literal.name) for literal in enum.literals
             ),
         }
 
@@ -320,7 +323,7 @@ class SpringEntityGenerator(SpringSubGenerator):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _get_mapping_imports(cls: Class, attributes: List[dict]) -> set[str]:
+    def _get_mapping_imports(cls: Class, attributes: list[dict]) -> set[str]:
         """The ``jakarta.persistence`` imports the class mapping actually uses."""
         if cls.is_abstract:
             imports = {"jakarta.persistence.MappedSuperclass"}
@@ -337,7 +340,7 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         return imports
 
-    def _get_specific_imports_for_class(self, cls: Class, relations: List[dict]) -> set[str]:
+    def _get_specific_imports_for_class(self, cls: Class, relations: list[dict]) -> set[str]:
         imports: set[str] = set()
 
         if any(isinstance(attr.type, Enumeration) or

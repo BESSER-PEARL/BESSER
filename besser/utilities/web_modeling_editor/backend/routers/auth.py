@@ -5,7 +5,7 @@ Holds the GitHub-session gate used by every router that requires a signed-in
 user, so the check (and its error messages) lives in one place.
 """
 
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from fastapi import HTTPException
 
@@ -19,8 +19,8 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.session_st
 
 def require_github_session(
     github_sessions: GitHubSessions,
-    github_session: Optional[str],
-    token_lookup: Optional[Callable[[GitHubSessions, str], Optional[str]]] = None,
+    github_session: str | None,
+    token_lookup: Callable[[GitHubSessions, str], str | None] | None = None,
 ) -> None:
     """Verify a GitHub OAuth session is present and active.
 

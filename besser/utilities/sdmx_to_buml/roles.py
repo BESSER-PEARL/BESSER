@@ -19,8 +19,8 @@ should use when the dimension is not being analysed, so that values are never do
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
 
 from besser.utilities.sdmx_to_buml.structure import Codelist, Component, DataStructure
 
@@ -66,14 +66,14 @@ class DimensionRole:
     id: str
     role: str
     label: str
-    total_code: Optional[str] = None
-    default_code: Optional[str] = None
-    hierarchy: Optional[str] = None  # "sdmx" | "prefix" | "hcl"
+    total_code: str | None = None
+    default_code: str | None = None
+    hierarchy: str | None = None  # "sdmx" | "prefix" | "hcl"
     used_codes: list[str] = field(default_factory=list)
     reason: str = ""
 
 
-def infer_prefix_parents(codes: Iterable[str]) -> dict[str, Optional[str]]:
+def infer_prefix_parents(codes: Iterable[str]) -> dict[str, str | None]:
     """Parent of each code: the longest other code that is a strict prefix of it.
 
     Works for nested numeric nomenclatures (``84`` > ``8471`` > ``847130`` > ``84713000``).
@@ -81,7 +81,7 @@ def infer_prefix_parents(codes: Iterable[str]) -> dict[str, Optional[str]]:
     """
     codes = list(codes)
     present = set(codes)
-    parents: dict[str, Optional[str]] = {}
+    parents: dict[str, str | None] = {}
     for code in codes:
         parent = None
         if code.isdigit():  # only numeric nomenclature codes nest by prefix
@@ -111,7 +111,7 @@ def looks_prefix_hierarchical(codes: Iterable[str]) -> bool:
     return with_parent / len(digit_codes) > _PREFIX_PARENT_SHARE
 
 
-def _label_of(codelist: Optional[Codelist], code: str) -> str:
+def _label_of(codelist: Codelist | None, code: str) -> str:
     if codelist and code in codelist.codes:
         return codelist.codes[code].name or code
     return code
@@ -123,7 +123,7 @@ def _iso_share(codes: list[str]) -> float:
     return sum(1 for c in codes if _ISO2.match(c)) / len(codes)
 
 
-def find_total(codelist: Optional[Codelist], used: list[str], parents: Optional[dict] = None) -> Optional[str]:
+def find_total(codelist: Codelist | None, used: list[str], parents: dict | None = None) -> str | None:
     """The code holding the total of a dimension, by SDMX conventions, labels, or the hierarchy root."""
     present = set(used)
     for code in _TOTAL_CODES:
@@ -139,7 +139,7 @@ def find_total(codelist: Optional[Codelist], used: list[str], parents: Optional[
     return None
 
 
-def _headline(codelist: Optional[Codelist], used: list[str]) -> Optional[str]:
+def _headline(codelist: Codelist | None, used: list[str]) -> str | None:
     if not used:
         return None
     best, best_score = used[0], 0
@@ -151,8 +151,8 @@ def _headline(codelist: Optional[Codelist], used: list[str]) -> Optional[str]:
     return best
 
 
-def _hierarchy_of(dsd: DataStructure, dim: Component, codelist: Optional[Codelist],
-                  forced_prefix: Optional[set[str]]):
+def _hierarchy_of(dsd: DataStructure, dim: Component, codelist: Codelist | None,
+                  forced_prefix: set[str] | None):
     if dim.id in dsd.hierarchies:
         return "hcl", dsd.hierarchies[dim.id]
     if codelist is not None and codelist.has_parents:
@@ -164,7 +164,7 @@ def _hierarchy_of(dsd: DataStructure, dim: Component, codelist: Optional[Codelis
     return None, None
 
 
-def detect_roles(dsd: DataStructure, prefix_hierarchy: Optional[Iterable[str]] = None) -> dict[str, DimensionRole]:
+def detect_roles(dsd: DataStructure, prefix_hierarchy: Iterable[str] | None = None) -> dict[str, DimensionRole]:
     """Assign a role, a total and a default code to every dimension of ``dsd`` (deterministic).
 
     Args:

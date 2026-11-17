@@ -6,31 +6,54 @@ It creates executable Python code that can recreate the GUI model programmatical
 """
 
 import os
+
 from besser.BUML.metamodel.gui import GUIModel
-from besser.utilities.utils import sort_by_timestamp
-from besser.utilities.buml_code_builder.common import (
-    _comment_safe, _escape_python_string, attribute_var_name, buml_header, identifier_part, method_var_name,
-    safe_class_name, safe_var_name,
+from besser.BUML.metamodel.gui.dashboard import (
+    AgentComponent,
+    BarChart,
+    ExpressionColumn,
+    FieldColumn,
+    LineChart,
+    LookupColumn,
+    Map,
+    MetricCard,
+    PieChart,
+    RadarChart,
+    RadialBarChart,
+    Table,
+)
+from besser.BUML.metamodel.gui.events_actions import (
+    Create,
+    Delete,
+    Read,
+    Transition,
+    Update,
 )
 from besser.BUML.metamodel.gui.graphical_ui import (
-    ViewContainer,
+    Alert,
     Button,
-    Text,
+    DataList,
+    EmbeddedContent,
+    Form,
     Image,
     InputField,
-    Form,
-    Menu,
-    DataList,
     Link,
-    EmbeddedContent,
-    Alert,
+    Menu,
+    Text,
+    ViewContainer,
 )
-from besser.BUML.metamodel.gui.dashboard import (
-    LineChart, BarChart, PieChart, RadarChart, RadialBarChart, Table, AgentComponent,
-    FieldColumn, LookupColumn, ExpressionColumn, Map, MetricCard
+from besser.utilities.buml_code_builder.common import (
+    _comment_safe,
+    _escape_python_string,
+    attribute_var_name,
+    buml_header,
+    identifier_part,
+    method_var_name,
+    safe_class_name,
+    safe_var_name,
 )
-from besser.BUML.metamodel.gui.events_actions import Transition, Create, Read, Update, Delete
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
+from besser.utilities.utils import sort_by_timestamp
 
 
 def _escape_string(value: str | None) -> str:

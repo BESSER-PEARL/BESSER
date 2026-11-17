@@ -21,31 +21,41 @@ import keyword
 import logging
 import os
 import posixpath
+import re
 import textwrap
+import time
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, NamedTuple
-import re
-import time
+from typing import NamedTuple
 
 from pygments.token import Comment, String
 
+from besser.llm import extract_json
 from besser.spec_driven_agent.planning.code_text import _lexer_for, code_only
-from besser.spec_driven_agent.planning.gap_analyzer import _chat_supports_kwargs, _is_real_provider
-from besser.spec_driven_agent.planning.requested_routes import _ANY_VERB as _ROUTE_ANY_VERB
-from besser.spec_driven_agent.planning.requested_routes import _PARAM_RE as _ROUTE_PARAM_RE
-from besser.spec_driven_agent.planning.requested_routes import _VERBS as _ROUTE_VERBS
-from besser.spec_driven_agent.planning.requested_routes import _literal as _route_literal
-from besser.spec_driven_agent.planning.requested_routes import _methods as _route_methods
+from besser.spec_driven_agent.planning.gap_analyzer import (
+    _chat_supports_kwargs,
+    _is_real_provider,
+)
+from besser.spec_driven_agent.planning.requested_routes import (
+    _ANY_VERB as _ROUTE_ANY_VERB,
+    _PARAM_RE as _ROUTE_PARAM_RE,
+    _VERBS as _ROUTE_VERBS,
+    _literal as _route_literal,
+    _methods as _route_methods,
+)
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.planning.target import ENTITY_CRUD_KIND
 from besser.spec_driven_agent.providers.tool_input import coerce_to_schema
 from besser.spec_driven_agent.state.agent_trace import matching_lines
-from besser.spec_driven_agent.state.generator_output import GeneratorOutputError, load_generator_output
-from besser.spec_driven_agent.validation.write_diagnostics import (
-    python_structural_diagnostics, workspace_uses_sqlite,
+from besser.spec_driven_agent.state.generator_output import (
+    GeneratorOutputError,
+    load_generator_output,
 )
-from besser.llm import extract_json
+from besser.spec_driven_agent.validation.write_diagnostics import (
+    python_structural_diagnostics,
+    workspace_uses_sqlite,
+)
 from besser.utilities.workspace_fs import walk_plain
 
 logger = logging.getLogger(__name__)
@@ -875,7 +885,7 @@ def judged_source_fingerprint(output_dir: str) -> str:
             content = Path(full).read_bytes()
         except OSError:
             content = b"<unreadable>"
-        fingerprint.update(f"{rel}\0{len(content)}\0".encode("utf-8"))
+        fingerprint.update(f"{rel}\0{len(content)}\0".encode())
         fingerprint.update(content)
     return fingerprint.hexdigest()
 
@@ -891,7 +901,7 @@ def _class_homes(files: dict[str, str], cache: dict) -> dict[str, set[str]]:
             if not full.endswith(".py"):
                 continue
             try:
-                with open(full, "r", encoding="utf-8-sig", errors="ignore") as handle:
+                with open(full, encoding="utf-8-sig", errors="ignore") as handle:
                     tree = ast.parse(handle.read())
             except (OSError, SyntaxError, ValueError):
                 continue
@@ -995,7 +1005,7 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
             unreadable.append(rel)
             continue
         try:
-            with open(full, "r", encoding="utf-8-sig", errors="ignore") as fh:
+            with open(full, encoding="utf-8-sig", errors="ignore") as fh:
                 content = _compact(fh.read())
         except OSError:
             unreadable.append(rel)
@@ -1441,7 +1451,7 @@ def _load_source(candidate: str, parsed: dict, sqlite: bool) -> _Source:
     """One cited file, read and prepared once per verification."""
     if candidate not in parsed:
         try:
-            with open(candidate, "r", encoding="utf-8-sig", errors="ignore") as fh:
+            with open(candidate, encoding="utf-8-sig", errors="ignore") as fh:
                 source = fh.read()
         except OSError:
             parsed[candidate] = _Source(candidate, [], [], [], None, [], set(), [], [])
@@ -1742,7 +1752,7 @@ def _collapsed_text(full: str, cache: dict) -> str:
     key = ("collapsed", full)
     if key not in cache:
         try:
-            with open(full, "r", encoding="utf-8-sig", errors="ignore") as handle:
+            with open(full, encoding="utf-8-sig", errors="ignore") as handle:
                 cache[key] = _collapse(handle.read().replace("'", '"'))
         except OSError:
             cache[key] = ""

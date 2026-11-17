@@ -18,7 +18,7 @@ The editor backend's own variables (including ``BESSER_TELEMETRY_DIR`` and
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Optional
+from typing import Annotated
 
 from pydantic import BeforeValidator, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_core import PydanticUseDefault
@@ -58,9 +58,9 @@ _ExactlyOne = Annotated[bool, BeforeValidator(_exactly_one)]
 # Parsed by float()/int() themselves, so a malformed value raises.
 _Float = Annotated[float, BeforeValidator(float)]
 _Int = Annotated[int, BeforeValidator(int)]
-_OptionalInt = Annotated[Optional[int], BeforeValidator(int)]
+_OptionalInt = Annotated[int | None, BeforeValidator(int)]
 _IntOrEmpty = Annotated[int, BeforeValidator(_empty_is_default(int))]
-_CompactThreshold = Annotated[Optional[int], BeforeValidator(_empty_is_default(_at_least_8000))]
+_CompactThreshold = Annotated[int | None, BeforeValidator(_empty_is_default(_at_least_8000))]
 
 
 class AgentSettings(LLMSettings):
@@ -76,7 +76,7 @@ class AgentSettings(LLMSettings):
         protected_namespaces=())
 
     # -- Models -----------------------------------------------------------------
-    llm_planning_model: Optional[str] = Field(
+    llm_planning_model: str | None = Field(
         None, validation_alias="BESSER_LLM_PLANNING_MODEL",
         description="Model for planning calls; 'primary' uses the run's own model. Read per call.")
 
@@ -145,10 +145,10 @@ class AgentSettings(LLMSettings):
         description="Inline the Phase 1 scaffold into the Phase 2 prompt (1 or true). Read per run.")
 
     # -- Shell tools ------------------------------------------------------------------
-    llm_shell_sandbox: Optional[str] = Field(
+    llm_shell_sandbox: str | None = Field(
         None, validation_alias="BESSER_LLM_SHELL_SANDBOX",
         description="'auto' (bubblewrap where available) or 'off'; anything else is 'auto'. Read per call.")
-    llm_shell_network: Optional[str] = Field(
+    llm_shell_network: str | None = Field(
         None, validation_alias="BESSER_LLM_SHELL_NETWORK",
         description="Shell session network: 'auto', 'private' or 'shared'. Read per call.")
     llm_shell_runbook: Annotated[bool, BeforeValidator(_not_off)] = Field(

@@ -11,8 +11,9 @@ import tempfile
 import zipfile
 
 logger = logging.getLogger(__name__)
+from collections.abc import Callable
 from copy import deepcopy
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -23,14 +24,17 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     AGENT_TEMP_DIR_PREFIX,
     OUTPUT_DIR_NAME,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    process_agent_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
     ensure_not_legacy_payload,
 )
-AgentZipGenerator = Callable[[Any, Optional[Dict[str, Any]]], Tuple[io.BytesIO, str]]
+
+AgentZipGenerator = Callable[[Any, dict[str, Any] | None], tuple[io.BytesIO, str]]
 
 
-def extract_openai_api_key(config: Any) -> Optional[str]:
+def extract_openai_api_key(config: Any) -> str | None:
     if not isinstance(config, dict):
         return None
 
@@ -49,7 +53,7 @@ def extract_openai_api_key(config: Any) -> Optional[str]:
     return None
 
 
-def slugify_name(value: Optional[str], fallback: str) -> str:
+def slugify_name(value: str | None, fallback: str) -> str:
     """Sanitize folder names while keeping them human readable."""
     name = (value or fallback or "").strip()
     safe_name = re.sub(r'[<>:"/\\|?*]+', "_", name)
@@ -60,7 +64,7 @@ def slugify_name(value: Optional[str], fallback: str) -> str:
 def append_zip_contents(
     target_zip: zipfile.ZipFile,
     source_buffer: io.BytesIO,
-    prefix: Optional[str] = None,
+    prefix: str | None = None,
 ) -> None:
     """Append contents of an in-memory zip archive into another archive."""
     source_buffer.seek(0)
@@ -79,9 +83,9 @@ def append_zip_contents(
 
 def build_configurations_package(
     agent_model: Any,
-    configurations: List[Dict[str, Any]],
+    configurations: list[dict[str, Any]],
     generate_agent_zip_fn: AgentZipGenerator,
-    config_yaml: Optional[str] = None,
+    config_yaml: str | None = None,
 ) -> io.BytesIO:
     """Create a zip containing the base agent plus variants for each configuration."""
     zip_buffer = io.BytesIO()
@@ -89,7 +93,7 @@ def build_configurations_package(
         base_buffer, _ = generate_agent_zip_fn(agent_model, None, config_yaml=config_yaml)
         append_zip_contents(combined_zip, base_buffer)
 
-        used_prefixes: Set[str] = set()
+        used_prefixes: set[str] = set()
         for index, entry in enumerate(configurations):
             configuration_payload = entry.get("configuration")
             if not isinstance(configuration_payload, dict):
@@ -117,7 +121,7 @@ def build_configurations_package(
 def normalize_personalization_mapping(
     config: dict,
     json_data: dict,
-    profile_generator_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
+    profile_generator_fn: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> None:
     """Validate and normalize personalizationMapping entries in-place.
 
@@ -127,7 +131,7 @@ def normalize_personalization_mapping(
         profile_generator_fn: Callback that converts a raw user-profile payload
             into a simplified profile document.
     """
-    normalized_mappings: List[Dict[str, Any]] = []
+    normalized_mappings: list[dict[str, Any]] = []
     for index, entry in enumerate(config.get('personalizationMapping') or []):
         if not isinstance(entry, dict):
             raise HTTPException(
@@ -193,7 +197,7 @@ _LANGUAGE_CODE_RE = re.compile(r'^[A-Za-z]{2,32}(?:[-_][A-Za-z0-9]{1,8}){0,4}$')
 _DEFAULT_VARIANT = 'default'
 
 
-def _validated_target_languages(target_langs: Any) -> List[str]:
+def _validated_target_languages(target_langs: Any) -> list[str]:
     """Return *target_langs* if every entry is a safe, unique language name or code.
 
     Raises:
@@ -206,7 +210,7 @@ def _validated_target_languages(target_langs: Any) -> List[str]:
             status_code=400,
             detail="languages.target must be a list of language names or codes",
         )
-    seen: Set[str] = set()
+    seen: set[str] = set()
     for lang in target_langs:
         if not isinstance(lang, str) or not _LANGUAGE_CODE_RE.fullmatch(lang):
             shown = repr(lang)[:60]
@@ -238,7 +242,7 @@ async def handle_multi_language_generation(
     languages: dict,
     generate_agent_files_fn: Callable,
     output_dir: str = OUTPUT_DIR_NAME,
-) -> Tuple[io.BytesIO, str]:
+) -> tuple[io.BytesIO, str]:
     """Generate a ZIP with one agent variant per target language.
 
     The archive holds a ``default`` variant (the original model, without the
@@ -265,10 +269,10 @@ async def handle_multi_language_generation(
 
     # Each variant keeps its own (agent_model, lang, config) so the generator
     # and the OpenAI-key lookup use that variant's configuration.
-    variants: List[Tuple[Any, str, Dict[str, Any]]] = []
+    variants: list[tuple[Any, str, dict[str, Any]]] = []
 
     # Default agent (no language)
-    default_config: Dict[str, Any] = (
+    default_config: dict[str, Any] = (
         {k: v for k, v in config.items() if k != 'languages'}
         if isinstance(config, dict) else {}
     )
@@ -329,17 +333,17 @@ async def handle_multi_language_generation(
 def handle_variation_generation(
     json_data: dict,
     config: dict,
-    base_model_snapshot: Dict[str, Any],
+    base_model_snapshot: dict[str, Any],
     variation_entries: list,
     generate_agent_files_fn: Callable,
-    config_yaml: Optional[str] = None,
-) -> Tuple[io.BytesIO, str]:
+    config_yaml: str | None = None,
+) -> tuple[io.BytesIO, str]:
     """Generate a ZIP containing the base model plus each variation.
 
     Returns:
         ``(zip_buffer, filename)`` tuple.
     """
-    def to_agent_model(model_snapshot: Dict[str, Any]):
+    def to_agent_model(model_snapshot: dict[str, Any]):
         variant_payload = dict(json_data)
         variant_payload['model'] = model_snapshot
         return process_agent_diagram(variant_payload)
@@ -394,8 +398,8 @@ def handle_configuration_variants(
     json_data: dict,
     configuration_variants: list,
     generate_agent_files_fn: Callable,
-    config_yaml: Optional[str] = None,
-) -> Tuple[io.BytesIO, str]:
+    config_yaml: str | None = None,
+) -> tuple[io.BytesIO, str]:
     """Generate a ZIP bundle for each configuration variant.
 
     Returns:
@@ -415,8 +419,8 @@ def handle_personalized_agent(
     json_data: dict,
     config: dict,
     generate_agent_files_fn: Callable,
-    config_yaml: Optional[str] = None,
-) -> Tuple[io.BytesIO, str]:
+    config_yaml: str | None = None,
+) -> tuple[io.BytesIO, str]:
     """Generate agent files with personalization mapping applied.
 
     Returns:
@@ -443,9 +447,9 @@ def agent_without_states_message(title: Any) -> str:
 
 
 def collect_agents_from_diagrams(
-    agent_diagrams: List[Any],
+    agent_diagrams: list[Any],
     default_config: Any = None,
-) -> Tuple[List[Any], Dict[str, Any], Dict[str, Optional[str]]]:
+) -> tuple[list[Any], dict[str, Any], dict[str, str | None]]:
     """Process every AgentDiagram in a project into BUML Agent models.
 
     Used by both the ``/generate-output-from-project`` route and the
@@ -467,11 +471,11 @@ def collect_agents_from_diagrams(
         HTTPException(400): if two agents share the same ``.name`` — the
         downstream generator would silently overwrite one with the other.
     """
-    agent_models: List[Any] = []
-    agent_configs: Dict[str, Any] = {}
-    agent_config_yamls: Dict[str, Optional[str]] = {}
-    seen: Set[str] = set()
-    duplicates: Set[str] = set()
+    agent_models: list[Any] = []
+    agent_configs: dict[str, Any] = {}
+    agent_config_yamls: dict[str, str | None] = {}
+    seen: set[str] = set()
+    duplicates: set[str] = set()
 
     for entry in agent_diagrams or []:
         entry_dict = entry.model_dump() if hasattr(entry, "model_dump") else entry

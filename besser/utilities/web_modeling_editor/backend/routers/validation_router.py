@@ -9,6 +9,22 @@ import logging
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    BPMN_DIAGRAM_TYPES,
+    DEPLOYMENT_DIAGRAM_TYPE,
+    KG_DIAGRAM_TYPE,
+)
+from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
+    domain_model as user_reference_domain_model,
+)
+
+# Centralized error handling
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    KgConsistencySlotsDep,
+    SemanticCheckSlotsDep,
+    SettingsDep,
+)
+
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
     DiagramInput,
@@ -16,29 +32,29 @@ from besser.utilities.web_modeling_editor.backend.models import (
 from besser.utilities.web_modeling_editor.backend.models.responses import (
     ValidationResponse,
 )
+from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
+    handle_endpoint_errors,
+)
 
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
-    process_class_diagram,
-    process_bpmn_diagram,
-    process_state_machine,
     process_agent_diagram,
-    process_object_diagram,
-    process_nn_diagram,
+    process_bpmn_diagram,
+    process_class_diagram,
     process_component_diagram,
     process_deployment_diagram,
+    process_nn_diagram,
+    process_object_diagram,
+    process_state_machine,
 )
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    BPMN_DIAGRAM_TYPES,
-    DEPLOYMENT_DIAGRAM_TYPE,
-    KG_DIAGRAM_TYPE,
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
 )
-from besser.utilities.web_modeling_editor.backend.services.kg.payloads import parse_kg_diagram
+from besser.utilities.web_modeling_editor.backend.services.kg.payloads import (
+    parse_kg_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import (
     validate_knowledge_graph,
-)
-from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
-    domain_model as user_reference_domain_model,
 )
 
 # Backend services - Validators
@@ -48,19 +64,6 @@ from besser.utilities.web_modeling_editor.backend.services.validators import (
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,
     generate_object_diagram,
-)
-
-# Centralized error handling
-from besser.utilities.web_modeling_editor.backend.dependencies import (
-    KgConsistencySlotsDep,
-    SemanticCheckSlotsDep,
-    SettingsDep,
-)
-from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
-    handle_endpoint_errors,
-)
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    ConversionError,
 )
 
 logger = logging.getLogger(__name__)

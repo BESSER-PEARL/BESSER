@@ -4,40 +4,16 @@ Deployment Router
 Handles deployment and feedback endpoints for the BESSER web modeling editor backend.
 """
 
+import asyncio
+import ipaddress
 import logging
 import os
 import re
 import shutil
 import tempfile
 import uuid
-import asyncio
-import ipaddress
 
 from fastapi import APIRouter, HTTPException, Request
-
-# Backend models
-from besser.utilities.web_modeling_editor.backend.models import (
-    DiagramInput,
-    FeedbackResponse,
-    FeedbackSubmission,
-)
-
-# Backend services - Converters
-from besser.utilities.web_modeling_editor.backend.services.converters import (
-    process_class_diagram,
-)
-
-# Backend services - Other services
-from besser.utilities.web_modeling_editor.backend.services.feedback_service import (
-    submit_feedback,
-)
-from besser.utilities.web_modeling_editor.backend.services.deployment import (
-    run_docker_compose,
-)
-from besser.utilities.web_modeling_editor.backend.services.utils import (
-    safe_path as _safe_path,
-    validate_generator,
-)
 
 # Backend configuration
 from besser.utilities.web_modeling_editor.backend.config import (
@@ -46,16 +22,39 @@ from besser.utilities.web_modeling_editor.backend.config import (
 
 # Backend constants
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    TEMP_DIR_PREFIX,
-    DEFAULT_DJANGO_PROJECT_NAME,
     DEFAULT_DJANGO_APP_NAME,
+    DEFAULT_DJANGO_PROJECT_NAME,
+    TEMP_DIR_PREFIX,
 )
-
 from besser.utilities.web_modeling_editor.backend.dependencies import SettingsDep
+
+# Backend models
+from besser.utilities.web_modeling_editor.backend.models import (
+    DiagramInput,
+    FeedbackResponse,
+    FeedbackSubmission,
+)
 
 # Centralized error handling
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
     handle_endpoint_errors,
+)
+
+# Backend services - Converters
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    process_class_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment import (
+    run_docker_compose,
+)
+
+# Backend services - Other services
+from besser.utilities.web_modeling_editor.backend.services.feedback_service import (
+    submit_feedback,
+)
+from besser.utilities.web_modeling_editor.backend.services.utils import (
+    safe_path as _safe_path,
+    validate_generator,
 )
 
 logger = logging.getLogger(__name__)

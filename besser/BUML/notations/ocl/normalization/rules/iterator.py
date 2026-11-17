@@ -8,12 +8,17 @@
 """
 
 from besser.BUML.metamodel.ocl import (
-    clone, is_loop, is_loop_with_n_iterators, is_size, is_comparison,
+    clone,
+    is_comparison,
+    is_loop,
+    is_loop_with_n_iterators,
+    is_size,
     substitute,
 )
 from besser.BUML.metamodel.ocl.ocl import LoopExp
 from besser.BUML.notations.ocl.normalization.rules._helpers import (
-    is_zero_literal, make_not,
+    is_zero_literal,
+    make_not,
 )
 
 

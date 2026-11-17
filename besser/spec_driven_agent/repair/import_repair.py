@@ -59,7 +59,7 @@ _STDLIB_IMPORTABLE = frozenset({
 })
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _explicit_reexports(module_name: str) -> frozenset[str]:
     """Names ``module_name``'s own source re-exports explicitly: ``import X as X``, ``from Y import X as X``."""
     try:

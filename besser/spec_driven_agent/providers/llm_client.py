@@ -24,7 +24,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 from besser.llm import anthropic_client, openai_client
@@ -37,6 +37,8 @@ from besser.llm.retry import (
     is_retryable_status as _is_retryable_status,
     status_code as _status_code,
 )
+from besser.spec_driven_agent.agent.history_eviction import _THINKING_BLOCK_TYPES
+from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY, dumps_for_model
 from besser.spec_driven_agent.errors import InvalidApiKeyError, UpstreamLLMError
 from besser.spec_driven_agent.providers.model_settings import (
     DEFAULT_MAX_OUTPUT_TOKENS,
@@ -46,8 +48,6 @@ from besser.spec_driven_agent.providers.model_settings import (
     sampling_kwargs,
     thinking_can_be_disabled,
 )
-from besser.spec_driven_agent.agent.history_eviction import _THINKING_BLOCK_TYPES
-from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY, dumps_for_model
 from besser.spec_driven_agent.providers.tool_input import normalize_tool_blocks
 from besser.spec_driven_agent.settings import AgentSettings
 from besser.utilities.secret_redaction import redact_text
@@ -130,7 +130,7 @@ class UsageTracker:
         # response. May differ from ``self.model`` (the requested name)
         # if the provider aliases server-side. Captured once and held;
         # logged a warning if it changes mid-run.
-        self.served_model: Optional[str] = None
+        self.served_model: str | None = None
 
     def set_served_model(self, name: str | None) -> None:
         """Record the model name the provider actually served.

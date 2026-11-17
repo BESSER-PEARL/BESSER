@@ -10,6 +10,8 @@ Wire shape: ``docs/source/migrations/uml-v4-shape.md`` (ComponentDiagram).
 import uuid
 
 from besser.BUML.metamodel.uml_component import (
+    LLM,
+    RAG,
     AgentCategory,
     AgenticComponent,
     AgenticComponentModel,
@@ -22,10 +24,8 @@ from besser.BUML.metamodel.uml_component import (
     Interface,
     InterfaceProvided,
     InterfaceRequired,
-    LLM,
     Locality,
     Permission,
-    RAG,
     Skill,
     Subsystem,
     Tool,

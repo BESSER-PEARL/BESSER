@@ -1,9 +1,16 @@
 import inspect
 import textwrap
-from typing import Any, Callable, List, Optional
-
-from besser.BUML.metamodel.structural import NamedElement, Model, Method, Parameter, Type
 from abc import ABC, abstractmethod
+from collections.abc import Callable
+from typing import Any
+
+from besser.BUML.metamodel.structural import (
+    Method,
+    Model,
+    NamedElement,
+    Parameter,
+    Type,
+)
 
 
 class ConfigProperty:
@@ -98,14 +105,14 @@ class Body(Method):
         actions (List[Action]): List of actions composing the body
     """
 
-    def __init__(self, name: str, callable: Callable = None, actions: Optional[List[Action]] = None):
+    def __init__(self, name: str, callable: Callable = None, actions: list[Action] | None = None):
         # If the caller passed actions explicitly, use them; otherwise fallback to wrapping the callable.
         if actions is None:
             actions = []
             if callable is not None:
                 actions.append(CustomCodeAction(callable=callable))
 
-        self.actions: List[Action] = actions
+        self.actions: list[Action] = actions
 
         # Set code to the CustomCodeAction source if exists, otherwise ""
         code = self._extract_code()
@@ -241,7 +248,7 @@ class TransitionBuilder:
     """
 
     def __init__(self, source: 'State', event: Event = None, conditions: list[Condition] = None):
-        self.source: 'State' = source
+        self.source: State = source
         self.event: Event = event
         if conditions is None:
             conditions = []
@@ -307,8 +314,8 @@ class Transition(NamedElement):
             conditions: list[Condition]
     ):
         super().__init__(name)
-        self.source: 'State' = source
-        self.dest: 'State' = dest
+        self.source: State = source
+        self.dest: State = dest
         self.event: Event = event
         self.conditions: list[Condition] = conditions
 

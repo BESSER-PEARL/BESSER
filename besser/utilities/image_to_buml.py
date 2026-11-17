@@ -2,8 +2,8 @@ import base64
 import os
 
 from besser.BUML.metamodel.structural import DomainModel
-from besser.llm import DEFAULT_OPENAI_MODEL, LLMUpstreamError, post_openai_chat
 from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
+from besser.llm import DEFAULT_OPENAI_MODEL, LLMUpstreamError, post_openai_chat
 
 UNLIMITED_MULTIPLICITY = 9999
 

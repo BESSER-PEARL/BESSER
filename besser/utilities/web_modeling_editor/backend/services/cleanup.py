@@ -17,7 +17,10 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
     TEMP_DIR_PREFIXES,
 )
-from besser.utilities.web_modeling_editor.backend.settings import TEMP_DIR_MAX_AGE_HOURS, get_settings
+from besser.utilities.web_modeling_editor.backend.settings import (
+    TEMP_DIR_MAX_AGE_HOURS,
+    get_settings,
+)
 
 logger = logging.getLogger(__name__)
 

@@ -1,12 +1,12 @@
-import pickle
-import os
 import datetime as _datetime
-from typing import Any as _Any, Optional as _Optional
+import os
+import pickle
+from typing import Any as _Any
 
 from besser.BUML.metamodel.structural import DomainModel
 
 
-def timestamp_to_iso(timestamp: _Any) -> _Optional[str]:
+def timestamp_to_iso(timestamp: _Any) -> str | None:
     """Serialize an element ``timestamp`` as an ISO 8601 string.
 
     Returns ``None`` when the value is not a ``datetime`` (e.g. a timestamp
@@ -17,7 +17,7 @@ def timestamp_to_iso(timestamp: _Any) -> _Optional[str]:
     return None
 
 
-def explicit_timestamp_iso(element: _Any) -> _Optional[str]:
+def explicit_timestamp_iso(element: _Any) -> str | None:
     """ISO 8601 form of ``element.timestamp`` when it was given explicitly.
 
     A timestamp that defaulted to the creation time (see
@@ -29,7 +29,7 @@ def explicit_timestamp_iso(element: _Any) -> _Optional[str]:
     return timestamp_to_iso(getattr(element, "timestamp", None))
 
 
-def parse_iso_timestamp(value: _Any) -> _Optional[_datetime.datetime]:
+def parse_iso_timestamp(value: _Any) -> _datetime.datetime | None:
     """Parse an ISO 8601 string written by :func:`timestamp_to_iso`.
 
     Tolerant by design: ``None``, non-string and malformed values return
@@ -46,7 +46,7 @@ def parse_iso_timestamp(value: _Any) -> _Optional[_datetime.datetime]:
     except ValueError:
         return None
     if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(_datetime.timezone.utc).replace(tzinfo=None)
+        parsed = parsed.astimezone(_datetime.UTC).replace(tzinfo=None)
     return parsed
 
 
@@ -67,7 +67,7 @@ def sort_by_timestamp(obj_set: set) -> list:
     return sorted(obj_set, key=lambda x: (x.timestamp, str(getattr(x, "name", "") or "")))
 
 
-class ModelSerializer():
+class ModelSerializer:
     """
     ModelSerializer is a simple class for serializing and deserializing BESSER models and Python objects.
 

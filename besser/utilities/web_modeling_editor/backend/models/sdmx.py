@@ -1,4 +1,3 @@
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -12,11 +11,11 @@ class SdmxImportRequest(BaseModel):
     (the https base URL of an SDMX 2.1 REST API).
     """
     dataflow: str = Field(..., min_length=1, max_length=200, description="ID, AGENCY,ID or AGENCY,ID,VERSION")
-    provider: Optional[str] = Field(None, max_length=40)
-    baseUrl: Optional[str] = Field(None, max_length=500)
-    agency: Optional[str] = Field(None, max_length=80)
-    version: Optional[str] = Field(None, max_length=20)
-    modelName: Optional[str] = Field(None, max_length=100)
+    provider: str | None = Field(None, max_length=40)
+    baseUrl: str | None = Field(None, max_length=500)
+    agency: str | None = Field(None, max_length=80)
+    version: str | None = Field(None, max_length=20)
+    modelName: str | None = Field(None, max_length=100)
 
 
 class SdmxProvider(ResponseModel):

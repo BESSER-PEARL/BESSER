@@ -43,12 +43,19 @@ import inspect
 import json
 import logging
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
-from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
-from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
-from besser.spec_driven_agent.planning.target import Target
 from besser.llm import clean_json_response, extract_json, parse_json_safely
+from besser.spec_driven_agent.model_serializer import (
+    ordered_literals,
+    serialize_domain_model,
+)
+from besser.spec_driven_agent.planning.action_inventory import (
+    ActionEndpoint,
+    format_action_inventory,
+)
+from besser.spec_driven_agent.planning.target import Target
 
 logger = logging.getLogger(__name__)
 

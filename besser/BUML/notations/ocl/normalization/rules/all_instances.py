@@ -5,7 +5,11 @@ context, ``ct.allInstances()->forAll(v | Y)`` is equivalent to ``Y[self/v]``.
 """
 
 from besser.BUML.metamodel.ocl import (
-    clone, is_allinstances, is_loop, is_loop_with_n_iterators, substitute,
+    clone,
+    is_allinstances,
+    is_loop,
+    is_loop_with_n_iterators,
+    substitute,
 )
 from besser.BUML.metamodel.ocl.ocl import TypeExp, VariableExp
 

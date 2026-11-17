@@ -2,16 +2,44 @@
 Quantum Model Builder: Generates Python code for BESSER QuantumCircuit models.
 """
 
-from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, buml_header, safe_var_name
 from besser.BUML.metamodel.quantum.quantum import (
-    QuantumCircuit, HadamardGate, PauliXGate, PauliYGate, PauliZGate,
-    SGate, TGate, SwapGate, RXGate, RYGate, RZGate, PhaseGate,
-    ControlState, Measurement, InputGate, QFTGate, PhaseGradientGate,
-    ArithmeticGate, ModularArithmeticGate, ComparisonGate, CustomGate,
-    DisplayOperation, TimeDependentGate, SpacerGate, PostSelection,
-    PrimitiveGate, ParametricGate, OrderGate, ScalarGate, FunctionGate
+    ArithmeticGate,
+    ComparisonGate,
+    ControlState,
+    CustomGate,
+    DisplayOperation,
+    FunctionGate,
+    HadamardGate,
+    InputGate,
+    Measurement,
+    ModularArithmeticGate,
+    OrderGate,
+    ParametricGate,
+    PauliXGate,
+    PauliYGate,
+    PauliZGate,
+    PhaseGate,
+    PhaseGradientGate,
+    PostSelection,
+    PrimitiveGate,
+    QFTGate,
+    QuantumCircuit,
+    RXGate,
+    RYGate,
+    RZGate,
+    ScalarGate,
+    SGate,
+    SpacerGate,
+    SwapGate,
+    TGate,
+    TimeDependentGate,
 )
-
+from besser.utilities.buml_code_builder.common import (
+    _comment_safe,
+    _escape_python_string,
+    buml_header,
+    safe_var_name,
+)
 
 
 def quantum_model_to_code(model: QuantumCircuit, file_path: str, model_var_name: str = "qc"):

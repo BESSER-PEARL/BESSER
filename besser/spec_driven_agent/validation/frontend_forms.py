@@ -22,7 +22,9 @@ import os
 import re
 
 from besser.spec_driven_agent.validation.frontend_resolution import (
-    _read, _stripped_source, _walk,
+    _read,
+    _stripped_source,
+    _walk,
 )
 
 _SOURCE_EXT = (".js", ".jsx", ".ts", ".tsx")

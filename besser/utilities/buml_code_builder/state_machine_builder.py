@@ -6,9 +6,14 @@ The generated code can be exec()'d to recreate the StateMachine.
 """
 
 from besser.BUML.metamodel.state_machine.state_machine import (
-    StateMachine, CustomCodeAction,
+    CustomCodeAction,
+    StateMachine,
 )
-from besser.utilities.buml_code_builder.common import _escape_python_string, _sanitize_identifier, buml_header
+from besser.utilities.buml_code_builder.common import (
+    _escape_python_string,
+    _sanitize_identifier,
+    buml_header,
+)
 
 
 def state_machine_to_code(model: StateMachine, file_path: str = None,

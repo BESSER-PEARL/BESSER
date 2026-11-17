@@ -12,25 +12,25 @@ losses. A surviving model is not proof that the entire project was converted.
 
 from __future__ import annotations
 
-import logging
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any
 
 from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
     process_agent_diagram,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.bpmn_diagram_processor import (
+    process_bpmn_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
     process_class_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.gui_diagram_processor import (
     process_gui_diagram,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.bpmn_diagram_processor import (
-    process_bpmn_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.nn_diagram_processor import (
     process_nn_diagram,
@@ -44,7 +44,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.state_machine_processor import (
     process_state_machine,
 )
-from besser.utilities.web_modeling_editor.backend.services.generation.agents import has_agent_components
+from besser.utilities.web_modeling_editor.backend.services.generation.agents import (
+    has_agent_components,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,16 +83,16 @@ class AssembledModels:
     """
 
     primary_kind: str                                   # class|gui|agent|state_machine|object|bpmn|nn|quantum
-    domain_model: Optional[Any] = None                  # DomainModel or None
-    gui_model: Optional[Any] = None                     # GUIModel or None
-    agent_model: Optional[Any] = None                   # AgentModel or None
-    agent_config: Optional[dict] = None                 # per-diagram or project-level agent config
-    object_model: Optional[Any] = None                  # ObjectModel — instance data / fixtures
-    state_machines: List[Any] = field(default_factory=list)  # list of StateMachine
-    quantum_circuit: Optional[Any] = None               # QuantumCircuit or None
-    bpmn_model: Optional[Any] = None                    # BPMNModel or None
-    nn_model: Optional[Any] = None                      # NN model or None
-    assembly_issues: List[dict[str, str]] = field(default_factory=list)
+    domain_model: Any | None = None                  # DomainModel or None
+    gui_model: Any | None = None                     # GUIModel or None
+    agent_model: Any | None = None                   # AgentModel or None
+    agent_config: dict | None = None                 # per-diagram or project-level agent config
+    object_model: Any | None = None                  # ObjectModel — instance data / fixtures
+    state_machines: list[Any] = field(default_factory=list)  # list of StateMachine
+    quantum_circuit: Any | None = None               # QuantumCircuit or None
+    bpmn_model: Any | None = None                    # BPMNModel or None
+    nn_model: Any | None = None                      # NN model or None
+    assembly_issues: list[dict[str, str]] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         """Shape suitable for the preview endpoint response.
@@ -186,7 +188,7 @@ def _convert_diagram(diagram, diagram_type, issues, convert):
 
 def assemble_models_from_project(
     project: ProjectInput,
-    primary_kind_override: Optional[str] = None,
+    primary_kind_override: str | None = None,
 ) -> AssembledModels:
     """Build BUML models from a ``ProjectInput``.
 
@@ -226,7 +228,7 @@ def assemble_models_from_project(
     ValueError
         If the project contains no usable modeling artifacts at all.
     """
-    assembly_issues: List[dict[str, str]] = []
+    assembly_issues: list[dict[str, str]] = []
     class_diagram = _pick_class_diagram(project)
     domain_model = None
     if class_diagram is not None:
@@ -285,7 +287,7 @@ def assemble_models_from_project(
 
 
 def _resolve_primary_kind(
-    override: Optional[str],
+    override: str | None,
     domain_model: Any,
     gui_model: Any,
     agent_model: Any,
@@ -294,7 +296,7 @@ def _resolve_primary_kind(
     bpmn_model: Any,
     nn_model: Any,
     quantum_circuit: Any,
-) -> Optional[str]:
+) -> str | None:
     """Pick the primary model kind based on what was assembled.
 
     Honours ``override`` when the requested model is actually present;
@@ -328,9 +330,9 @@ def _resolve_primary_kind(
 
 def _assemble_standalone_agent(
     project: ProjectInput,
-    agent_config: Optional[dict],
-    issues: Optional[list[dict[str, str]]] = None,
-) -> tuple[Optional[Any], Optional[dict]]:
+    agent_config: dict | None,
+    issues: list[dict[str, str]] | None = None,
+) -> tuple[Any | None, dict | None]:
     """Process an AgentDiagram even when no GUI is present.
 
     The GUI-and-agent path above only wires agents when the GUI
@@ -367,17 +369,17 @@ def _assemble_gui_and_agent(
     project: ProjectInput,
     class_diagram: DiagramInput,
     domain_model: Any,
-    issues: Optional[list[dict[str, str]]] = None,
-) -> tuple[Optional[Any], Optional[Any], Optional[dict]]:
+    issues: list[dict[str, str]] | None = None,
+) -> tuple[Any | None, Any | None, dict | None]:
     """Process GUI and (conditionally) agent diagrams.
 
     Agent processing is only attempted when the GUI contains at least one
     AgentComponent, as in ``/generate-output``.
     """
     gui_diagram = project.get_active_diagram("GUINoCodeDiagram")
-    gui_model: Optional[Any] = None
-    agent_model: Optional[Any] = None
-    agent_config: Optional[dict] = None
+    gui_model: Any | None = None
+    agent_model: Any | None = None
+    agent_config: dict | None = None
 
     if gui_diagram is None:
         return gui_model, agent_model, agent_config
@@ -417,8 +419,8 @@ def _assemble_gui_and_agent(
 
 
 def _assemble_object_model(
-    project: ProjectInput, domain_model: Any, issues: Optional[list[dict[str, str]]] = None,
-) -> Optional[Any]:
+    project: ProjectInput, domain_model: Any, issues: list[dict[str, str]] | None = None,
+) -> Any | None:
     """Process the active ObjectDiagram into an ObjectModel.
 
     Object instances need the DomainModel to resolve their classifiers,
@@ -431,7 +433,7 @@ def _assemble_object_model(
                             lambda: process_object_diagram(object_diagram.model_dump(), domain_model))
 
 
-def _assemble_bpmn_model(project: ProjectInput, issues: Optional[list[dict[str, str]]] = None) -> Optional[Any]:
+def _assemble_bpmn_model(project: ProjectInput, issues: list[dict[str, str]] | None = None) -> Any | None:
     """Process the active BPMN diagram into a ``BPMNModel`` (best-effort)."""
     diagram = project.get_active_diagram("BPMN")
     if diagram is None or not getattr(diagram, "model", None):
@@ -439,7 +441,7 @@ def _assemble_bpmn_model(project: ProjectInput, issues: Optional[list[dict[str, 
     return _convert_diagram(diagram, "BPMN", issues, lambda: process_bpmn_diagram(diagram.model_dump()))
 
 
-def _assemble_nn_model(project: ProjectInput, issues: Optional[list[dict[str, str]]] = None) -> Optional[Any]:
+def _assemble_nn_model(project: ProjectInput, issues: list[dict[str, str]] | None = None) -> Any | None:
     """Process the active NNDiagram into a BUML NN model (best-effort)."""
     diagram = project.get_active_diagram("NNDiagram")
     if diagram is None or not getattr(diagram, "model", None):
@@ -447,7 +449,7 @@ def _assemble_nn_model(project: ProjectInput, issues: Optional[list[dict[str, st
     return _convert_diagram(diagram, "NNDiagram", issues, lambda: process_nn_diagram(diagram.model_dump()))
 
 
-def _assemble_state_machines(project: ProjectInput, issues: Optional[list[dict[str, str]]] = None) -> List[Any]:
+def _assemble_state_machines(project: ProjectInput, issues: list[dict[str, str]] | None = None) -> list[Any]:
     """Process every StateMachineDiagram in the project.
 
     Unlike the other single-active-diagram types, state machines are
@@ -455,7 +457,7 @@ def _assemble_state_machines(project: ProjectInput, issues: Optional[list[dict[s
     several independent behavioural specs (one per entity).
     """
     diagrams = _collect_diagrams_of_type(project, "StateMachineDiagram")
-    results: List[Any] = []
+    results: list[Any] = []
     for diagram in diagrams:
         if not getattr(diagram, "model", None):
             continue
@@ -466,7 +468,7 @@ def _assemble_state_machines(project: ProjectInput, issues: Optional[list[dict[s
     return results
 
 
-def _assemble_quantum_circuit(project: ProjectInput, issues: Optional[list[dict[str, str]]] = None) -> Optional[Any]:
+def _assemble_quantum_circuit(project: ProjectInput, issues: list[dict[str, str]] | None = None) -> Any | None:
     """Process the active QuantumCircuitDiagram into a QuantumCircuit."""
     diagram = project.get_active_diagram("QuantumCircuitDiagram")
     if diagram is None or not getattr(diagram, "model", None):
@@ -477,7 +479,7 @@ def _assemble_quantum_circuit(project: ProjectInput, issues: Optional[list[dict[
 
 def _collect_diagrams_of_type(
     project: ProjectInput, diagram_type: str
-) -> List[DiagramInput]:
+) -> list[DiagramInput]:
     """Return every DiagramInput of a given type in the project, preferring
     the active-first ordering so the primary diagram dominates the prompt.
 
@@ -513,7 +515,7 @@ def _collect_diagrams_of_type(
 # ----------------------------------------------------------------------
 
 
-def _pick_class_diagram(project: ProjectInput) -> Optional[DiagramInput]:
+def _pick_class_diagram(project: ProjectInput) -> DiagramInput | None:
     """Resolve the ClassDiagram to use as the domain input.
 
     Preference order:
@@ -528,7 +530,7 @@ def _pick_class_diagram(project: ProjectInput) -> Optional[DiagramInput]:
     return project.get_active_diagram("ClassDiagram")
 
 
-def generation_class_diagram(project: ProjectInput, updated_export: Optional[dict] = None) -> Optional[dict]:
+def generation_class_diagram(project: ProjectInput, updated_export: dict | None = None) -> dict | None:
     """The class diagram (JSON) a run generated from: the model-synced export when the
     run added classes, else the request's own diagram, exactly as sent."""
     if updated_export:

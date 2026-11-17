@@ -9,7 +9,7 @@ they run before any service code, on the raw request body.
 import ast
 import asyncio
 import os
-from typing import AbstractSet
+from collections.abc import Set as AbstractSet
 from xml.parsers import expat
 
 from fastapi import HTTPException, UploadFile

@@ -4,7 +4,8 @@ Basic component parsers for GUI elements (Button, Text, Image, InputField, etc.)
 
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -40,19 +41,27 @@ from besser.BUML.metamodel.gui.events_actions import (
     Update,
 )
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators.structural_utils import (
+    form_parent_ends,
+    is_server_owned_attribute,
+)
 
 from .component_helpers import (
     collect_input_fields_recursive,
     extract_menu_items,
     extract_parameters_from_attributes,
 )
-from besser.generators.structural_utils import form_parent_ends, is_server_owned_attribute
+from .constants import ALERT_SEVERITY_MAP, BUTTON_ACTION_BY_HTML_TYPE, INPUT_TYPE_MAP
+from .utils import (
+    clean_attribute_name,
+    css_class_names,
+    extract_text_content,
+    get_element_by_id,
+    html_attributes,
+)
 
-from .constants import ALERT_SEVERITY_MAP, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE
-from .utils import css_class_names, extract_text_content, html_attributes, clean_attribute_name, get_element_by_id
 
-
-def _attach_component_metadata(element, component: Dict[str, Any], meta: Dict[str, Any] = None) -> None:
+def _attach_component_metadata(element, component: dict[str, Any], meta: dict[str, Any] = None) -> None:
     """
     PRIMARY metadata attachment function for component parsers.
 
@@ -92,7 +101,7 @@ def _attach_component_metadata(element, component: Dict[str, Any], meta: Dict[st
     element.custom_attributes = html_attributes(attributes)
 
 
-def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> Button:
+def parse_button(component: dict[str, Any], styling, name: str, meta: dict) -> Button:
     """
     Parse a button component with events and actions.
 
@@ -248,7 +257,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
                 target_screen=None,  # Will be resolved later
                 parameters=parameters if parameters else None
             )
-            setattr(action_obj, '_target_screen_id', target_screen_id)
+            action_obj._target_screen_id = target_screen_id
 
         elif action_button_type == "read" and entity_class:
             # Create Read action for fetching/displaying data
@@ -258,7 +267,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
                 target_class=None,  # Will be resolved later
                 parameters=parameters if parameters else None
             )
-            setattr(action_obj, '_target_class_name', entity_class)
+            action_obj._target_class_name = entity_class
 
         elif action_button_type == "create" and entity_class:
             # Create Create action for adding new entity
@@ -268,7 +277,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
                 target_class=None,  # Will be resolved later
                 parameters=parameters if parameters else None
             )
-            setattr(action_obj, '_target_class_name', entity_class)
+            action_obj._target_class_name = entity_class
 
         elif action_button_type == "update" and entity_class:
             action_obj = Update(
@@ -277,7 +286,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
                 target_class=None,  # Will be resolved later
                 parameters=parameters if parameters else None
             )
-            setattr(action_obj, '_target_class_name', entity_class)
+            action_obj._target_class_name = entity_class
 
         elif action_button_type == "delete" and entity_class:
             action_obj = Delete(
@@ -286,7 +295,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
                 target_class=None,  # Will be resolved later
                 parameters=parameters if parameters else None
             )
-            setattr(action_obj, '_target_class_name', entity_class)
+            action_obj._target_class_name = entity_class
 
         # Create onClick Event if we have an action
         if action_obj:
@@ -334,11 +343,11 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
 
     # Store IDs for later resolution (class ID + method ID)
     if method_class:
-        setattr(button, '_method_class_id', method_class)
+        button._method_class_id = method_class
     if method_name:
-        setattr(button, '_method_id', method_name)
+        button._method_id = method_name
     if entity_class:
-        setattr(button, '_entity_class_id', entity_class)
+        button._entity_class_id = entity_class
 
     # Set events on button and triggered_by on actions
     if events:
@@ -357,7 +366,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
     return button
 
 
-def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict) -> InputField:
+def parse_input_field(component: dict[str, Any], styling, name: str, meta: dict) -> InputField:
     """
     Parse an input field component with validation rules.
 
@@ -548,7 +557,7 @@ def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict)
     return input_field
 
 
-def parse_alert(component: Dict[str, Any], styling, name: str, meta: Dict) -> Alert:
+def parse_alert(component: dict[str, Any], styling, name: str, meta: dict) -> Alert:
     """
     Parse an Alert component (gui-alert block from the BESSER GUI editor).
 
@@ -616,10 +625,10 @@ def parse_alert(component: Dict[str, Any], styling, name: str, meta: Dict) -> Al
     return alert
 
 
-def parse_form(component: Dict[str, Any], styling, name: str, meta: Dict,
-               parse_component_list_func: Callable[[List[Dict[str, Any]]], List[ViewComponent]],
-               class_model: Optional[Dict[str, Any]] = None,
-               domain_model: Optional[DomainModel] = None) -> Form:
+def parse_form(component: dict[str, Any], styling, name: str, meta: dict,
+               parse_component_list_func: Callable[[list[dict[str, Any]]], list[ViewComponent]],
+               class_model: dict[str, Any] | None = None,
+               domain_model: DomainModel | None = None) -> Form:
     """
     Parse a form component with input fields and submit event.
 
@@ -702,9 +711,9 @@ def parse_form(component: Dict[str, Any], styling, name: str, meta: Dict,
     return form
 
 
-def _flatten_in_order(elements) -> List[Any]:
+def _flatten_in_order(elements) -> list[Any]:
     """Elements and their descendants in document order."""
-    flat: List[Any] = []
+    flat: list[Any] = []
     for element in sorted(
         elements or [],
         key=lambda e: (e.display_order is None, e.display_order or 0),
@@ -744,7 +753,7 @@ def _normalized(value: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 
 
-def _input_keys(input_field) -> List[str]:
+def _input_keys(input_field) -> list[str]:
     """The names an input may carry for the attribute it edits."""
     attrs = input_field.custom_attributes or {}
     keys = [attrs.get("data-field-name"), attrs.get("name"), input_field.name]
@@ -756,10 +765,10 @@ def _attribute_for(input_field, domain_class):
     return next((by_name[key] for key in _input_keys(input_field) if key in by_name), None)
 
 
-def _parent_end_keys(domain_class, domain_model) -> Dict[str, Any]:
+def _parent_end_keys(domain_class, domain_model) -> dict[str, Any]:
     """The records a new record of the class references (see ``form_parent_ends``),
     by the names an input selecting one may carry: ``order``, ``order_id``, ``orderId``."""
-    keys: Dict[str, Any] = {}
+    keys: dict[str, Any] = {}
     for end in form_parent_ends(domain_class, domain_model):
         keys.setdefault(_normalized(end.name), end)
         keys.setdefault(_normalized(end.name) + "id", end)
@@ -814,7 +823,7 @@ def _infer_form_class(inputs, domain_model, form_name: str):
     return None
 
 
-def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain_model) -> None:
+def _bind_form(form: Form, inputs, class_ref: str | None, class_model, domain_model) -> None:
     """Bind the form and its inputs to a domain class (see ``parse_form``)."""
     if domain_model is None:
         return
@@ -838,7 +847,7 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
             )
 
 
-def parse_link(component: Dict[str, Any], styling, name: str, meta: Dict) -> Link:
+def parse_link(component: dict[str, Any], styling, name: str, meta: dict) -> Link:
     """
     Parse a hyperlink component.
     """
@@ -875,7 +884,7 @@ def parse_link(component: Dict[str, Any], styling, name: str, meta: Dict) -> Lin
     return link
 
 
-def parse_embedded_content(component: Dict[str, Any], styling, name: str, meta: Dict) -> EmbeddedContent:
+def parse_embedded_content(component: dict[str, Any], styling, name: str, meta: dict) -> EmbeddedContent:
     """
     Parse generic embedded content (e.g., maps/iframes).
     """
@@ -905,7 +914,7 @@ def parse_embedded_content(component: Dict[str, Any], styling, name: str, meta: 
     return embedded
 
 
-def parse_text(component: Dict[str, Any], styling, name: str, meta: Dict) -> Text:
+def parse_text(component: dict[str, Any], styling, name: str, meta: dict) -> Text:
     """
     Parse a text component.
 
@@ -929,7 +938,7 @@ def parse_text(component: Dict[str, Any], styling, name: str, meta: Dict) -> Tex
     return text_element
 
 
-def parse_image(component: Dict[str, Any], styling, name: str, meta: Dict) -> Image:
+def parse_image(component: dict[str, Any], styling, name: str, meta: dict) -> Image:
     """
     Parse an image component.
 
@@ -960,7 +969,7 @@ def parse_image(component: Dict[str, Any], styling, name: str, meta: Dict) -> Im
     return image
 
 
-def parse_menu(component: Dict[str, Any], styling, name: str, meta: Dict) -> Menu:
+def parse_menu(component: dict[str, Any], styling, name: str, meta: dict) -> Menu:
     """
     Parse a menu/navigation component.
 
@@ -1000,7 +1009,7 @@ def parse_menu(component: Dict[str, Any], styling, name: str, meta: Dict) -> Men
     return menu
 
 
-def parse_data_list(component: Dict[str, Any], styling, name: str, meta: Dict, domain_model) -> DataList:
+def parse_data_list(component: dict[str, Any], styling, name: str, meta: dict, domain_model) -> DataList:
     """
     Parse a data list component with data binding.
 
@@ -1092,7 +1101,7 @@ def parse_data_list(component: Dict[str, Any], styling, name: str, meta: Dict, d
     return data_list
 
 
-def parse_container(component: Dict[str, Any], styling, name: str, meta: Dict, parse_component_list_func) -> ViewContainer:
+def parse_container(component: dict[str, Any], styling, name: str, meta: dict, parse_component_list_func) -> ViewContainer:
     """
     Parse a container component with children.
 
@@ -1127,7 +1136,7 @@ def parse_container(component: Dict[str, Any], styling, name: str, meta: Dict, p
     return container
 
 
-def parse_generic_component(component: Dict[str, Any], styling, name: str, meta: Dict, parse_component_list_func=None) -> ViewComponent:
+def parse_generic_component(component: dict[str, Any], styling, name: str, meta: dict, parse_component_list_func=None) -> ViewComponent:
     """
     Parse a generic/unknown component.
     If the component has children, creates a ViewContainer instead of ViewComponent.

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response
 from fastapi.responses import PlainTextResponse
@@ -85,9 +85,9 @@ async def telemetry_event(event: TelemetryEventRequest) -> Response:
 
 @router.get("/telemetry/report")
 async def telemetry_report(
-    participant: Optional[str] = Query(default=None, pattern=_PARTICIPANT_PATTERN),
+    participant: str | None = Query(default=None, pattern=_PARTICIPANT_PATTERN),
     format: Literal["md", "csv"] = Query(default="md"),
-    token: Optional[str] = Header(default=None, alias="X-Telemetry-Token"),
+    token: str | None = Header(default=None, alias="X-Telemetry-Token"),
 ) -> PlainTextResponse:
     """Aggregated telemetry report (Markdown default, CSV alternative).
 

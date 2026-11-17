@@ -25,13 +25,11 @@ import re
 import socket
 import time
 from dataclasses import dataclass
-from typing import Optional
 from urllib.parse import quote, urljoin, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.exceptions import HTTPError as Urllib3HTTPError
-from urllib3.exceptions import LocationParseError
+from urllib3.exceptions import HTTPError as Urllib3HTTPError, LocationParseError
 from urllib3.util import parse_url
 
 from besser.utilities.sdmx_to_buml.structure import (
@@ -89,7 +87,7 @@ class SDMXFetchError(RuntimeError):
     ``status`` is the HTTP status when there was one (404: the dataflow does not exist).
     """
 
-    def __init__(self, message: str, status: Optional[int] = None):
+    def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
 
@@ -150,11 +148,11 @@ PROVIDERS: dict[str, SDMXProvider] = {p.key: p for p in (
 class DataflowRef:
     """A dataflow reference: agency (``None``: the provider's default), id and version."""
     id: str
-    agency: Optional[str] = None
+    agency: str | None = None
     version: str = "latest"
 
 
-def parse_dataflow(text: str, agency: Optional[str] = None, version: Optional[str] = None) -> DataflowRef:
+def parse_dataflow(text: str, agency: str | None = None, version: str | None = None) -> DataflowRef:
     """Read ``ID``, ``AGENCY,ID``, ``AGENCY,ID,VERSION`` or ``AGENCY:ID(VERSION)``.
 
     Raises:
@@ -304,7 +302,7 @@ class SDMXClient:
         self.retries = max(1, retries)
         self.session = requests.Session()
         self.session.headers["User-Agent"] = USER_AGENT
-        self._budget: Optional[_Budget] = None
+        self._budget: _Budget | None = None
         if safe:
             check_public_url(self.provider.base_url)
 
@@ -322,7 +320,7 @@ class SDMXClient:
     def _new_budget(self) -> _Budget:
         return _Budget(time.monotonic() + self.timeout, self.max_total_bytes, self.max_requests)
 
-    def get(self, *path: str, params: Optional[dict] = None, max_bytes: Optional[int] = None) -> bytes:
+    def get(self, *path: str, params: dict | None = None, max_bytes: int | None = None) -> bytes:
         """GET a structure resource and return its body.
 
         Outside :meth:`fetch_structure`, the call has a budget of its own.
@@ -335,7 +333,7 @@ class SDMXClient:
         """
         budget = self._budget or self._new_budget()
         url = self.url(*path)
-        last: Optional[SDMXFetchError] = None
+        last: SDMXFetchError | None = None
         for attempt in range(self.retries):
             try:
                 return self._get_once(url, params, min(max_bytes or self.max_bytes, self.max_bytes), budget)
@@ -353,7 +351,7 @@ class SDMXClient:
                 break
         raise last  # type: ignore[misc]
 
-    def _get_once(self, url: str, params: Optional[dict], max_bytes: int, budget: _Budget) -> bytes:
+    def _get_once(self, url: str, params: dict | None, max_bytes: int, budget: _Budget) -> bytes:
         for _ in range(_MAX_REDIRECTS + 1):
             remaining = budget.remaining()
             if remaining <= 0:
@@ -378,7 +376,7 @@ class SDMXClient:
                 response.close()
         raise SDMXFetchError(f"Too many redirects from {self.provider.name}")
 
-    def _send(self, url: str, params: Optional[dict], remaining: float) -> requests.Response:
+    def _send(self, url: str, params: dict | None, remaining: float) -> requests.Response:
         """One request, not following redirects; in safe mode, to the checked address only."""
         timeout = (min(_CONNECT_TIMEOUT, remaining), remaining)
         headers = {"Accept": XML_ACCEPT}
@@ -463,7 +461,7 @@ class SDMXClient:
         agency = ref.agency or self.provider.agency
         path = ["dataflow", agency, ref.id, ref.version]
         errors: list[str] = []
-        parse_error: Optional[ValueError] = None
+        parse_error: ValueError | None = None
         for references in self.provider.references:
             try:
                 xml, path = self._get_dataflow(path, references, ref)
@@ -500,7 +498,7 @@ class SDMXClient:
         logger.info("%s has no %s with a version; asking without it", self.provider.name, "/".join(path))
         return self.get(*path[:3], params={"references": references}), path[:3]
 
-    def _structure_of_dataflow_only(self, xml: bytes, ref: DataflowRef, lang: str) -> Optional[DataStructure]:
+    def _structure_of_dataflow_only(self, xml: bytes, ref: DataflowRef, lang: str) -> DataStructure | None:
         """The provider sent the dataflow without its structure: follow the dataflow's reference."""
         found = dataflow_structure_ref(xml, ref.id, lang)
         if found is None:

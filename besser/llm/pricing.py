@@ -135,7 +135,7 @@ _VENDORED_PRICES_PATH = Path(__file__).with_name("data") / "model_prices.json"
 # listed, so a resold id can never be priced at some third party's rate.
 _PRICE_LOOKUP_PREFIXES = ("", "anthropic/", "openai/", "mistral/", "nebius/")
 
-def _route_pricing(model_id: str, route: "str | None") -> "dict[str, float] | None":
+def _route_pricing(model_id: str, route: str | None) -> dict[str, float] | None:
     """The rate a gateway bills for ``model_id``, from the model catalog.
 
     Gateways bill their own rates, which the vendored table does not know:
@@ -226,7 +226,7 @@ def _warn_unpriced(model_id: str) -> None:
     )
 
 
-def get_pricing(model_id: str, billed: bool = False, route: "str | None" = None) -> dict[str, float]:
+def get_pricing(model_id: str, billed: bool = False, route: str | None = None) -> dict[str, float]:
     """Get the per-1M-token rates for a model ID.
 
     Published per-model rates come first, from the vendored table. The

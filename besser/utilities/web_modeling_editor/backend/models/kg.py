@@ -21,14 +21,20 @@ because a Pydantic failure is a 422 whose ``detail`` is a list, and the editor's
 ``apiClient`` shows the ``detail`` of a failed call as the message.
 """
 
-from typing import List, Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
-from besser.utilities.web_modeling_editor.backend.constants.constants import DEFAULT_KG_LLM_MODEL
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    DEFAULT_KG_LLM_MODEL,
+)
 from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
-from besser.utilities.web_modeling_editor.backend.models.responses import KGIssueResponse
-from besser.utilities.web_modeling_editor.backend.models.spec_driven import _LLM_MODEL_NAME_RE
+from besser.utilities.web_modeling_editor.backend.models.responses import (
+    KGIssueResponse,
+)
+from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
+    _LLM_MODEL_NAME_RE,
+)
 
 #: Providers a user's own key can be used with. ``free`` / ``sponsored`` are
 #: server-paid tiers and the ``base_url`` providers (PIA, local) open a
@@ -55,21 +61,21 @@ class KGDiagramInput(DiagramInput):
     # ``source="llm"``, of ``llmIssues``). ``kgSignature`` is the value echoed
     # from that response, so the backend can detect a stale payload (KG mutated
     # between the analysis and the apply).
-    resolutions: Optional[List[KGResolutionInput]] = None
-    kgSignature: Optional[str] = None
+    resolutions: list[KGResolutionInput] | None = None
+    kgSignature: str | None = None
     # LLM-cleanup round-trip: the issue list returned by ``/kg/llm-clean`` or
     # ``/kg/classify-orphans``, sent back unchanged so ``/kg/apply-refinement``
     # can rebuild the issues without calling the LLM again.
-    llmIssues: Optional[List[KGIssueResponse]] = None
+    llmIssues: list[KGIssueResponse] | None = None
     # Which issues ``/kg/apply-refinement`` resolves: ``"static"`` re-runs the
     # preflight and applies ``resolutions`` to its issues, ``"llm"`` applies
     # them to ``llmIssues``.
-    source: Optional[Literal["static", "llm"]] = None
+    source: Literal["static", "llm"] | None = None
     # KG RDF export: which constraint vocabularies to emit. ``"owl"`` emits
     # only ``owl:Restriction`` blank nodes; ``"shacl"`` emits only
     # ``sh:NodeShape`` / ``sh:PropertyShape``; ``"both"`` (default) emits
     # both where each spec has the required semantics.
-    vocab: Optional[Literal["owl", "shacl", "both"]] = None
+    vocab: Literal["owl", "shacl", "both"] | None = None
 
 
 class KGLLMCredentials(BaseModel):
@@ -78,11 +84,11 @@ class KGLLMCredentials(BaseModel):
     provider: KGLLMProvider = "openai"
     api_key: SecretStr
     #: ``None`` means the provider's default model (see :meth:`resolved_model`).
-    llm_model: Optional[str] = Field(default=None, max_length=120)
+    llm_model: str | None = Field(default=None, max_length=120)
 
     @field_validator("llm_model")
     @classmethod
-    def _validate_llm_model_format(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_llm_model_format(cls, value: str | None) -> str | None:
         """Same model-id grammar as the spec-driven agent; a blank value means the default."""
         if value is None:
             return None
@@ -124,4 +130,4 @@ class KGLLMRequest(KGLLMCredentials):
 class KGOrphanClassifyRequest(KGLLMRequest):
     """Body of ``/kg/classify-orphans``: the LLM request plus the nodes to place."""
 
-    nodeIds: List[str]
+    nodeIds: list[str]

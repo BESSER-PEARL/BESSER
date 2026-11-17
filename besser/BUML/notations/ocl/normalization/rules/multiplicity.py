@@ -8,12 +8,19 @@ one element and ``->forAll(v | X)`` reduces to ``X[chain/v]``.
 """
 
 from besser.BUML.metamodel.ocl import (
-    clone, is_chain_from_self, chain_min_multiplicity,
-    chain_max_multiplicity, is_size, is_comparison,
-    is_loop, is_loop_with_n_iterators, substitute,
+    chain_max_multiplicity,
+    chain_min_multiplicity,
+    clone,
+    is_chain_from_self,
+    is_comparison,
+    is_loop,
+    is_loop_with_n_iterators,
+    is_size,
+    substitute,
 )
 from besser.BUML.notations.ocl.normalization.rules._helpers import (
-    is_zero_literal, make_bool,
+    is_zero_literal,
+    make_bool,
 )
 
 

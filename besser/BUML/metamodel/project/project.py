@@ -1,4 +1,5 @@
-from besser.BUML.metamodel.structural import NamedElement, Model, Metadata
+from besser.BUML.metamodel.structural import Metadata, Model, NamedElement
+
 
 class Project(NamedElement):
     """A class representing a project containing multiple models.

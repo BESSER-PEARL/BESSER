@@ -1,7 +1,8 @@
 from enum import Enum
-from besser.BUML.metamodel.structural import Class, Constraint, Element
-from besser.BUML.metamodel.gui.graphical_ui import ViewComponent, Screen
+
+from besser.BUML.metamodel.gui.graphical_ui import Screen, ViewComponent
 from besser.BUML.metamodel.gui.style import Styling
+from besser.BUML.metamodel.structural import Class, Constraint, Element
 
 
 # EventType Enum
@@ -357,7 +358,7 @@ class Transition(Action):
     def __init__(self, name: str, target_screen: "Screen" = None, description: str = "",
                  parameters: set[Parameter] = None, triggered_by: ViewComponent = None):
         super().__init__(name, description, parameters, triggered_by)
-        self.target_screen: "Screen" = target_screen
+        self.target_screen: Screen = target_screen
 
     @property
     def target_screen(self) -> "Screen":

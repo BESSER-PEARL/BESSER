@@ -12,9 +12,9 @@ import ast
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
 from besser.spec_driven_agent.parsed_source import parse_source
 from besser.utilities.workspace_fs import walk_plain
-
 
 _SKIP_DIRS = {
     "node_modules", "__pycache__", "venv", ".venv", "env", "dist", "build",

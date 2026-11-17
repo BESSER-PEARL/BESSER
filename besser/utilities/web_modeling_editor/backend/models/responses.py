@@ -1,8 +1,9 @@
 """Standardized API response models."""
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from datetime import UTC, datetime
+from typing import Any, Literal, NotRequired
+
 from pydantic import BaseModel, ConfigDict, Field
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 
 class ResponseModel(BaseModel):
@@ -52,29 +53,29 @@ class DeployToGitHubResponse(BaseModel):
 class DiagramExportResponse(ResponseModel):
     """Response for diagram export/conversion endpoints."""
     title: str
-    model: Dict[str, Any]
+    model: dict[str, Any]
     diagramType: str
-    exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    exportedAt: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     version: str = "1.0.0"
-    warnings: Optional[List[Dict[str, Any]]] = None
+    warnings: list[dict[str, Any]] | None = None
 
 
 class ProjectExportResponse(ResponseModel):
     """Response for project export/conversion endpoints."""
-    project: Dict[str, Any]
-    exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    project: dict[str, Any]
+    exportedAt: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     version: str = "1.0.0"
-    warnings: Optional[List[Dict[str, Any]]] = None
+    warnings: list[dict[str, Any]] | None = None
 
 
 class ValidationResponse(ResponseModel):
     """Response for validation endpoints."""
     isValid: bool
-    errors: List[str] = []
-    warnings: List[str] = []
+    errors: list[str] = []
+    warnings: list[str] = []
     message: str = ""
-    valid_constraints: List[str] = []
-    invalid_constraints: List[str] = []
+    valid_constraints: list[str] = []
+    invalid_constraints: list[str] = []
     ocl_message: str = ""
 
 
@@ -85,10 +86,10 @@ class SemanticCheckEvent(BaseModel):
     done: bool = False
     message: str
     isValid: bool = False
-    errors: List[str] = []
-    warnings: List[str] = []
+    errors: list[str] = []
+    warnings: list[str] = []
     # The instance found, as an object diagram (``/generate-object-diagram`` only)
-    object_model: Optional[Dict[str, Any]] = None
+    object_model: dict[str, Any] | None = None
 
 
 class ApiInfoResponse(ResponseModel):
@@ -96,9 +97,9 @@ class ApiInfoResponse(ResponseModel):
     message: str
     version: str
     besser_version: str
-    besser_build: Optional[str] = None
-    supported_generators: List[str]
-    endpoints: Dict[str, str]
+    besser_build: str | None = None
+    supported_generators: list[str]
+    endpoints: dict[str, str]
 
 
 class FeedbackResponse(ResponseModel):
@@ -110,15 +111,15 @@ class FeedbackResponse(ResponseModel):
 class SimulationSessionResponse(ResponseModel):
     """Response for creating a live agent simulation session."""
     sessionId: str
-    eventList: List[str]
+    eventList: list[str]
 
 
 class SimulationValidationResponse(ResponseModel):
     """Response for validating that an agent can be simulated."""
     valid: bool
     agentCode: str
-    eventList: List[str]
-    errors: List[str]
+    eventList: list[str]
+    errors: list[str]
 
 
 class SimulationSessionFile(ResponseModel):
@@ -129,8 +130,8 @@ class SimulationSessionFile(ResponseModel):
 
 class SimulationSessionFilesResponse(ResponseModel):
     """Files and directories produced inside a simulation session's workspace."""
-    files: List[SimulationSessionFile]
-    directories: List[str] = Field(default_factory=list)
+    files: list[SimulationSessionFile]
+    directories: list[str] = Field(default_factory=list)
 
 
 class SimulationSessionStopResponse(ResponseModel):
@@ -140,10 +141,10 @@ class SimulationSessionStopResponse(ResponseModel):
 
 class SimulationLimitsResponse(ResponseModel):
     """Resource limits and quota settings that apply to a simulation session."""
-    memoryMb: Optional[int] = None
-    cpuCores: Optional[float] = None
-    diskMb: Optional[int] = None
-    sessionLifetimeSeconds: Optional[int] = None
+    memoryMb: int | None = None
+    cpuCores: float | None = None
+    diskMb: int | None = None
+    sessionLifetimeSeconds: int | None = None
     editorQuotaEnabled: bool = False
 
 
@@ -163,7 +164,7 @@ class SimulationLimitsResponse(ResponseModel):
 class KGActionResponse(BaseModel):
     """A pre-filled action attached to a preflight issue."""
     key: str
-    parameters: Dict[str, Any] = Field(default_factory=dict)
+    parameters: dict[str, Any] = Field(default_factory=dict)
     label: str = ""
 
 
@@ -172,10 +173,10 @@ class KGIssueResponse(BaseModel):
     id: str
     code: str
     description: str
-    affectedNodeIds: List[str] = Field(default_factory=list)
-    affectedEdgeIds: List[str] = Field(default_factory=list)
-    recommendedAction: Optional[KGActionResponse] = None
-    skipAction: Optional[KGActionResponse] = None
+    affectedNodeIds: list[str] = Field(default_factory=list)
+    affectedEdgeIds: list[str] = Field(default_factory=list)
+    recommendedAction: KGActionResponse | None = None
+    skipAction: KGActionResponse | None = None
 
 
 class KGPreflightReportResponse(ResponseModel):
@@ -184,7 +185,7 @@ class KGPreflightReportResponse(ResponseModel):
     kgSignature: str
     diagramType: str
     issueCount: int
-    issues: List[KGIssueResponse] = Field(default_factory=list)
+    issues: list[KGIssueResponse] = Field(default_factory=list)
 
 
 class KGConsistencyIssueResponse(ResponseModel):
@@ -194,12 +195,12 @@ class KGConsistencyIssueResponse(ResponseModel):
     # The severities of ``check_kg_consistency`` (its ``_SEVERITY_MAP``).
     severity: Literal["info", "warning", "violation"]
     message: str
-    affectedNodeIds: List[str] = Field(default_factory=list)
-    affectedEdgeIds: List[str] = Field(default_factory=list)
-    constraintNodeId: Optional[str] = None
-    specKind: Optional[str] = None
-    pathIri: Optional[str] = None
-    constraintLabel: Optional[str] = None
+    affectedNodeIds: list[str] = Field(default_factory=list)
+    affectedEdgeIds: list[str] = Field(default_factory=list)
+    constraintNodeId: str | None = None
+    specKind: str | None = None
+    pathIri: str | None = None
+    constraintLabel: str | None = None
 
 
 class KGSeverityCountsResponse(ResponseModel):
@@ -211,13 +212,13 @@ class KGSeverityCountsResponse(ResponseModel):
 
 class KGConsistencyReportResponse(ResponseModel):
     """Response of ``/kg/consistency``."""
-    issues: List[KGConsistencyIssueResponse] = Field(default_factory=list)
+    issues: list[KGConsistencyIssueResponse] = Field(default_factory=list)
     issueCount: int
     severityCounts: KGSeverityCountsResponse
     kgSignature: str
     # The ``inference`` of ``check_kg_consistency``.
     inferenceUsed: Literal["rdfs", "owlrl"]
-    exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    exportedAt: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     version: str = "1.0.0"
 
 
@@ -233,16 +234,16 @@ class KGConfigResponse(ResponseModel):
 
 class KGPendingOrphanClassification(ResponseModel):
     """Orphan nodes the user deferred to the per-node LLM classifier."""
-    nodeIds: List[str]
+    nodeIds: list[str]
     kgSignature: str
 
 
 class KGRefinementResponse(ResponseModel):
     """Response of ``/kg/apply-refinement``: the cleaned KG plus its new signature."""
     title: str
-    model: Dict[str, Any]
+    model: dict[str, Any]
     diagramType: str
     kgSignature: str
-    pendingOrphanClassification: Optional[KGPendingOrphanClassification] = None
-    exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    pendingOrphanClassification: KGPendingOrphanClassification | None = None
+    exportedAt: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     version: str = "1.0.0"

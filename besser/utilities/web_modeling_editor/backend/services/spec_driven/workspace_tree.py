@@ -12,7 +12,6 @@ import stat
 
 from besser.utilities.workspace_fs import write_atomic_plain
 
-
 # A run's own records (recipe, GitHub source) are small; anything larger is not one.
 MAX_RUN_RECORD_BYTES = 16 * 1024 * 1024
 

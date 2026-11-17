@@ -8,12 +8,16 @@ needed by downstream consumers.
 
 from besser.BUML.metamodel.ocl import clone, is_implies, is_xor
 from besser.BUML.metamodel.ocl.ocl import (
-    BooleanLiteralExpression, IfExp, LoopExp, OperationCallExpression,
+    BooleanLiteralExpression,
+    IfExp,
+    LoopExp,
+    OperationCallExpression,
 )
 from besser.BUML.notations.ocl.normalization.rules._helpers import (
-    make_and, make_not, make_or,
+    make_and,
+    make_not,
+    make_or,
 )
-
 
 _BOOLEAN_OPS = {
     "and", "or", "not", "xor", "implies",

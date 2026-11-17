@@ -7,11 +7,13 @@ Emits the v4 wire shape (``{nodes, edges}``) directly.
 import ast
 import logging
 import uuid
-from typing import Dict, Any, List
+from typing import Any
 
 from besser.utilities.buml_code_builder.common import safe_class_name
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    make_node, make_edge, grid_layout,
+    grid_layout,
+    make_edge,
+    make_node,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,7 +53,7 @@ def _attribute_value(node: ast.AST):
     return None
 
 
-def _resolve_class_index(domain_json: Dict[str, Any]):
+def _resolve_class_index(domain_json: dict[str, Any]):
     """Build {class_name: node_id} and {node_id: {attr_name: meta}} from a v4 reference diagram."""
     class_name_to_id: dict = {}
     class_id_to_attributes: dict = {}
@@ -85,7 +87,7 @@ _CLASS_ASSOCIATION_EDGE_TYPES = (
 )
 
 
-def _resolve_association_index(domain_json: Dict[str, Any]) -> list:
+def _resolve_association_index(domain_json: dict[str, Any]) -> list:
     """List ``(edge_id, source_node_id, source_role, target_node_id, target_role)``
     for every v4 reference association edge that can host roles
     (Bi/Uni/Aggregation/Composition)."""
@@ -104,9 +106,9 @@ def _resolve_association_index(domain_json: Dict[str, Any]) -> list:
 
 def object_buml_to_json(
     content: str,
-    domain_json: Dict[str, Any],
+    domain_json: dict[str, Any],
     diagram_type: str = "ObjectDiagram",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Convert object model Python source to a v4 ``{nodes, edges}`` payload.
 
     ``diagram_type`` is ``"ObjectDiagram"`` (default) or ``"UserDiagram"``. A
@@ -127,12 +129,12 @@ def object_buml_to_json(
         class_name_to_id, class_id_to_attributes = _resolve_class_index(reference_diagram_json)
 
         # Superclasses per class (ClassInheritance: source = specific, target = general).
-        parents_of: Dict[str, List[str]] = {}
+        parents_of: dict[str, list[str]] = {}
         for edge in reference_diagram_json.get("edges") or []:
             if edge.get("type") == "ClassInheritance":
                 parents_of.setdefault(edge.get("source"), []).append(edge.get("target"))
 
-        def lineage(class_id: str) -> List[str]:
+        def lineage(class_id: str) -> list[str]:
             """The class followed by all its ancestors, nearest first."""
             seen, order, queue = set(), [], [class_id]
             while queue:

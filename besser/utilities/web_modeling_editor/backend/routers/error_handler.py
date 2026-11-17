@@ -6,9 +6,9 @@ appropriate HTTP responses, replacing duplicated try/except blocks
 across router modules.
 """
 
+import asyncio
 import functools
 import logging
-import asyncio
 import subprocess
 
 from fastapi import HTTPException
@@ -16,10 +16,10 @@ from fastapi import HTTPException
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConfigurationError,
     ConversionError,
-    GovernanceDslValidationError,
-    ValidationError,
     GenerationError,
+    GovernanceDslValidationError,
     UpstreamError,
+    ValidationError,
 )
 
 logger = logging.getLogger(__name__)

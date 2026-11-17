@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.kg import KGEdge, KGNode, KnowledgeGraph
-from besser.BUML.metamodel.kg.ids import short_digest
-from besser.utilities.identifiers import sanitize_identifier
-from besser.BUML.metamodel.kg.iri import local_name as _local_name
 from besser.BUML.metamodel.kg.constants import (
     RDF as RDF_NS,
     RDFS as RDFS_NS,
     XSD as XSD_NS,
 )
+from besser.BUML.metamodel.kg.ids import short_digest
+from besser.BUML.metamodel.kg.iri import local_name as _local_name
 from besser.BUML.notations.kg_rdf._common import (
     KGConversionWarning,
     add_warning,
     is_meta_vocab,
     looks_like_datatype_iri,
 )
+from besser.utilities.identifiers import sanitize_identifier
 
 # --- Well-known predicate IRIs (full form, as emitted by rdflib) ---
 RDF_TYPE = f"{RDF_NS}type"
@@ -35,7 +36,7 @@ RDF_NAMESPACE = RDF_NS
 RDFS_NAMESPACE = RDFS_NS
 
 
-def all_datatype_refs(members: List[str]) -> bool:
+def all_datatype_refs(members: list[str]) -> bool:
     """True when ``members`` is non-empty and every member is a datatype IRI."""
     return bool(members) and all(looks_like_datatype_iri(m) for m in members)
 
@@ -49,7 +50,7 @@ def all_datatype_refs(members: List[str]) -> bool:
 ACKNOWLEDGED_ISSUES_KEY = "acknowledgedIssues"
 
 
-def acknowledge_issue(kg: KnowledgeGraph, issue_id: str, affected_node_ids: List[str]) -> None:
+def acknowledge_issue(kg: KnowledgeGraph, issue_id: str, affected_node_ids: list[str]) -> None:
     """Record on ``kg`` that ``issue_id`` was reviewed and kept as is.
 
     A no-op when the issue names no node present in the graph — it then simply keeps being
@@ -64,7 +65,7 @@ def acknowledge_issue(kg: KnowledgeGraph, issue_id: str, affected_node_ids: List
         owner.set_metadata_item(ACKNOWLEDGED_ISSUES_KEY, acknowledged)
 
 
-def is_issue_acknowledged(kg: KnowledgeGraph, issue_id: str, affected_node_ids: List[str]) -> bool:
+def is_issue_acknowledged(kg: KnowledgeGraph, issue_id: str, affected_node_ids: list[str]) -> bool:
     """True when :func:`acknowledge_issue` recorded ``issue_id`` on ``kg``."""
     owner = kg.get_node(affected_node_ids[0]) if affected_node_ids else None
     return owner is not None and issue_id in owner.metadata.get(ACKNOWLEDGED_ISSUES_KEY, ())
@@ -76,7 +77,7 @@ _all_datatype_refs = all_datatype_refs
 
 # Compact forms occasionally appear when KGs are hand-edited in the web
 # editor; treat both forms as equivalent.
-_PREDICATE_ALIASES: Dict[str, str] = {
+_PREDICATE_ALIASES: dict[str, str] = {
     "rdf:type": RDF_TYPE,
     "a": RDF_TYPE,
     "rdfs:subClassOf": RDFS_SUBCLASS_OF,
@@ -86,7 +87,7 @@ _PREDICATE_ALIASES: Dict[str, str] = {
 }
 
 
-def normalize_predicate(iri_or_label: Optional[str]) -> Optional[str]:
+def normalize_predicate(iri_or_label: str | None) -> str | None:
     """Normalise a predicate identifier to its canonical full IRI when possible."""
     if not iri_or_label:
         return iri_or_label
@@ -97,7 +98,7 @@ def normalize_predicate(iri_or_label: Optional[str]) -> Optional[str]:
 local_name = _local_name
 
 
-def _unique_name(base: str, used: Set[str]) -> str:
+def _unique_name(base: str, used: set[str]) -> str:
     """Return ``base``, or the first free ``base_2``, ``base_3`` …, and add it to ``used``.
 
     The one suffixing scheme of the notation: every name it uniquifies (BUML
@@ -113,9 +114,9 @@ def _unique_name(base: str, used: Set[str]) -> str:
 
 
 def sanitize_python_identifier(
-    label: Optional[str],
+    label: str | None,
     fallback_prefix: str,
-    used_names: Set[str],
+    used_names: set[str],
 ) -> str:
     """Produce a unique Python-identifier-safe name based on ``label``.
 
@@ -141,15 +142,15 @@ def sanitize_python_identifier(
 class GraphIndexes:
     """Pre-computed lookup tables over a :class:`KnowledgeGraph`."""
 
-    nodes_by_id: Dict[str, KGNode] = field(default_factory=dict)
-    out_edges: Dict[str, List[KGEdge]] = field(default_factory=lambda: defaultdict(list))
-    in_edges: Dict[str, List[KGEdge]] = field(default_factory=lambda: defaultdict(list))
+    nodes_by_id: dict[str, KGNode] = field(default_factory=dict)
+    out_edges: dict[str, list[KGEdge]] = field(default_factory=lambda: defaultdict(list))
+    in_edges: dict[str, list[KGEdge]] = field(default_factory=lambda: defaultdict(list))
 
-    def out_with_predicate(self, node_id: str, predicate_iri: str) -> List[KGEdge]:
+    def out_with_predicate(self, node_id: str, predicate_iri: str) -> list[KGEdge]:
         """All outgoing edges of ``node_id`` whose predicate matches ``predicate_iri``."""
         return [e for e in self.out_edges.get(node_id, []) if normalize_predicate(e.iri) == predicate_iri]
 
-    def in_with_predicate(self, node_id: str, predicate_iri: str) -> List[KGEdge]:
+    def in_with_predicate(self, node_id: str, predicate_iri: str) -> list[KGEdge]:
         """All incoming edges of ``node_id`` whose predicate matches ``predicate_iri``."""
         return [e for e in self.in_edges.get(node_id, []) if normalize_predicate(e.iri) == predicate_iri]
 
@@ -165,12 +166,12 @@ def build_indexes(kg: KnowledgeGraph) -> GraphIndexes:
     return idx
 
 
-def sorted_by_id(items: Iterable[Any]) -> List[Any]:
+def sorted_by_id(items: Iterable[Any]) -> list[Any]:
     """Stable sort by ``.id`` for deterministic output."""
     return sorted(items, key=lambda x: x.id)
 
 
-def find_back_edges(parents: Dict[str, Iterable[str]]) -> List[Tuple[str, str, Tuple[str, ...]]]:
+def find_back_edges(parents: dict[str, Iterable[str]]) -> list[tuple[str, str, tuple[str, ...]]]:
     """Walk a ``child -> parents`` map depth-first and return every edge that closes a cycle.
 
     Each entry is ``(child, parent, path)``: ``child -> parent`` is the closing
@@ -191,13 +192,13 @@ def find_back_edges(parents: Dict[str, Iterable[str]]) -> List[Tuple[str, str, T
     and ``to_buml._break_cycles`` (lowering) both read it.
     """
     GREY, BLACK = 0, 1
-    state: Dict[str, int] = {}
-    found: List[Tuple[str, str, Tuple[str, ...]]] = []
+    state: dict[str, int] = {}
+    found: list[tuple[str, str, tuple[str, ...]]] = []
     for root in sorted(parents):
         if root in state:
             continue
         state[root] = GREY
-        path: List[str] = [root]
+        path: list[str] = [root]
         pending = [iter(sorted(parents.get(root, ())))]
         while pending:
             node = path[-1]
@@ -216,7 +217,7 @@ def find_back_edges(parents: Dict[str, Iterable[str]]) -> List[Tuple[str, str, T
     return found
 
 
-def find_cycles(parents: Dict[str, Set[str]]) -> List[Tuple[str, ...]]:
+def find_cycles(parents: dict[str, set[str]]) -> list[tuple[str, ...]]:
     """Find the ``rdfs:subClassOf`` cycles in a ``child -> {parents}`` map.
 
     Returns one canonical tuple per cycle, each closed (first id repeated last)
@@ -225,7 +226,7 @@ def find_cycles(parents: Dict[str, Set[str]]) -> List[Tuple[str, ...]]:
     result is stable across runs and hash seeds. The walk is
     :func:`find_back_edges`.
     """
-    found: Set[Tuple[str, ...]] = set()
+    found: set[tuple[str, ...]] = set()
     for _child, _parent, cycle in find_back_edges(parents):
         # Rotate so the smallest id leads: A->B->A and B->A->B are one
         # cycle, and reporting both makes applying both decisions fail.

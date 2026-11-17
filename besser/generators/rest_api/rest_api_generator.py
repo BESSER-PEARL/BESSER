@@ -2,12 +2,13 @@ import logging
 import os
 
 from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.structural import DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators import GeneratorInterface
-from besser.generators.structural_utils import normalize_method_code
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.pydantic_classes import PydanticGenerator
+from besser.generators.structural_utils import normalize_method_code
 
 logger = logging.getLogger(__name__)
 

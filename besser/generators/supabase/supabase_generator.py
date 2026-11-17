@@ -7,7 +7,10 @@ from datetime import datetime
 from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import (
-    DomainModel, Class, Enumeration, AssociationClass,
+    AssociationClass,
+    Class,
+    DomainModel,
+    Enumeration,
 )
 from besser.generators import GeneratorInterface
 from besser.generators.structural_utils import get_foreign_keys

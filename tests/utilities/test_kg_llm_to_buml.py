@@ -284,7 +284,7 @@ def test_kg_to_plantuml_returns_cleaned_diagram(mock_post, mock_file):
     result = kg_to_plantuml('fake_path.ttl', 'fake_token')
     
     # Verify file was read
-    mock_file.assert_called_once_with('fake_path.ttl', 'r', encoding='utf-8')
+    mock_file.assert_called_once_with('fake_path.ttl', encoding='utf-8')
     
     # Verify API was called
     assert mock_post.called
@@ -333,7 +333,7 @@ def test_kg_to_buml_returns_domain_model(mock_post, mock_file):
 
     result = kg_to_buml('fake_path.json', 'fake_token')
 
-    mock_file.assert_called_once_with('fake_path.json', 'r', encoding='utf-8')
+    mock_file.assert_called_once_with('fake_path.json', encoding='utf-8')
     assert isinstance(result, DomainModel)
     person = result.get_class_by_name("Person")
     assert {(a.name, a.type, a.visibility) for a in person.attributes} == {

@@ -14,8 +14,7 @@ the editor's default settings and is laid out afresh.
 
 from __future__ import annotations
 
-from typing import Any, Dict
-
+from typing import Any
 
 from besser.BUML.metamodel.kg import (
     KGAxiom,
@@ -33,8 +32,9 @@ from besser.BUML.metamodel.kg import (
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
-
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 __all__ = ["kg_to_json", "kg_buml_to_json"]
 
@@ -50,7 +50,7 @@ _CLASS_TO_NODE_TYPE = {
 }
 
 
-def kg_to_json(kg: KnowledgeGraph) -> Dict[str, Any]:
+def kg_to_json(kg: KnowledgeGraph) -> dict[str, Any]:
     """Serialize a ``KnowledgeGraph`` to the KG diagram JSON shape.
 
     The output preserves :class:`KGNode.metadata`, :class:`KGEdge.metadata`,
@@ -74,7 +74,7 @@ def kg_to_json(kg: KnowledgeGraph) -> Dict[str, Any]:
     }
 
 
-def kg_buml_to_json(content: str) -> Dict[str, Any]:
+def kg_buml_to_json(content: str) -> dict[str, Any]:
     """Load a BUML Python snippet and serialize the resulting ``KnowledgeGraph``.
 
     Mirrors ``quantum_buml_to_json`` / ``class_buml_to_json`` — used by the
@@ -94,7 +94,7 @@ def kg_buml_to_json(content: str) -> Dict[str, Any]:
     """
     import besser.BUML.metamodel.kg as kg_module
 
-    allowed_names: Dict[str, Any] = {
+    allowed_names: dict[str, Any] = {
         "set": set,
         "list": list,
         "dict": dict,
@@ -127,7 +127,7 @@ def kg_buml_to_json(content: str) -> Dict[str, Any]:
     return kg_to_json(kg)["model"]
 
 
-def _node_to_dict(n: KGNode) -> Dict[str, Any]:
+def _node_to_dict(n: KGNode) -> dict[str, Any]:
     node_type = _CLASS_TO_NODE_TYPE.get(type(n))
     if node_type is None:
         # Exact-type lookup on purpose: a subclass the editor does not know
@@ -137,7 +137,7 @@ def _node_to_dict(n: KGNode) -> Dict[str, Any]:
             + ", ".join(sorted(cls.__name__ for cls in _CLASS_TO_NODE_TYPE))
             + "."
         )
-    d: Dict[str, Any] = {
+    d: dict[str, Any] = {
         "id": n.id,
         "nodeType": node_type,
         "label": n.label,
@@ -154,8 +154,8 @@ def _node_to_dict(n: KGNode) -> Dict[str, Any]:
     return d
 
 
-def _edge_to_dict(e: KGEdge) -> Dict[str, Any]:
-    d: Dict[str, Any] = {
+def _edge_to_dict(e: KGEdge) -> dict[str, Any]:
+    d: dict[str, Any] = {
         "id": e.id,
         "source": e.source.id,
         "target": e.target.id,
@@ -169,7 +169,7 @@ def _edge_to_dict(e: KGEdge) -> Dict[str, Any]:
     return d
 
 
-def _axiom_to_dict(a: KGAxiom) -> Dict[str, Any]:
+def _axiom_to_dict(a: KGAxiom) -> dict[str, Any]:
     """Serialise an axiom with its concrete subclass name."""
     return {"kind": type(a).__name__, **a.to_dict()}
 

@@ -26,7 +26,6 @@ the JSON converters stay a string-passthrough.
 """
 
 from enum import Enum
-from typing import List
 
 from besser.BUML.metamodel._checks import checked_set
 from besser.BUML.metamodel.uml_component.uml_component import (
@@ -35,7 +34,6 @@ from besser.BUML.metamodel.uml_component.uml_component import (
     ComponentElement,
     ComponentModel,
 )
-
 
 # ---------------------------------------------------------------------------
 # Enumerations (plain enum.Enum; .value strings match the WME stereotype
@@ -120,9 +118,9 @@ class AgenticComponent(Component):
     """
 
     def __init__(self, name: str = "", agent_category: AgentCategory = None,
-                 process_model_refs: List[str] = None,
-                 locality=None, realizes: List[str] = None,
-                 stereotypes: List[str] = None, layout: dict = None,
+                 process_model_refs: list[str] = None,
+                 locality=None, realizes: list[str] = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None, agent_model_ref: str = None):
         super().__init__(name=name, locality=locality, realizes=realizes,
                          stereotypes=stereotypes, layout=layout,
@@ -222,7 +220,7 @@ class Permission(ComponentElement):
     """
 
     def __init__(self, name: str = "", scope: str = "",
-                 stereotypes: List[str] = None, layout: dict = None,
+                 stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
         super().__init__(name=name, stereotypes=stereotypes, layout=layout,
                          metadata=metadata, timestamp=timestamp)
@@ -299,8 +297,8 @@ class AgenticEdge(ComponentDependency):
     """
 
     def __init__(self, source, target, kind: AgenticEdgeKind,
-                 permissions: List["Permission"] = None,
-                 name: str = "", stereotypes: List[str] = None,
+                 permissions: list["Permission"] = None,
+                 name: str = "", stereotypes: list[str] = None,
                  layout: dict = None, metadata=None, timestamp=None):
         if not isinstance(kind, AgenticEdgeKind):
             raise TypeError(
@@ -308,7 +306,7 @@ class AgenticEdge(ComponentDependency):
             )
         # Set kind BEFORE source/target so _check_endpoint can read it.
         self.__kind = kind
-        self.__permissions: List["Permission"] = []
+        self.__permissions: list[Permission] = []
         super().__init__(source=source, target=target, name=name,
                          stereotypes=stereotypes, layout=layout,
                          metadata=metadata, timestamp=timestamp)
@@ -344,12 +342,12 @@ class AgenticEdge(ComponentDependency):
             raise
 
     @property
-    def permissions(self) -> List["Permission"]:
+    def permissions(self) -> list["Permission"]:
         """List[Permission]: Get the permissions list."""
         return self.__permissions
 
     @permissions.setter
-    def permissions(self, permissions: List["Permission"]):
+    def permissions(self, permissions: list["Permission"]):
         """List[Permission]: Set the permissions list.
 
         Raises:

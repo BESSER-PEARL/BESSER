@@ -11,9 +11,10 @@ skipped, as in the BPMN processor.
 """
 
 import logging
-from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
+    LLM,
+    RAG,
     AgenticComponent,
     AgenticComponentModel,
     AgenticEdge,
@@ -26,9 +27,7 @@ from besser.BUML.metamodel.uml_component import (
     Interface,
     InterfaceProvided,
     InterfaceRequired,
-    LLM,
     Permission,
-    RAG,
     Skill,
     Subsystem,
     Tool,
@@ -40,6 +39,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     edge_layout,
     node_data,
     node_layout,
+    reject_unreadable_model,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     agentic_edge_extra_tokens,
@@ -51,9 +51,6 @@ from besser.utilities.web_modeling_editor.backend.services.converters.stereotype
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    reject_unreadable_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -147,7 +144,7 @@ def _build_nodes(nodes: list) -> dict:
     return objects_by_id
 
 
-def _build_component_node(node_id: str, node_type: str, data: dict) -> Optional[ComponentElement]:
+def _build_component_node(node_id: str, node_type: str, data: dict) -> ComponentElement | None:
     """Build a Component / Subsystem / Skill / Tool / Interface from a v4 node.
 
     Returns ``None`` when the node type is unknown (logs a warning).
@@ -265,7 +262,7 @@ def _build_relationships(edges: list, objects_by_id: dict, permissions_by_scope:
 
 def _build_component_relationship(
     edge: dict, source, target, permissions_by_scope: dict,
-) -> Optional[ComponentRelationship]:
+) -> ComponentRelationship | None:
     """Build one relationship object from a v4 edge.
 
     Branches on the edge ``type`` and (for ``ComponentDependency``) on the

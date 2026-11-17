@@ -4,8 +4,11 @@ Method parsing utilities for converting JSON to BUML format.
 
 import logging
 
-from besser.BUML.metamodel.structural import Enumeration, Class
-from besser.utilities.web_modeling_editor.backend.constants.constants import VISIBILITY_MAP, VALID_PRIMITIVE_TYPES
+from besser.BUML.metamodel.structural import Class, Enumeration
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    VALID_PRIMITIVE_TYPES,
+    VISIBILITY_MAP,
+)
 
 logger = logging.getLogger(__name__)
 

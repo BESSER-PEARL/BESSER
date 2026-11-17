@@ -14,7 +14,7 @@ import posixpath
 import secrets
 import shutil
 import stat
-from typing import Iterable, Iterator
+from collections.abc import Iterable, Iterator
 
 # Temp files of an atomic write: the run-record prefix, so every walk skips them.
 _TEMP_PREFIX = ".besser_tmp_"

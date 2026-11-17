@@ -1,9 +1,13 @@
+import os
+
 from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker
+
+from besser.BUML.metamodel.deployment import DeploymentModel
+
+from .depl_to_buml_listener import Deployment_BUML_Listener
 from .deploymentLexer import deploymentLexer
 from .deploymentParser import deploymentParser
-from .depl_to_buml_listener import Deployment_BUML_Listener
-from besser.BUML.metamodel.deployment import DeploymentModel
-import os
+
 
 def buml_deployment_model(deployment_textfile: str, buml_model_file_name: str = "deployment_buml_model", output_dir: str = "buml"):
     """
@@ -32,7 +36,7 @@ def buml_deployment_model(deployment_textfile: str, buml_model_file_name: str = 
 
     # model creation
     namespace = {}
-    with open(output_file, 'r') as model_code:
+    with open(output_file) as model_code:
         code = model_code.read()
         exec(code, namespace)
 

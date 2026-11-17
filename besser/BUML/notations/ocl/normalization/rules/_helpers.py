@@ -2,7 +2,9 @@
 
 from besser.BUML.metamodel.ocl import clone
 from besser.BUML.metamodel.ocl.ocl import (
-    BooleanLiteralExpression, InfixOperator, IntegerLiteralExpression,
+    BooleanLiteralExpression,
+    InfixOperator,
+    IntegerLiteralExpression,
     OperationCallExpression,
 )
 

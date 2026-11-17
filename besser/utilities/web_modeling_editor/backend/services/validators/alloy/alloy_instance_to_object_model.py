@@ -13,8 +13,21 @@ import logging
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from besser.BUML.metamodel.object import AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel
-from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Enumeration, Property
+from besser.BUML.metamodel.object import (
+    AttributeLink,
+    DataValue,
+    Link,
+    LinkEnd,
+    Object,
+    ObjectModel,
+)
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation,
+    Class,
+    DomainModel,
+    Enumeration,
+    Property,
+)
 from besser.generators.alloy.alloy_specification import AlloySpecification
 
 logger = logging.getLogger(__name__)

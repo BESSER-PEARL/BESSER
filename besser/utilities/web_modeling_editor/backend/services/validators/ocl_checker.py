@@ -1,10 +1,10 @@
 import ast
 import re
-from typing import Optional, Tuple
 
-from antlr4 import InputStream, CommonTokenStream
+from antlr4 import CommonTokenStream, InputStream
 from bocl import evaluator as bocl_evaluator
 from bocl.OCLWrapper import OCLWrapper
+
 from besser.BUML.metamodel.ocl.ocl import LoopExp, PropertyCallExpression, VariableExp
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
@@ -80,7 +80,7 @@ def _parse_only(expression: str) -> None:
         raise BOCLSyntaxError(error_listener.errors)
 
 
-def _comparison_operand_limitation(operand) -> Optional[str]:
+def _comparison_operand_limitation(operand) -> str | None:
     """Why the evaluator cannot compare ``operand``, or ``None`` if it can."""
     if isinstance(operand, VariableExp):
         return "comparing objects"
@@ -94,7 +94,7 @@ def _comparison_operand_limitation(operand) -> Optional[str]:
     return None
 
 
-def _evaluation_limitation(ast) -> Optional[str]:
+def _evaluation_limitation(ast) -> str | None:
     """Return why the B-OCL evaluator cannot evaluate ``ast`` correctly.
 
     The checker evaluates invariants with ``bocl.OCLWrapper`` (the external
@@ -152,7 +152,7 @@ def _evaluation_limitation(ast) -> Optional[str]:
     return "; ".join(reasons.values()) + " - not supported by the evaluator yet"
 
 
-def _evaluation_limitation_for(constraint, domain_model) -> Tuple[bool, Optional[str]]:
+def _evaluation_limitation_for(constraint, domain_model) -> tuple[bool, str | None]:
     """Parse ``constraint`` and run :func:`_evaluation_limitation` on its AST.
 
     Returns whether it parsed, and the limitation. A constraint that cannot be

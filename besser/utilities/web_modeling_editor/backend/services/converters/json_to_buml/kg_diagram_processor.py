@@ -6,7 +6,7 @@ a ``KnowledgeGraph`` metamodel instance.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
 from besser.BUML.metamodel.kg import (
     KGAxiom,
@@ -23,8 +23,9 @@ from besser.BUML.metamodel.kg import (
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
     sanitize_name,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
-
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 # Derived from the class hierarchy, not hand-listed. The hand-written table
 # was missing EquivalentPropertiesAxiom, and because an unknown kind was
@@ -44,7 +45,7 @@ _NODE_TYPE_TO_CLASS = {
 }
 
 
-def process_kg_diagram(json_data: Dict[str, Any]) -> KnowledgeGraph:
+def process_kg_diagram(json_data: dict[str, Any]) -> KnowledgeGraph:
     """Convert a KG diagram JSON payload into a ``KnowledgeGraph``.
 
     Accepts either the diagram envelope ``{"title": ..., "model": {...}}`` or
@@ -93,7 +94,7 @@ def process_kg_diagram(json_data: Dict[str, Any]) -> KnowledgeGraph:
     return kg
 
 
-def _entries(model: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
+def _entries(model: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """The ``key`` list of ``model``, with every entry checked to be an object.
 
     A non-dict entry used to reach ``raw.get`` and raise ``AttributeError``,
@@ -111,7 +112,7 @@ def _entries(model: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
     return raw
 
 
-def _build_axiom(raw: Dict[str, Any]) -> KGAxiom:
+def _build_axiom(raw: dict[str, Any]) -> KGAxiom:
     """Rebuild one axiom from its JSON form.
 
     Raises ``ConversionError`` rather than returning ``None`` for anything
@@ -141,7 +142,7 @@ def _build_axiom(raw: Dict[str, Any]) -> KGAxiom:
         raise ConversionError(f"Malformed '{kind}' axiom: {exc}") from exc
 
 
-def _build_node(raw: Dict[str, Any]):
+def _build_node(raw: dict[str, Any]):
     node_type = (raw.get("nodeType") or "").lower()
     node_id = raw.get("id")
     if not node_id:
@@ -167,7 +168,7 @@ def _build_node(raw: Dict[str, Any]):
     return cls(id=node_id, label=label, iri=iri, metadata=metadata)
 
 
-def _build_edge(raw: Dict[str, Any], nodes_by_id: Dict[str, Any]) -> KGEdge:
+def _build_edge(raw: dict[str, Any], nodes_by_id: dict[str, Any]) -> KGEdge:
     edge_id = raw.get("id")
     if not edge_id:
         raise ConversionError("KG edge is missing 'id'.")

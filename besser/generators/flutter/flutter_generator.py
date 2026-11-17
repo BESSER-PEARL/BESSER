@@ -1,9 +1,11 @@
 import logging
 import os
+
+from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.gui import *
 from besser.BUML.metamodel.gui.dashboard import Map
 from besser.BUML.metamodel.structural import *
-from jinja2 import Environment, FileSystemLoader
 from besser.generators import GeneratorInterface
 from besser.utilities.template_escaping import register_escaping_filters
 

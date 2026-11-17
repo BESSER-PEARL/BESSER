@@ -24,7 +24,9 @@ Tool code (see :func:`lint_simulation_tool_code`) gets rules 1, 2, 6 and 7.
 
 import ast
 
-from besser.utilities.web_modeling_editor.backend.services.exceptions import CodeValidationError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    CodeValidationError,
+)
 
 # Modules that give direct access to the OS, network, or interpreter internals.
 _BLOCKED_MODULES: frozenset = frozenset({

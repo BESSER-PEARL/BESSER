@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 __all__ = ["local_name"]
 
 
-def local_name(iri: Optional[str]) -> str:
+def local_name(iri: str | None) -> str:
     """Return the local part of an IRI (after the last ``#``, ``/`` or ``:``).
 
     The ``:`` fallback only applies to IRIs with no ``#`` or ``/`` at all — in

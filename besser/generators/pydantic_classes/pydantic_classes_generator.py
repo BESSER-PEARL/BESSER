@@ -2,19 +2,21 @@ import logging
 import os
 import re
 import unicodedata
+
 from jinja2 import Environment, FileSystemLoader
-from besser.BUML.metamodel.structural import DomainModel, AssociationClass
-from besser.generators.default_literals import register_default_literals
+
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel
 from besser.generators import GeneratorInterface
+from besser.generators.default_literals import register_default_literals
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
+from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)

@@ -1,18 +1,75 @@
 # Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
 from antlr4 import *
+
+from ...metamodel.action_language.action_language import (
+    And,
+    AnyType,
+    ArrayAccess,
+    Assignment,
+    Block,
+    BoolLiteral,
+    BoolType,
+    Cast,
+    Concatenation,
+    Condition,
+    Div,
+    DoWhile,
+    EnumLiteral,
+    EnumType,
+    Equal,
+    ExplicitDecl,
+    FieldAccess,
+    For,
+    FunctionDefinition,
+    FunctionType,
+    Greater,
+    GreaterEq,
+    ImplicitDecl,
+    InstanceOf,
+    IntLiteral,
+    IntType,
+    Iterator,
+    Less,
+    LessEq,
+    MethodCall,
+    Minus,
+    Mult,
+    Multiplicity,
+    NameDecl,
+    New,
+    Not,
+    Nothing,
+    NullCoalessing,
+    NullLiteral,
+    ObjectType,
+    OptionalType,
+    Or,
+    Parameter,
+    Plus,
+    ProcedureCall,
+    RangeLiteral,
+    RealLiteral,
+    RealType,
+    Reference,
+    Remain,
+    Return,
+    SequenceLiteral,
+    SequenceType,
+    StandardLibCall,
+    Statement,
+    StringLiteral,
+    StringType,
+    Ternary,
+    This,
+    UnaryMinus,
+    Unequal,
+    While,
+)
+from ...metamodel.structural import Class, DomainModel, Enumeration
+
 # from win32comext.mapi.mapi import FORCE_SAVE
-
-
 from .BESSERActionLanguageLexer import BESSERActionLanguageLexer
-from .helpers import functions_for_sequence_type, base_classes, UnknownClassifier
-from ...metamodel.action_language.action_language import FunctionDefinition, Parameter, While, DoWhile, For, Iterator, \
-    Statement, Block, Condition, AnyType, SequenceType, RealType, StringType, IntType, BoolType, Assignment, Ternary, \
-    Or, And, Equal, LessEq, InstanceOf, Plus, Remain, Mult, Not, UnaryMinus, Cast, NullCoalessing, ArrayAccess, \
-    FieldAccess, This, New, IntLiteral, StringLiteral, BoolLiteral, RealLiteral, NullLiteral, EnumLiteral, \
-    SequenceLiteral, RangeLiteral, NameDecl, Reference, ImplicitDecl, Unequal, Greater, GreaterEq, Less, Minus, Div, \
-    ObjectType, EnumType, MethodCall, StandardLibCall, Concatenation, Multiplicity, Return, ExplicitDecl, FunctionType, \
-    ProcedureCall, OptionalType, Nothing
-from ...metamodel.structural import DomainModel, Class, Enumeration
+from .helpers import UnknownClassifier, base_classes, functions_for_sequence_type
 
 if "." in __name__:
     from .BESSERActionLanguageParser import BESSERActionLanguageParser

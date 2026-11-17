@@ -9,14 +9,14 @@ generated renderer otherwise uses those columns as editable form fields too.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
 import json
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from pathlib import Path
+
 from besser.spec_driven_agent.parsed_source import parse_source
 from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 from besser.utilities.workspace_fs import walk_plain
-
 
 _FRONTEND_SUFFIXES = {".js", ".jsx", ".ts", ".tsx"}
 _MAX_FILE_BYTES = 1_000_000

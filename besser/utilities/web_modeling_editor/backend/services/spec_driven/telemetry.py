@@ -35,7 +35,8 @@ import os
 import re
 import threading
 from collections import Counter
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 
 from besser.spec_driven_agent.state.agent_trace import TRACE_DIRNAME
 from besser.utilities.provenance import PROVENANCE_FILENAME
@@ -75,7 +76,7 @@ def telemetry_enabled() -> bool:
     return BackendSettings().telemetry_enabled
 
 
-def _configured_dir(settings: Optional[BackendSettings] = None) -> str:
+def _configured_dir(settings: BackendSettings | None = None) -> str:
     """``BESSER_TELEMETRY_DIR``, else ``/app/telemetry`` (a set but blank value is kept)."""
     configured = (settings or BackendSettings()).telemetry_dir
     return _DEFAULT_TELEMETRY_DIR if configured is None else configured
@@ -91,7 +92,7 @@ def _telemetry_dir(settings: BackendSettings) -> str:
     return directory
 
 
-def sanitize_session(value: Any) -> Optional[str]:
+def sanitize_session(value: Any) -> str | None:
     """Return *value* when it is a valid session id, else ``None``.
 
     Fail-open by design: telemetry identity fields ride along on real
@@ -102,7 +103,7 @@ def sanitize_session(value: Any) -> Optional[str]:
     return None
 
 
-def sanitize_participant(value: Any) -> Optional[str]:
+def sanitize_participant(value: Any) -> str | None:
     """Return *value* when it is a valid participant label, else ``None``."""
     if isinstance(value, str) and PARTICIPANT_PATTERN.fullmatch(value):
         return value
@@ -147,7 +148,7 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
 
         line = (
             '{"at": ' + json.dumps(
-                datetime.datetime.now(datetime.timezone.utc).isoformat(
+                datetime.datetime.now(datetime.UTC).isoformat(
                     timespec="seconds"
                 )
             )
@@ -158,9 +159,8 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
             + "}"
         )
         path = os.path.join(directory, f"{session}.jsonl")
-        with _LOCK:
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+        with _LOCK, open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
     except Exception:  # pragma: no cover — must never affect a caller
         logger.debug("Could not record telemetry event", exc_info=True)
 
@@ -170,7 +170,7 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
 # ---------------------------------------------------------------------
 
 
-def llm_touched_paths(tool_calls_log: Optional[Iterable[Any]]) -> set[str]:
+def llm_touched_paths(tool_calls_log: Iterable[Any] | None) -> set[str]:
     """Workspace-relative paths the LLM successfully wrote or edited.
 
     Source of truth: the orchestrator's ``tool_calls_log`` — every
@@ -199,9 +199,9 @@ def llm_touched_paths(tool_calls_log: Optional[Iterable[Any]]) -> set[str]:
 
 def compute_file_split(
     output_dir: str,
-    generator_files: Optional[Iterable[str]],
-    llm_touched: Optional[Iterable[str]],
-    excluded_patterns: Optional[Iterable[str]] = None,
+    generator_files: Iterable[str] | None,
+    llm_touched: Iterable[str] | None,
+    excluded_patterns: Iterable[str] | None = None,
 ) -> dict:
     """Three-way authorship split over a run's final output tree.
 
@@ -266,7 +266,7 @@ def compute_file_split(
 # ---------------------------------------------------------------------
 
 
-def read_events(participant: Optional[str] = None) -> list[dict]:
+def read_events(participant: str | None = None) -> list[dict]:
     """All stored events (optionally filtered by participant), oldest first
     within each session file. Malformed lines are skipped."""
     events: list[dict] = []
@@ -275,7 +275,7 @@ def read_events(participant: Optional[str] = None) -> list[dict]:
         return events
     for path in sorted(glob.glob(os.path.join(directory, "*.jsonl"))):
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
@@ -422,7 +422,7 @@ def _split_line(split: dict) -> str:
 
 
 def _render_markdown(stats: dict[str, _ParticipantStats]) -> str:
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    now = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
     lines: list[str] = [
         "# BESSER Telemetry Report",
         "",
@@ -521,7 +521,7 @@ def _render_csv(stats: dict[str, _ParticipantStats]) -> str:
     return buffer.getvalue()
 
 
-def build_report(participant: Optional[str] = None, fmt: str = "md") -> str:
+def build_report(participant: str | None = None, fmt: str = "md") -> str:
     """Aggregate the store into the telemetry report (Markdown or CSV)."""
     stats = _aggregate(read_events(participant=participant))
     if fmt == "csv":

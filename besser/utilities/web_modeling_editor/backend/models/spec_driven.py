@@ -16,14 +16,17 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 from besser.spec_driven_agent.planning.specification import MAX_SPECIFICATION_CHARS
 from besser.utilities.path_utils import is_repo_json_path
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
-from besser.utilities.web_modeling_editor.backend.models.responses import CommitStatus, ResponseModel
+from besser.utilities.web_modeling_editor.backend.models.responses import (
+    CommitStatus,
+    ResponseModel,
+)
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 # Model IDs are provider-specific but all follow a conservative
@@ -67,20 +70,20 @@ class SmartGenerateRequest(BaseModel):
     # Optional: the ``"free"`` provider needs no key (the server injects a
     # hosted open-weight model). Every other provider requires a non-empty key,
     # enforced provider-aware in ``_validate_key_matches_provider`` below.
-    api_key: Optional[SecretStr] = None
+    api_key: SecretStr | None = None
     # "pia" and "gateway" are gateways whose endpoints come from the server's
     # model catalog (BESSER_MODEL_CATALOG); a server without them rejects the run.
     provider: Literal[
         "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"
     ] = "anthropic"
-    llm_model: Optional[str] = Field(default=None, max_length=120)
+    llm_model: str | None = Field(default=None, max_length=120)
     # OpenAI-compatible base URL for the frontend's 'Local (self-hosted)'
     # provider (arrives as provider="openai" + this URL). Passed to the OpenAI
     # SDK. SECURITY: having the server open a user-supplied
     # URL is an SSRF surface, so a request carrying base_url is REJECTED unless
     # the deploy opts in via BESSER_LLM_ALLOW_CUSTOM_BASE_URL (see the runner) —
     # these providers are meant for local / single-tenant use.
-    base_url: Optional[str] = Field(default=None, max_length=500)
+    base_url: str | None = Field(default=None, max_length=500)
     max_cost_usd: float = Field(default=get_settings().llm_default_max_cost_usd, gt=0.0)
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     max_turns: int = Field(default=get_settings().llm_default_max_turns, gt=0)
@@ -88,18 +91,13 @@ class SmartGenerateRequest(BaseModel):
     # clicks "Adjust" and picks a different primary model or target
     # generator, those overrides travel here. Unset values fall back to
     # auto-detection — the backend never forces a primary.
-    primary_kind_override: Optional[
-        Literal[
-            "class", "gui", "agent", "state_machine", "object",
-            "bpmn", "nn", "quantum",
-        ]
-    ] = None
+    primary_kind_override: Literal["class", "gui", "agent", "state_machine", "object", "bpmn", "nn", "quantum"] | None = None
     # Optional binding choice of the Phase-1 deterministic generator.
     # When set (e.g. from an approved /spec-driven/preview plan), the
     # orchestrator skips its own LLM/keyword selection entirely — the
     # plan the user approved is the plan that runs, and one paid LLM
     # call is saved. Validated against the registered generator tools.
-    target_generator_override: Optional[str] = Field(default=None, max_length=80)
+    target_generator_override: str | None = Field(default=None, max_length=80)
     # ``target_generator_override=None`` normally means auto-select. Preview
     # also needs to bind an explicit "LLM from scratch" decision, so that
     # distinct state travels as a boolean instead of being collapsed to null.
@@ -112,7 +110,7 @@ class SmartGenerateRequest(BaseModel):
     # id out of the registry lookup. When the base has expired the runner
     # warns and falls back to a normal from-scratch generation, so an
     # invalid pairing degrades gracefully rather than failing the request.
-    base_run_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    base_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     mode: Literal["generate", "modify"] = "generate"
     # Opt-in study telemetry labels (services/spec_driven/telemetry.py).
     # Optional and deliberately fail-open: a generation must NEVER fail
@@ -121,13 +119,13 @@ class SmartGenerateRequest(BaseModel):
     # independently — a valid participant with an invalid session (or
     # vice versa) keeps the valid half; the runner records a run summary
     # only when BOTH survive sanitization.
-    telemetry_session: Optional[str] = None
-    telemetry_participant: Optional[str] = None
+    telemetry_session: str | None = None
+    telemetry_participant: str | None = None
     # Shared secret authorising the server-paid ``sponsored`` tier. Demo links
     # carry it as ``?demo=<token>``; the router compares it against
     # BESSER_DEMO_TOKEN. SecretStr for the same reason as api_key — it must
     # never reach a log or an SSE frame.
-    demo_token: Optional[SecretStr] = Field(default=None, max_length=200)
+    demo_token: SecretStr | None = Field(default=None, max_length=200)
 
     @field_validator("instructions")
     @classmethod
@@ -138,7 +136,7 @@ class SmartGenerateRequest(BaseModel):
 
     @field_validator("telemetry_session", mode="before")
     @classmethod
-    def _sanitize_telemetry_session(cls, value: object) -> Optional[str]:
+    def _sanitize_telemetry_session(cls, value: object) -> str | None:
         # Lazy import to avoid a circular import at module load (the
         # services.spec_driven package imports this module via its runner).
         from besser.utilities.web_modeling_editor.backend.services.spec_driven.telemetry import (
@@ -148,7 +146,7 @@ class SmartGenerateRequest(BaseModel):
 
     @field_validator("telemetry_participant", mode="before")
     @classmethod
-    def _sanitize_telemetry_participant(cls, value: object) -> Optional[str]:
+    def _sanitize_telemetry_participant(cls, value: object) -> str | None:
         from besser.utilities.web_modeling_editor.backend.services.spec_driven.telemetry import (
             sanitize_participant,
         )
@@ -156,7 +154,7 @@ class SmartGenerateRequest(BaseModel):
 
     @field_validator("base_url")
     @classmethod
-    def _validate_base_url(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_base_url(cls, value: str | None) -> str | None:
         if value is None:
             return None
         value = value.strip()
@@ -168,7 +166,7 @@ class SmartGenerateRequest(BaseModel):
 
     @field_validator("target_generator_override")
     @classmethod
-    def _validate_target_generator(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_target_generator(cls, value: str | None) -> str | None:
         if value is None:
             return None
         value = value.strip()
@@ -185,7 +183,7 @@ class SmartGenerateRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _validate_generator_plan(self) -> "SmartGenerateRequest":
+    def _validate_generator_plan(self) -> SmartGenerateRequest:
         if self.skip_deterministic_generator and self.target_generator_override:
             raise ValueError(
                 "skip_deterministic_generator cannot be combined with "
@@ -194,7 +192,7 @@ class SmartGenerateRequest(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_key_matches_provider(self) -> "SmartGenerateRequest":
+    def _validate_key_matches_provider(self) -> SmartGenerateRequest:
         # The keyless "free" tier must NOT carry a key (the server injects the
         # hosted endpoint + token); every other provider requires a non-empty
         # one. SecretStr accepts empty strings, so an empty/whitespace key would
@@ -221,7 +219,7 @@ class SmartGenerateRequest(BaseModel):
 
     @field_validator("llm_model")
     @classmethod
-    def _validate_llm_model_format(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_llm_model_format(cls, value: str | None) -> str | None:
         if value is None:
             return None
         value = value.strip()
@@ -284,18 +282,18 @@ class SmartPushDeployConfig(BaseModel):
     # Owner of an existing repo (an organization, or a user who made the
     # signed-in user a collaborator). Omitted: the signed-in user. A new repo
     # is always created under the signed-in user.
-    owner: Optional[str] = Field(default=None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9-]+$")
-    description: Optional[str] = Field(default=None, max_length=350)
+    owner: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9-]+$")
+    description: str | None = Field(default=None, max_length=350)
     is_private: bool = True
     use_existing: bool = False
     # Target branch. When omitted the endpoint resolves the repo default
     # rather than blindly taking the first branch.
-    branch: Optional[str] = Field(default=None, max_length=250)
-    commit_message: Optional[str] = Field(default=None, max_length=500)
+    branch: str | None = Field(default=None, max_length=250)
+    commit_message: str | None = Field(default=None, max_length=500)
     # The commit the run's code was derived from (the import, or the last
     # push). When the branch has moved past it, the push is merged with the
     # newer commits instead of replacing them.
-    base_commit_sha: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    base_commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
     # "commit" lands on ``branch``; "pull_request" lands on a new branch and
     # opens a pull request into ``branch``.
     push_mode: Literal["commit", "pull_request"] = "commit"
@@ -324,7 +322,7 @@ class PushSmartToGitHubRequest(BaseModel):
     """
 
     run_id: str = Field(..., min_length=1, max_length=64)
-    projectExport: Optional[dict] = None
+    projectExport: dict | None = None
     deploy_config: SmartPushDeployConfig
 
 
@@ -386,24 +384,24 @@ class PushSmartToGitHubResponse(ResponseModel):
     # ``base_commit_sha``), "conflict" (left on ``conflict_branch``) or
     # "pull_request" (opened ``pull_request_url``).
     status: Literal[CommitStatus, "pull_request"] = "pushed"
-    conflict_branch: Optional[str] = None
-    pull_request_url: Optional[str] = None
+    conflict_branch: str | None = None
+    pull_request_url: str | None = None
     # The branch the pull request merges (``status`` "pull_request").
-    pull_request_branch: Optional[str] = None
+    pull_request_branch: str | None = None
     # Set when the push merged in other commits: a run holding the merged
     # repo, to use as the next modify run's ``base_run_id`` so the agent
     # edits the merged code rather than its own pre-merge copy.
-    base_run_id: Optional[str] = None
+    base_run_id: str | None = None
     # Problems the user should know about, e.g. a layout change that keeps
     # the app from deploying as before.
     warnings: list[str] = []
     # The model written to ``buml/`` when the run changed it (a modify run
     # that added classes); None when it is the request's own export. The
     # editor loads it, so its model matches the repo.
-    project_export: Optional[dict] = None
+    project_export: dict | None = None
     # What the pushed recipe records, and ``AGENTS.md`` too unless a warning says
     # otherwise; None for a run that left no recipe.
-    recap: Optional[RepoRecap] = None
+    recap: RepoRecap | None = None
 
 
 class ImportGitHubRunRequest(BaseModel):
@@ -436,12 +434,12 @@ class ImportGitHubRunRequest(BaseModel):
 
     owner: str = Field(..., min_length=1, max_length=100)
     repo: str = Field(..., min_length=1, max_length=100)
-    branch: Optional[str] = Field(default=None, max_length=250)
-    demo_token: Optional[SecretStr] = Field(default=None, max_length=200)
+    branch: str | None = Field(default=None, max_length=250)
+    demo_token: SecretStr | None = Field(default=None, max_length=200)
     allow_ai_reading: bool = False
     # The model file the user picked when the repo holds several; the first
     # found (``buml/diagrams.json``, else an older editor's save) when unset.
-    model_path: Optional[str] = Field(default=None, max_length=500)
+    model_path: str | None = Field(default=None, max_length=500)
 
     @field_validator("owner", "repo")
     @classmethod
@@ -454,7 +452,7 @@ class ImportGitHubRunRequest(BaseModel):
 
     @field_validator("model_path")
     @classmethod
-    def _model_path_in_repo(cls, value: Optional[str]) -> Optional[str]:
+    def _model_path_in_repo(cls, value: str | None) -> str | None:
         if value is not None and not is_repo_json_path(value):
             raise ValueError("model_path must be a relative repo path to a .json file")
         return value
@@ -469,7 +467,7 @@ class CodeAnalysisResponse(ResponseModel):
 
     stack: list[str]
     # "SQLAlchemy models", "Django models", ...; None when no model code was read.
-    model_source: Optional[str]
+    model_source: str | None
     source_files: list[str]
     entities: list[str]
     # True when an LLM proposed the model from the code, not the exact reader.
@@ -494,12 +492,12 @@ class ImportGitHubRunResponse(ResponseModel):
     run_id: str
     # The repo's re-importable V2 project export (``buml/diagrams.json``), the
     # bare project an older editor saved, or ``None`` when there is no model.
-    project: Optional[dict] = None
+    project: dict | None = None
     # True when the repo carried a re-importable model.
     has_model: bool
     # Where ``project`` was read; a file other than ``buml/diagrams.json`` is
     # an older editor's save, which the next model save replaces.
-    model_path: Optional[str] = None
+    model_path: str | None = None
     owner: str
     repo: str
     branch: str
@@ -511,17 +509,17 @@ class ImportGitHubRunResponse(ResponseModel):
     # accept. ``ai`` is true when no data classes were readable and an LLM
     # proposed the diagram from the code instead. proposed_diagram is None
     # when the repo has a model, or neither reading produced one.
-    analysis: Optional[CodeAnalysisResponse] = None
-    proposed_diagram: Optional[ProposedDiagramResponse] = None
+    analysis: CodeAnalysisResponse | None = None
+    proposed_diagram: ProposedDiagramResponse | None = None
     # Human-readable hint when there is no model (or it was unreadable).
-    message: Optional[str] = None
+    message: str | None = None
     # True when an AI model could read the code for a better diagram and the
     # request did not allow it: import again with ``allow_ai_reading`` to read it.
     ai_reading_offered: bool = False
     # False for a repo holding only a saved model: a run has no app to continue from.
     has_code: bool = False
     # Where the repo's app stands; None when no Spec-Driven run was pushed to it.
-    recap: Optional[RepoRecap] = None
+    recap: RepoRecap | None = None
 
 
 class ImportGeneratedCodeResponse(ResponseModel):
@@ -545,13 +543,8 @@ class SmartPreviewRequest(BaseModel):
     max_cost_usd: float = Field(default=get_settings().llm_default_max_cost_usd, gt=0.0)
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     mode: Literal["generate", "modify"] = "generate"
-    base_run_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-    primary_kind_override: Optional[
-        Literal[
-            "class", "gui", "agent", "state_machine", "object",
-            "bpmn", "nn", "quantum",
-        ]
-    ] = None
+    base_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    primary_kind_override: Literal["class", "gui", "agent", "state_machine", "object", "bpmn", "nn", "quantum"] | None = None
 
     @field_validator("instructions")
     @classmethod
@@ -573,7 +566,7 @@ class SmartPreviewRequest(BaseModel):
         return min(value, get_settings().llm_max_runtime_seconds_hard_cap)
 
     @model_validator(mode="after")
-    def _validate_preview_mode(self) -> "SmartPreviewRequest":
+    def _validate_preview_mode(self) -> SmartPreviewRequest:
         if self.mode == "modify" and self.base_run_id is None:
             raise ValueError("base_run_id is required when preview mode is modify")
         if self.mode == "generate" and self.base_run_id is not None:
@@ -617,7 +610,7 @@ class SmartPreviewResponse(ResponseModel):
     primary_kind: str
     auxiliary_kinds: list[str]
     # None when the run writes the code from scratch.
-    target_generator: Optional[str]
+    target_generator: str | None
     target_generator_confidence: float
     summary: str
     estimated_turns: int
@@ -626,7 +619,7 @@ class SmartPreviewResponse(ResponseModel):
     notes: list[str]
     model_summary: SmartPreviewModelSummaryResponse
     # Modify with a known base run only; None = unknown, keep modifying.
-    model_change: Optional[ModelChangeResponse]
+    model_change: ModelChangeResponse | None
 
 
 class SpecDrivenCapsResponse(ResponseModel):
@@ -666,8 +659,8 @@ class CatalogProviderResponse(ResponseModel):
 
     id: str
     label: str
-    hint: Optional[str]
-    key_prefix: Optional[str]
+    hint: str | None
+    key_prefix: str | None
     models: list[CatalogModelResponse]
 
 
@@ -678,9 +671,9 @@ class FreeTierModelResponse(ResponseModel):
 
 class FreeTierResponse(ResponseModel):
     available: bool
-    model: Optional[str]
+    model: str | None
     models: list[FreeTierModelResponse]
-    pilot_model: Optional[str]
+    pilot_model: str | None
 
 
 class SpecDrivenConfigResponse(ResponseModel):

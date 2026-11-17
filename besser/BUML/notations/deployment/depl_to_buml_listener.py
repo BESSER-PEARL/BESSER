@@ -1,5 +1,6 @@
-from .deploymentParser import deploymentParser
 from .deploymentListener import deploymentListener
+from .deploymentParser import deploymentParser
+
 
 class Deployment_BUML_Listener(deploymentListener):
     """

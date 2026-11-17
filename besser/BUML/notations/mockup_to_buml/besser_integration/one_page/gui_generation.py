@@ -1,8 +1,10 @@
 import os
-from besser.BUML.notations.mockup_to_structural.utilities.openai_request import request_completion
-from besser.BUML.notations.mockup_to_structural.utilities import *
-from besser.BUML.notations.mockup_to_structural.utilities import *
+
 from besser.BUML.notations.mockup_to_buml.config import *
+from besser.BUML.notations.mockup_to_structural.utilities import *
+from besser.BUML.notations.mockup_to_structural.utilities.openai_request import (
+    request_completion,
+)
 
 
 # Function to facilitate self-improvement of a Python code representing GUI elements using the GPT-4o model

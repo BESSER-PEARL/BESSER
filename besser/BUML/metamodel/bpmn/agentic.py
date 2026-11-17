@@ -23,7 +23,6 @@ from besser.BUML.metamodel.bpmn.bpmn import (
     Task,
 )
 
-
 # ---------------------------------------------------------------------------
 # Enumerations (values mirror WME's TypeScript enums verbatim)
 # ---------------------------------------------------------------------------

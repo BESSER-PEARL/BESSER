@@ -21,11 +21,10 @@ import re as _re
 
 import yaml
 
-from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
-from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 from besser.spec_driven_agent.repair.dependency_pins import pin_known_incompatible
+from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.validation.frontend_resolution import import_specifiers
-
+from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 
 # The deterministic Phase-1 backend generator always writes a correct
 # requirements.txt, but a weak Phase-2 model sometimes deletes it while
@@ -125,7 +124,7 @@ def _ensure_requirements_txt(docker_dir: str) -> bool:
             if not fn.endswith(".py"):
                 continue
             try:
-                with open(os.path.join(root, fn), "r", encoding="utf-8") as f:
+                with open(os.path.join(root, fn), encoding="utf-8") as f:
                     src = f.read()
             except Exception:
                 continue

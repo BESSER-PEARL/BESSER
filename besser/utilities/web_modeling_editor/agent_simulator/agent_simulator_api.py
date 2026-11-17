@@ -23,18 +23,32 @@ import shutil
 import subprocess
 import uuid
 from contextlib import asynccontextmanager
-from typing import Dict, List
 
 import uvicorn
 import websockets
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, WebSocketException, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    WebSocket,
+    WebSocketDisconnect,
+    WebSocketException,
+    status,
+)
 from pydantic import BaseModel, Field
 from starlette.requests import HTTPConnection
-from websockets.exceptions import ConnectionClosed
-from websockets.exceptions import WebSocketException as AgentWebSocketError
+from websockets.exceptions import (
+    ConnectionClosed,
+    WebSocketException as AgentWebSocketError,
+)
 
-from besser.utilities.web_modeling_editor.agent_simulator import session_manager as session_module
-from besser.utilities.web_modeling_editor.agent_simulator.sandbox import SandboxUnavailable, sandbox_selftest_error
+from besser.utilities.web_modeling_editor.agent_simulator import (
+    session_manager as session_module,
+)
+from besser.utilities.web_modeling_editor.agent_simulator.sandbox import (
+    SandboxUnavailable,
+    sandbox_selftest_error,
+)
 from besser.utilities.web_modeling_editor.agent_simulator.session_manager import (
     Session,
     SessionCapacityError,
@@ -140,10 +154,10 @@ class CreateSessionRequest(BaseModel):
     session_id: str
     agent_code: str
     config_yaml: str
-    env_vars: Dict[str, str] = {}
-    event_list: List[str] = []
-    support_files: Dict[str, str] = {}
-    workspace_paths: List[str] = []
+    env_vars: dict[str, str] = {}
+    event_list: list[str] = []
+    support_files: dict[str, str] = {}
+    workspace_paths: list[str] = []
 
 
 class CreateSessionResponse(BaseModel):
@@ -157,8 +171,8 @@ class SessionFile(BaseModel):
 
 
 class SessionFilesResponse(BaseModel):
-    files: List[SessionFile]
-    directories: List[str] = Field(default_factory=list)
+    files: list[SessionFile]
+    directories: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +374,7 @@ async def _report_start_failure(websocket: WebSocket, session: Session) -> None:
         # read1 returns available bytes without blocking on EOF (safe even if process is alive)
         raw = await asyncio.wait_for(asyncio.to_thread(session.process.stdout.read1, 65536), timeout=2.0)
         stdout_text = raw.decode("utf-8", errors="replace") if raw else ""
-    except (asyncio.TimeoutError, OSError, ValueError) as exc:
+    except (TimeoutError, OSError, ValueError) as exc:
         logger.debug("[%s] could not read agent output: %s", session.session_id, exc)
 
     # Forward each stdout line to the terminal pane so the user can see the traceback

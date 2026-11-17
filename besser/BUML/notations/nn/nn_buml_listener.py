@@ -1,5 +1,6 @@
-from .NNParser import NNParser
 from .NNListener import NNListener
+from .NNParser import NNParser
+
 
 class NeuralNetworkASTListener(NNListener):
 

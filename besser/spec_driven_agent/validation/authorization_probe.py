@@ -50,8 +50,10 @@ if __name__ == "__main__":  # the child, run by path beside its sibling probes a
     sys.modules.setdefault("besser.spec_driven_agent.validation.api_probe", _scenarios)
     import constructibility as _probe
 else:
-    from besser.spec_driven_agent.validation import api_probe as _scenarios
-    from besser.spec_driven_agent.validation import constructibility as _probe
+    from besser.spec_driven_agent.validation import (
+        api_probe as _scenarios,
+        constructibility as _probe,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +146,10 @@ def _run_child(folder: str, *, workspace: str, abstract: list[str] | None = None
     """Execute the child, sandboxed with no network, on a scratch copy of ``folder``."""
     # Mirrors constructibility._run_probe, which can only launch its own file as the child.
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable,
+        run_confined,
+    )
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")

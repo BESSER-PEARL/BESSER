@@ -1,12 +1,20 @@
+import json
 import logging
 import os
-import json
 import re
+
 from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.structural import (
-    DomainModel, IntegerType, StringType, Class,
-    BooleanType, FloatType, DateType,
-    DateTimeType, TimeType,
+    BooleanType,
+    Class,
+    DateTimeType,
+    DateType,
+    DomainModel,
+    FloatType,
+    IntegerType,
+    StringType,
+    TimeType,
 )
 from besser.generators import GeneratorInterface
 from besser.utilities import sort_by_timestamp

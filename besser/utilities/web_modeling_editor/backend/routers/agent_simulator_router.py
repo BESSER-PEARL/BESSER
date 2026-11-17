@@ -28,11 +28,18 @@ import logging
 import os
 import tempfile
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import httpx
 import websockets
-from fastapi import APIRouter, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Header,
+    HTTPException,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from starlette.datastructures import Address
 
 from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
@@ -58,10 +65,6 @@ from besser.utilities.web_modeling_editor.backend.dependencies import (
     GitHubSessionsDep,
     SettingsDep,
 )
-from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
-    GitHubSessions,
-)
-from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 from besser.utilities.web_modeling_editor.backend.models import (
     SimulationLimitsResponse,
     SimulationSessionFilesResponse,
@@ -70,11 +73,20 @@ from besser.utilities.web_modeling_editor.backend.models import (
     SimulationSessionStopResponse,
     SimulationValidationResponse,
 )
-from besser.utilities.web_modeling_editor.backend.routers.auth import require_github_session
-from besser.utilities.web_modeling_editor.backend.routers.error_handler import handle_endpoint_errors
-from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
+from besser.utilities.web_modeling_editor.backend.routers.auth import (
+    require_github_session,
+)
+from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
+    handle_endpoint_errors,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    process_agent_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
     STATE_ACTION_ROW_KEYS,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
+    GitHubSessions,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
@@ -85,6 +97,7 @@ from besser.utilities.web_modeling_editor.backend.services.validators.python_cod
     lint_simulation_tool_code,
     validate_custom_code_action,
 )
+from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +110,7 @@ _SIMULATOR_UNAVAILABLE_MESSAGE = "Agent simulator service is unavailable. Please
 
 # Test seams: an httpx transport for simulator HTTP calls (None = real network)
 # and the coroutine used to open the simulator WebSocket.
-_http_transport: Optional[httpx.AsyncBaseTransport] = None
+_http_transport: httpx.AsyncBaseTransport | None = None
 _ws_connect = websockets.connect
 
 
@@ -108,8 +121,8 @@ _ws_connect = websockets.connect
 def _authenticate(
     settings: BackendSettings,
     github_sessions: GitHubSessions,
-    github_session: Optional[str],
-    client: Optional[Address],
+    github_session: str | None,
+    client: Address | None,
 ) -> str:
     """Apply the sign-in gate and return the actor key the caller is tracked by.
 
@@ -131,7 +144,7 @@ def _require_valid_session_id(session_id: str) -> None:
         raise ValidationError("Invalid session id") from exc
 
 
-def _simulator_headers() -> Dict[str, str]:
+def _simulator_headers() -> dict[str, str]:
     """Return the auth header for the simulator; HTTP 503 when the token is not configured."""
     token = BackendSettings().agent_simulator_api_token.get_secret_value().strip()
     if not token:
@@ -153,7 +166,7 @@ def _simulator_client(settings: BackendSettings, timeout: float) -> httpx.AsyncC
     )
 
 
-def _model_has_custom_code_action(model: Dict[str, Any]) -> bool:
+def _model_has_custom_code_action(model: dict[str, Any]) -> bool:
     """Return True if any action row of the diagram model is a custom Python code action.
 
     Action rows are inline on ``AgentState`` nodes, under every key the
@@ -178,9 +191,9 @@ def _model_has_custom_code_action(model: Dict[str, Any]) -> bool:
     return False
 
 
-def _collect_support_files(output_dir: str) -> Dict[str, str]:
+def _collect_support_files(output_dir: str) -> dict[str, str]:
     """Read tools.py plus the skills/ and guis/ files the BAF generator emitted."""
-    support_files: Dict[str, str] = {}
+    support_files: dict[str, str] = {}
 
     tools_path = os.path.join(output_dir, "tools.py")
     if os.path.exists(tools_path):
@@ -217,10 +230,10 @@ def _lint_agent_code(agent_model) -> None:
 
 
 async def _generate_agent_code_and_config(
-    diagram_data: Dict[str, Any],
-    config: Dict[str, Any],
-    config_yaml: Optional[str],
-) -> Tuple[str, str, List[str], Dict[str, str], List[str]]:
+    diagram_data: dict[str, Any],
+    config: dict[str, Any],
+    config_yaml: str | None,
+) -> tuple[str, str, list[str], dict[str, str], list[str]]:
     """Convert diagram JSON into agent code and generated config.yaml.
 
     Returns:
@@ -270,7 +283,7 @@ async def _generate_agent_code_and_config(
         else:
             generated_config_yaml = f"platforms:\n  websocket:\n    port: {AGENT_SIMULATOR_FALLBACK_WS_PORT}\n"
 
-        event_list: List[str] = []
+        event_list: list[str] = []
         for state in getattr(agent_model, "states", []):
             for transition in getattr(state, "transitions", []):
                 event = getattr(transition, "event", None)
@@ -291,7 +304,7 @@ async def _generate_agent_code_and_config(
     return agent_code, generated_config_yaml, event_list, support_files, workspace_paths
 
 
-def _credentials_to_env(credentials: Optional[Dict[str, str]]) -> Dict[str, str]:
+def _credentials_to_env(credentials: dict[str, str] | None) -> dict[str, str]:
     """Map the optional LLM credentials to the env vars the BAF agent reads."""
     mapping = {
         "openAiApiKey": "OPENAI_API_KEY",
@@ -324,7 +337,7 @@ async def get_simulation_limits(
     request: Request,
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Return the configured resource limits and quota settings for agent simulation."""
     _authenticate(settings, github_sessions, github_session, request.client)
@@ -345,7 +358,7 @@ async def validate_agent(
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
     simulator: AgentSimulatorDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Check that an agent diagram can be simulated, without creating a session.
 
@@ -382,7 +395,7 @@ async def start_simulation_session(
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
     simulator: AgentSimulatorDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Generate agent code and start a simulator session owned by the caller."""
     actor = _authenticate(settings, github_sessions, github_session, request.client)
@@ -437,7 +450,7 @@ async def get_session_files(
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
     simulator: AgentSimulatorDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Return the files the caller's running agent produced in its workspace."""
     actor = _authenticate(settings, github_sessions, github_session, request.client)
@@ -472,7 +485,7 @@ async def stop_simulation_session(
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
     simulator: AgentSimulatorDep,
-    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
 ):
     """Stop one of the caller's simulation sessions."""
     actor = _authenticate(settings, github_sessions, github_session, request.client)
@@ -500,7 +513,7 @@ async def _receive_auth_frame(websocket: WebSocket) -> str:
     """
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=AGENT_SIMULATOR_WS_AUTH_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise ValueError("Authentication frame not received in time.") from exc
     except KeyError as exc:  # a binary frame has no "text" key
         raise ValueError("Authentication frame must be a text frame.") from exc
@@ -580,7 +593,7 @@ async def simulator_session_ws(
     except HTTPException as exc:
         await _close_with_error(websocket, 1011, str(exc.detail))
         return
-    except (websockets.exceptions.WebSocketException, OSError, asyncio.TimeoutError) as exc:
+    except (TimeoutError, websockets.exceptions.WebSocketException, OSError) as exc:
         logger.error("Cannot connect to simulator WS for session %s: %s", session_id, exc)
         await _close_with_error(websocket, 1011, "Cannot connect to the agent simulator service.")
         return

@@ -11,14 +11,12 @@ association ends (``parse_multiplicity`` / ``format_multiplicity_label``).
 """
 
 import re
-from typing import Optional, Tuple
 
 from besser.BUML.metamodel.structural import Multiplicity
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.multiplicity_parser import (
     format_multiplicity_label,
     parse_multiplicity,
 )
-
 
 # Trailing-bracket pattern: "name [N]" / "name [N..M]" / "name [N..*]" / "name [*]".
 # Anchored at end-of-string; spaces inside the brackets are tolerated.
@@ -28,7 +26,7 @@ _MULTIPLICITY_SUFFIX = re.compile(
 )
 
 
-def parse_from_name(name: Optional[str]) -> Tuple[str, Optional[Multiplicity]]:
+def parse_from_name(name: str | None) -> tuple[str, Multiplicity | None]:
     """Split ``name`` into ``(clean_name, multiplicity)`` if it carries a
     multiplicity suffix.
 
@@ -56,7 +54,7 @@ def parse_from_name(name: Optional[str]) -> Tuple[str, Optional[Multiplicity]]:
     return match.group("base").strip(), parse_multiplicity(bounds)
 
 
-def format_to_name(name: str, multiplicity: Optional[Multiplicity]) -> str:
+def format_to_name(name: str, multiplicity: Multiplicity | None) -> str:
     """Append a multiplicity suffix to ``name`` when the multiplicity differs
     from the default ``1..1``.
 

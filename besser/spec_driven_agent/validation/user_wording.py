@@ -15,7 +15,10 @@ import json
 import re
 from dataclasses import dataclass
 
-from besser.spec_driven_agent.validation.issues import _TRUNCATION_NOTE_RE, _classify_issue
+from besser.spec_driven_agent.validation.issues import (
+    _TRUNCATION_NOTE_RE,
+    _classify_issue,
+)
 
 # The app's own refusal and a requirement's text are quoted; longer is cut.
 _MAX_QUOTED = 100

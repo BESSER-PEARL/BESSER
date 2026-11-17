@@ -11,7 +11,6 @@ The editor is available at: https://editor.besser-pearl.org
 import asyncio
 import logging
 import os
-from typing import Optional
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -22,36 +21,47 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response as StarletteResponse
 
-from besser.llm.catalog import load_model_catalog
-from besser.utilities.provenance import get_besser_version, get_build_sha
-from besser.utilities.web_modeling_editor.backend.middleware import setup_middleware
-
-# Backend constants (no circular dependency risk)
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    MAX_REQUEST_SIZE,
-    API_VERSION,
-    DEFAULT_CORS_ORIGINS,
-)
-
 # Pre-load services.converters before config to avoid circular import:
 # config -> baf_generator -> services.converters -> services/__init__ -> deployment -> config
 import besser.utilities.web_modeling_editor.backend.services.converters  # noqa: F401
+from besser.llm.catalog import load_model_catalog
+from besser.utilities.provenance import get_besser_version, get_build_sha
 
 # Backend configuration (safe now that converters are loaded)
 from besser.utilities.web_modeling_editor.backend.config import (
     SUPPORTED_GENERATORS,
 )
 
+# Backend constants (no circular dependency risk)
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    API_VERSION,
+    DEFAULT_CORS_ORIGINS,
+    MAX_REQUEST_SIZE,
+)
+from besser.utilities.web_modeling_editor.backend.middleware import setup_middleware
+
 # Backend response models
 from besser.utilities.web_modeling_editor.backend.models.responses import (
     ApiInfoResponse,
 )
 
-# Backend exceptions
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    ConversionError,
-    ValidationError,
-    GenerationError,
+# Application routers
+from besser.utilities.web_modeling_editor.backend.routers import (
+    agent_simulator_router,
+    conversion_router,
+    deployment_router,
+    generation_router,
+    github_deploy_api,
+    github_oauth,
+    kg_router,
+    spec_driven_router,
+    telemetry_router,
+    validation_router,
+)
+
+# Per-app state, built in the lifespan (see dependencies.py)
+from besser.utilities.web_modeling_editor.backend.services.agent_simulation import (
+    AgentSimulatorState,
 )
 
 # Temporary file cleanup
@@ -59,34 +69,35 @@ from besser.utilities.web_modeling_editor.backend.services.cleanup import (
     cleanup_old_temp_files,
     schedule_cleanup,
 )
-
-# Application routers
-from besser.utilities.web_modeling_editor.backend.routers import (
-    github_oauth,
-    github_deploy_api,
-    generation_router,
-    conversion_router,
-    kg_router,
-    validation_router,
-    deployment_router,
-    spec_driven_router,
-    telemetry_router,
-    agent_simulator_router,
+from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
+    GitHubSessions,
 )
 
-# Per-app state, built in the lifespan (see dependencies.py)
-from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
-from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
-from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
-from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
-from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
-    semantic_check_slots,
+# Backend exceptions
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+    GenerationError,
+    ValidationError,
+)
+from besser.utilities.web_modeling_editor.backend.services.kg.validation import (
+    consistency_check_slots,
+)
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
+    sdmx_import_slots,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     SpecDrivenRuntime,
 )
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import enable_run_log
-from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import (
+    enable_run_log,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
+    semantic_check_slots,
+)
+from besser.utilities.web_modeling_editor.backend.settings import (
+    BackendSettings,
+    get_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +150,7 @@ class RequestSizeLimitMiddleware:
     leaving the body untouched for the application to read normally.
     """
 
-    def __init__(self, app, max_size: Optional[int] = None):
+    def __init__(self, app, max_size: int | None = None):
         self.app = app
         self.max_size = MAX_REQUEST_SIZE if max_size is None else max_size
 
@@ -409,7 +420,7 @@ def run(host: str = "0.0.0.0", port: int = 9000, log_level: str = "info") -> Non
     )
 
 
-def main(argv: Optional[list] = None) -> None:
+def main(argv: list | None = None) -> None:
     """Parse ``--host`` / ``--port`` / ``--log-level`` and run the server.
 
     The ``besser-wme-backend`` console script goes through

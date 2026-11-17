@@ -10,16 +10,18 @@ Provides two entry points:
 Both emit the v4 wire shape directly (``{nodes, edges}``).
 """
 
-import uuid
 import ast
+import uuid
+
 from besser.BUML.metamodel.state_machine.state_machine import (
-    StateMachine, CustomCodeAction,
+    CustomCodeAction,
+    StateMachine,
 )
 from besser.utilities.buml_code_builder.common import _sanitize_identifier
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    make_node, make_edge,
+    make_edge,
+    make_node,
 )
-
 
 
 def _call_arg_name(call: ast.Call):

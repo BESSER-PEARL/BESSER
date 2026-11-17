@@ -1,7 +1,10 @@
 """Writes the REST controllers of a generated Spring Boot project."""
 
 from besser.BUML.metamodel.structural import Class, DomainModel
-from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
+from besser.generators.spring._sub_generator import (
+    SpringSubGenerator,
+    build_environment,
+)
 from besser.generators.spring.java_types import (
     get_id_attribute,
     java_type_for,

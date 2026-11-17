@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 
 class LLMUpstreamError(RuntimeError):
     """The LLM provider failed, or answered with something unusable.
@@ -17,6 +15,6 @@ class LLMUpstreamError(RuntimeError):
     handlers keep working.
     """
 
-    def __init__(self, message: str, *, status: Optional[int] = None):
+    def __init__(self, message: str, *, status: int | None = None):
         super().__init__(message)
         self.status = status

@@ -29,12 +29,15 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, replace as dataclass_replace
 from itertools import chain, zip_longest
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable, Optional
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError as PydanticValidationError
 
+from besser.llm.catalog import load_model_catalog
+from besser.spec_driven_agent.agent.tools import get_available_generator_names
 from besser.spec_driven_agent.errors import (
     CheckpointMismatchError,
     EmptyInstructionsError,
@@ -43,10 +46,17 @@ from besser.spec_driven_agent.errors import (
 )
 from besser.spec_driven_agent.execution.sandbox import sandbox_home
 from besser.spec_driven_agent.execution.shell_session import close_sessions_for
-from besser.utilities.workspace_fs import (
-    copy_plain_file, copytree_plain, is_plain_entry, is_plain_file, open_plain, open_plain_write, walk_plain,
-    write_atomic_plain,
+from besser.spec_driven_agent.pipeline.constants import (
+    EXCLUDED_OUTPUT_NAMES,
+    INSTALLED_AND_BUILT_DIRS,
+    is_excluded_output_file as _is_excluded_output_file,
 )
+from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+from besser.spec_driven_agent.planning.model_rules import (
+    DROPPED,
+    is_dropped_by_model_change,
+)
+from besser.spec_driven_agent.planning.requirements_ledger import render_evidence
 from besser.spec_driven_agent.providers.llm_client import (
     DEFAULT_MODELS,
     create_llm_client,
@@ -55,22 +65,29 @@ from besser.spec_driven_agent.providers.llm_client import (
     free_tier_model,
     is_free_fallback_choice,
 )
-from besser.llm.catalog import load_model_catalog
-from besser.spec_driven_agent.pipeline.constants import (
-    EXCLUDED_OUTPUT_NAMES,
-    INSTALLED_AND_BUILT_DIRS,
-    is_excluded_output_file as _is_excluded_output_file,
-)
-from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
-from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
-from besser.spec_driven_agent.planning.requirements_ledger import render_evidence
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
-from besser.spec_driven_agent.agent.tools import get_available_generator_names
 from besser.spec_driven_agent.run_recap import NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
-from besser.spec_driven_agent.state.generator_output import GENERATOR_OUTPUT_FILENAME, attach_model, stored_model
+from besser.spec_driven_agent.state.generator_output import (
+    GENERATOR_OUTPUT_FILENAME,
+    attach_model,
+    stored_model,
+)
 from besser.spec_driven_agent.state.recipe_size import MAX_RECIPE_BYTES
+from besser.spec_driven_agent.validation.issues import (
+    is_completion_issue,
+    required_check_unverified,
+    unresolved_defects,
+)
+from besser.spec_driven_agent.validation.user_wording import (
+    Finding,
+    plain_check,
+    plain_reason,
+    summary_lines,
+    user_finding,
+    user_sentence,
+)
 from besser.utilities.provenance import (
     PROVENANCE_FILENAME,
     get_besser_version,
@@ -79,13 +96,9 @@ from besser.utilities.provenance import (
     remove_readme_block,
     write_generation_provenance,
 )
-from besser.spec_driven_agent.validation.user_wording import (
-    Finding, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
-)
-from besser.spec_driven_agent.validation.issues import (
-    is_completion_issue,
-    required_check_unverified,
-    unresolved_defects,
+from besser.utilities.secret_redaction import (
+    redact_text,
+    scrub_secret_files,
 )
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
@@ -97,16 +110,15 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
     ValidationError,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
+    run_record,
+    telemetry,
+)
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
     assemble_models_from_project,
     class_diagram_model,
     generation_class_diagram,
 )
-from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
-    telemetry,
-)
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import read_run_json
-from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
     BaseSseEvent,
     CostEvent,
@@ -123,11 +135,20 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     VerificationReport,
     format_sse,
 )
-from besser.utilities.secret_redaction import (
-    redact_text,
-    scrub_secret_files,
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
+    read_run_json,
 )
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
+from besser.utilities.workspace_fs import (
+    copy_plain_file,
+    copytree_plain,
+    is_plain_entry,
+    is_plain_file,
+    open_plain,
+    open_plain_write,
+    walk_plain,
+    write_atomic_plain,
+)
 
 if TYPE_CHECKING:
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import (
@@ -263,7 +284,7 @@ async def _stop_helper_task(task: asyncio.Task, run_id: str) -> None:
         logger.exception("Run %s: helper task %s failed", run_id, task.get_name())
 
 
-def _dir_has_user_output(path: Optional[str]) -> bool:
+def _dir_has_user_output(path: str | None) -> bool:
     """True when *path* holds at least one generated USER file.
 
     Mirrors ``_package_result``'s selection: excluded build/dependency dirs and
@@ -708,7 +729,7 @@ class SmartRunEntry:
     # model replaced by the re-serialised, model-synced diagram. The push
     # endpoint prefers this over the request's projectExport so the pushed
     # buml/ stays in sync with the code. ``None`` for every other run.
-    updated_project_export: Optional[dict] = None
+    updated_project_export: dict | None = None
 
 
 class SmartRunRegistry:
@@ -788,7 +809,7 @@ class SmartRunRegistry:
         root: str,
         name: str,
         now: float,
-    ) -> Optional[tuple[str, "SmartRunEntry"]]:
+    ) -> tuple[str, SmartRunEntry] | None:
         """Parse one ``<run dir>.download`` into a registry entry.
 
         Shared by ``restore_persisted`` (boot-time sweep of everything) and
@@ -828,11 +849,11 @@ class SmartRunRegistry:
             logger.warning("Ignoring invalid download metadata at %s", manifest_path, exc_info=True)
             return None
 
-    async def pop(self, run_id: str) -> Optional[SmartRunEntry]:
+    async def pop(self, run_id: str) -> SmartRunEntry | None:
         async with self._lock:
             return self._entries.pop(run_id, None)
 
-    async def get(self, run_id: str) -> Optional[SmartRunEntry]:
+    async def get(self, run_id: str) -> SmartRunEntry | None:
         """Non-destructive lookup — the entry stays re-downloadable
         until the TTL sweep removes it.
 
@@ -1042,10 +1063,10 @@ class SmartGenerationRunner:
         request: SmartGenerateRequest,
         *,
         runtime: SpecDrivenRuntime,
-        run_id: Optional[str] = None,
-        resume_run_id: Optional[str] = None,
-        reserved_cancel_event: Optional[asyncio.Event] = None,
-        base_run_id: Optional[str] = None,
+        run_id: str | None = None,
+        resume_run_id: str | None = None,
+        reserved_cancel_event: asyncio.Event | None = None,
+        base_run_id: str | None = None,
         mode: str = "generate",
     ) -> None:
         self.request = request
@@ -1071,8 +1092,8 @@ class SmartGenerationRunner:
         self._base_run_id = base_run_id
         self._mode = mode
         self._seeded = False
-        self.temp_dir: Optional[str] = None
-        self._started_at: Optional[float] = None
+        self.temp_dir: str | None = None
+        self._started_at: float | None = None
         # ---- Study telemetry (run_summary) state ----
         # The request model already sanitized these (invalid values are
         # nulled, never rejected); a summary is recorded only when both
@@ -1082,19 +1103,19 @@ class SmartGenerationRunner:
         self._summary_recorded = False
         self._t_orchestrator: Any = None
         self._t_client: Any = None
-        self._t_done_payload: Optional[dict] = None
-        self._t_last_error_code: Optional[str] = None
-        self._t_model_requested: Optional[str] = None
-        self._t_model_switched_to: Optional[str] = None
+        self._t_done_payload: dict | None = None
+        self._t_last_error_code: str | None = None
+        self._t_model_requested: str | None = None
+        self._t_model_switched_to: str | None = None
         # The model shown on the start event; the Agent Trace record's model_id.
-        self._llm_model: Optional[str] = None
+        self._llm_model: str | None = None
         # False once seeding the line attribution failed: the run then ships
         # no Agent Trace record (a person's edits would read as the AI's).
         self._attribution_ok = True
-        self._t_blockers_found: Optional[int] = None
-        self._t_stream_aborted: Optional[str] = None
+        self._t_blockers_found: int | None = None
+        self._t_stream_aborted: str | None = None
         # Set once the run is packaged: what ``release_disk`` may clear.
-        self._packaged_workspace: Optional[str] = None
+        self._packaged_workspace: str | None = None
         # What the run's recipe section and log lines report; see run_record.
         self._facts = run_record.RunFacts(
             mode=mode, base_run_id=base_run_id,
@@ -1168,7 +1189,7 @@ class SmartGenerationRunner:
             and telemetry.telemetry_enabled()
         )
 
-    def _requested_llm_model(self) -> Optional[str]:
+    def _requested_llm_model(self) -> str | None:
         """The model this run asks for, honouring a study session's default.
 
         A study session (``?study=<label>``, or the older ``?pilot=``) should start on
@@ -1245,7 +1266,9 @@ class SmartGenerationRunner:
                     or "free"
                 )
         elif self.request.provider == "sponsored":
-            from besser.spec_driven_agent.providers.llm_client import sponsored_tier_model
+            from besser.spec_driven_agent.providers.llm_client import (
+                sponsored_tier_model,
+            )
             llm_model = self.request.llm_model or sponsored_tier_model() or "sponsored"
         else:
             llm_model = (
@@ -1509,7 +1532,7 @@ class SmartGenerationRunner:
         # faster than the SSE consumer drains them. On full, events are
         # dropped rather than blocking the worker thread — with a log
         # line so we can detect the condition.
-        queue: asyncio.Queue[Optional[BaseSseEvent]] = asyncio.Queue(
+        queue: asyncio.Queue[BaseSseEvent | None] = asyncio.Queue(
             maxsize=_EVENT_QUEUE_MAXSIZE,
         )
         # Flag — mutated from the worker thread inside ``on_progress``.
@@ -1929,8 +1952,8 @@ class SmartGenerationRunner:
         )
 
         # ---- 7. Drain the queue, yielding events ----------------------
-        worker_exception: Optional[BaseException] = None
-        result_path: Optional[str] = None
+        worker_exception: BaseException | None = None
+        result_path: str | None = None
         aborted = False
 
         try:
@@ -2132,7 +2155,7 @@ class SmartGenerationRunner:
             # verdict below: a run whose Phase 2 finished cleanly but whose wall
             # clock blew the cap must not report `incomplete: False` while this
             # block tells the user "Output may be incomplete".
-            _cap_breach: Optional[str] = None
+            _cap_breach: str | None = None
             if final_cost > effective_cost_cap:
                 if getattr(client.usage, "billed_to_user", True):
                     _cap_breach = (
@@ -2207,7 +2230,7 @@ class SmartGenerationRunner:
                 or bool(_late_err)
                 or bool(_cap_breach)
             )
-            incomplete_reason_msg: Optional[str] = None
+            incomplete_reason_msg: str | None = None
             if incomplete and exited_cleanly and _unfixed_blockers:
                 if _fix_msg:
                     # Reported failure not confirmed fixed: the persisting
@@ -2593,7 +2616,7 @@ class SmartGenerationRunner:
         )
         return event, entry
 
-    def _trace_model_id(self) -> Optional[str]:
+    def _trace_model_id(self) -> str | None:
         """``provider/model`` of the model that served the run (after any switch)."""
         model = self._t_model_switched_to or self._llm_model or self.request.llm_model
         return agent_trace.normalize_model_id(self.request.provider, model)
@@ -2607,7 +2630,7 @@ class SmartGenerationRunner:
             logger.exception("Line attribution failed for run %s", self.run_id)
             return False
 
-    def _write_agent_trace(self, result_path: str, recipe: dict) -> Optional[dict]:
+    def _write_agent_trace(self, result_path: str, recipe: dict) -> dict | None:
         """Write this run's Agent Trace record; returns the AI-written share."""
         try:
             state = agent_trace.reconcile_workspace(
@@ -2696,7 +2719,7 @@ class SmartGenerationRunner:
         if diagram is not None:
             attach_model(result_path, diagram)
 
-    def _previous_domain_model(self) -> Optional[Any]:
+    def _previous_domain_model(self) -> Any | None:
         """The model the seed's stored generator output came from (a seeded modify run), or None."""
         if self._mode != "modify" or not self._seeded or self.temp_dir is None:
             return None
@@ -2717,7 +2740,7 @@ class SmartGenerationRunner:
                            "so a BESSER upgrade cannot rebuild the merge base", self.run_id, exc_info=True)
             return None
 
-    def _source_project_export_dict(self) -> Optional[dict]:
+    def _source_project_export_dict(self) -> dict | None:
         """JSON-safe dict of the request's project, for modify() model-sync.
 
         Best-effort: a serialisation failure returns ``None`` (model-sync
@@ -2879,7 +2902,7 @@ class SmartGenerationRunner:
             )
 
             turns = 0
-            blockers_remaining: Optional[int] = None
+            blockers_remaining: int | None = None
             if orchestrator is not None:
                 turns = int(getattr(orchestrator, "total_turns", 0) or 0)
                 try:

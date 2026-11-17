@@ -17,7 +17,9 @@ import re as _re
 from pygments.lexers import JsxLexer, TsxLexer, TypeScriptLexer
 from pygments.token import Comment, String
 
-from besser.spec_driven_agent.validation.frontend_bindings import literal_component_props
+from besser.spec_driven_agent.validation.frontend_bindings import (
+    literal_component_props,
+)
 from besser.spec_driven_agent.validation.frontend_forms import _attr, _jsx_tags
 from besser.spec_driven_agent.validation.frontend_source import match_bracket
 from besser.spec_driven_agent.validation.python_source import walk_app_tree
@@ -40,7 +42,7 @@ def _method_button_source_issues(output_dir: str) -> list[str]:
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, output_dir).replace("\\", "/")
             try:
-                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                with open(fpath, encoding="utf-8", errors="ignore") as f:
                     content = f.read()
             except OSError:
                 continue
@@ -199,7 +201,7 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
             try:
                 if os.path.getsize(fpath) > 1_000_000:
                     continue
-                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                with open(fpath, encoding="utf-8", errors="ignore") as f:
                     content = f.read()
             except Exception:
                 continue

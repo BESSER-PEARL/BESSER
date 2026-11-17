@@ -20,11 +20,14 @@ import os
 import re
 import shutil
 import tempfile
-from typing import Dict, List, Tuple
 
 from jinja2 import Environment, FileSystemLoader
 
-from besser.BUML.metamodel.structural import DomainModel, Method, MethodImplementationType
+from besser.BUML.metamodel.structural import (
+    DomainModel,
+    Method,
+    MethodImplementationType,
+)
 
 _TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 
@@ -37,7 +40,7 @@ def _module_base_name(name: str) -> str:
     return f"nn_{base}" if base[0].isdigit() else base
 
 
-def _nn_methods(model: DomainModel) -> List[Method]:
+def _nn_methods(model: DomainModel) -> list[Method]:
     """NN-implemented methods that are linked to a network, in a stable order."""
     methods = []
     for cls in model.classes_sorted_by_inheritance():
@@ -48,13 +51,13 @@ def _nn_methods(model: DomainModel) -> List[Method]:
     return methods
 
 
-def collect_nn_modules(model: DomainModel) -> Dict[int, Tuple[str, object]]:
+def collect_nn_modules(model: DomainModel) -> dict[int, tuple[str, object]]:
     """Map ``id(nn)`` to ``(module_name, nn)`` for every network linked to a method.
 
     A network shared by several methods gets one module; two distinct networks
     with the same name get suffixed module names.
     """
-    modules: Dict[int, Tuple[str, object]] = {}
+    modules: dict[int, tuple[str, object]] = {}
     used = set()
     for method in _nn_methods(model):
         network = method.neural_network
@@ -69,7 +72,7 @@ def collect_nn_modules(model: DomainModel) -> Dict[int, Tuple[str, object]]:
     return modules
 
 
-def nn_method_code(method: Method, modules: Dict[int, Tuple[str, object]]) -> str:
+def nn_method_code(method: Method, modules: dict[int, tuple[str, object]]) -> str:
     """Python body that runs the method's network, or ``""`` if it has none."""
     network = getattr(method, "neural_network", None)
     if network is None or id(network) not in modules:
@@ -123,7 +126,7 @@ def generate_nn_methods(model: DomainModel, output_dir: str) -> bool:
 
     requirements = os.path.join(output_dir, "requirements.txt")
     if os.path.isfile(requirements):
-        with open(requirements, mode="r", encoding="utf-8") as f:
+        with open(requirements, encoding="utf-8") as f:
             content = f.read()
         if TORCH_REQUIREMENT not in content:
             with open(requirements, mode="w", encoding="utf-8") as f:

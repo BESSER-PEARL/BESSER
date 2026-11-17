@@ -10,16 +10,30 @@ intermediate; every node is built via ``make_node`` and every edge via
 import logging
 import re
 import uuid
-from besser.BUML.metamodel.structural import (
-    Class, Property, Method, Parameter as StructuralParameter, DomainModel,
-    PrimitiveDataType, Enumeration,
-    EnumerationLiteral, BinaryAssociation, Generalization, Multiplicity,
-    UNLIMITED_MAX_MULTIPLICITY, Constraint, AssociationClass, Metadata,
-    MethodImplementationType,
-)
 
+from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY,
+    AssociationClass,
+    BinaryAssociation,
+    Class,
+    Constraint,
+    DomainModel,
+    Enumeration,
+    EnumerationLiteral,
+    Generalization,
+    Metadata,
+    Method,
+    MethodImplementationType,
+    Multiplicity,
+    Parameter as StructuralParameter,
+    PrimitiveDataType,
+    Property,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    make_node, make_edge, grid_layout, snap_up,
+    grid_layout,
+    make_edge,
+    make_node,
+    snap_up,
 )
 
 # Layout constants for auto-grid positioning
@@ -40,6 +54,7 @@ CHAR_WIDTH_PX = 9  # rough average glyph width of the editor's 16px Inter
 _VISIBILITY_SYMBOLS = {"public": "+", "private": "-", "protected": "#", "package": "~"}
 
 logger = logging.getLogger(__name__)
+from besser.utilities.utils import explicit_timestamp_iso, sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     RELATIONSHIP_TYPES,
 )
@@ -47,11 +62,12 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     SAFE_DATETIME_MODULE,
     safe_load_buml,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    is_valid_element_id,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.multiplicity_parser import (
     format_multiplicity_label,
 )
-from besser.utilities.utils import explicit_timestamp_iso, sort_by_timestamp
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
 
 
 def _set_timestamp(target: dict, element, key: str = "timestamp") -> dict:

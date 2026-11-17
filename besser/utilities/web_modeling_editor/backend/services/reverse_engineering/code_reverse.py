@@ -25,9 +25,9 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
-from typing import Optional
 
 from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY,
     BinaryAssociation,
     BooleanType,
     Class,
@@ -43,7 +43,6 @@ from besser.BUML.metamodel.structural import (
     Property,
     StringType,
     TimeType,
-    UNLIMITED_MAX_MULTIPLICITY,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,7 +90,7 @@ SCHEMA_MODEL_SOURCE = "Pydantic models and dataclasses"
 class CodeAnalysis:
     """What the repository holds, as shown to the user before they accept the model."""
     stack: list[str] = field(default_factory=list)
-    model_source: Optional[str] = None  # "SQLAlchemy models", "Django models", ...
+    model_source: str | None = None  # "SQLAlchemy models", "Django models", ...
     source_files: list[str] = field(default_factory=list)
     entities: list[str] = field(default_factory=list)
     ai: bool = False  # True when an LLM proposed the model (ai_reverse), not this exact reader
@@ -112,16 +111,16 @@ class _Field:
     type_name: str
     is_id: bool = False
     optional: bool = False
-    target: Optional[str] = None  # class or table this field refers to
+    target: str | None = None  # class or table this field refers to
     many: bool = False
     one: bool = False  # one-to-one: at most one object on the other end
-    back: Optional[str] = None  # the code's name for the other end (Django ``related_name``)
+    back: str | None = None  # the code's name for the other end (Django ``related_name``)
 
 
 @dataclass
 class _Entity:
     name: str
-    table: Optional[str]
+    table: str | None
     fields: list[_Field]
     source: str
     bases: tuple = ()
@@ -135,8 +134,8 @@ class _Relation:
     name: str
     target: str
     foreign_keys: frozenset = frozenset()  # "Owner.column"
-    secondary: Optional[str] = None
-    backref: Optional[str] = None  # names the other end
+    secondary: str | None = None
+    backref: str | None = None  # names the other end
 
 
 @dataclass
@@ -149,7 +148,7 @@ class _Module:
     fk_helpers: set = field(default_factory=set)  # functions returning a foreign-key Column
 
 
-def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
+def analyze_repository(root: str) -> tuple[CodeAnalysis, DomainModel | None]:
     """The stack of the repo at ``root`` and a domain model of its data classes (None when there are none)."""
     analysis = CodeAnalysis(stack=_detect_stack(root))
     candidates: dict[str, list[_Entity]] = {"sqlalchemy": [], "django": [], "schema": []}
@@ -158,7 +157,7 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
     trees = []
     for path in _python_files(root):
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            with open(path, encoding="utf-8", errors="replace") as fh:
                 tree = ast.parse(fh.read(), filename=path)
         except (SyntaxError, ValueError):
             continue
@@ -238,7 +237,7 @@ def _detect_stack(root: str) -> list[str]:
 
 def _js_frameworks(package_json: str) -> list[str]:
     try:
-        with open(package_json, "r", encoding="utf-8") as fh:
+        with open(package_json, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return []
@@ -250,7 +249,7 @@ def _js_frameworks(package_json: str) -> list[str]:
 
 def _head(path: str, size: int = 65536) -> str:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read(size)
     except OSError:
         return ""
@@ -292,7 +291,7 @@ def _derives_from(bases: set[str], roots: set[str], module: _Module) -> bool:
     return False
 
 
-def _type_name(node) -> Optional[str]:
+def _type_name(node) -> str | None:
     """``Integer`` / ``db.Integer`` -> "Integer"."""
     if isinstance(node, ast.Name):
         return node.id
@@ -301,7 +300,7 @@ def _type_name(node) -> Optional[str]:
     return None
 
 
-def _call_name(node) -> Optional[str]:
+def _call_name(node) -> str | None:
     if isinstance(node, ast.Call):
         func = node.func
         if isinstance(func, ast.Name):
@@ -322,7 +321,7 @@ def _is_true(node) -> bool:
     return isinstance(node, ast.Constant) and node.value is True
 
 
-def _const_str(node) -> Optional[str]:
+def _const_str(node) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
@@ -380,7 +379,7 @@ def _read_module(tree: ast.Module, module: _Module) -> None:
                 module.secondaries[node.targets[0].id] = tables
 
 
-def _relation(owner: str, name: str, value) -> Optional[_Relation]:
+def _relation(owner: str, name: str, value) -> _Relation | None:
     if not _is_relationship(value) or not value.args:
         return None
     target = _const_str(value.args[0]) or (value.args[0].id if isinstance(value.args[0], ast.Name) else None)
@@ -413,7 +412,7 @@ def _is_abstract(node: ast.ClassDef) -> bool:
     return False
 
 
-def _read_class(node: ast.ClassDef, source: str, module: _Module) -> tuple[str, Optional[_Entity]]:
+def _read_class(node: ast.ClassDef, source: str, module: _Module) -> tuple[str, _Entity | None]:
     bases = _base_names(node)
     is_django = _derives_from(bases, _DJANGO_BASES, module)
     decorators = {d.id if isinstance(d, ast.Name) else _call_name(d) for d in node.decorator_list}
@@ -517,7 +516,7 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
     return _Field(name=name, type_name=type_name, is_id=is_id, optional=optional and not is_id, target=target)
 
 
-def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
+def _django_field(name: str, call: ast.Call, owner: str) -> _Field | None:
     kind = call.func.attr if isinstance(call.func, ast.Attribute) else None
     if not kind or not kind.endswith("Field") and kind not in _DJANGO_RELATIONS:
         return None
@@ -534,7 +533,7 @@ def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
     return _Field(name=name, type_name=kind, is_id=_is_true(_kw(call, "primary_key")), optional=optional)
 
 
-def _unwrap_annotation(annotation) -> tuple[Optional[str], bool]:
+def _unwrap_annotation(annotation) -> tuple[str | None, bool]:
     """``Mapped[Optional[int]]`` -> ("int", True); ``List[Room]`` -> ("Room", False)."""
     optional = False
     node = annotation
@@ -628,13 +627,13 @@ def _build_model(entities: list[_Entity], module: _Module) -> DomainModel:
     declared = {e.name: {f.name for f in e.fields} for e in entities}
     links: list[tuple[_Entity, _Field, str]] = []
 
-    def resolve(target: Optional[str]) -> Optional[str]:
+    def resolve(target: str | None) -> str | None:
         if not target:
             return None
         return by_table.get(target) or by_lower.get(target.lower()) or by_lower.get(target.lower().rstrip("s"))
 
-    def relation(owner: str, target: str, column: Optional[str] = None,
-                 secondary: Optional[str] = None) -> Optional[_Relation]:
+    def relation(owner: str, target: str, column: str | None = None,
+                 secondary: str | None = None) -> _Relation | None:
         """The ``relationship(...)`` on ``owner`` that reaches ``target`` over this link, when it is unambiguous."""
         options = [r for r in module.relations if r.owner == owner and resolve(r.target) == target]
         if secondary is not None:
@@ -644,7 +643,7 @@ def _build_model(entities: list[_Entity], module: _Module) -> DomainModel:
             options = exact or [r for r in options if not r.foreign_keys and not r.secondary]
         return options[0] if len(options) == 1 else None
 
-    def names(there: Optional[_Relation], back_here: Optional[_Relation]) -> tuple[Optional[str], Optional[str]]:
+    def names(there: _Relation | None, back_here: _Relation | None) -> tuple[str | None, str | None]:
         """Both ends' names from the relationships declared on either side (``backref`` names the far one)."""
         return ((there.name if there else None) or (back_here.backref if back_here else None),
                 (back_here.name if back_here else None) or (there.backref if there else None))

@@ -14,7 +14,6 @@ import functools
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Optional
 
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import (
     DurableRunManager,
@@ -25,7 +24,10 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     SmartRunRegistry,
     _locate_run_temp_dir,
 )
-from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
+from besser.utilities.web_modeling_editor.backend.settings import (
+    BackendSettings,
+    get_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +70,7 @@ class ActiveRuns:
         self._events: dict[str, asyncio.Event] = {}
         self._lock = asyncio.Lock()
 
-    async def reserve(self, run_id: str) -> Optional[asyncio.Event]:
+    async def reserve(self, run_id: str) -> asyncio.Event | None:
         """Reserve ``run_id`` for one live runner; None when it is already taken."""
         event = asyncio.Event()
         async with self._lock:
@@ -115,10 +117,10 @@ class SpecDrivenRuntime:
     @classmethod
     def create(
         cls,
-        settings: Optional[BackendSettings] = None,
+        settings: BackendSettings | None = None,
         *,
-        store: Optional[SqliteRunEventStore] = None,
-    ) -> "SpecDrivenRuntime":
+        store: SqliteRunEventStore | None = None,
+    ) -> SpecDrivenRuntime:
         """Build the runtime; ``store`` defaults to the SQLite run store ``settings`` names."""
         settings = settings or get_settings()
         cap = settings.llm_max_concurrent_runs

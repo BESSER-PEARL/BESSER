@@ -5,7 +5,9 @@ import subprocess
 from enum import Enum
 from pathlib import Path
 
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConfigurationError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConfigurationError,
+)
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -98,7 +100,7 @@ class AlloyAnalyzerExecutor:
             logger.warning("The Alloy Analyzer wrote no receipt (exit code %s): %s", result.returncode, output.strip())
             return AlloyResult.ERROR
 
-        with open(receipt_path, "r", encoding="utf-8") as f:
+        with open(receipt_path, encoding="utf-8") as f:
             receipt = json.load(f)
         commands = receipt.get("commands", {})
         if not commands:

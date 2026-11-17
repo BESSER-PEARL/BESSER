@@ -38,6 +38,7 @@ import bisect
 import functools
 import os
 import re
+
 from besser.spec_driven_agent.validation.constructibility import abstract_entities
 from besser.spec_driven_agent.validation.frontend_forms import _attr, _jsx_tags
 from besser.utilities.workspace_fs import walk_plain
@@ -903,7 +904,9 @@ def build_acceptance_matrix(
 
     if not endpoint_manifest:
         try:
-            from besser.spec_driven_agent.agent.prompt_builder import build_endpoint_manifest
+            from besser.spec_driven_agent.agent.prompt_builder import (
+                build_endpoint_manifest,
+            )
             endpoint_manifest = build_endpoint_manifest(output_dir) or ""
         except Exception:
             endpoint_manifest = ""
@@ -923,7 +926,7 @@ def build_acceptance_matrix(
             try:
                 if os.path.getsize(fpath) > 1_000_000:
                     continue
-                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                with open(fpath, encoding="utf-8", errors="ignore") as f:
                     frontend_files.append((rel, f.read()))
             except Exception:
                 continue

@@ -1,8 +1,7 @@
 from abc import ABC
-from typing import TypeVar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
-from besser.BUML.metamodel.structural import Method, Property, Class, Enumeration
+from besser.BUML.metamodel.structural import Class, Enumeration, Method, Property
 
 if TYPE_CHECKING:
     from besser.BUML.metamodel.action_language.visitors import BALVisitor
@@ -46,10 +45,7 @@ class Type(ABC):
         return bal_visitor.visit_Type(self, context)
 
     def __eq__(self, other):
-        if isinstance(other, self.__class__):
-            return True
-        else:
-            return False
+        return bool(isinstance(other, self.__class__))
 
     def __ne__(self, other):
         return not self.__eq__(other)
@@ -129,9 +125,7 @@ class Type(ABC):
             return False
         else:  # Both are ObjectType
             b_children: set[Class] = b.clazz.all_specializations()
-            if a.clazz in b_children:
-                return True
-            return False
+            return a.clazz in b_children
 
 
 class NoType(Type):
@@ -235,15 +229,11 @@ class TypeUnion(Type):
         # R <= (A | B) <==> R <= A, R <= B
         a = self.a.subtype()
         b = self.b.subtype()
-        if isinstance(a, NoType):
-            return NoType()
-        elif isinstance(b, NoType):
+        if isinstance(a, NoType) or isinstance(b, NoType):
             return NoType()
         elif a == AnyType():
             return b
-        elif b == AnyType():
-            return a
-        elif a == b:
+        elif b == AnyType() or a == b:
             return a
         elif isinstance(a, Nothing):
             if isinstance(b, Nothing):

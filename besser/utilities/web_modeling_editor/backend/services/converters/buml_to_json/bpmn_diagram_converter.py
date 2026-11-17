@@ -33,13 +33,11 @@ import logging
 import uuid
 
 from besser.BUML.metamodel.bpmn import (
-    AgentRole,
-    GatewayRole,
-    ReflectionMode,
     Activity,
     AgenticGateway,
     AgenticLane,
     AgenticTask,
+    AgentRole,
     Association,
     BPMNConnectingObject,
     BPMNModel,
@@ -53,6 +51,7 @@ from besser.BUML.metamodel.bpmn import (
     EventDefinitionType,
     EventDirection,
     Gateway,
+    GatewayRole,
     GatewayType,
     Group,
     IntermediateEvent,
@@ -61,6 +60,7 @@ from besser.BUML.metamodel.bpmn import (
     MessageFlow,
     Participant,
     Process,
+    ReflectionMode,
     SequenceFlow,
     StartEvent,
     SubProcess,
@@ -70,17 +70,25 @@ from besser.BUML.metamodel.bpmn import (
     Transaction,
 )
 from besser.utilities.utils import sort_by_timestamp
-from besser.utilities.web_modeling_editor.backend.constants.constants import BPMN_DIAGRAM_TYPE
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    BPMN_DIAGRAM_TYPE,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event_mapping import (
     serialise_event_type,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    envelope_size, make_edge, make_node, make_positions_parent_relative, points_from_layout,
+    envelope_size,
+    make_edge,
+    make_node,
+    make_positions_parent_relative,
+    points_from_layout,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 logger = logging.getLogger(__name__)
 

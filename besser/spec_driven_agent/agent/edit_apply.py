@@ -81,7 +81,6 @@ which is tolerable only because it never applies anything.
 from __future__ import annotations
 
 import re
-
 from difflib import SequenceMatcher
 
 

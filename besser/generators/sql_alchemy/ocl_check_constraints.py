@@ -24,7 +24,6 @@ import hashlib
 import logging
 import math
 import re
-from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.ocl.ocl import (
     BooleanLiteralExpression,
@@ -75,8 +74,8 @@ class _NotTranslatable(Exception):
     """Raised internally when an expression falls outside the supported subset."""
 
 
-def get_check_constraints(model: DomainModel, types: Dict[str, str],
-                          table_classes: List[Class]) -> Dict[str, List[Dict[str, str]]]:
+def get_check_constraints(model: DomainModel, types: dict[str, str],
+                          table_classes: list[Class]) -> dict[str, list[dict[str, str]]]:
     """Collect the CHECK constraints derivable from the model's OCL invariants.
 
     Args:
@@ -92,7 +91,7 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
         translatable constraint are absent.
     """
     table_class_names = {cls.name for cls in table_classes}
-    result: Dict[str, List[Dict[str, str]]] = {}
+    result: dict[str, list[dict[str, str]]] = {}
     used_names = set()
     for constraint in sorted(model.constraints, key=lambda c: (c.context.name, c.name)):
         context = constraint.context
@@ -108,7 +107,7 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
     return result
 
 
-def translate_constraint(constraint, model: DomainModel, types: Dict[str, str]) -> Optional[str]:
+def translate_constraint(constraint, model: DomainModel, types: dict[str, str]) -> str | None:
     """Translate one OCL invariant into a SQLAlchemy column expression (as Python source).
 
     Returns ``None`` when the constraint is not in the supported subset.
@@ -146,7 +145,9 @@ def _parse(constraint, model: DomainModel):
                      constraint.name)
         return None
     # Deferred import: the ANTLR parser is only needed when there are constraints.
-    from besser.BUML.notations.ocl.api import parse_ocl  # pylint: disable=import-outside-toplevel
+    from besser.BUML.notations.ocl.api import (
+        parse_ocl,  # pylint: disable=import-outside-toplevel
+    )
     try:
         return parse_ocl(text, model, context_class=constraint.context).ast
     except Exception as exc:  # pylint: disable=broad-except
@@ -169,7 +170,7 @@ def _operator(expression: OperationCallExpression) -> str:
     return (expression.operation or "").strip().lower()
 
 
-def _translate_comparison(expression, context: Class, types: Dict[str, str]) -> str:
+def _translate_comparison(expression, context: Class, types: dict[str, str]) -> str:
     if not isinstance(expression, OperationCallExpression):
         raise _NotTranslatable("not a comparison")
     operator = _COMPARISON_OPERATORS.get(_operator(expression))

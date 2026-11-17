@@ -1,7 +1,10 @@
 """Writes the ``.http`` request samples of a generated Spring Boot project."""
 
 from besser.BUML.metamodel.structural import Class, DomainModel
-from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
+from besser.generators.spring._sub_generator import (
+    SpringSubGenerator,
+    build_environment,
+)
 from besser.generators.spring.java_types import to_java_class_name
 
 

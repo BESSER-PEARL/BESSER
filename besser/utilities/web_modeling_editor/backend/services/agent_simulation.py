@@ -15,14 +15,16 @@ import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import Deque, Dict, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEFAULT_AGENT_SIMULATOR_SESSION_LIFETIME_SECONDS,
 )
-from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
+from besser.utilities.web_modeling_editor.backend.settings import (
+    BackendSettings,
+    get_settings,
+)
 
 
 class SlidingWindowRateLimiter:
@@ -37,7 +39,7 @@ class SlidingWindowRateLimiter:
         self._window_seconds = max(window_seconds, 1)
         self._max_requests = max(max_requests, 1)
         self._max_keys = max(max_keys, 1)
-        self._events: "OrderedDict[str, Deque[float]]" = OrderedDict()
+        self._events: OrderedDict[str, deque[float]] = OrderedDict()
         self._last_sweep = time.monotonic()
         self._lock = Lock()
 
@@ -90,7 +92,7 @@ class SimulationSessionRegistry:
     def __init__(self, max_sessions_per_actor: int, ttl_seconds: int):
         self._max_sessions_per_actor = max(max_sessions_per_actor, 1)
         self._ttl_seconds = max(ttl_seconds, 1)
-        self._sessions: Dict[str, Tuple[str, float]] = {}
+        self._sessions: dict[str, tuple[str, float]] = {}
         self._lock = Lock()
 
     def __len__(self) -> int:
@@ -143,10 +145,10 @@ class AgentSimulatorState:
     sessions: SimulationSessionRegistry
     #: Strong references to fire-and-forget tasks, so they are not garbage-collected
     #: before they finish (see the ``asyncio.create_task`` documentation).
-    background_tasks: Set["asyncio.Task[None]"] = field(default_factory=set)
+    background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
 
     @classmethod
-    def create(cls, settings: Optional[BackendSettings] = None) -> "AgentSimulatorState":
+    def create(cls, settings: BackendSettings | None = None) -> AgentSimulatorState:
         settings = settings or get_settings()
         return cls(
             rate_limiter=SlidingWindowRateLimiter(

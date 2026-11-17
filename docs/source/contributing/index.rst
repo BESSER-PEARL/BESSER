@@ -19,6 +19,7 @@ Quick Links
 - :doc:`create_generator` — Step-by-step guide for adding a new code generator
 - :doc:`create_dsl` — Step-by-step guide for adding a new modeling language
 - :doc:`diagram_dsl_workflow` — End-to-end workflow for new diagram types (frontend + backend)
+- :doc:`adr-diagram-json-contract` — Proposal: one source of truth for the diagram JSON format
 - :doc:`../ai_assistant_guide` — Guidelines for AI-assisted contributions
 
 Code Style
@@ -64,6 +65,7 @@ docs build that fails on any Sphinx warning.
    create_generator
    create_dsl
    diagram_dsl_workflow
+   adr-diagram-json-contract
    documentation
 
 Our Team

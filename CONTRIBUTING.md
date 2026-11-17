@@ -50,8 +50,8 @@ get set up, how we collaborate, and what we expect from every contribution.
 
 ## 📋 Before You Start
 
-- Read and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
-- Familiarize yourself with the [project governance model](GOVERNANCE.md).
+- Read and follow our [Code of Conduct](https://github.com/BESSER-PEARL/.github/blob/main/CODE_OF_CONDUCT.md).
+- Familiarize yourself with the [project governance model](https://github.com/BESSER-PEARL/.github/blob/main/GOVERNANCE.md).
 - Skim the [README](README.md) and the
   [Read the Docs site](https://besser.readthedocs.io/) for background and
   examples.
@@ -567,7 +567,7 @@ later. Linking a follow-up issue is even better.
 - All PRs must pass automated checks (tests on Python 3.10/3.11/3.12, Ruff
   lint, frontend lint+build, CodeQL).
 - At least one maintainer review is required, per the
-  [governance rules](GOVERNANCE.md).
+  [governance rules](https://github.com/BESSER-PEARL/.github/blob/main/GOVERNANCE.md).
 - Maintainers choose the merge strategy (squash, rebase, or merge commit)
   based on the change.
 
@@ -608,7 +608,7 @@ and `docs/source/contributing/diagram_dsl_workflow.rst`.
 ## 🧭 Governance
 
 All contributions are reviewed by project maintainers following the rules in
-[GOVERNANCE.md](GOVERNANCE.md). This ensures fair, transparent
+[GOVERNANCE.md](https://github.com/BESSER-PEARL/.github/blob/main/GOVERNANCE.md). This ensures fair, transparent
 decision-making. If a discussion stalls, maintainers will help unblock it.
 
 ---

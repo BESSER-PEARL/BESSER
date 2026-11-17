@@ -9,7 +9,7 @@ expectations and reduces maintenance overhead.
 Scope and Responsibilities
 --------------------------
 
-* Respect the same `Code of Conduct <https://github.com/BESSER-PEARL/BESSER/blob/master/CODE_OF_CONDUCT.md>`_
+* Respect the same `Code of Conduct <https://github.com/BESSER-PEARL/.github/blob/main/CODE_OF_CONDUCT.md>`_
   and governance rules
   that apply to human contributors.
 * Limit changes to the scope requested in an issue or task. Avoid speculative or

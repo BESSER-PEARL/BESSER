@@ -629,7 +629,7 @@ Review and merging
   build that fails on any Sphinx warning (``python docs/check_docs.py``) — plus
   CodeQL from the security workflow.
 * At least one maintainer review is required, per the
-  `governance rules <https://github.com/BESSER-PEARL/BESSER/blob/master/GOVERNANCE.md>`_.
+  `governance rules <https://github.com/BESSER-PEARL/.github/blob/main/GOVERNANCE.md>`_.
 * Maintainers choose the merge strategy (squash, rebase, or merge commit)
   based on the change.
 

@@ -330,7 +330,7 @@ Keep `docs/source/` in step with code:
   topic branches (`feature/add-generator`)
 - **Open pull requests against `development`, not `master`.**
 - `.github/copilot-instructions.md` and `.cursorrules` only point here — edit `CLAUDE.md`, not them.
-  See also `CONTRIBUTING.md`, `DEVELOPMENT_SETUP.md`, `GOVERNANCE.md`.
+  See also `CONTRIBUTING.md`, `DEVELOPMENT_SETUP.md`, and the org-wide `GOVERNANCE.md` in BESSER-PEARL/.github.
 
 ## Agent skills
 

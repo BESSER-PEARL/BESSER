@@ -92,6 +92,6 @@ If BESSER is useful to you, a ⭐ helps others find it.
 BESSER is built on [B-UML](https://besser.readthedocs.io/en/latest/buml_language.html), our Python-based interpretation of a "Universal Modeling Language", heavily inspired by UML.
 
 - **Cite:** use the "Cite this repository" button (CITATION.cff).
-- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · **Governance:** [GOVERNANCE.md](GOVERNANCE.md)
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](https://github.com/BESSER-PEARL/.github/blob/main/CODE_OF_CONDUCT.md) · **Governance:** [GOVERNANCE.md](https://github.com/BESSER-PEARL/.github/blob/main/GOVERNANCE.md)
 - **Contact:** [info@besser-pearl.org](mailto:info@besser-pearl.org) · [besser-pearl.org](https://besser-pearl.org) · [LinkedIn](https://www.linkedin.com/company/besser-pearl)
 - **License:** [MIT](LICENSE.md). Some optional features rely on third-party software; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -74,7 +74,7 @@ warning; `test_shell_sandbox.py` sets its own policy either way.
 
 | Job     | What it runs | Gate |
 | ------- | ------------ | ---- |
-| `test` ×4, `tests` ×2 | installs `bubblewrap` and CPU `torch`, then `python -m pytest <paths> -n auto -q --tb=short` on Python 3.11 and 3.12, each as two halves on two runners: `tests/spec_driven_agent` and everything else. `tests (3.11)` and `tests (3.12)` report the combined result | the suite must pass |
+| `test` ×4, `tests` ×2 | installs `bubblewrap`, CPU `torch` and (for the non-agent half) the Alloy Analyzer jar, then `python -m pytest <paths> -n auto -q --tb=short` on Python 3.11 and 3.12, each as two halves on two runners: `tests/spec_driven_agent` and everything else. `tests (3.11)` and `tests (3.12)` report the combined result | the suite must pass |
 | `lint`  | `ruff check besser/`, `lint-imports` (rules and contracts in `pyproject.toml`) and `python scripts/check_file_size.py` | focused lint set, line length not enforced; package layers; no `.py` file over 1000 lines outside the allowlist, whose counts only shrink |
 | `typecheck` | `python scripts/typecheck.py` (pyright 1.1.408, basic mode, `[tool.pyright]` in `pyproject.toml`) | type errors may not rise above `BASELINE` |
 | `openapi` | `python .github/scripts/check_openapi.py`, with the frontend submodule checked out | the editor's committed OpenAPI schema must match `app.openapi()` |
@@ -169,7 +169,9 @@ A full local run (Windows, Python 3.11) gives 4671 passed, 31 skipped,
   `tests/spec_driven_agent/test_constructibility_probe.py::test_a_create_handler_that_dials_out_is_blocked_inside_the_probe`.
   In both, the probe reports the generated app's failure wrapped in an
   `ExceptionGroup` instead of the underlying error the test expects.
-- **Skipped by design:** the `tests/live/` tests (see above); the bubblewrap
+- **Skipped by design:** the `tests/live/` tests (see above); the Alloy Analyzer tests
+  (`@needs_alloy`) unless `JAVA_HOME` and `BESSER_ALLOY_JAR` point at a JRE 17+ and the
+  Analyzer 6.2.0 jar (the Dockerfile's URL and checksum; CI downloads it); the bubblewrap
   sandbox tests and the agent-simulator session tests that need Linux
   (`test_shell_sandbox.py`, `agent_simulator/test_session_manager.py`);
   `test_backend_nn_methods.py` without `torch`; and the NN template tests in

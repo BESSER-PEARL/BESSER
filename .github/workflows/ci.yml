@@ -54,6 +54,16 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[nn,dev]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
+      # The Alloy Analyzer, as in the Dockerfile (same release and checksum), so
+      # the semantic-check and object-generation tests run instead of skip.
+      # The runner's JAVA_HOME points at its preinstalled JDK.
+      - name: Install the Alloy Analyzer
+        if: matrix.part.name == 'other'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/alloy.jar" \
+            https://github.com/AlloyTools/org.alloytools.alloy/releases/download/v6.2.0/org.alloytools.alloy.dist.jar
+          echo "6b8c1cb5bc93bedfc7c61435c4e1ab6e688a242dc702a394628d9a9801edb78d  $RUNNER_TEMP/alloy.jar" | sha256sum -c -
+          echo "BESSER_ALLOY_JAR=$RUNNER_TEMP/alloy.jar" >> "$GITHUB_ENV"
       # pytest-xdist (dev extra): one worker per core.
       - name: Run tests
         run: python -m pytest ${{ matrix.part.paths }} -n auto -q --tb=short

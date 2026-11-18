@@ -865,14 +865,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "AgentStateTransition": "#/$defs/AgentTransitionEdge",
-                "AgentStateTransitionInit": "#/$defs/LegacyAgentInitEdge",
-                "CommentLink": "#/$defs/CommentLinkEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/AgentTransitionEdge"
@@ -915,32 +907,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "AgentGUI": "#/$defs/LegacyAgentComponentNode",
-                "AgentIntent": "#/$defs/LegacyAgentComponentNode",
-                "AgentLLM": "#/$defs/LegacyAgentComponentNode",
-                "AgentRagElement": "#/$defs/LegacyAgentComponentNode",
-                "AgentReasoningState": "#/$defs/AgentStateNode",
-                "AgentSkill": "#/$defs/LegacyAgentComponentNode",
-                "AgentState": "#/$defs/AgentStateNode",
-                "AgentTool": "#/$defs/LegacyAgentComponentNode",
-                "AgentWorkspace": "#/$defs/LegacyAgentComponentNode",
-                "State": "#/$defs/StateNode",
-                "StateActionNode": "#/$defs/StateMarkerNode",
-                "StateCodeBlock": "#/$defs/StateCodeBlockNode",
-                "StateFinalNode": "#/$defs/StateMarkerNode",
-                "StateForkNode": "#/$defs/StateMarkerNode",
-                "StateForkNodeHorizontal": "#/$defs/StateMarkerNode",
-                "StateInitialNode": "#/$defs/StateMarkerNode",
-                "StateMergeNode": "#/$defs/StateMarkerNode",
-                "StateObjectNode": "#/$defs/StateMarkerNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/AgentStateNode"
@@ -1893,16 +1859,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "BPMNAssociationFlow": "#/$defs/BPMNFlowEdge",
-                "BPMNDataAssociationFlow": "#/$defs/BPMNFlowEdge",
-                "BPMNMessageFlow": "#/$defs/BPMNFlowEdge",
-                "BPMNSequenceFlow": "#/$defs/BPMNFlowEdge",
-                "CommentLink": "#/$defs/CommentLinkEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/BPMNFlowEdge"
@@ -1942,28 +1898,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "bpmnAnnotation": "#/$defs/BPMNPlainNode",
-                "bpmnCallActivity": "#/$defs/BPMNActivityNode",
-                "bpmnDataObject": "#/$defs/BPMNPlainNode",
-                "bpmnDataStore": "#/$defs/BPMNPlainNode",
-                "bpmnEndEvent": "#/$defs/BPMNEventNode",
-                "bpmnGateway": "#/$defs/BPMNGatewayNode",
-                "bpmnGroup": "#/$defs/BPMNPlainNode",
-                "bpmnIntermediateEvent": "#/$defs/BPMNEventNode",
-                "bpmnPool": "#/$defs/BPMNPlainNode",
-                "bpmnStartEvent": "#/$defs/BPMNEventNode",
-                "bpmnSubprocess": "#/$defs/BPMNActivityNode",
-                "bpmnSwimlane": "#/$defs/BPMNSwimlaneNode",
-                "bpmnTask": "#/$defs/BPMNTaskNode",
-                "bpmnTransaction": "#/$defs/BPMNActivityNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/BPMNTaskNode"
@@ -3298,21 +3232,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "ClassAggregation": "#/$defs/AssociationEdge",
-                "ClassBidirectional": "#/$defs/AssociationEdge",
-                "ClassComposition": "#/$defs/AssociationEdge",
-                "ClassDependency": "#/$defs/AssociationEdge",
-                "ClassInheritance": "#/$defs/ClassLinkEdge",
-                "ClassLinkRel": "#/$defs/ClassLinkEdge",
-                "ClassOCLLink": "#/$defs/ClassLinkEdge",
-                "ClassRealization": "#/$defs/ClassLinkEdge",
-                "ClassUnidirectional": "#/$defs/AssociationEdge",
-                "CommentLink": "#/$defs/CommentLinkEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/AssociationEdge"
@@ -3355,17 +3274,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "ClassOCLConstraint": "#/$defs/OCLConstraintNode",
-                "class": "#/$defs/ClassNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "package": "#/$defs/PackageNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ClassNode"
@@ -4034,17 +3942,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "CommentLink": "#/$defs/CommentLinkEdge",
-                "ComponentDependency": "#/$defs/ComponentEdge",
-                "ComponentProvidedInterface": "#/$defs/ComponentEdge",
-                "ComponentRequiredInterface": "#/$defs/ComponentEdge",
-                "ComponentRequiredQuarterInterface": "#/$defs/ComponentEdge",
-                "ComponentRequiredThreeQuarterInterface": "#/$defs/ComponentEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ComponentEdge"
@@ -4084,18 +3981,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "component": "#/$defs/ComponentNode",
-                "componentInterface": "#/$defs/InterfaceNode",
-                "componentSubsystem": "#/$defs/SubsystemNode",
-                "deploymentInterface": "#/$defs/InterfaceNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ComponentNode"
@@ -4427,18 +4312,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "CommentLink": "#/$defs/CommentLinkEdge",
-                "DeploymentAssociation": "#/$defs/DeploymentEdge",
-                "DeploymentDependency": "#/$defs/DeploymentEdge",
-                "DeploymentProvidedInterface": "#/$defs/DeploymentEdge",
-                "DeploymentRequiredInterface": "#/$defs/DeploymentEdge",
-                "DeploymentRequiredQuarterInterface": "#/$defs/DeploymentEdge",
-                "DeploymentRequiredThreeQuarterInterface": "#/$defs/DeploymentEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/DeploymentEdge"
@@ -4478,19 +4351,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "componentInterface": "#/$defs/InterfaceNode",
-                "deploymentArtifact": "#/$defs/DeploymentArtifactNode",
-                "deploymentComponent": "#/$defs/DeploymentArtifactNode",
-                "deploymentInterface": "#/$defs/InterfaceNode",
-                "deploymentNode": "#/$defs/DeploymentNodeNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/DeploymentNodeNode"
@@ -5351,15 +5211,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "CommentLink": "#/$defs/CommentLinkEdge",
-                "NNAssociation": "#/$defs/NNEdge",
-                "NNComposition": "#/$defs/NNEdge",
-                "NNNext": "#/$defs/NNEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/NNEdge"
@@ -5399,33 +5250,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "BatchNormalizationLayer": "#/$defs/NNLayerNode",
-                "Configuration": "#/$defs/NNLayerNode",
-                "Conv1DLayer": "#/$defs/NNLayerNode",
-                "Conv2DLayer": "#/$defs/NNLayerNode",
-                "Conv3DLayer": "#/$defs/NNLayerNode",
-                "DropoutLayer": "#/$defs/NNLayerNode",
-                "EmbeddingLayer": "#/$defs/NNLayerNode",
-                "FlattenLayer": "#/$defs/NNLayerNode",
-                "GRULayer": "#/$defs/NNLayerNode",
-                "LSTMLayer": "#/$defs/NNLayerNode",
-                "LayerNormalizationLayer": "#/$defs/NNLayerNode",
-                "LinearLayer": "#/$defs/NNLayerNode",
-                "NNContainer": "#/$defs/NNContainerNode",
-                "NNReference": "#/$defs/NNReferenceNode",
-                "PoolingLayer": "#/$defs/NNLayerNode",
-                "RNNLayer": "#/$defs/NNLayerNode",
-                "TensorOp": "#/$defs/NNLayerNode",
-                "TestDataset": "#/$defs/NNLayerNode",
-                "TrainingDataset": "#/$defs/NNLayerNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/NNLayerNode"
@@ -6536,14 +6360,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "CommentLink": "#/$defs/CommentLinkEdge",
-                "ObjectLink": "#/$defs/ObjectLinkEdge",
-                "UserModelLink": "#/$defs/ObjectLinkEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ObjectLinkEdge"
@@ -6583,16 +6399,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "UserModelName": "#/$defs/ObjectNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "objectName": "#/$defs/ObjectNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ObjectNode"
@@ -7532,13 +7338,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "CommentLink": "#/$defs/CommentLinkEdge",
-                "StateTransition": "#/$defs/StateTransitionEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/StateTransitionEdge"
@@ -7578,23 +7377,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "State": "#/$defs/StateNode",
-                "StateActionNode": "#/$defs/StateMarkerNode",
-                "StateCodeBlock": "#/$defs/StateCodeBlockNode",
-                "StateFinalNode": "#/$defs/StateMarkerNode",
-                "StateForkNode": "#/$defs/StateMarkerNode",
-                "StateForkNodeHorizontal": "#/$defs/StateMarkerNode",
-                "StateInitialNode": "#/$defs/StateMarkerNode",
-                "StateMergeNode": "#/$defs/StateMarkerNode",
-                "StateObjectNode": "#/$defs/StateMarkerNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/StateNode"
@@ -8318,14 +8100,6 @@
         },
         "edges": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "CommentLink": "#/$defs/CommentLinkEdge",
-                "ObjectLink": "#/$defs/ObjectLinkEdge",
-                "UserModelLink": "#/$defs/ObjectLinkEdge"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ObjectLinkEdge"
@@ -8365,16 +8139,6 @@
         },
         "nodes": {
           "items": {
-            "discriminator": {
-              "mapping": {
-                "UserModelName": "#/$defs/ObjectNode",
-                "colorDescription": "#/$defs/NoteNode",
-                "comment": "#/$defs/NoteNode",
-                "objectName": "#/$defs/ObjectNode",
-                "titleAndDesctiption": "#/$defs/NoteNode"
-              },
-              "propertyName": "type"
-            },
             "oneOf": [
               {
                 "$ref": "#/$defs/ObjectNode"
@@ -8545,21 +8309,6 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it.",
   "diagramSchemaVersion": "1.0.0",
-  "discriminator": {
-    "mapping": {
-      "AgentDiagram": "#/$defs/AgentDiagram",
-      "BPMN": "#/$defs/BPMNDiagram",
-      "BPMNDiagram": "#/$defs/BPMNDiagram",
-      "ClassDiagram": "#/$defs/ClassDiagram",
-      "ComponentDiagram": "#/$defs/ComponentDiagram",
-      "DeploymentDiagram": "#/$defs/DeploymentDiagram",
-      "NNDiagram": "#/$defs/NNDiagram",
-      "ObjectDiagram": "#/$defs/ObjectDiagram",
-      "StateMachineDiagram": "#/$defs/StateMachineDiagram",
-      "UserDiagram": "#/$defs/UserDiagram"
-    },
-    "propertyName": "type"
-  },
   "oneOf": [
     {
       "$ref": "#/$defs/ClassDiagram"

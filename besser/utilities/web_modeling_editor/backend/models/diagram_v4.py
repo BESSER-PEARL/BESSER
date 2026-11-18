@@ -797,9 +797,19 @@ class DiagramModelV4(RootModel[UMLDiagramModel]):
     """One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it."""
 
 
+def _without_discriminators(node: Any) -> Any:
+    """Drop Pydantic's OpenAPI ``discriminator`` keyword: it is not JSON Schema, and validators such as
+    ajv reject its ``mapping``. The ``oneOf`` branches still differ by their ``type`` constant."""
+    if isinstance(node, dict):
+        return {key: _without_discriminators(value) for key, value in node.items() if key != "discriminator"}
+    if isinstance(node, list):
+        return [_without_discriminators(item) for item in node]
+    return node
+
+
 def diagram_json_schema() -> dict[str, Any]:
     """The JSON Schema of :class:`DiagramModelV4`, with the schema version on top."""
-    schema = DiagramModelV4.model_json_schema()
+    schema = _without_discriminators(DiagramModelV4.model_json_schema())
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["title"] = "BESSER UML diagram model (v4)"
     schema["diagramSchemaVersion"] = DIAGRAM_SCHEMA_VERSION

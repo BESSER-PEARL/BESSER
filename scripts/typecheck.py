@@ -21,7 +21,7 @@ from collections import Counter
 from pathlib import Path
 
 # Errors pyright 1.1.408 reports today (Python 3.11, CI's install). Only lower it.
-BASELINE = 4071
+BASELINE = 3886
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

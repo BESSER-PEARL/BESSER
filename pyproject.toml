@@ -194,6 +194,8 @@ exclude = [
     "besser/BUML/notations/**/*Parser.py",
     "besser/BUML/notations/**/*Listener.py",
     "besser/BUML/notations/**/*Visitor.py",
+    # Few-shot prompt examples read as text, not importable modules (ruff exempts them from F821 too).
+    "besser/BUML/notations/mockup_to_buml/llm_assistant",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"

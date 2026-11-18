@@ -15,8 +15,10 @@
 /besser/BUML/metamodel/                                 @ArmenSl @ivan-alfonso @DaoudiNadia
 /besser/BUML/metamodel/nn/                              @DaoudiNadia @ArmenSl
 /besser/BUML/notations/                                 @ivan-alfonso @ArmenSl @FitashUlHaq
-# TODO(maintainers): BPMN metamodel; main author's handle is not listed in the repository.
-# /besser/BUML/metamodel/bpmn/                          @ArmenSl @TODO
+# BPMN metamodel: its main author commits as 56362556+ademait@users.noreply.github.com,
+# GitHub's no-reply address for the account `ademait`. Maintainers: confirm the account
+# has write access, or GitHub ignores the line.
+/besser/BUML/metamodel/bpmn/                            @ademait @ArmenSl
 # TODO(maintainers): knowledge graph import/export (kg_rdf, kg_to_buml).
 # /besser/BUML/notations/kg_rdf/                        @ArmenSl @TODO
 # /besser/BUML/notations/kg_to_buml/                    @ArmenSl @TODO

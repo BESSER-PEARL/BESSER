@@ -318,6 +318,9 @@ and note the merge order.
   editor's committed `packages/webapp/openapi/besser-openapi.json` (frontend submodule) differs from
   `app.openapi()`: a backend change to a route, model or docstring then needs the editor's `npm run api:generate`.
 - `security.yml` — CodeQL. `python-publish.yml` — PyPI release.
+- Dependency updates: Renovate (`renovate.json`, the org preset in BESSER-PEARL/.github; it acts once the
+  Renovate app is installed for the repository). Its PRs to a requirement file fail the `lint` job until
+  `requirements-desktop.lock` is refreshed (`python scripts/lock_desktop.py`) on the branch.
 - `deploy-wme.yml` — manual (`workflow_dispatch`) build + push of backend, `smartgen_worker`, frontend and
   agent-simulator images, then EC2 deploy. A backend deploy recreates `besser-wme-backend` and
   `besser-wme-smartgen` and verifies the build stamp in both; it aborts before pushing if the host's compose

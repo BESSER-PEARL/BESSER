@@ -75,9 +75,9 @@ sandboxed command) unconfined with a warning; `test_shell_sandbox.py` sets its o
 | Job     | What it runs | Gate |
 | ------- | ------------ | ---- |
 | `test` ×4, `tests` ×2 | installs `bubblewrap`, CPU `torch` and (for the non-agent half) the Alloy Analyzer jar, then `python -m pytest <paths> -n auto -q --tb=short` on Python 3.11 and 3.12, each as two halves on two runners: `tests/spec_driven_agent` and everything else. `tests (3.11)` and `tests (3.12)` report the combined result | the suite must pass |
-| `lint`  | `ruff check besser/`, `lint-imports` (rules and contracts in `pyproject.toml`) and `python scripts/check_file_size.py` | focused lint set, line length not enforced; package layers; no `.py` file over 1000 lines outside the allowlist, whose counts only shrink |
+| `lint`  | `ruff check besser/`, `lint-imports` (rules and contracts in `pyproject.toml`), `python scripts/check_file_size.py` and `python scripts/lock_desktop.py --check` | focused lint set, line length not enforced; package layers; no `.py` file over 1000 lines outside the allowlist, whose counts only shrink |
 | `typecheck` | `python scripts/typecheck.py` (pyright 1.1.408, basic mode, `[tool.pyright]` in `pyproject.toml`) | type errors may not rise above `BASELINE` |
-| `openapi` | `python .github/scripts/check_openapi.py`, with the frontend submodule checked out | the editor's committed OpenAPI schema must match `app.openapi()` |
+| `openapi` | `python .github/scripts/check_openapi.py`, with the frontend submodule checked out, and `python scripts/export_diagram_schema.py --check` | the editor's committed OpenAPI schema must match `app.openapi()`; `schemas/diagram-v4.schema.json` must match `models/diagram_v4.py` |
 | `frontend-build` | checks out the editor submodule at the pinned commit, `npm ci`, `npm run build:webapp` (Node from its `.nvmrc`) | the pinned editor commit must build |
 | `docs`  | `python docs/check_docs.py` | Sphinx build fails on any warning |
 | `package` | builds the wheel, installs it outside the checkout, runs `.github/scripts/check_wheel.py` | the wheel must install and carry its data files |

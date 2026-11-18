@@ -131,3 +131,59 @@ def test_the_backend_app_enforces_the_variable():
     assert result["health_ok"] == 200 and result["root_ok"] == 200
     assert result["preflight"][0] == 200
     assert LOCAL_TOKEN_HEADER.lower() in result["preflight"][1].lower()
+
+
+def _websocket(token: str | None, query: bytes, extensions: dict | None = None) -> list[dict]:
+    """Run one WebSocket handshake through the middleware; the inner app accepts and closes."""
+    sent: list[dict] = []
+    incoming = [{"type": "websocket.connect"}]
+
+    async def inner(scope, receive, send):
+        await receive()
+        await send({"type": "websocket.accept"})
+        await send({"type": "websocket.close", "code": 1000})
+
+    async def receive():
+        return incoming.pop(0) if incoming else {"type": "websocket.disconnect", "code": 1000}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "websocket", "path": "/besser_api/simulation/x/ws", "query_string": query,
+             "headers": [], "extensions": extensions or {}}
+    asyncio.run(LocalTokenMiddleware(inner, token=token)(scope, receive, send))
+    return sent
+
+
+def test_a_websocket_with_the_token_in_its_query_is_accepted():
+    assert _websocket(TOKEN, b"token=" + TOKEN.encode())[0] == {"type": "websocket.accept"}
+    assert _websocket(None, b"")[0] == {"type": "websocket.accept"}
+
+
+@pytest.mark.parametrize("query", [b"", b"token=wrong", b"token=", b"other=" + TOKEN.encode()])
+def test_a_websocket_without_the_token_is_closed_with_4401(query):
+    assert _websocket(TOKEN, query) == [{"type": "websocket.close", "code": 4401}]
+
+
+def test_a_websocket_without_the_token_gets_a_401_where_the_server_can_send_one():
+    sent = _websocket(TOKEN, b"", extensions={"websocket.http.response": {}})
+    assert sent[0]["type"] == "websocket.http.response.start" and sent[0]["status"] == 401
+    assert json.loads(sent[1]["body"]) == UNAUTHORIZED
+
+
+def test_a_websocket_may_also_send_the_header():
+    sent: list[dict] = []
+
+    async def inner(scope, receive, send):
+        await send({"type": "websocket.accept"})
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "websocket", "query_string": b"",
+             "headers": [(LOCAL_TOKEN_HEADER.lower().encode(), TOKEN.encode())]}
+    asyncio.run(LocalTokenMiddleware(inner, token=TOKEN)(scope, receive, send))
+    assert sent == [{"type": "websocket.accept"}]

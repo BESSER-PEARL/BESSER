@@ -483,8 +483,10 @@ Five middlewares wrap every request, outermost first:
   the desktop app does for the backend it runs on ``127.0.0.1``: every HTTP request, ``/health`` and
   the SSE streams included, must carry that value in the ``X-BESSER-Local-Token`` header, or gets
   ``401`` with ``{"detail": "missing or invalid local token"}`` (constant-time comparison). CORS
-  preflights need no token. Unset or empty (every hosted deployment), nothing is checked. The agent
-  simulator's WebSocket keeps its own first-frame authentication.
+  preflights need no token. A WebSocket handshake (the agent simulator's) may send it as the
+  ``token`` query parameter instead, since a browser WebSocket cannot set a header; without it the
+  handshake is refused (401, or close code 4401). Unset or empty (every hosted deployment), nothing
+  is checked.
 - **Request size limit** -- bodies over **50 MB** are rejected with ``413``,
   checked both from ``Content-Length`` and from the read body so the header
   cannot be spoofed. This is a global ceiling on top of the per-file limits

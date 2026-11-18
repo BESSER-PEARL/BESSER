@@ -1,0 +1,226 @@
+{
+  "title": "Senior user",
+  "model": {
+    "version": "4.0.0",
+    "type": "UserDiagram",
+    "title": "Senior user",
+    "size": {
+      "width": 960,
+      "height": 670
+    },
+    "nodes": [
+      {
+        "id": "1cbd1ede-53e5-4673-b7c6-9405f60da739",
+        "type": "UserModelName",
+        "position": {
+          "x": -460,
+          "y": -300
+        },
+        "width": 200,
+        "height": 70,
+        "measured": {
+          "width": 200,
+          "height": 70
+        },
+        "data": {
+          "name": "competence_1",
+          "classId": null,
+          "attributes": [],
+          "methods": [],
+          "className": "Competence"
+        }
+      },
+      {
+        "id": "96297b09-fb6f-41dd-83e8-13a74f80772e",
+        "type": "UserModelName",
+        "position": {
+          "x": -210,
+          "y": -300
+        },
+        "width": 200,
+        "height": 70,
+        "measured": {
+          "width": 200,
+          "height": 70
+        },
+        "data": {
+          "name": "language_1",
+          "classId": null,
+          "attributes": [
+            {
+              "id": "4fe46eb9-4398-464d-a4c0-03a844fa62f5",
+              "name": "iso693_3",
+              "value": "eng",
+              "attributeType": "str",
+              "visibility": "public",
+              "attributeId": "97be971b-42e2-4bdb-86f6-ff5f4e792376",
+              "attributeOperator": "=="
+            }
+          ],
+          "methods": [],
+          "className": "Language"
+        }
+      },
+      {
+        "id": "36718fb6-60cc-4a2c-a5f4-3bb977ef4118",
+        "type": "UserModelName",
+        "position": {
+          "x": 40,
+          "y": -300
+        },
+        "width": 200,
+        "height": 70,
+        "measured": {
+          "width": 200,
+          "height": 70
+        },
+        "data": {
+          "name": "language_2",
+          "classId": null,
+          "attributes": [
+            {
+              "id": "fa8a25bc-5f1c-4ec9-9c68-e3878437accc",
+              "name": "iso693_3",
+              "value": "fra",
+              "attributeType": "str",
+              "visibility": "public",
+              "attributeId": "97be971b-42e2-4bdb-86f6-ff5f4e792376",
+              "attributeOperator": "=="
+            }
+          ],
+          "methods": [],
+          "className": "Language"
+        }
+      },
+      {
+        "id": "debb3803-c905-4f49-bf8a-64c54505fb53",
+        "type": "UserModelName",
+        "position": {
+          "x": 290,
+          "y": -300
+        },
+        "width": 200,
+        "height": 130,
+        "measured": {
+          "width": 200,
+          "height": 130
+        },
+        "data": {
+          "name": "personal_Information_1",
+          "classId": null,
+          "attributes": [
+            {
+              "id": "cdc474da-f02c-4fcd-8191-275267deac23",
+              "name": "firstName",
+              "value": "Alice",
+              "attributeType": "str",
+              "visibility": "public",
+              "attributeId": "276c7afa-4963-4b8b-b6b2-db202a9d0ffc",
+              "attributeOperator": "=="
+            },
+            {
+              "id": "c9dacc52-22e0-42ee-a054-1ffa7d4147a5",
+              "name": "age",
+              "value": "30",
+              "attributeType": "int",
+              "visibility": "public",
+              "attributeId": "c94f4347-c9de-42ac-a4e6-a159691e671c",
+              "attributeOperator": "=="
+            },
+            {
+              "id": "aab180b9-a21b-4f85-a1a7-2a72c363f9dc",
+              "name": "gender",
+              "value": "Female",
+              "attributeType": "GenderEnum",
+              "visibility": "public",
+              "attributeId": "cc068ff0-0bb4-400a-ac4a-208799f472a7",
+              "attributeOperator": "=="
+            }
+          ],
+          "methods": [],
+          "className": "Personal_Information"
+        }
+      },
+      {
+        "id": "af7ccddd-33aa-4224-a0e2-769c4f6c86e7",
+        "type": "UserModelName",
+        "position": {
+          "x": -460,
+          "y": -90
+        },
+        "width": 200,
+        "height": 70,
+        "measured": {
+          "width": 200,
+          "height": 70
+        },
+        "data": {
+          "name": "user_1",
+          "classId": null,
+          "attributes": [],
+          "methods": [],
+          "className": "User"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "2e7abe4b-86b1-4513-bc27-0631fb7a5621",
+        "source": "1cbd1ede-53e5-4673-b7c6-9405f60da739",
+        "target": "96297b09-fb6f-41dd-83e8-13a74f80772e",
+        "type": "UserModelLink",
+        "sourceHandle": "right",
+        "targetHandle": "top-left",
+        "data": {
+          "name": "Language_end",
+          "associationId": "86a429c4-0c20-4eb8-a510-ea155b6dff9b",
+          "points": []
+        }
+      },
+      {
+        "id": "7f3e6098-a3e7-4faf-8427-0e3fa3ad5ae8",
+        "source": "1cbd1ede-53e5-4673-b7c6-9405f60da739",
+        "target": "36718fb6-60cc-4a2c-a5f4-3bb977ef4118",
+        "type": "UserModelLink",
+        "sourceHandle": "right",
+        "targetHandle": "top-left",
+        "data": {
+          "name": "Language_end",
+          "associationId": "86a429c4-0c20-4eb8-a510-ea155b6dff9b",
+          "points": []
+        }
+      },
+      {
+        "id": "08702407-86f5-4277-81ed-b7590db9a32d",
+        "source": "1cbd1ede-53e5-4673-b7c6-9405f60da739",
+        "target": "af7ccddd-33aa-4224-a0e2-769c4f6c86e7",
+        "type": "UserModelLink",
+        "sourceHandle": "right",
+        "targetHandle": "top-left",
+        "data": {
+          "name": "User_end",
+          "associationId": "2bd7f3df-0cf3-430f-9d4c-15b5dd8fe40d",
+          "points": []
+        }
+      },
+      {
+        "id": "6a314efc-2728-4a8d-a060-72a025c69dbe",
+        "source": "af7ccddd-33aa-4224-a0e2-769c4f6c86e7",
+        "target": "debb3803-c905-4f49-bf8a-64c54505fb53",
+        "type": "UserModelLink",
+        "sourceHandle": "right",
+        "targetHandle": "top-left",
+        "data": {
+          "name": "Personal_Information_end",
+          "associationId": "28fe6c12-a1f6-41a9-a14f-733d4dcb8dae",
+          "points": []
+        }
+      }
+    ],
+    "interactive": {
+      "elements": {},
+      "relationships": {}
+    },
+    "assessments": {}
+  }
+}

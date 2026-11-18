@@ -50,6 +50,7 @@ ruff check besser/
 lint-imports            # pip install import-linter==2.15
 python scripts/typecheck.py   # pyright ratchet; pip install pyright==1.1.408
 python scripts/check_file_size.py   # no .py over 1000 lines outside its allowlist
+python scripts/export_diagram_schema.py --check   # schemas/diagram-v4.schema.json is current (CI: openapi job)
 ```
 `scripts/typecheck.py` runs pyright in basic mode (`[tool.pyright]`) and fails when the error count rises
 above its `BASELINE`; lower `BASELINE` in the same change when you remove errors, never raise it.
@@ -111,7 +112,7 @@ optionally followed by the Spec-Driven Agent's LLM customization + validation.
 | `…/backend/routers/` | One thin router per concern (generation, conversion, validation, deployment, kg, spec_driven, telemetry, agent_simulator, github_oauth, github_deploy_api): parse the request, call a service, map the result/exception to HTTP; `error_handler.py` has `@handle_endpoint_errors` |
 | `…/backend/config/generators.py` | `SUPPORTED_GENERATORS` (`GeneratorInfo`, derived from `besser/generators/registry.py`) + `get_filename_for_generator` |
 | `…/backend/constants/constants.py` | API version, temp prefixes, CORS origins. Deploy-time configuration (the `BESSER_LLM_*` caps and flags, SDMX, agent simulation) is `BackendSettings` in `…/backend/settings.py` |
-| `…/backend/models/` | Pydantic request/response models (`diagram.py`, `project.py`, `responses.py`, `spec_driven.py`, `kg.py`) |
+| `…/backend/models/` | Pydantic request/response models (`diagram.py`, `project.py`, `responses.py`, `spec_driven.py`, `kg.py`), and `diagram_v4.py`: the v4 diagram wire format, exported to `schemas/diagram-v4.schema.json` |
 | `…/backend/services/converters/` | `json_to_buml/` and `buml_to_json/`, one processor per diagram type + the project converter |
 | `…/backend/services/validators/ocl_checker.py` | Metamodel + OCL validation behind `/validate-diagram` |
 | `…/backend/services/generation/` | Generator dispatch behind `/generate-output*`: `dispatch.py` (path from the registry entry, per-generator option builders), `agents.py` (BAF), `downloads.py` (`GeneratedOutput`: ZIP + provenance, or one file + version comment) |
@@ -130,7 +131,9 @@ variables are documented in `docs/source/web_editor_backend.rst`. Backend facts 
 - UML diagrams travel in the v4 React Flow shape (`{version: "4.x", nodes, edges}`); the converters read only
   that. A v3 model (`elements` / `relationships`) is refused with HTTP 400 (`services/validators/legacy_format.py`),
   never converted to an empty model. GUI and quantum models keep their own formats. The per-type wire contract
-  is `docs/source/migrations/uml-v4-shape.md`; update it with any converter field change.
+  is `models/diagram_v4.py` (exported to `schemas/diagram-v4.schema.json`, which the editor and the modeling
+  agent copy) with the prose in `docs/source/migrations/uml-v4-shape.md`; a converter field change updates
+  both and reruns `python scripts/export_diagram_schema.py` (CI fails on a stale schema).
 - No per-client rate limiting; the only throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on
   spec-driven runs (429 when full, 409 when that run id is already active).
 

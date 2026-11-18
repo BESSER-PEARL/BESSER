@@ -1,0 +1,225 @@
+{
+  "title": "Shop deployment",
+  "model": {
+    "version": "4.0.0",
+    "type": "DeploymentDiagram",
+    "title": "Shop deployment",
+    "size": {
+      "width": 800,
+      "height": 600
+    },
+    "nodes": [
+      {
+        "id": "n1",
+        "type": "deploymentNode",
+        "position": {
+          "x": -500,
+          "y": -300
+        },
+        "width": 440,
+        "height": 340,
+        "measured": {
+          "width": 440,
+          "height": 340
+        },
+        "data": {
+          "name": "ServerHost",
+          "stereotype": "node",
+          "isComponentHeaderShown": true
+        }
+      },
+      {
+        "id": "n2",
+        "type": "deploymentNode",
+        "position": {
+          "x": 230,
+          "y": 0
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "Cache",
+          "stereotype": "node",
+          "isComponentHeaderShown": true
+        }
+      },
+      {
+        "id": "cmp-inside",
+        "type": "deploymentComponent",
+        "position": {
+          "x": 50,
+          "y": 100
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "AuthService",
+          "stereotype": "",
+          "isComponentHeaderShown": true
+        },
+        "parentId": "n1"
+      },
+      {
+        "id": "cmp-free",
+        "type": "deploymentComponent",
+        "position": {
+          "x": 150,
+          "y": -190
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "Reporter",
+          "stereotype": "",
+          "isComponentHeaderShown": true
+        }
+      },
+      {
+        "id": "a1",
+        "type": "deploymentArtifact",
+        "position": {
+          "x": -250,
+          "y": 120
+        },
+        "width": 160,
+        "height": 40,
+        "measured": {
+          "width": 160,
+          "height": 40
+        },
+        "data": {
+          "name": "ReportArchive",
+          "manifests": []
+        }
+      },
+      {
+        "id": "i1",
+        "type": "deploymentInterface",
+        "position": {
+          "x": -10,
+          "y": 120
+        },
+        "width": 20,
+        "height": 20,
+        "measured": {
+          "width": 20,
+          "height": 20
+        },
+        "data": {
+          "name": "MetricsApi"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "r-dep",
+        "source": "cmp-inside",
+        "target": "cmp-free",
+        "type": "DeploymentDependency",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": -290,
+              "y": -150
+            },
+            {
+              "x": 150,
+              "y": -150
+            }
+          ],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "r-assoc",
+        "source": "n1",
+        "target": "n2",
+        "type": "DeploymentAssociation",
+        "sourceHandle": "right-bottom",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": -60,
+              "y": 40
+            },
+            {
+              "x": 230,
+              "y": 40
+            }
+          ],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "r-prov",
+        "source": "cmp-free",
+        "target": "i1",
+        "type": "DeploymentProvidedInterface",
+        "sourceHandle": "bottom",
+        "targetHandle": "left-bottom",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": 230,
+              "y": -90
+            },
+            {
+              "x": 0,
+              "y": 140
+            }
+          ],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "r-req",
+        "source": "a1",
+        "target": "i1",
+        "type": "DeploymentRequiredInterface",
+        "sourceHandle": "right-bottom",
+        "targetHandle": "bottom-left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": -90,
+              "y": 160
+            },
+            {
+              "x": -10,
+              "y": 140
+            }
+          ],
+          "isManuallyLayouted": false
+        }
+      }
+    ],
+    "interactive": {
+      "elements": {},
+      "relationships": {}
+    },
+    "assessments": {}
+  }
+}

@@ -1,7 +1,8 @@
 ADR: One source of truth for the diagram JSON contract
 ======================================================
 
-:Status: Proposed
+:Status: Accepted; first step implemented (models, schema export, drift checks). See
+         `Implementation status`_.
 :Scope: BESSER (editor backend converters), the BESSER modeling agent, the BESSER Web Modeling
         Editor (WME)
 
@@ -98,3 +99,46 @@ Alternatives considered
   reader that fails when it is wrong.
 * **Status quo plus more round-trip tests:** catches drift only for the fields someone thought to test,
   and only in BESSER.
+
+Implementation status
+---------------------
+
+Done, for all nine UML diagram types at once rather than one per pull request (the converters'
+fixtures and output were available for every type, so there was no reason to stage it):
+
+* **Models:** ``besser/utilities/web_modeling_editor/backend/models/diagram_v4.py`` (one module, not a
+  package): the envelope, a node and an edge union per diagram type discriminated on ``type``, and typed
+  ``data`` per node and edge kind. Every field is open (``extra="allow"``) and nothing is coerced
+  (``strict``), so the Pydantic models and the exported schema accept exactly the same JSON.
+* **Published artefact:** ``schemas/diagram-v4.schema.json`` (JSON Schema 2020-12, sorted keys, a
+  top-level ``diagramSchemaVersion``), written by ``python scripts/export_diagram_schema.py``. CI's
+  ``openapi`` job runs ``--check`` and ``tests/utilities/web_modeling_editor/backend/test_diagram_v4_schema.py``
+  fails on a stale file too.
+* **Checked against reality:** that test validates every committed v4 fixture (one per diagram type)
+  and what ``buml_to_json`` writes for them after a JSON -> B-UML -> JSON project round trip, with both
+  the models and the schema file (``jsonschema``). While the models were written, every diagram the
+  converters received or wrote during the whole converter and generator test suite was recorded and
+  validated: all 1,074 written models are valid. The 129 inputs that are not are hand-written test
+  inputs: deliberately malformed or v3 models, or partial ones (no ``version``, no ``position``) that the
+  backend tolerates but the editor never sends.
+* **Consumers:** the web editor and the modeling agent commit a copy and check it (their halves of
+  the contract).
+
+Differences between this schema and the prose spec, found while writing it:
+
+* ``buml_to_json`` writes ``null`` where ``uml-v4-shape.md`` promises a string: ``global_context`` of an
+  ``AgentLLM`` component, the ``description`` of ``AgentSkill``/``AgentWorkspace`` components, ``owner`` of
+  every top-level component, and occasionally ``name`` of a ``StateTransition``. The schema allows
+  ``null`` there.
+* React Flow's ``measured`` may hold only one of ``width``/``height`` (the library's OCL template does).
+* The backend accepts nodes without ``position``/``width``/``height`` and models without ``version``;
+  the schema requires ``position`` and ``version``, which the editor always writes.
+
+Still open:
+
+* **Validation on ingest** (warn, then 400): ``DiagramInput.model`` is still a ``dict`` and the converters
+  do not validate against the models yet, so the models do not appear in ``app.openapi()``.
+* **Tightening:** ``extra="allow"`` everywhere; turning it into ``"forbid"`` per type, once the editor
+  writes only schema fields, is what would catch typos.
+* **Docs:** ``uml-v4-shape.md`` still lists the fields itself; it should point to the schema for the
+  field list and keep the rationale.

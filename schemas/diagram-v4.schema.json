@@ -1,0 +1,8593 @@
+{
+  "$defs": {
+    "AgentActionRow": {
+      "additionalProperties": true,
+      "description": "One action of a state body, executed in list order. Only the fields of its action type apply.",
+      "properties": {
+        "actionType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Metamodel class, e.g. 'LLMReplyAction'; the reader prefers it over replyType.",
+          "title": "Actiontype"
+        },
+        "base_url_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url Prefix"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "crawl_format": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Crawl Format"
+        },
+        "customInputPrompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Custominputprompt"
+        },
+        "customInputPromptUseSessionVars": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Custominputpromptusesessionvars"
+        },
+        "dbCustomName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dbcustomname"
+        },
+        "dbOperation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dboperation"
+        },
+        "dbQueryMode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dbquerymode"
+        },
+        "dbSelectionType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dbselectiontype"
+        },
+        "dbSqlQuery": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dbsqlquery"
+        },
+        "guiId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guiid"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "initial_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Initial Url"
+        },
+        "inputPromptMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "last_user_message",
+                "custom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inputpromptmode"
+        },
+        "llm_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Name"
+        },
+        "max_depth": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Depth"
+        },
+        "max_pages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Pages"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "no_crawl_error_message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "No Crawl Error Message"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "promptUseSessionVars": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Promptusesessionvars"
+        },
+        "ragDatabaseName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ragdatabasename"
+        },
+        "replyType": {
+          "anyOf": [
+            {
+              "enum": [
+                "text",
+                "llm",
+                "llm_chat",
+                "rag",
+                "db_reply",
+                "code",
+                "web_crawl_llm",
+                "ws_markdown",
+                "ws_html",
+                "ws_speech",
+                "ws_options",
+                "ws_location",
+                "ws_file",
+                "ws_image",
+                "ws_dataframe",
+                "ws_plotly",
+                "gui_reply"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replytype"
+        },
+        "run_crawl": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Crawl"
+        },
+        "sendReply": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sendreply"
+        },
+        "storeInSession": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Storeinsession"
+        },
+        "systemMessagePrefixUseSessionVars": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Systemmessageprefixusesessionvars"
+        },
+        "systemPromptUseSessionVars": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Systempromptusesessionvars"
+        },
+        "system_message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System Message"
+        },
+        "system_message_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System Message Prefix"
+        },
+        "useSessionVars": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usesessionvars"
+        },
+        "ws_audio_speed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ws Audio Speed"
+        },
+        "ws_latitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ws Latitude"
+        },
+        "ws_longitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ws Longitude"
+        },
+        "ws_message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ws Message"
+        },
+        "ws_options": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ws Options"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "AgentActionRow",
+      "type": "object"
+    },
+    "AgentComponent": {
+      "additionalProperties": true,
+      "description": "An off-canvas agent component (no geometry), keyed by its id in ``components``. Canvas elements\nrefer to it by name (``intentName``, ``llm_name``, ``ragDatabaseName``) or by ``gui_id``.",
+      "properties": {
+        "bm25_weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bm25 Weight"
+        },
+        "bodies": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AgentIntent: ordered AgentIntentBody ids.",
+          "title": "Bodies"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "embedding_base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedding Base Url"
+        },
+        "embedding_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedding Model"
+        },
+        "embedding_provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedding Provider"
+        },
+        "global_context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Global Context"
+        },
+        "guiModel": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guimodel"
+        },
+        "gui_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gui Id"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "intent_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intent Description"
+        },
+        "is_form": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Is Form"
+        },
+        "k": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K"
+        },
+        "llm_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Name"
+        },
+        "llm_prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Prompt"
+        },
+        "max_read_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Read Bytes"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "num_previous_messages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Num Previous Messages"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AgentIntentBody: its intent's id.",
+          "title": "Owner"
+        },
+        "parameters": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parameters"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "persist": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Persist"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "type": {
+          "enum": [
+            "AgentLLM",
+            "AgentIntent",
+            "AgentIntentBody",
+            "AgentRagElement",
+            "AgentTool",
+            "AgentSkill",
+            "AgentWorkspace",
+            "AgentGUI"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "use_hybrid_rag": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Use Hybrid Rag"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        },
+        "writable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Writable"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "name"
+      ],
+      "title": "AgentComponent",
+      "type": "object"
+    },
+    "AgentDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "components": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/AgentComponent"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Components"
+        },
+        "config": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Agent settings as buml_to_json returns them; the editor keeps them on the project diagram envelope.",
+          "title": "Config"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "AgentStateTransition": "#/$defs/AgentTransitionEdge",
+                "AgentStateTransitionInit": "#/$defs/LegacyAgentInitEdge",
+                "CommentLink": "#/$defs/CommentLinkEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AgentTransitionEdge"
+              },
+              {
+                "$ref": "#/$defs/LegacyAgentInitEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "AgentGUI": "#/$defs/LegacyAgentComponentNode",
+                "AgentIntent": "#/$defs/LegacyAgentComponentNode",
+                "AgentLLM": "#/$defs/LegacyAgentComponentNode",
+                "AgentRagElement": "#/$defs/LegacyAgentComponentNode",
+                "AgentReasoningState": "#/$defs/AgentStateNode",
+                "AgentSkill": "#/$defs/LegacyAgentComponentNode",
+                "AgentState": "#/$defs/AgentStateNode",
+                "AgentTool": "#/$defs/LegacyAgentComponentNode",
+                "AgentWorkspace": "#/$defs/LegacyAgentComponentNode",
+                "State": "#/$defs/StateNode",
+                "StateActionNode": "#/$defs/StateMarkerNode",
+                "StateCodeBlock": "#/$defs/StateCodeBlockNode",
+                "StateFinalNode": "#/$defs/StateMarkerNode",
+                "StateForkNode": "#/$defs/StateMarkerNode",
+                "StateForkNodeHorizontal": "#/$defs/StateMarkerNode",
+                "StateInitialNode": "#/$defs/StateMarkerNode",
+                "StateMergeNode": "#/$defs/StateMarkerNode",
+                "StateObjectNode": "#/$defs/StateMarkerNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AgentStateNode"
+              },
+              {
+                "$ref": "#/$defs/LegacyAgentComponentNode"
+              },
+              {
+                "$ref": "#/$defs/StateNode"
+              },
+              {
+                "$ref": "#/$defs/StateMarkerNode"
+              },
+              {
+                "$ref": "#/$defs/StateCodeBlockNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "AgentDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "AgentDiagram",
+      "type": "object"
+    },
+    "AgentStateData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "bodies": {
+          "items": {
+            "$ref": "#/$defs/AgentActionRow"
+          },
+          "title": "Bodies",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "enable_task_planning": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enable Task Planning"
+        },
+        "fallbackBodies": {
+          "items": {
+            "$ref": "#/$defs/AgentActionRow"
+          },
+          "title": "Fallbackbodies",
+          "type": "array"
+        },
+        "fallbackBodyEnabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent means true.",
+          "title": "Fallbackbodyenabled"
+        },
+        "fallback_message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallback Message"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "initial": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exactly one state carries true.",
+          "title": "Initial"
+        },
+        "llm_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Name"
+        },
+        "max_steps": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Steps"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "stateType": {
+          "anyOf": [
+            {
+              "enum": [
+                "standard",
+                "reasoning"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statetype"
+        },
+        "stream_steps": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stream Steps"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "system_prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System Prompt"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "AgentStateData",
+      "type": "object"
+    },
+    "AgentStateNode": {
+      "additionalProperties": true,
+      "description": "``AgentReasoningState`` is legacy input, read as ``AgentState`` with ``stateType: 'reasoning'``.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/AgentStateData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "AgentState",
+            "AgentReasoningState"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "AgentStateNode",
+      "type": "object"
+    },
+    "AgentTransitionData": {
+      "additionalProperties": true,
+      "description": "Canonical shape: ``predefined`` is set when ``transitionType`` is 'predefined', ``custom`` when it is\n'custom'. The backend still reads the legacy flat shapes listed in uml-v4-shape.md.",
+      "properties": {
+        "custom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomTransition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "predefined": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PredefinedTransition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "transitionType": {
+          "anyOf": [
+            {
+              "enum": [
+                "predefined",
+                "custom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transitiontype"
+        }
+      },
+      "title": "AgentTransitionData",
+      "type": "object"
+    },
+    "AgentTransitionEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/AgentTransitionData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "const": "AgentStateTransition",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "AgentTransitionEdge",
+      "type": "object"
+    },
+    "AssociationData": {
+      "additionalProperties": true,
+      "properties": {
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "sourceMultiplicity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcemultiplicity"
+        },
+        "sourceNavigable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcenavigable"
+        },
+        "sourceRole": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcerole"
+        },
+        "sourceTimestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcetimestamp"
+        },
+        "targetMultiplicity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetmultiplicity"
+        },
+        "targetNavigable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetnavigable"
+        },
+        "targetRole": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetrole"
+        },
+        "targetTimestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targettimestamp"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        }
+      },
+      "title": "AssociationData",
+      "type": "object"
+    },
+    "AssociationEdge": {
+      "additionalProperties": true,
+      "description": "``ClassUnidirectional`` is legacy input, read as a bidirectional association whose source end is\nnot navigable; the backend writes ``ClassBidirectional`` / ``ClassComposition``.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/AssociationData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "ClassBidirectional",
+            "ClassUnidirectional",
+            "ClassAggregation",
+            "ClassComposition",
+            "ClassDependency"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "AssociationEdge",
+      "type": "object"
+    },
+    "BPMNActivityData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isExpanded": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isexpanded"
+        },
+        "marker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Marker"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BPMNActivityData",
+      "type": "object"
+    },
+    "BPMNActivityNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/BPMNActivityData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "bpmnSubprocess",
+            "bpmnTransaction",
+            "bpmnCallActivity"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "BPMNActivityNode",
+      "type": "object"
+    },
+    "BPMNDiagram": {
+      "additionalProperties": true,
+      "description": "The model type is 'BPMNDiagram'; 'BPMN' is read as well. The project bucket key is 'BPMN'.",
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "BPMNAssociationFlow": "#/$defs/BPMNFlowEdge",
+                "BPMNDataAssociationFlow": "#/$defs/BPMNFlowEdge",
+                "BPMNMessageFlow": "#/$defs/BPMNFlowEdge",
+                "BPMNSequenceFlow": "#/$defs/BPMNFlowEdge",
+                "CommentLink": "#/$defs/CommentLinkEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/BPMNFlowEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "bpmnAnnotation": "#/$defs/BPMNPlainNode",
+                "bpmnCallActivity": "#/$defs/BPMNActivityNode",
+                "bpmnDataObject": "#/$defs/BPMNPlainNode",
+                "bpmnDataStore": "#/$defs/BPMNPlainNode",
+                "bpmnEndEvent": "#/$defs/BPMNEventNode",
+                "bpmnGateway": "#/$defs/BPMNGatewayNode",
+                "bpmnGroup": "#/$defs/BPMNPlainNode",
+                "bpmnIntermediateEvent": "#/$defs/BPMNEventNode",
+                "bpmnPool": "#/$defs/BPMNPlainNode",
+                "bpmnStartEvent": "#/$defs/BPMNEventNode",
+                "bpmnSubprocess": "#/$defs/BPMNActivityNode",
+                "bpmnSwimlane": "#/$defs/BPMNSwimlaneNode",
+                "bpmnTask": "#/$defs/BPMNTaskNode",
+                "bpmnTransaction": "#/$defs/BPMNActivityNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/BPMNTaskNode"
+              },
+              {
+                "$ref": "#/$defs/BPMNActivityNode"
+              },
+              {
+                "$ref": "#/$defs/BPMNEventNode"
+              },
+              {
+                "$ref": "#/$defs/BPMNGatewayNode"
+              },
+              {
+                "$ref": "#/$defs/BPMNSwimlaneNode"
+              },
+              {
+                "$ref": "#/$defs/BPMNPlainNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "enum": [
+            "BPMNDiagram",
+            "BPMN"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "BPMNDiagram",
+      "type": "object"
+    },
+    "BPMNEventData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "eventType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Eventtype"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BPMNEventData",
+      "type": "object"
+    },
+    "BPMNEventNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/BPMNEventData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "bpmnStartEvent",
+            "bpmnIntermediateEvent",
+            "bpmnEndEvent"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "BPMNEventNode",
+      "type": "object"
+    },
+    "BPMNFlowData": {
+      "additionalProperties": true,
+      "properties": {
+        "isDefault": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "BPMNSequenceFlow only.",
+          "title": "Isdefault"
+        },
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        }
+      },
+      "title": "BPMNFlowData",
+      "type": "object"
+    },
+    "BPMNFlowEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/BPMNFlowData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "BPMNSequenceFlow",
+            "BPMNMessageFlow",
+            "BPMNAssociationFlow",
+            "BPMNDataAssociationFlow"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "BPMNFlowEdge",
+      "type": "object"
+    },
+    "BPMNGatewayData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "gatewayRole": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'diverging' or 'merging'.",
+          "title": "Gatewayrole"
+        },
+        "gatewayType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'exclusive', 'parallel', 'inclusive', 'event-based' or 'complex'.",
+          "title": "Gatewaytype"
+        },
+        "governanceDsl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Governancedsl"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isAgentic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isagentic"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        },
+        "trustScore": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "0..100, clamped on read.",
+          "title": "Trustscore"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BPMNGatewayData",
+      "type": "object"
+    },
+    "BPMNGatewayNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/BPMNGatewayData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "bpmnGateway",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "BPMNGatewayNode",
+      "type": "object"
+    },
+    "BPMNPlainNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/_NamedData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "bpmnDataObject",
+            "bpmnDataStore",
+            "bpmnAnnotation",
+            "bpmnGroup",
+            "bpmnPool"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "BPMNPlainNode",
+      "type": "object"
+    },
+    "BPMNSwimlaneData": {
+      "additionalProperties": true,
+      "properties": {
+        "agentDiagramRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agentdiagramref"
+        },
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isAgentic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isagentic"
+        },
+        "multiplicity": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Multiplicity"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'solution', 'supervision', 'collaboration' or 'consensus'.",
+          "title": "Role"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        },
+        "trustScore": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "0..100, clamped on read.",
+          "title": "Trustscore"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BPMNSwimlaneData",
+      "type": "object"
+    },
+    "BPMNSwimlaneNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/BPMNSwimlaneData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "bpmnSwimlane",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "BPMNSwimlaneNode",
+      "type": "object"
+    },
+    "BPMNTaskData": {
+      "additionalProperties": true,
+      "properties": {
+        "agentDiagramRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agentdiagramref"
+        },
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isAgentic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isagentic"
+        },
+        "marker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Marker"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "reflectionMode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'none', 'self', 'cross' or 'human'.",
+          "title": "Reflectionmode"
+        },
+        "reflectionReviewerLaneId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reflectionreviewerlaneid"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "taskType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'default', 'user', 'service', 'send', 'receive', 'manual', 'business-rule' or 'script'.",
+          "title": "Tasktype"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        },
+        "trustScore": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "0..100, clamped on read.",
+          "title": "Trustscore"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BPMNTaskData",
+      "type": "object"
+    },
+    "BPMNTaskNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/BPMNTaskData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "bpmnTask",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "BPMNTaskNode",
+      "type": "object"
+    },
+    "ClassData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "attributes": {
+          "items": {
+            "$ref": "#/$defs/ClassifierMember"
+          },
+          "title": "Attributes",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon"
+        },
+        "methods": {
+          "items": {
+            "$ref": "#/$defs/ClassifierMember"
+          },
+          "title": "Methods",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "oclConstraints": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/OCLConstraintRow"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Oclconstraints"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null for a class, else 'Abstract', 'Interface' or 'Enumeration' (read case-insensitively).",
+          "title": "Stereotype"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        },
+        "uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uri"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ClassData",
+      "type": "object"
+    },
+    "ClassDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "ClassAggregation": "#/$defs/AssociationEdge",
+                "ClassBidirectional": "#/$defs/AssociationEdge",
+                "ClassComposition": "#/$defs/AssociationEdge",
+                "ClassDependency": "#/$defs/AssociationEdge",
+                "ClassInheritance": "#/$defs/ClassLinkEdge",
+                "ClassLinkRel": "#/$defs/ClassLinkEdge",
+                "ClassOCLLink": "#/$defs/ClassLinkEdge",
+                "ClassRealization": "#/$defs/ClassLinkEdge",
+                "ClassUnidirectional": "#/$defs/AssociationEdge",
+                "CommentLink": "#/$defs/CommentLinkEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AssociationEdge"
+              },
+              {
+                "$ref": "#/$defs/ClassLinkEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "ClassOCLConstraint": "#/$defs/OCLConstraintNode",
+                "class": "#/$defs/ClassNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "package": "#/$defs/PackageNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ClassNode"
+              },
+              {
+                "$ref": "#/$defs/PackageNode"
+              },
+              {
+                "$ref": "#/$defs/OCLConstraintNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "ClassDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "ClassDiagram",
+      "type": "object"
+    },
+    "ClassLinkEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/AssociationData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "ClassInheritance",
+            "ClassRealization",
+            "ClassOCLLink",
+            "ClassLinkRel"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "ClassLinkEdge",
+      "type": "object"
+    },
+    "ClassNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/ClassData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "class",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "ClassNode",
+      "type": "object"
+    },
+    "ClassifierMember": {
+      "additionalProperties": true,
+      "description": "An attribute row, a method row or an enumeration literal of a ``class`` node.",
+      "properties": {
+        "attributeType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'str', 'int', 'float', 'bool', 'date', 'datetime', 'time', 'any' or a type name; on a method row the return type ('any' = untyped).",
+          "title": "Attributetype"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "defaultValue": {
+          "default": null,
+          "title": "Defaultvalue"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "implementationType": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "code",
+                "bal",
+                "state_machine",
+                "quantum_circuit",
+                "neural_network"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Implementationtype"
+        },
+        "isDerived": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isderived"
+        },
+        "isExternalId": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isexternalid"
+        },
+        "isId": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isid"
+        },
+        "isOptional": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isoptional"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "neuralNetworkId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Neuralnetworkid"
+        },
+        "parameters": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MethodParameter"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parameters"
+        },
+        "quantumCircuitId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quantumcircuitid"
+        },
+        "returnType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Returntype"
+        },
+        "stateMachineId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statemachineid"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        },
+        "visibility": {
+          "anyOf": [
+            {
+              "enum": [
+                "public",
+                "private",
+                "protected",
+                "package"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visibility"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "ClassifierMember",
+      "type": "object"
+    },
+    "CommentLinkEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/EdgeData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "const": "CommentLink",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "CommentLinkEdge",
+      "type": "object"
+    },
+    "ComponentData": {
+      "additionalProperties": true,
+      "properties": {
+        "agentModelRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AgentDiagram project-diagram id.",
+          "title": "Agentmodelref"
+        },
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isComponentHeaderShown": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Iscomponentheadershown"
+        },
+        "manifests": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "deploymentComponent: component node ids.",
+          "title": "Manifests"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "processModelRefs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "BPMN project-diagram ids.",
+          "title": "Processmodelrefs"
+        },
+        "realizes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Class node ids of a ClassDiagram.",
+          "title": "Realizes"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Free stereotype text; the backend tokenises it.",
+          "title": "Stereotype"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ComponentData",
+      "type": "object"
+    },
+    "ComponentDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "CommentLink": "#/$defs/CommentLinkEdge",
+                "ComponentDependency": "#/$defs/ComponentEdge",
+                "ComponentProvidedInterface": "#/$defs/ComponentEdge",
+                "ComponentRequiredInterface": "#/$defs/ComponentEdge",
+                "ComponentRequiredQuarterInterface": "#/$defs/ComponentEdge",
+                "ComponentRequiredThreeQuarterInterface": "#/$defs/ComponentEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ComponentEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "component": "#/$defs/ComponentNode",
+                "componentInterface": "#/$defs/InterfaceNode",
+                "componentSubsystem": "#/$defs/SubsystemNode",
+                "deploymentInterface": "#/$defs/InterfaceNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ComponentNode"
+              },
+              {
+                "$ref": "#/$defs/SubsystemNode"
+              },
+              {
+                "$ref": "#/$defs/InterfaceNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "ComponentDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "ComponentDiagram",
+      "type": "object"
+    },
+    "ComponentEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StereotypedEdgeData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "ComponentDependency",
+            "ComponentProvidedInterface",
+            "ComponentRequiredInterface",
+            "ComponentRequiredQuarterInterface",
+            "ComponentRequiredThreeQuarterInterface"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "ComponentEdge",
+      "type": "object"
+    },
+    "ComponentNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/ComponentData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "component",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "ComponentNode",
+      "type": "object"
+    },
+    "CustomTransition": {
+      "additionalProperties": true,
+      "properties": {
+        "condition": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Condition",
+          "type": "array"
+        },
+        "event": {
+          "description": "'None', 'DummyEvent', 'WildcardEvent', 'ReceiveMessageEvent', 'ReceiveTextEvent', 'ReceiveJSONEvent', 'ReceiveFileEvent' or 'GUIEvent'.",
+          "title": "Event",
+          "type": "string"
+        },
+        "guiEventGuiId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guieventguiid"
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "title": "CustomTransition",
+      "type": "object"
+    },
+    "DeploymentArtifactNode": {
+      "additionalProperties": true,
+      "description": "An artifact's name may end with its replica count, e.g. 'Coder [3]'.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/ComponentData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "deploymentArtifact",
+            "deploymentComponent"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "DeploymentArtifactNode",
+      "type": "object"
+    },
+    "DeploymentDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "CommentLink": "#/$defs/CommentLinkEdge",
+                "DeploymentAssociation": "#/$defs/DeploymentEdge",
+                "DeploymentDependency": "#/$defs/DeploymentEdge",
+                "DeploymentProvidedInterface": "#/$defs/DeploymentEdge",
+                "DeploymentRequiredInterface": "#/$defs/DeploymentEdge",
+                "DeploymentRequiredQuarterInterface": "#/$defs/DeploymentEdge",
+                "DeploymentRequiredThreeQuarterInterface": "#/$defs/DeploymentEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DeploymentEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "componentInterface": "#/$defs/InterfaceNode",
+                "deploymentArtifact": "#/$defs/DeploymentArtifactNode",
+                "deploymentComponent": "#/$defs/DeploymentArtifactNode",
+                "deploymentInterface": "#/$defs/InterfaceNode",
+                "deploymentNode": "#/$defs/DeploymentNodeNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DeploymentNodeNode"
+              },
+              {
+                "$ref": "#/$defs/DeploymentArtifactNode"
+              },
+              {
+                "$ref": "#/$defs/InterfaceNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "DeploymentDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "DeploymentDiagram",
+      "type": "object"
+    },
+    "DeploymentEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StereotypedEdgeData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "DeploymentAssociation",
+            "DeploymentDependency",
+            "DeploymentProvidedInterface",
+            "DeploymentRequiredInterface",
+            "DeploymentRequiredQuarterInterface",
+            "DeploymentRequiredThreeQuarterInterface"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "DeploymentEdge",
+      "type": "object"
+    },
+    "DeploymentNodeData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isComponentHeaderShown": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Iscomponentheadershown"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Kind and locality tokens, e.g. 'node', 'docker host'.",
+          "title": "Stereotype"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DeploymentNodeData",
+      "type": "object"
+    },
+    "DeploymentNodeNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/DeploymentNodeData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "deploymentNode",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "DeploymentNodeNode",
+      "type": "object"
+    },
+    "EdgeData": {
+      "additionalProperties": true,
+      "description": "``data`` of an edge: the label and the bend points.",
+      "properties": {
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        }
+      },
+      "title": "EdgeData",
+      "type": "object"
+    },
+    "InterfaceNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/_NamedData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "componentInterface",
+            "deploymentInterface"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "InterfaceNode",
+      "type": "object"
+    },
+    "LegacyAgentComponentNode": {
+      "additionalProperties": true,
+      "description": "Legacy input only: a component drawn as a node before the Components page. The editor and the\nbackend move it into ``components``; the backend never writes one.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/_NamedData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "AgentIntent",
+            "AgentRagElement",
+            "AgentLLM",
+            "AgentTool",
+            "AgentSkill",
+            "AgentWorkspace",
+            "AgentGUI"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "LegacyAgentComponentNode",
+      "type": "object"
+    },
+    "LegacyAgentInitEdge": {
+      "additionalProperties": true,
+      "description": "Legacy input only: the initial state is now the state's ``data.initial`` flag.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StateTransitionData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "const": "AgentStateTransitionInit",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "LegacyAgentInitEdge",
+      "type": "object"
+    },
+    "Measured": {
+      "additionalProperties": true,
+      "description": "React Flow's measured size; either side may be missing.",
+      "properties": {
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "title": "Measured",
+      "type": "object"
+    },
+    "MethodParameter": {
+      "additionalProperties": true,
+      "properties": {
+        "defaultValue": {
+          "default": null,
+          "title": "Defaultvalue"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "parameterType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parametertype"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "MethodParameter",
+      "type": "object"
+    },
+    "NNContainerData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "input_var": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Var"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "return_vars": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A list; a comma-separated string is also read.",
+          "title": "Return Vars"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NNContainerData",
+      "type": "object"
+    },
+    "NNContainerNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/NNContainerData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "NNContainer",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "NNContainerNode",
+      "type": "object"
+    },
+    "NNDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "CommentLink": "#/$defs/CommentLinkEdge",
+                "NNAssociation": "#/$defs/NNEdge",
+                "NNComposition": "#/$defs/NNEdge",
+                "NNNext": "#/$defs/NNEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/NNEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "BatchNormalizationLayer": "#/$defs/NNLayerNode",
+                "Configuration": "#/$defs/NNLayerNode",
+                "Conv1DLayer": "#/$defs/NNLayerNode",
+                "Conv2DLayer": "#/$defs/NNLayerNode",
+                "Conv3DLayer": "#/$defs/NNLayerNode",
+                "DropoutLayer": "#/$defs/NNLayerNode",
+                "EmbeddingLayer": "#/$defs/NNLayerNode",
+                "FlattenLayer": "#/$defs/NNLayerNode",
+                "GRULayer": "#/$defs/NNLayerNode",
+                "LSTMLayer": "#/$defs/NNLayerNode",
+                "LayerNormalizationLayer": "#/$defs/NNLayerNode",
+                "LinearLayer": "#/$defs/NNLayerNode",
+                "NNContainer": "#/$defs/NNContainerNode",
+                "NNReference": "#/$defs/NNReferenceNode",
+                "PoolingLayer": "#/$defs/NNLayerNode",
+                "RNNLayer": "#/$defs/NNLayerNode",
+                "TensorOp": "#/$defs/NNLayerNode",
+                "TestDataset": "#/$defs/NNLayerNode",
+                "TrainingDataset": "#/$defs/NNLayerNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/NNLayerNode"
+              },
+              {
+                "$ref": "#/$defs/NNContainerNode"
+              },
+              {
+                "$ref": "#/$defs/NNReferenceNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "NNDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "NNDiagram",
+      "type": "object"
+    },
+    "NNEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/EdgeData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "NNNext",
+            "NNComposition",
+            "NNAssociation"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "NNEdge",
+      "type": "object"
+    },
+    "NNLayerData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "attributes": {
+          "additionalProperties": true,
+          "description": "Per-kind attributes keyed by snake_case name; numbers are strings, booleans are booleans (see the editor's nnAttributeWidgetConfig.ts).",
+          "title": "Attributes",
+          "type": "object"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NNLayerData",
+      "type": "object"
+    },
+    "NNLayerNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/NNLayerData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "Conv1DLayer",
+            "Conv2DLayer",
+            "Conv3DLayer",
+            "PoolingLayer",
+            "RNNLayer",
+            "LSTMLayer",
+            "GRULayer",
+            "LinearLayer",
+            "FlattenLayer",
+            "EmbeddingLayer",
+            "DropoutLayer",
+            "LayerNormalizationLayer",
+            "BatchNormalizationLayer",
+            "TensorOp",
+            "Configuration",
+            "TrainingDataset",
+            "TestDataset"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "NNLayerNode",
+      "type": "object"
+    },
+    "NNReferenceData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "referenceTarget": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Referencetarget"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NNReferenceData",
+      "type": "object"
+    },
+    "NNReferenceNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/NNReferenceData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "NNReference",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "NNReferenceNode",
+      "type": "object"
+    },
+    "NoteData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "title": "NoteData",
+      "type": "object"
+    },
+    "NoteNode": {
+      "additionalProperties": true,
+      "description": "A free note (``comment``, linked to elements by ``CommentLink`` edges) or one of the editor's\ntitle / colour-legend boxes, which the backend ignores.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/NoteData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "comment",
+            "colorDescription",
+            "titleAndDesctiption"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type"
+      ],
+      "title": "NoteNode",
+      "type": "object"
+    },
+    "OCLConstraintData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "constraintName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Constraintname"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "expression": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The full 'context ...' OCL text.",
+          "title": "Expression"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "invariant",
+                "precondition",
+                "postcondition"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "targetMethodId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetmethodid"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        }
+      },
+      "title": "OCLConstraintData",
+      "type": "object"
+    },
+    "OCLConstraintNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/OCLConstraintData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "ClassOCLConstraint",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "OCLConstraintNode",
+      "type": "object"
+    },
+    "OCLConstraintRow": {
+      "additionalProperties": true,
+      "properties": {
+        "constraintName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Constraintname"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "invariant",
+                "precondition",
+                "postcondition"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "targetMethodId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetmethodid"
+        }
+      },
+      "required": [
+        "id",
+        "expression"
+      ],
+      "title": "OCLConstraintRow",
+      "type": "object"
+    },
+    "ObjectData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "attributes": {
+          "items": {
+            "$ref": "#/$defs/ObjectSlot"
+          },
+          "title": "Attributes",
+          "type": "array"
+        },
+        "classId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of the class node in the referenced ClassDiagram.",
+          "title": "Classid"
+        },
+        "className": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Classname"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon"
+        },
+        "methods": {
+          "items": {
+            "$ref": "#/$defs/ObjectSlot"
+          },
+          "title": "Methods",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ObjectData",
+      "type": "object"
+    },
+    "ObjectDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "CommentLink": "#/$defs/CommentLinkEdge",
+                "ObjectLink": "#/$defs/ObjectLinkEdge",
+                "UserModelLink": "#/$defs/ObjectLinkEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ObjectLinkEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "UserModelName": "#/$defs/ObjectNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "objectName": "#/$defs/ObjectNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ObjectNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "referenceDiagramData": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The ClassDiagram model the objects instantiate.",
+          "title": "Referencediagramdata"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "ObjectDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "ObjectDiagram",
+      "type": "object"
+    },
+    "ObjectLinkData": {
+      "additionalProperties": true,
+      "properties": {
+        "associationId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Associationid"
+        },
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "sourceMultiplicity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcemultiplicity"
+        },
+        "sourceRole": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcerole"
+        },
+        "targetMultiplicity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetmultiplicity"
+        },
+        "targetRole": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targetrole"
+        }
+      },
+      "title": "ObjectLinkData",
+      "type": "object"
+    },
+    "ObjectLinkEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/ObjectLinkData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "enum": [
+            "ObjectLink",
+            "UserModelLink"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "ObjectLinkEdge",
+      "type": "object"
+    },
+    "ObjectNode": {
+      "additionalProperties": true,
+      "description": "An object (``objectName``) or a user-model object (``UserModelName``); the object processor\nreads both.",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/ObjectData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "objectName",
+            "UserModelName"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "ObjectNode",
+      "type": "object"
+    },
+    "ObjectSlot": {
+      "additionalProperties": true,
+      "properties": {
+        "attributeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attributeid"
+        },
+        "attributeOperator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UserDiagram rows; the backend writes '=='.",
+          "title": "Attributeoperator"
+        },
+        "attributeType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attributetype"
+        },
+        "defaultValue": {
+          "default": null,
+          "title": "Defaultvalue"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        },
+        "visibility": {
+          "anyOf": [
+            {
+              "enum": [
+                "public",
+                "private",
+                "protected",
+                "package"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visibility"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "ObjectSlot",
+      "type": "object"
+    },
+    "PackageNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/_NamedData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "package",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "PackageNode",
+      "type": "object"
+    },
+    "Point": {
+      "additionalProperties": true,
+      "properties": {
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Point",
+      "type": "object"
+    },
+    "PredefinedTransition": {
+      "additionalProperties": true,
+      "properties": {
+        "conditionValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/VariableCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conditionvalue"
+        },
+        "fileType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filetype"
+        },
+        "formGuiId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Formguiid"
+        },
+        "intentName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intentname"
+        },
+        "predefinedType": {
+          "description": "'when_intent_matched', 'when_no_intent_matched', 'auto', 'when_variable_operation_matched', 'when_file_received' or 'when_form_submitted'.",
+          "title": "Predefinedtype",
+          "type": "string"
+        }
+      },
+      "required": [
+        "predefinedType"
+      ],
+      "title": "PredefinedTransition",
+      "type": "object"
+    },
+    "Size": {
+      "additionalProperties": true,
+      "properties": {
+        "height": {
+          "title": "Height",
+          "type": "number"
+        },
+        "width": {
+          "title": "Width",
+          "type": "number"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "title": "Size",
+      "type": "object"
+    },
+    "StateBodyRow": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "StateBodyRow",
+      "type": "object"
+    },
+    "StateCodeBlockData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'python' or 'bal'.",
+          "title": "Language"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "StateCodeBlockData",
+      "type": "object"
+    },
+    "StateCodeBlockNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StateCodeBlockData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "StateCodeBlock",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "StateCodeBlockNode",
+      "type": "object"
+    },
+    "StateData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "bodies": {
+          "items": {
+            "$ref": "#/$defs/StateBodyRow"
+          },
+          "title": "Bodies",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fallbackBodies": {
+          "items": {
+            "$ref": "#/$defs/StateBodyRow"
+          },
+          "title": "Fallbackbodies",
+          "type": "array"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "italic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Italic"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stereotype"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        },
+        "underline": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Underline"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "StateData",
+      "type": "object"
+    },
+    "StateMachineDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "CommentLink": "#/$defs/CommentLinkEdge",
+                "StateTransition": "#/$defs/StateTransitionEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/StateTransitionEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "State": "#/$defs/StateNode",
+                "StateActionNode": "#/$defs/StateMarkerNode",
+                "StateCodeBlock": "#/$defs/StateCodeBlockNode",
+                "StateFinalNode": "#/$defs/StateMarkerNode",
+                "StateForkNode": "#/$defs/StateMarkerNode",
+                "StateForkNodeHorizontal": "#/$defs/StateMarkerNode",
+                "StateInitialNode": "#/$defs/StateMarkerNode",
+                "StateMergeNode": "#/$defs/StateMarkerNode",
+                "StateObjectNode": "#/$defs/StateMarkerNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/StateNode"
+              },
+              {
+                "$ref": "#/$defs/StateMarkerNode"
+              },
+              {
+                "$ref": "#/$defs/StateCodeBlockNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "StateMachineDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "StateMachineDiagram",
+      "type": "object"
+    },
+    "StateMarkerData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "classId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "StateObjectNode only.",
+          "title": "Classid"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "title": "StateMarkerData",
+      "type": "object"
+    },
+    "StateMarkerNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StateMarkerData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "enum": [
+            "StateActionNode",
+            "StateObjectNode",
+            "StateInitialNode",
+            "StateFinalNode",
+            "StateMergeNode",
+            "StateForkNode",
+            "StateForkNodeHorizontal"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type"
+      ],
+      "title": "StateMarkerNode",
+      "type": "object"
+    },
+    "StateNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StateData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "State",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "StateNode",
+      "type": "object"
+    },
+    "StateTransitionData": {
+      "additionalProperties": true,
+      "properties": {
+        "guard": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guard"
+        },
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        }
+      },
+      "title": "StateTransitionData",
+      "type": "object"
+    },
+    "StateTransitionEdge": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StateTransitionData"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sourceHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourcehandle"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "targetHandle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Targethandle"
+        },
+        "type": {
+          "const": "StateTransition",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "type"
+      ],
+      "title": "StateTransitionEdge",
+      "type": "object"
+    },
+    "StereotypedEdgeData": {
+      "additionalProperties": true,
+      "properties": {
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "e.g. 'delegates {permission: repo:write}'.",
+          "title": "Stereotype"
+        }
+      },
+      "title": "StereotypedEdgeData",
+      "type": "object"
+    },
+    "SubsystemData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "isComponentSubsystemHeaderShown": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Iscomponentsubsystemheadershown"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stereotype"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SubsystemData",
+      "type": "object"
+    },
+    "SubsystemNode": {
+      "additionalProperties": true,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/SubsystemData"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "position": {
+          "$ref": "#/$defs/Point"
+        },
+        "type": {
+          "const": "componentSubsystem",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "type",
+        "data"
+      ],
+      "title": "SubsystemNode",
+      "type": "object"
+    },
+    "UserDiagram": {
+      "additionalProperties": true,
+      "properties": {
+        "assessments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessments"
+        },
+        "edges": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "CommentLink": "#/$defs/CommentLinkEdge",
+                "ObjectLink": "#/$defs/ObjectLinkEdge",
+                "UserModelLink": "#/$defs/ObjectLinkEdge"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ObjectLinkEdge"
+              },
+              {
+                "$ref": "#/$defs/CommentLinkEdge"
+              }
+            ]
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "interactive": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interactive"
+        },
+        "nodes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "UserModelName": "#/$defs/ObjectNode",
+                "colorDescription": "#/$defs/NoteNode",
+                "comment": "#/$defs/NoteNode",
+                "objectName": "#/$defs/ObjectNode",
+                "titleAndDesctiption": "#/$defs/NoteNode"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ObjectNode"
+              },
+              {
+                "$ref": "#/$defs/NoteNode"
+              }
+            ]
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "type": {
+          "const": "UserDiagram",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "description": "'4.x.y'.",
+          "pattern": "^4\\.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "nodes",
+        "edges"
+      ],
+      "title": "UserDiagram",
+      "type": "object"
+    },
+    "VariableCondition": {
+      "additionalProperties": true,
+      "properties": {
+        "operator": {
+          "title": "Operator",
+          "type": "string"
+        },
+        "targetValue": {
+          "title": "Targetvalue",
+          "type": "string"
+        },
+        "variable": {
+          "title": "Variable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variable",
+        "operator",
+        "targetValue"
+      ],
+      "title": "VariableCondition",
+      "type": "object"
+    },
+    "_NamedData": {
+      "additionalProperties": true,
+      "properties": {
+        "assessmentNote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessmentnote"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "fillColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillcolor"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "strokeColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strokecolor"
+        },
+        "textColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textcolor"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "_NamedData",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it.",
+  "diagramSchemaVersion": "1.0.0",
+  "discriminator": {
+    "mapping": {
+      "AgentDiagram": "#/$defs/AgentDiagram",
+      "BPMN": "#/$defs/BPMNDiagram",
+      "BPMNDiagram": "#/$defs/BPMNDiagram",
+      "ClassDiagram": "#/$defs/ClassDiagram",
+      "ComponentDiagram": "#/$defs/ComponentDiagram",
+      "DeploymentDiagram": "#/$defs/DeploymentDiagram",
+      "NNDiagram": "#/$defs/NNDiagram",
+      "ObjectDiagram": "#/$defs/ObjectDiagram",
+      "StateMachineDiagram": "#/$defs/StateMachineDiagram",
+      "UserDiagram": "#/$defs/UserDiagram"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ClassDiagram"
+    },
+    {
+      "$ref": "#/$defs/ObjectDiagram"
+    },
+    {
+      "$ref": "#/$defs/StateMachineDiagram"
+    },
+    {
+      "$ref": "#/$defs/AgentDiagram"
+    },
+    {
+      "$ref": "#/$defs/UserDiagram"
+    },
+    {
+      "$ref": "#/$defs/NNDiagram"
+    },
+    {
+      "$ref": "#/$defs/BPMNDiagram"
+    },
+    {
+      "$ref": "#/$defs/ComponentDiagram"
+    },
+    {
+      "$ref": "#/$defs/DeploymentDiagram"
+    }
+  ],
+  "title": "BESSER UML diagram model (v4)"
+}

@@ -1,6 +1,10 @@
 # BESSER UML v4 Wire Shape
 
 **Status**: the wire contract between the web editor and the backend.
+**Machine-readable form**: the Pydantic models in
+`besser/utilities/web_modeling_editor/backend/models/diagram_v4.py`, exported to
+`schemas/diagram-v4.schema.json` (`python scripts/export_diagram_schema.py`). A field change here is
+made there too; the tests fail when a fixture or the converters' output stops matching them.
 **Audience**: every contributor touching `packages/library` (frontend nodes/edges)
 or `besser/utilities/web_modeling_editor/backend/services/converters/` (Python).
 

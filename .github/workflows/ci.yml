@@ -118,7 +118,8 @@ jobs:
 
   openapi:
     # The editor's typed API client is generated from the backend's OpenAPI
-    # schema committed in the frontend submodule; fail when it is stale. Its
+    # schema committed in the frontend submodule; fail when it is stale. The
+    # same job checks the committed diagram JSON Schema (schemas/). Its
     # own job: checking the submodule out in `tests` would also run the tests
     # that read editor templates from it.
     runs-on: ubuntu-latest
@@ -138,6 +139,10 @@ jobs:
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
       - name: Compare the editor's OpenAPI schema with the backend's
         run: python .github/scripts/check_openapi.py
+      # The v4 diagram JSON Schema the editor and the modeling agent copy is
+      # exported from models/diagram_v4.py; fail when the committed file is stale.
+      - name: Diagram JSON Schema is current
+        run: python scripts/export_diagram_schema.py --check
 
   frontend-build:
     # The editor is a submodule, built and tested in its own repository. This

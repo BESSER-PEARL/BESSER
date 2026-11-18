@@ -1,0 +1,282 @@
+{
+  "title": "Shop components",
+  "model": {
+    "version": "4.0.0",
+    "type": "ComponentDiagram",
+    "title": "Shop components",
+    "size": {
+      "width": 960,
+      "height": 600
+    },
+    "nodes": [
+      {
+        "id": "sub",
+        "type": "componentSubsystem",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "width": 600,
+        "height": 400,
+        "measured": {
+          "width": 600,
+          "height": 400
+        },
+        "data": {
+          "name": "Swarm",
+          "stereotype": "subsystem",
+          "isComponentSubsystemHeaderShown": true
+        }
+      },
+      {
+        "id": "coder",
+        "type": "component",
+        "position": {
+          "x": 20,
+          "y": 60
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "Coder",
+          "stereotype": "solution",
+          "isComponentHeaderShown": true,
+          "realizes": [],
+          "processModelRefs": []
+        },
+        "parentId": "sub"
+      },
+      {
+        "id": "reviewer",
+        "type": "component",
+        "position": {
+          "x": 300,
+          "y": 60
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "Reviewer",
+          "stereotype": "supervision",
+          "isComponentHeaderShown": true,
+          "realizes": [],
+          "processModelRefs": []
+        },
+        "parentId": "sub"
+      },
+      {
+        "id": "human",
+        "type": "component",
+        "position": {
+          "x": 700,
+          "y": 0
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "Product Owner",
+          "stereotype": "human",
+          "isComponentHeaderShown": true,
+          "realizes": [],
+          "processModelRefs": []
+        }
+      },
+      {
+        "id": "frontend",
+        "type": "component",
+        "position": {
+          "x": 700,
+          "y": 200
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "Frontend",
+          "stereotype": "component",
+          "isComponentHeaderShown": true,
+          "realizes": [],
+          "processModelRefs": []
+        }
+      },
+      {
+        "id": "llm",
+        "type": "component",
+        "position": {
+          "x": 700,
+          "y": 400
+        },
+        "width": 160,
+        "height": 100,
+        "measured": {
+          "width": 160,
+          "height": 100
+        },
+        "data": {
+          "name": "GPT",
+          "stereotype": "llm",
+          "isComponentHeaderShown": true,
+          "realizes": [],
+          "processModelRefs": []
+        }
+      },
+      {
+        "id": "api",
+        "type": "componentInterface",
+        "position": {
+          "x": 900,
+          "y": 100
+        },
+        "width": 20,
+        "height": 20,
+        "measured": {
+          "width": 20,
+          "height": 20
+        },
+        "data": {
+          "name": "TaskApi"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "r-del",
+        "source": "reviewer",
+        "target": "coder",
+        "type": "ComponentDependency",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 100,
+              "y": 0
+            }
+          ],
+          "isManuallyLayouted": false,
+          "stereotype": "delegates {permission: repo:write}"
+        }
+      },
+      {
+        "id": "r-uses",
+        "source": "coder",
+        "target": "llm",
+        "type": "ComponentDependency",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 100,
+              "y": 0
+            }
+          ],
+          "isManuallyLayouted": false,
+          "stereotype": "uses"
+        }
+      },
+      {
+        "id": "r-plain",
+        "source": "frontend",
+        "target": "human",
+        "type": "ComponentDependency",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 100,
+              "y": 0
+            }
+          ],
+          "isManuallyLayouted": false,
+          "stereotype": "\u00abuse\u00bb"
+        }
+      },
+      {
+        "id": "r-prov",
+        "source": "coder",
+        "target": "api",
+        "type": "ComponentProvidedInterface",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 100,
+              "y": 0
+            }
+          ],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "r-req",
+        "source": "frontend",
+        "target": "api",
+        "type": "ComponentRequiredInterface",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 100,
+              "y": 0
+            }
+          ],
+          "isManuallyLayouted": false
+        }
+      }
+    ],
+    "interactive": {
+      "elements": {},
+      "relationships": {}
+    },
+    "assessments": {}
+  }
+}

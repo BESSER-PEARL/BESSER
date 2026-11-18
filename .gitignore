@@ -52,6 +52,7 @@ skills-lock.json
 /scripts/*
 !/scripts/typecheck.py
 !/scripts/check_file_size.py
+!/scripts/export_diagram_schema.py
 
 # Logs (BAF writes application.log in the current directory on import)
 *.log

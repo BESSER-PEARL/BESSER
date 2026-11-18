@@ -66,10 +66,12 @@ db = [
     "pymysql>=1.1.1",
     "pyodbc>=5.2.0",
 ]
-# pytest-xdist runs the suite in parallel (CI: pytest -n auto).
+# pytest-xdist runs the suite in parallel (CI: pytest -n auto). jsonschema checks
+# the exported diagram schema (schemas/diagram-v4.schema.json) the way its consumers do.
 dev = [
     "pytest>=7.4.0",
     "pytest-xdist>=3.5,<4",
+    "jsonschema>=4.23,<5",
 ]
 # Every optional part except the contributor tools in dev.
 all = ["besser[nn,agents,kg,ocl,regen,django,docker,db]"]

@@ -1,0 +1,504 @@
+{
+  "title": "Order process",
+  "model": {
+    "version": "4.0.0",
+    "type": "BPMNDiagram",
+    "title": "Order process",
+    "size": {
+      "width": 1720,
+      "height": 850
+    },
+    "nodes": [
+      {
+        "id": "b5a2d6c9-2c21-440f-9ea8-4773502b1030",
+        "type": "bpmnPool",
+        "position": {
+          "x": 40,
+          "y": 40
+        },
+        "width": 800,
+        "height": 240,
+        "measured": {
+          "width": 800,
+          "height": 240
+        },
+        "data": {
+          "name": "Shop"
+        }
+      },
+      {
+        "id": "d13ce7dc-7974-4775-a7b0-c6cc86df6186",
+        "type": "bpmnSwimlane",
+        "position": {
+          "x": 40,
+          "y": 220
+        },
+        "width": 800,
+        "height": 120,
+        "measured": {
+          "width": 800,
+          "height": 120
+        },
+        "data": {
+          "name": "clerk",
+          "isAgentic": false,
+          "role": "solution",
+          "trustScore": 0,
+          "multiplicity": 1
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "2be4a7e0-cafd-4bc2-b405-bf48473e8722",
+        "type": "bpmnPool",
+        "position": {
+          "x": 880,
+          "y": 40
+        },
+        "width": 800,
+        "height": 240,
+        "measured": {
+          "width": 800,
+          "height": 240
+        },
+        "data": {
+          "name": "Customer"
+        }
+      },
+      {
+        "id": "n-start",
+        "type": "bpmnStartEvent",
+        "position": {
+          "x": 40,
+          "y": 400
+        },
+        "width": 40,
+        "height": 40,
+        "measured": {
+          "width": 40,
+          "height": 40
+        },
+        "data": {
+          "name": "order in",
+          "eventType": "message"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "f720a63f-dc36-4664-b315-66614f7585f2",
+        "type": "bpmnTask",
+        "position": {
+          "x": 120,
+          "y": 400
+        },
+        "width": 110,
+        "height": 60,
+        "measured": {
+          "width": 110,
+          "height": 60
+        },
+        "data": {
+          "name": "check 'stock'",
+          "taskType": "service",
+          "marker": "loop",
+          "isAgentic": false,
+          "reflectionMode": "none",
+          "trustScore": 0
+        },
+        "parentId": "d13ce7dc-7974-4775-a7b0-c6cc86df6186"
+      },
+      {
+        "id": "37085df9-5966-4cfb-ba8e-c2246e49dfc1",
+        "type": "bpmnGateway",
+        "position": {
+          "x": 270,
+          "y": 400
+        },
+        "width": 50,
+        "height": 50,
+        "measured": {
+          "width": 50,
+          "height": 50
+        },
+        "data": {
+          "name": "in stock?",
+          "gatewayType": "exclusive",
+          "isAgentic": false,
+          "gatewayRole": "diverging",
+          "trustScore": 0
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "73cafbef-2db0-4589-a892-d2b041ddd933",
+        "type": "bpmnIntermediateEvent",
+        "position": {
+          "x": 360,
+          "y": 400
+        },
+        "width": 40,
+        "height": 40,
+        "measured": {
+          "width": 40,
+          "height": 40
+        },
+        "data": {
+          "name": "wait",
+          "eventType": "timer-catch"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "4831e226-cd9e-45be-9403-88f364290338",
+        "type": "bpmnSubprocess",
+        "position": {
+          "x": 40,
+          "y": 580
+        },
+        "width": 250,
+        "height": 150,
+        "measured": {
+          "width": 250,
+          "height": 150
+        },
+        "data": {
+          "name": "fulfil",
+          "marker": "none"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "7099320e-044e-4c83-b366-94a2e437bc3b",
+        "type": "bpmnTask",
+        "position": {
+          "x": 440,
+          "y": 400
+        },
+        "width": 110,
+        "height": 60,
+        "measured": {
+          "width": 110,
+          "height": 60
+        },
+        "data": {
+          "name": "pick",
+          "taskType": "default",
+          "marker": "none",
+          "isAgentic": false,
+          "reflectionMode": "none",
+          "trustScore": 0
+        },
+        "parentId": "4831e226-cd9e-45be-9403-88f364290338"
+      },
+      {
+        "id": "459e9f5f-77ba-4979-81d4-47dc4a0b8efb",
+        "type": "bpmnTransaction",
+        "position": {
+          "x": 330,
+          "y": 580
+        },
+        "width": 250,
+        "height": 150,
+        "measured": {
+          "width": 250,
+          "height": 150
+        },
+        "data": {
+          "name": "charge",
+          "marker": "none"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "d9e6fc18-3314-4d11-8a22-a968f8cadf1e",
+        "type": "bpmnCallActivity",
+        "position": {
+          "x": 590,
+          "y": 400
+        },
+        "width": 110,
+        "height": 60,
+        "measured": {
+          "width": 110,
+          "height": 60
+        },
+        "data": {
+          "name": "ship",
+          "marker": "none"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "f2f05b2d-3d54-414b-b5b4-fd3f01810659",
+        "type": "bpmnEndEvent",
+        "position": {
+          "x": 740,
+          "y": 400
+        },
+        "width": 40,
+        "height": 40,
+        "measured": {
+          "width": 40,
+          "height": 40
+        },
+        "data": {
+          "name": "done",
+          "eventType": "default"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "3324b00e-21e0-495e-9347-7c6bf0c1efaa",
+        "type": "bpmnAnnotation",
+        "position": {
+          "x": 40,
+          "y": 940
+        },
+        "width": 200,
+        "height": 80,
+        "measured": {
+          "width": 200,
+          "height": 80
+        },
+        "data": {
+          "name": "multi\nline note"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "bbbc8cf4-5450-4f8c-b9c8-9d861fce9687",
+        "type": "bpmnGroup",
+        "position": {
+          "x": 280,
+          "y": 940
+        },
+        "width": 240,
+        "height": 200,
+        "measured": {
+          "width": 240,
+          "height": 200
+        },
+        "data": {
+          "name": "billing"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "7e3efc01-8f1c-4a6b-be92-ddeba8d69a49",
+        "type": "bpmnDataObject",
+        "position": {
+          "x": 40,
+          "y": 760
+        },
+        "width": 40,
+        "height": 50,
+        "measured": {
+          "width": 40,
+          "height": 50
+        },
+        "data": {
+          "name": "order"
+        },
+        "parentId": "b5a2d6c9-2c21-440f-9ea8-4773502b1030"
+      },
+      {
+        "id": "991c0a22-f747-4ddd-a692-d99b78910f5f",
+        "type": "bpmnStartEvent",
+        "position": {
+          "x": 820,
+          "y": 400
+        },
+        "width": 40,
+        "height": 40,
+        "measured": {
+          "width": 40,
+          "height": 40
+        },
+        "data": {
+          "name": "receive",
+          "eventType": "default"
+        },
+        "parentId": "2be4a7e0-cafd-4bc2-b405-bf48473e8722"
+      },
+      {
+        "id": "415e1e59-b50b-4f70-87c2-b3eb54f613dd",
+        "type": "bpmnDataStore",
+        "position": {
+          "x": 120,
+          "y": 760
+        },
+        "width": 60,
+        "height": 50,
+        "measured": {
+          "width": 60,
+          "height": 50
+        },
+        "data": {
+          "name": "db"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "235bb940-c55a-4c41-ab67-e3cc10381934",
+        "source": "n-start",
+        "target": "f720a63f-dc36-4664-b315-66614f7585f2",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "abb936a0-eb2c-4ca5-a2ac-d1dce412ad69",
+        "source": "f720a63f-dc36-4664-b315-66614f7585f2",
+        "target": "37085df9-5966-4cfb-ba8e-c2246e49dfc1",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "e2f32943-3fbb-4455-81a8-9146386706a1",
+        "source": "37085df9-5966-4cfb-ba8e-c2246e49dfc1",
+        "target": "73cafbef-2db0-4589-a892-d2b041ddd933",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "no",
+          "label": "no",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "4be9c73a-5abd-4b51-8425-c5cec556e8bf",
+        "source": "37085df9-5966-4cfb-ba8e-c2246e49dfc1",
+        "target": "4831e226-cd9e-45be-9403-88f364290338",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "yes",
+          "label": "yes",
+          "points": [],
+          "isManuallyLayouted": false,
+          "isDefault": true
+        }
+      },
+      {
+        "id": "d6f0fa58-c345-4f7e-8fc0-9569af415798",
+        "source": "73cafbef-2db0-4589-a892-d2b041ddd933",
+        "target": "459e9f5f-77ba-4979-81d4-47dc4a0b8efb",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "9311d180-ac05-4316-a3a8-d1e593b3b130",
+        "source": "4831e226-cd9e-45be-9403-88f364290338",
+        "target": "459e9f5f-77ba-4979-81d4-47dc4a0b8efb",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "1fa9e1fa-81b9-4a60-943b-37f10d08213a",
+        "source": "459e9f5f-77ba-4979-81d4-47dc4a0b8efb",
+        "target": "d9e6fc18-3314-4d11-8a22-a968f8cadf1e",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "aa399029-ecce-4cc0-9ad4-e73f23be12b5",
+        "source": "d9e6fc18-3314-4d11-8a22-a968f8cadf1e",
+        "target": "f2f05b2d-3d54-414b-b5b4-fd3f01810659",
+        "type": "BPMNSequenceFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "ae189664-4999-47f8-bd86-74d4d0ab7321",
+        "source": "3324b00e-21e0-495e-9347-7c6bf0c1efaa",
+        "target": "f720a63f-dc36-4664-b315-66614f7585f2",
+        "type": "BPMNAssociationFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "a14af9b5-0fd6-4c94-b33b-b6625a3f3598",
+        "source": "f720a63f-dc36-4664-b315-66614f7585f2",
+        "target": "7e3efc01-8f1c-4a6b-be92-ddeba8d69a49",
+        "type": "BPMNDataAssociationFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "",
+          "label": "",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      },
+      {
+        "id": "aaee66b6-e53b-4c88-a440-fabfddd04e15",
+        "source": "991c0a22-f747-4ddd-a692-d99b78910f5f",
+        "target": "n-start",
+        "type": "BPMNMessageFlow",
+        "sourceHandle": "right",
+        "targetHandle": "left",
+        "data": {
+          "name": "order",
+          "label": "order",
+          "points": [],
+          "isManuallyLayouted": false
+        }
+      }
+    ],
+    "interactive": {
+      "elements": {},
+      "relationships": {}
+    },
+    "assessments": {}
+  }
+}

@@ -160,6 +160,8 @@ Pipeline, tools, severities, caps and configuration are documented in `docs/sour
 
 - `pipeline/orchestrator.py` (`LLMOrchestrator`) — Phase 1 deterministic scaffold (+ Phase 0.5 stack metadata
   when no generator fits, Phase 1.5 scaffold validation), Phase 2 LLM loop and its guards.
+  Mixed into it: `pipeline/requirement_checks.py` (the requirements ledger, the judge, deterministic gap tasks,
+  frontend-presence checks) and `pipeline/api_scenarios.py` (the `test_api` tool's scenarios).
   `pipeline/phase3_repair.py` — Phase 3 validation + bounded auto-fix with best-tree snapshot/restore.
   `pipeline/constants.py` — loop caps (the rest are `LLMOrchestrator` class constants).
 - `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations;

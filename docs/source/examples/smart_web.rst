@@ -1,8 +1,8 @@
 Modeling and Deploying a Smart Web Application
 ==============================================
 
-This video demo shows how to design and deploy a smart web application using BESSER. 
-The example application models a library domain and includes a conversational agent 
+This video demo shows how to design and deploy a smart web application using BESSER.
+The example application models a library domain and includes a conversational agent
 capable of answering frequently asked questions from users.
 
 The application is specified using three complementary models:

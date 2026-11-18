@@ -7,7 +7,7 @@ class ProductPassport{
 
 class LifecycleStage{
   + start: date
-  + end: date 
+  + end: date
 }
 
 class Design extends LifecycleStage {

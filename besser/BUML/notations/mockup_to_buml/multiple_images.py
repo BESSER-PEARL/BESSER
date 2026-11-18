@@ -50,6 +50,3 @@ def mockup_to_buml_multiple_pages(api_key: str, mockup_images_path: str, navigat
     # Step 6: Refine the generated GUI model
     print("Step 6: Refining the GUI model...")
     refactor_gui_code(output_folder)
-
-
-

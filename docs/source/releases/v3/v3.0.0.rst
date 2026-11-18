@@ -21,5 +21,5 @@ New Features and Improvements
 Fixes
 -----
 
-* Fixed issue: `291 <https://github.com/BESSER-PEARL/BESSER/issues/291>`_ 
+* Fixed issue: `291 <https://github.com/BESSER-PEARL/BESSER/issues/291>`_
 * Fixed issue: `289 <https://github.com/BESSER-PEARL/BESSER/issues/289>`_

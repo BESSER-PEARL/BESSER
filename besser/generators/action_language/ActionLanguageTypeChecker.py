@@ -708,4 +708,3 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         else:
             the_type = NoType() | the_type
         return the_type
-

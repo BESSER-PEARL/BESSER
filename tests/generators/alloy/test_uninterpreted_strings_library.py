@@ -47,6 +47,3 @@ def test_str_scope_holds_all_literals(library_with_ocl_v2):  # noqa: F811
     assert "one sig Str_c extends Str" in spec.sigs
     assert "3 Str" in spec.run_scopes
     assert "2 Author" in spec.run_scopes
-
-
-

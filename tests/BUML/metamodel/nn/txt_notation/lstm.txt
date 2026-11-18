@@ -34,7 +34,7 @@ lstm:
             in_features=40
             out_features=2
 
-        
+
 
     modules:
         - l1

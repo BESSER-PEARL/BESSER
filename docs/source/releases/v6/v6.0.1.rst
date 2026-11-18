@@ -9,7 +9,7 @@ Bug Fixes
 Chart Data Binding for Nested Fields
 -------------------------------------
 
-- All chart types (LineChart, BarChart, PieChart, RadarChart, RadialBarChart) now support 
+- All chart types (LineChart, BarChart, PieChart, RadarChart, RadialBarChart) now support
   dot notation for nested fields (e.g., ``measures.value``).
 - Added ``getNestedValue()`` helper to access nested properties and handle arrays within paths.
 - Charts automatically transform nested data to ``{ name: ..., value: ... }`` format for Recharts.
@@ -38,5 +38,5 @@ Technical Notes
 Migration Guide
 ===============
 
-If using complex models to work around missing nested data, you can now simplify to use 
+If using complex models to work around missing nested data, you can now simplify to use
 dot notation directly (e.g., ``category.name``, ``measures.value``).

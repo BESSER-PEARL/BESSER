@@ -68,4 +68,3 @@ Internal refactoring
 * The BAF generator template (``besser/generators/agents/templates/``)
   has been refactored for improved modularity, readability, and
   extensibility.
-

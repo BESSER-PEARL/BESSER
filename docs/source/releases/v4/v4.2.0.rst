@@ -17,5 +17,3 @@ New Features and Improvements
 * Enhanced Smart Data Models JSON schema generator with improvements for better compatibility and validation rules.
 * Extended metadata handling in code builder, BUML-to-JSON converter, and JSON-to-BUML processor to include icon field support.
 * Updated image_to_buml prompt to clarify handling of association labels for better PlantUML compatibility.
-
-

@@ -1,5 +1,5 @@
 """
-BUML code for a NN using CNNs and the CIFAR10 dataset 
+BUML code for a NN using CNNs and the CIFAR10 dataset
 available in this link:
 https://www.kaggle.com/datasets/swaroopkml/cifar10-pngs-in-folders
 """

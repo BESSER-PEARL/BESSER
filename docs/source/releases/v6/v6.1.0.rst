@@ -14,7 +14,7 @@ New Features
 
 **BESSER Dataset Integration**
 
-- Added support to **open BUML files directly from a URL**, enabling seamless access to models from the `BESSER Dataset <https://github.com/BESSER-PEARL/BESSER-Dataset>`_. 
+- Added support to **open BUML files directly from a URL**, enabling seamless access to models from the `BESSER Dataset <https://github.com/BESSER-PEARL/BESSER-Dataset>`_.
 
 **Knowledge Graph Import**
 
@@ -31,4 +31,3 @@ Fixes
 ------
 
 * Fixed issue: `#385 <https://github.com/BESSER-PEARL/BESSER/issues/385>`_
-

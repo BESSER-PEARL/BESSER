@@ -212,7 +212,7 @@ Features
 Class Methods
 ^^^^^^^^^^^^^
 
-When your B-UML model includes **methods** defined on classes, the generator automatically creates 
+When your B-UML model includes **methods** defined on classes, the generator automatically creates
 API endpoints to execute them. The frontend provides interactive buttons to call these methods.
 
 **Instance Methods** (methods with ``self``):
@@ -305,7 +305,7 @@ The generated web app includes comprehensive error handling:
      - N/A
      - Shows "Network error" message
 
-Both **TableComponent** (for CRUD forms) and **MethodButton** (for method execution) display 
+Both **TableComponent** (for CRUD forms) and **MethodButton** (for method execution) display
 errors inline and keep modals open so users can fix and retry.
 
 
@@ -385,5 +385,5 @@ Customization
 - **Constraints**: Add OCL constraints to enforce business rules
 
 .. note::
-   The Full Web App Generator saves time by automating repetitive tasks. 
+   The Full Web App Generator saves time by automating repetitive tasks.
    You can always customize and extend the generated code.

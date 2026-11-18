@@ -1,23 +1,23 @@
 SQLAlchemy Generator
 ====================
 
-BESSER provides a code generator that creates `SQLAlchemy <https://www.sqlalchemy.org/>`_ models to 
-define the structure of a relational database. This structure (known as 
-`Declarative Mapping <https://docs.sqlalchemy.org/en/20/orm/mapping_styles.html#orm-declarative-mapping>`_) 
+BESSER provides a code generator that creates `SQLAlchemy <https://www.sqlalchemy.org/>`_ models to
+define the structure of a relational database. This structure (known as
+`Declarative Mapping <https://docs.sqlalchemy.org/en/20/orm/mapping_styles.html#orm-declarative-mapping>`_)
 defines the database metadata (using a Python object model) that will represent the input structural B-UML model.
 
-Now, let's generate the code for SQLAlchemy of our :doc:`../examples/library_example`. 
-For this, you should create the generator, provide the :doc:`../buml_language/model_types/structural`, and use 
+Now, let's generate the code for SQLAlchemy of our :doc:`../examples/library_example`.
+For this, you should create the generator, provide the :doc:`../buml_language/model_types/structural`, and use
 the ``generate`` method as follows:
 
 .. code-block:: python
-    
+
     from besser.generators.sql_alchemy import SQLAlchemyGenerator
-    
+
     generator: SQLAlchemyGenerator = SQLAlchemyGenerator(model=library_model)
     generator.generate(dbms="sqlite")
 
-The ``dbms`` parameter specifies the target database management system. 
+The ``dbms`` parameter specifies the target database management system.
 In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, or ``oracle``.
 
 Pass ``ocl_check_constraints=True`` to ``generate`` to turn the simple OCL invariants of the model
@@ -30,7 +30,7 @@ Both can also be given to the generator when you create it, which is how
 Generated Output
 ----------------
 
-The ``sql_alchemy.py`` file will be generated inside the ``<<current_directory>>/output`` 
+The ``sql_alchemy.py`` file will be generated inside the ``<<current_directory>>/output``
 folder and it will look as follows.
 
 .. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/sql_alchemy.py
@@ -55,7 +55,7 @@ looks like this:
 
 .. note::
 
-  Note that for DBMS different to SQLite, such as ``postgresql`` or ``mysql``, you should change the connection string in the 
+  Note that for DBMS different to SQLite, such as ``postgresql`` or ``mysql``, you should change the connection string in the
   generated code, providing the necessary information to connect to the database: username, password, host, port, and database name.
 
 .. warning::

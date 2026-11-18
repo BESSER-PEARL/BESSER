@@ -16,11 +16,11 @@ First, define your deployment model using the provided :doc:`grammar <../buml_la
             ->  name: app1,
                 image: "image/latest",
                 port: 8000,
-                cpu_required: 10m, 
-                memory_required: 100Mi, 
+                cpu_required: 10m,
+                memory_required: 100Mi,
                 domain_model: "dpp_model"
         }
-        
+
         services {
             ->  name: service1,
                 port: 80,
@@ -29,7 +29,7 @@ First, define your deployment model using the provided :doc:`grammar <../buml_la
                 type: lb,
                 app_name: app1
         }
-        
+
         containers {
             ->  name: container1,
                 app_name: app1,
@@ -57,7 +57,7 @@ First, define your deployment model using the provided :doc:`grammar <../buml_la
                 deployments: [deployment1],
                 regions: [us-east1],
                 net_config: True
-            
+
             ->  public_cluster
                 name: cluster2,
                 number_of_nodes: 3,
@@ -141,5 +141,5 @@ Navigate to the generated directory (e.g., ``aws_cluster2/`` or ``gcp_cluster1/`
 
 This script will initialize and apply your Terraform configuration, deploying the resources to the specified cloud provider.
 
-This example demonstrates the complete workflow for using the Backend Generator and Terraform Generator with the DPP model. It covers defining the deployment model, 
+This example demonstrates the complete workflow for using the Backend Generator and Terraform Generator with the DPP model. It covers defining the deployment model,
 generating the backend code, creating and uploading Docker images, and deploying the infrastructure using Terraform.

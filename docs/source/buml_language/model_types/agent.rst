@@ -4,13 +4,13 @@ Agent model
 .. warning::
 
    While you can define agents using the B-UML agent metamodel, the BAF generator still has limitations in terms of supported features. If your goal is to develop an agent in a textual notation, we'd recommend to get accustomed to the BAF.
-   The B-UML agent notation is fitting if you plan to re-use agent components in different agents or if you plan to develop/use model-based techniques on the agents. 
+   The B-UML agent notation is fitting if you plan to re-use agent components in different agents or if you plan to develop/use model-based techniques on the agents.
    If you aim to develop agents graphically, then the BESSER framework provides a graphical editor for that purpose.
 
 Agent metamodel
 -----------------------
 
-This metamodel allows the definition of agents. 
+This metamodel allows the definition of agents.
 The agents follow a state machine-like behavior, where they can be in different states and transition between them based on events and conditions.
 Thus, similarly to the state machine metamodel, the agent metamodel contains the main elements of a state machine:
 

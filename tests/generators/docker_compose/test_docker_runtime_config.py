@@ -264,7 +264,7 @@ def test_streamlit_checkbox_preserves_explicit_platform(platform):
         'agentPlatformUseStreamlit': True,
     }
     assert flatten_agent_config_structure(config)['agentPlatform'] == platform
-    
+
 
 def test_default_config_binds_all_interfaces_only_inside_containers(tmp_path):
     """Without saved YAML the Compose build context binds 0.0.0.0; a standalone agent keeps localhost."""

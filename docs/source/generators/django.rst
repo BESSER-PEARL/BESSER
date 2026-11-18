@@ -61,8 +61,8 @@ A. Running without containerization (``containerization = False``)
 
 **Recommendation**: Use Python 3.12 or higher for optimal performance.
 
-In this case, you will get a Django project configured to deploy with a 
-`SQLite database <https://www.sqlite.org/>`_. 
+In this case, you will get a Django project configured to deploy with a
+`SQLite database <https://www.sqlite.org/>`_.
 Go to the project folder and run the following commands to deploy the web app.
 
 .. code-block:: bash
@@ -85,8 +85,8 @@ B. Running with containerization (``containerization = True``)
 
 **Requirement**: `Docker Compose <https://docs.docker.com/compose/>`_
 
-In this case, you will get a Django project configured to deploy using software containers: 
-one for the Django app server and another for the 
+In this case, you will get a Django project configured to deploy using software containers:
+one for the Django app server and another for the
 `PostgreSQL database <https://www.postgresql.org/>`_.
 Go to the project folder and run the following command.
 

@@ -492,4 +492,3 @@ def test_openai_usage_is_estimated_when_the_endpoint_reports_none(tmp_path, stre
     sent = fake.costs_at_send
     assert all(before < after for before, after in zip(sent, sent[1:])), sent
     assert client.usage.estimated_cost > sent[-1]
-

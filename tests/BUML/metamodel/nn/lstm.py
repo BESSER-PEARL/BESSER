@@ -1,5 +1,5 @@
 """
-BUML code for the NN available in this paper: 
+BUML code for the NN available in this paper:
 'LSTM and GRU neural network performance comparison study'
 https://github.com/g9g99g9g/basic/blob/master/ANN/LSTM_vs_GRU/yelp_reviews_emotion_prediction.py
 """

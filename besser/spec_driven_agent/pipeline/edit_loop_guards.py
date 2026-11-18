@@ -208,4 +208,3 @@ class EditLoopGuardsMixin:
             f"were refused. Latest reason: {error or 'inspect the tool response'}. "
             f"{advice} Do NOT rewrite `{path}` from memory.</system-reminder>"
         )
-

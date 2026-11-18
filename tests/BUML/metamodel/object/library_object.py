@@ -77,7 +77,7 @@ constraintifElseSize: Constraint = Constraint(name ="constraintifElseSize", cont
 
 
 # Domain model definition
-library_model : DomainModel = DomainModel(name="Library_model", types={library, book, author}, 
+library_model : DomainModel = DomainModel(name="Library_model", types={library, book, author},
                                           associations={lib_book_association, book_author_association},
                                           constraints={
                                               constraintBookPageNumber,

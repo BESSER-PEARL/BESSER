@@ -149,4 +149,3 @@ def test_bocl_evaluates_dot_form_allinstances(conference, titles, expected):
         "context Session inv titled: Session.allInstances()->forAll(s | s.title <> '')", "OCL",
     )
     assert OCLWrapper(conference, om).evaluate(constraint) is expected
-

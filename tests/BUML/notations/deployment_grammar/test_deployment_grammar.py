@@ -9,7 +9,7 @@ from besser.BUML.metamodel.deployment import Provider, Protocol, ServiceType
 
 def test_buml_model(tmpdir):
     # Create a unique temp directory for the test
-    output_dir = tmpdir.mkdir("buml_test_")  
+    output_dir = tmpdir.mkdir("buml_test_")
 
     # Get the directory of the current test file
     model_dir = os.path.dirname(os.path.abspath(__file__))

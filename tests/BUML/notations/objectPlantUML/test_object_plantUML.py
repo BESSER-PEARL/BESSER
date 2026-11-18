@@ -7,7 +7,7 @@ from besser.BUML.notations.objectPlantUML.ODListener import ODListener
 model_dir = os.path.dirname(os.path.abspath(__file__))
 od = os.path.join(model_dir, "libraryObjectDiagram.plantuml")
 
-def test_simple_OD(): 
+def test_simple_OD():
     all_objs = []
     input_stream = FileStream(od)
     lexer = ODLexer(input_stream)

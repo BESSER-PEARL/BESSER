@@ -5,4 +5,3 @@ Model Serializer
    :private-members:
    :undoc-members:
    :show-inheritance:
-

@@ -1841,4 +1841,3 @@ class GuiSerializationMixin:
                 continue
             cleaned[key] = value
         return cleaned
-

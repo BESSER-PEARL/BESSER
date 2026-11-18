@@ -1,6 +1,6 @@
 """
 BUML code for Alexnet.
-Paper: A survey of the recent architectures of deep convolutional 
+Paper: A survey of the recent architectures of deep convolutional
 neural networks.
 https://pytorch.org/vision/main/_modules/torchvision/models/alexnet.html
 """

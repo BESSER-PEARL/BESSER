@@ -36,8 +36,8 @@ def get_db():
 #   Author functions
 #
 ############################################
- 
- 
+
+
 
 @app.get("/author/", response_model=None)
 def get_all_author(database: Session = Depends(get_db)) -> list[Author]:
@@ -80,7 +80,7 @@ async def create_author(author_data: AuthorCreate, database: Session = Depends(g
             database.execute(association)
             database.commit()
 
-    
+
     return db_author
 
 
@@ -94,7 +94,7 @@ async def update_author(author_id: int, author_data: AuthorCreate, database: Ses
     setattr(db_author, 'email', author_data.email)
     existing_book_ids = [assoc.publishes for assoc in database.execute(
         book_author_assoc.select().where(book_author_assoc.c.writtenby == db_author.id))]
-    
+
     books_to_remove = set(existing_book_ids) - set(author_data.publishes)
     for book_id in books_to_remove:
         association = book_author_assoc.delete().where(
@@ -129,10 +129,10 @@ async def delete_author(author_id: int, database: Session = Depends(get_db)):
 #   Book functions
 #
 ############################################
- 
- 
- 
- 
+
+
+
+
 
 @app.get("/book/", response_model=None)
 def get_all_book(database: Session = Depends(get_db)) -> list[Book]:
@@ -181,7 +181,7 @@ async def create_book(book_data: BookCreate, database: Session = Depends(get_db)
             database.execute(association)
             database.commit()
 
-    
+
     return db_book
 
 
@@ -196,7 +196,7 @@ async def update_book(book_id: int, book_data: BookCreate, database: Session = D
     setattr(db_book, 'release', book_data.release)
     existing_author_ids = [assoc.writtenby for assoc in database.execute(
         book_author_assoc.select().where(book_author_assoc.c.publishes == db_book.id))]
-    
+
     authors_to_remove = set(existing_author_ids) - set(book_data.writtenBy)
     for author_id in authors_to_remove:
         association = book_author_assoc.delete().where(
@@ -231,8 +231,8 @@ async def delete_book(book_id: int, database: Session = Depends(get_db)):
 #   Library functions
 #
 ############################################
- 
- 
+
+
 
 @app.get("/library/", response_model=None)
 def get_all_library(database: Session = Depends(get_db)) -> list[Library]:
@@ -265,7 +265,7 @@ async def create_library(library_data: LibraryCreate, database: Session = Depend
     database.refresh(db_library)
 
 
-    
+
     return db_library
 
 
@@ -309,6 +309,3 @@ if __name__ == "__main__":
     with open(output_file, 'w') as file:
         json.dump(openapi_schema, file)
     uvicorn.run(app, host="0.0.0.0", port= 8000)
-
-
-

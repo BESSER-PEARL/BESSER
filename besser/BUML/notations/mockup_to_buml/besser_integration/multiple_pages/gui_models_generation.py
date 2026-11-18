@@ -318,4 +318,3 @@ def run_pipeline_gui_models_generation(api_key: str, mockup_image_path: str, out
             print(f"Generated Python code saved to {output_file_name}")
         else:
             print("Failed to generate revise code.")
-

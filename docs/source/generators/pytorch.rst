@@ -8,13 +8,13 @@ deep learning. Our Generator transforms
 allowing you to create neural networks based on your B-UML specifications.
 
 To use the PyTorch generator, you need to create a ``PytorchGenerator`` object, provide the
-:doc:`B-UML Neural Network model <../buml_language/model_types/nn>`, and use the ``generate`` 
+:doc:`B-UML Neural Network model <../buml_language/model_types/nn>`, and use the ``generate``
 method as follows:
 
 .. code-block:: python
-    
+
     from besser.generators.nn.pytorch.pytorch_code_generator import PytorchGenerator
-    
+
     pytorch_model = PytorchGenerator(
         model=nn_model, output_dir="output_folder", generation_type="subclassing"
     )

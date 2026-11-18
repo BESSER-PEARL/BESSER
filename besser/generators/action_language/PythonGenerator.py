@@ -434,4 +434,3 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
             lines += indent(elze)
 
         return lines
-

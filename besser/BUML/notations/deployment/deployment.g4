@@ -10,7 +10,7 @@ architecture        : 'Deployment model' '{'
                       '}'
                       ;
 
-application         : '->' 
+application         : '->'
                       'name' ':' ID ','
                       'image' ':' STRING ','
                       'port' ':' INT ','
@@ -48,7 +48,7 @@ region              : '->'
 
 cluster             : privateCluster | publicCluster ;
 
-publicCluster       : '->' 'public_cluster' 
+publicCluster       : '->' 'public_cluster'
                       'name' ':' ID ','
                       'number_of_nodes' ':' INT ','
                       'provider' ':' provider ','

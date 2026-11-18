@@ -24,7 +24,7 @@ Improvements
 * New OCL Features:
 
   - Pre/post conditions for operations
-  - Initialization expressions for attributes 
+  - Initialization expressions for attributes
   - Syntax validation for OCL constraints
 
 * Added OCL to the `domain_model_to_code` function

@@ -107,4 +107,3 @@ def test_association_handling():
     assert 'assocs2: Optional[List[Union["name2Create", int]]] = None' in content or 'assocs1: Optional[List[Union["name1Create", int]]] = None' in content, "Associations are not handled correctly."
 
     os.remove(output_file)
-

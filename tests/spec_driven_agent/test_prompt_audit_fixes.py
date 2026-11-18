@@ -86,4 +86,3 @@ def test_a_forced_tool_call_turns_thinking_off_and_a_free_call_does_not():
     assert forced["thinking"] == {"type": "disabled"}
     client.chat(system="s", messages=[{"role": "user", "content": "x"}], tools=[tool])
     assert "thinking" not in client._client.messages.create.call_args.kwargs
-

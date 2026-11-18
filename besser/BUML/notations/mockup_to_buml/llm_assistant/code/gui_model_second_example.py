@@ -32,6 +32,3 @@ MyModule: Module = Module(name="module_name", screens={LibraryListScreen})
 MyApp: GUIModel = GUIModel(name="Library Management", package="com.example.librarymanagement", versionCode="1",
                                  versionName="1.0", description="This is a comprehensive web application for managing a library.",
                                  screenCompatibility=True, modules={MyModule})
-
-
-

@@ -88,7 +88,3 @@ MyApp: GUIModel = GUIModel(name="Library Management", package="com.example.libra
 
 django = DjangoGenerator(model=library_model, application=MyApp)
 django.generate()
-
-
-
-

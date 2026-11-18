@@ -988,5 +988,3 @@ async def transform_agent_model_json(input_data: DiagramInput):
             "exportedAt": datetime.now(UTC).isoformat(),
             "version": API_VERSION,
         }
-
-

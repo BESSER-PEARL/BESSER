@@ -52,7 +52,7 @@ cnn_rnn:
             actv_func=sigmoid
             in_features=400
             out_features=1
-        
+
 
     tensor_ops:
         - name=op1
@@ -60,7 +60,7 @@ cnn_rnn:
           concatenate_dim=-1
           layers_of_tensors=[l4, l6]
 
-        
+
 
     modules:
         - l1

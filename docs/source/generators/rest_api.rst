@@ -1,16 +1,16 @@
 REST API Generator
 ==================
 
-BESSER offers a code generator for `REST API <https://www.redhat.com/en/topics/api/what-is-a-rest-api>`_ utilizing the `FastAPI framework <https://fastapi.tiangolo.com/>`_. 
+BESSER offers a code generator for `REST API <https://www.redhat.com/en/topics/api/what-is-a-rest-api>`_ utilizing the `FastAPI framework <https://fastapi.tiangolo.com/>`_.
 This tool automatically transforms classes and relationships defined in a :doc:`../buml_language/model_types/structural` into a RESTful service.
 
-Let's generate the code for the REST model of our :doc:`../examples/library_example` structural model example. 
+Let's generate the code for the REST model of our :doc:`../examples/library_example` structural model example.
 You should create a ``RESTAPIGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use the ``generate`` method as follows:
 
 .. code-block:: python
-    
+
     from besser.generators.rest_api import RESTAPIGenerator
-    
+
     rest_api = RESTAPIGenerator(model=library_model, http_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], backend=False)
     rest_api.generate()
 
@@ -98,7 +98,7 @@ When you run the code generated, the OpenAPI specifications will be generated:
    The full OpenAPI specification is available at ``http://localhost:8000/docs``
    when you run the generated FastAPI application with ``uvicorn rest_api:app``.
 
-        
+
 Association classes
 -------------------
 

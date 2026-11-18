@@ -1232,4 +1232,3 @@ def test_a_fragment_cited_first_does_not_skip_the_role_check(tmp_path, kind, tex
     [verdict] = verify_evidence([{"id": 1, "kind": kind, "text": text, "status": "implemented",
                                   "evidence": evidence}], str(tmp_path))
     assert verdict["status"] == "unverified"
-

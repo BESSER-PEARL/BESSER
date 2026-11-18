@@ -1,11 +1,11 @@
 Java Classes Generator
 ========================
 
-This code generator produces the Java domain model, i.e. the set of Java classes that represent the entities and 
+This code generator produces the Java domain model, i.e. the set of Java classes that represent the entities and
 relationships of a :doc:`../buml_language/model_types/structural`.
 
-Let's generate the code for the Java domain model of our :doc:`../examples/library_example` structural model example. 
-You should create a ``JavaGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use 
+Let's generate the code for the Java domain model of our :doc:`../examples/library_example` structural model example.
+You should create a ``JavaGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use
 the ``generate`` method as follows:
 
 .. code-block:: python

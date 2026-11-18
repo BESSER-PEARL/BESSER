@@ -13,4 +13,4 @@ Improvements
 .. note::
 
     The neural network dependencies have been made optional to reduce the installation footprint for users
-    who don't need these capabilities. 
+    who don't need these capabilities.

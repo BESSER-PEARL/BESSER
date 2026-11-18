@@ -189,4 +189,3 @@ def _build_edge(raw: dict[str, Any], nodes_by_id: dict[str, Any]) -> KGEdge:
         iri=raw.get("iri"),
         metadata=metadata,
     )
-

@@ -2,12 +2,12 @@ Neural Network model
 ====================
 
 The NN metamodel enables to represent neural networks.
-The key concepts in the NN metamodel are represented using meta-classes and 
-their associations. Our design was heavily inspired by the two popular deep 
-learning frameworks PyTorch and TensorFlow. Specifically, we compared concepts 
-from the two frameworks to come up with a metamodel design that is general to 
+The key concepts in the NN metamodel are represented using meta-classes and
+their associations. Our design was heavily inspired by the two popular deep
+learning frameworks PyTorch and TensorFlow. Specifically, we compared concepts
+from the two frameworks to come up with a metamodel design that is general to
 represent neural network components and allows the definition of both sequential
-and non-sequential architectures. This approach ensures that the metamodel 
+and non-sequential architectures. This approach ensures that the metamodel
 remains versatile and adaptable across different contexts within neural networks
 development.
 
@@ -78,7 +78,7 @@ parameters depend on the type:
 
 * ``mean``, ``max``, ``squeeze``, ``unsqueeze``, ``normalize``,
   ``shape_dim``: require ``reduce_dim`` (int) as the dimension to operate
-  on. ``max`` additionally accepts ``reduce_keepdims`` (bool) to keep 
+  on. ``max`` additionally accepts ``reduce_keepdims`` (bool) to keep
   the reduced dimension in the output.
 
 * ``split``: requires ``split_sizes`` (int or list[int]) as either the
@@ -92,7 +92,7 @@ parameters depend on the type:
   variable/tensorop names that evaluate to integers at
   runtime (e.g., 'batch_size', 'n').
 
-* ``pad``: requires ``pad_amount`` (list[list[int]]) as padding 
+* ``pad``: requires ``pad_amount`` (list[list[int]]) as padding
   amounts in the form of a nested list. Each inner list contains
   [before, after] padding for one dimension.
   Example: [[1, 1], [2, 2]] pads first dim by 1 on each side,
@@ -106,7 +106,7 @@ parameters depend on the type:
   ``dropout_training_aware`` (bool) to control whether dropout is tied
   to the training flag.
 
-* ``interpolate``: requires either ``interpolate_size`` (Tuple[int, ...]) 
+* ``interpolate``: requires either ``interpolate_size`` (Tuple[int, ...])
   (representing target dimensions)or ``interpolate_scale`` (float), but
   not both. Accepts ``interpolate_mode`` (str) as the resampling mode,
   with valid values: 'nearest', 'linear', 'bilinear', 'bicubic', 'trilinear',

@@ -30,10 +30,10 @@ def simple_model():
     class2 = Class(name="name2", attributes={
         Property(name="attr2", type=IntegerType)
     })
-    
+
     # Create N:M association between classes
     association = BinaryAssociation(
-        name="name_assoc", 
+        name="name_assoc",
         ends={
             Property(name="assocs1", type=class1, multiplicity=Multiplicity(1, "*")),
             Property(name="assocs2", type=class2, multiplicity=Multiplicity(1, "*"))
@@ -42,11 +42,11 @@ def simple_model():
 
     # Create domain model
     model = DomainModel(
-        name="Name", 
-        types={class1, class2}, 
+        name="Name",
+        types={class1, class2},
         associations={association}
     )
-    
+
     return model
 
 
@@ -55,7 +55,7 @@ def relationship_model():
     """
     Test model with 1:1, N:1, and 1:N relationships.
     This tests the FK placement fix and multiplicity constraint handling.
-    
+
     Model structure:
     - PhysicalAsset (no FK)
     - DigitalTwin (has p_asset_id FK to PhysicalAsset) - mandatory 1:1
@@ -65,17 +65,17 @@ def relationship_model():
     PhysicalAsset = Class(name="PhysicalAsset", attributes={
         Property(name="attribute", type=StringType),
     })
-    
+
     DigitalTwin = Class(name="DigitalTwin", attributes={
         Property(name="attribute", type=StringType),
     })
-    
+
     Sensor = Class(name="Sensor", attributes={
         Property(name="type", type=StringType),
         Property(name="timestamp", type=DateTimeType),
         Property(name="value", type=FloatType),
     })
-    
+
     # Sensor N:1 DigitalTwin (Sensor MUST have a DigitalTwin)
     Sensor_DigitalTwin = BinaryAssociation(
         name="Sensor_DigitalTwin",
@@ -84,7 +84,7 @@ def relationship_model():
             Property(name="dt", type=DigitalTwin, multiplicity=Multiplicity(1, 1))
         }
     )
-    
+
     # DigitalTwin 1:1 PhysicalAsset (DigitalTwin MUST have a PhysicalAsset)
     DigitalTwin_PhysicalAsset = BinaryAssociation(
         name="DigitalTwin_PhysicalAsset",
@@ -100,7 +100,7 @@ def relationship_model():
         types={DigitalTwin, Sensor, PhysicalAsset},
         associations={Sensor_DigitalTwin, DigitalTwin_PhysicalAsset},
     )
-    
+
     return model
 
 
@@ -352,10 +352,10 @@ def test_no_circular_dependency(relationship_model, tmpdir):
 
     sqlalchemy_file = os.path.join(str(output_dir), "sql_alchemy.py")
     pydantic_file = os.path.join(str(output_dir), "pydantic_classes.py")
-    
+
     with open(sqlalchemy_file, "r", encoding="utf-8") as f:
         sqlalchemy_code = f.read()
-    
+
     with open(pydantic_file, "r", encoding="utf-8") as f:
         pydantic_code = f.read()
 
@@ -388,19 +388,19 @@ def test_pydantic_formatting(relationship_model, tmpdir):
 
     # Each class should have fields on separate lines
     lines = pydantic_code.split("\n")
-    
+
     # Check DigitalTwinCreate has proper line breaks
     dt_start = None
     for i, line in enumerate(lines):
         if "class DigitalTwinCreate(BaseModel):" in line:
             dt_start = i
             break
-    
+
     assert dt_start is not None, "DigitalTwinCreate class not found"
-    
+
     # Check next few lines are individual field definitions
     field_lines = [lines[dt_start + i].strip() for i in range(1, 5) if dt_start + i < len(lines)]
-    
+
     # At least one line should contain "attribute"
     assert any("attribute" in line for line in field_lines), "attribute field not found"
     # At least one line should contain "sensors"

@@ -173,4 +173,3 @@ For example:
 
     seq:int[] = int[] {1..3}; // seq = {1, 2, 3}
     val = seq.reduce(add, 0); // val = ((0 + 1) + 2) + 3 = 6
-

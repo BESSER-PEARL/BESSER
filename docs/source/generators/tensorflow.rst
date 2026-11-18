@@ -7,13 +7,13 @@ popular open-source library for deep learning. This generator transforms
 allowing you to create neural networks based on your B-UML specifications.
 
 To use the TensorFlow generator, you need to create a ``TFGenerator`` object, provide the
-:doc:`B-UML Neural Network model <../buml_language/model_types/nn>`, and use the ``generate`` 
+:doc:`B-UML Neural Network model <../buml_language/model_types/nn>`, and use the ``generate``
 method as follows:
 
 .. code-block:: python
-    
+
     from besser.generators.nn.tf.tf_code_generator import TFGenerator
-    
+
     tf_model = TFGenerator(
         model=nn_model, output_dir="output_folder", generation_type="subclassing"
     )

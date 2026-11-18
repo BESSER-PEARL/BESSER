@@ -527,4 +527,3 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
             lines += indent(elze)
 
         return lines
-

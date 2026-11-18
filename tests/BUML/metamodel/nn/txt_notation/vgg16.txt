@@ -146,7 +146,7 @@ vgg16:
                 dimension=2D
                 kernel_dim=[2, 2]
                 stride_dim=[2, 2]
-            
+
 
         - classifier:
           layers:
@@ -172,7 +172,7 @@ vgg16:
                 in_features=4096
                 out_features=1000
 
-        
+
 
     modules:
         - features

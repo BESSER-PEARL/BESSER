@@ -130,7 +130,7 @@ class TestFallbackParse:
 
 class TestParseOclConstraint:
     """Tests for the main OCL constraint parser."""
-    
+
     def test_parse_simple_constraint(self, player_class, domain_model):
         """Test parsing a simple greater-than constraint."""
         constraint = Constraint(
@@ -140,13 +140,13 @@ class TestParseOclConstraint:
             language="OCL"
         )
         domain_model.constraints = {constraint}
-        
+
         result = parse_ocl_constraint(constraint, domain_model)
         assert result is not None
         assert result['property'] == 'age'
         assert result['python_operator'] == '>'
         assert result['value'] == 18
-    
+
     def test_parse_named_invariant(self, player_class, domain_model):
         """Test parsing constraint with named invariant."""
         constraint = Constraint(
@@ -156,7 +156,7 @@ class TestParseOclConstraint:
             language="OCL"
         )
         domain_model.constraints = {constraint}
-        
+
         result = parse_ocl_constraint(constraint, domain_model)
         assert result is not None
         assert result['property'] == 'jerseyNumber'
@@ -170,7 +170,7 @@ class TestParseOclConstraint:
 
 class TestGetConstraintsForClass:
     """Tests for retrieving constraints for a specific class."""
-    
+
     def test_get_single_constraint(self, player_class, team_class, domain_model):
         """Test getting a single constraint for a class."""
         constraint = Constraint(
@@ -180,12 +180,12 @@ class TestGetConstraintsForClass:
             language="OCL"
         )
         domain_model.constraints = {constraint}
-        
+
         result = get_constraints_for_class(domain_model.constraints, "Player", domain_model)
         assert len(result) == 1
         assert result[0]['property'] == 'age'
         assert result[0]['constraint_name'] == 'age_constraint'
-    
+
     def test_get_multiple_constraints(self, player_class, domain_model):
         """Test getting multiple constraints for a class."""
         constraints = {
@@ -209,13 +209,13 @@ class TestGetConstraintsForClass:
             )
         }
         domain_model.constraints = constraints
-        
+
         result = get_constraints_for_class(domain_model.constraints, "Player", domain_model)
         assert len(result) == 3
         properties = {r['property'] for r in result}
         assert 'age' in properties
         assert 'jerseyNumber' in properties
-    
+
     def test_filter_by_class(self, player_class, team_class, domain_model):
         """Test that constraints are filtered by class."""
         constraints = {
@@ -233,16 +233,16 @@ class TestGetConstraintsForClass:
             )
         }
         domain_model.constraints = constraints
-        
+
         player_results = get_constraints_for_class(domain_model.constraints, "Player", domain_model)
         team_results = get_constraints_for_class(domain_model.constraints, "Team", domain_model)
-        
+
         assert len(player_results) == 1
         assert player_results[0]['property'] == 'age'
-        
+
         assert len(team_results) == 1
         assert team_results[0]['property'] == 'name'
-    
+
     def test_filter_by_language(self, player_class, domain_model):
         """Test that only OCL constraints are returned."""
         constraints = {
@@ -260,7 +260,7 @@ class TestGetConstraintsForClass:
             )
         }
         domain_model.constraints = constraints
-        
+
         result = get_constraints_for_class(domain_model.constraints, "Player", domain_model)
         assert len(result) == 1
         assert result[0]['constraint_name'] == 'ocl_constraint'
@@ -272,13 +272,13 @@ class TestGetConstraintsForClass:
 
 class TestBuildConstraintsMap:
     """Tests for building the constraints map."""
-    
+
     def test_empty_constraints(self, domain_model):
         """Test building map with no constraints."""
         domain_model.constraints = set()
         result = build_constraints_map(domain_model)
         assert result == {}
-    
+
     def test_single_class_constraints(self, player_class, domain_model):
         """Test building map with constraints for one class."""
         domain_model.constraints = {
@@ -289,12 +289,12 @@ class TestBuildConstraintsMap:
                 language="OCL"
             )
         }
-        
+
         result = build_constraints_map(domain_model)
         assert "Player" in result
         assert len(result["Player"]) == 1
         assert "Team" not in result  # Team has no constraints
-    
+
     def test_multiple_class_constraints(self, player_class, team_class, domain_model):
         """Test building map with constraints for multiple classes."""
         domain_model.constraints = {
@@ -311,7 +311,7 @@ class TestBuildConstraintsMap:
                 language="OCL"
             )
         }
-        
+
         result = build_constraints_map(domain_model)
         assert "Player" in result
         assert "Team" in result
@@ -325,7 +325,7 @@ class TestBuildConstraintsMap:
 
 class TestFullPipeline:
     """Integration tests for the complete constraint parsing pipeline."""
-    
+
     def test_constraint_to_validator_info(self, player_class, domain_model):
         """Test the full pipeline from constraint to validator info."""
         constraint = Constraint(
@@ -335,20 +335,20 @@ class TestFullPipeline:
             language="OCL"
         )
         domain_model.constraints = {constraint}
-        
+
         constraints_map = build_constraints_map(domain_model)
-        
+
         assert "Player" in constraints_map
         player_constraints = constraints_map["Player"]
         assert len(player_constraints) == 1
-        
+
         c = player_constraints[0]
         assert c['property'] == 'age'
         assert c['python_operator'] == '>'
         assert c['value'] == 10
         assert c['value_repr'] == '10'
         assert c['constraint_name'] == 'min_age'
-    
+
     def test_multiple_constraints_same_property(self, player_class, domain_model):
         """Test multiple constraints on the same property (e.g., range check)."""
         domain_model.constraints = {
@@ -365,16 +365,16 @@ class TestFullPipeline:
                 language="OCL"
             )
         }
-        
+
         constraints_map = build_constraints_map(domain_model)
         player_constraints = constraints_map["Player"]
-        
+
         assert len(player_constraints) == 2
-        
+
         # Both should be for 'age' property
         properties = [c['property'] for c in player_constraints]
         assert properties == ['age', 'age']
-        
+
         # Check operators
         operators = {c['python_operator'] for c in player_constraints}
         assert '>' in operators

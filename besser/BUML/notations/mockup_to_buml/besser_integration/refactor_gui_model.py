@@ -34,4 +34,3 @@ def refactor_gui_code(output_folder: str):
 
     # Call the generate method to generate the complete GUI code
     gui_generator.generate()
-

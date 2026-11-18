@@ -58,4 +58,3 @@ def test_the_orchestrator_sends_the_request_and_the_notes_apart(tmp_path, monkey
     orch._instructions = P6
     orch._run_phase2(P6)
     assert seen["instructions"] == REQUEST and seen["assistant_notes"] == NOTES
-

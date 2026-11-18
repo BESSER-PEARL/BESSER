@@ -602,4 +602,3 @@ class Session:
 
     def __repr__(self):
         return f"Session(id='{self.id}', current_state='{self.current_state.name if self.current_state else None}')"
-

@@ -16,7 +16,7 @@ elements such as applications, services, containers, deployments, regions, and c
                 memory_required: 100Mi,
                 domain_model: "library_model"
         }
-        
+
         services {
             ->  name: service1, port: 80,
                 target_port: 8000,
@@ -24,7 +24,7 @@ elements such as applications, services, containers, deployments, regions, and c
                 type: lb,
                 app_name: app1
         }
-        
+
         containers {
             ->  name: container1,
                 app_name: app1,

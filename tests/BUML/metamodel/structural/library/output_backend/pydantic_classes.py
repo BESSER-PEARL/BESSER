@@ -26,4 +26,3 @@ class BookCreate(BaseModel):
     release: date
     writtenBy: List[int]
     locatedIn: int  # N:1 Relationship
-

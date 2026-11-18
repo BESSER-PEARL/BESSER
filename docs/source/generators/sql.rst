@@ -1,16 +1,16 @@
 SQL Schema Generator
 =====================
 
-The SQL generator produces the code or set of SQL statements used to define and modify the structure of the tables 
+The SQL generator produces the code or set of SQL statements used to define and modify the structure of the tables
 in a database.
 
-Let's generate the SQL code for the :doc:`../examples/library_example`. You should create a 
+Let's generate the SQL code for the :doc:`../examples/library_example`. You should create a
 ``SQLGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use the ``generate`` method as follows:
 
 .. code-block:: python
-    
+
     from besser.generators.sql import SQLGenerator
-    
+
     generator: SQLGenerator = SQLGenerator(model=library_model, sql_dialect="sqlite")
     generator.generate()
 

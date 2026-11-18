@@ -459,4 +459,3 @@ class Event(ViewComponent):
     def __repr__(self):
         return (f'Event(name={self.name}, event_type={self.event_type}, '
                 f'description={self.description}, actions={len(self.actions)} actions)')
-

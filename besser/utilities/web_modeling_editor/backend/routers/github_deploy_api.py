@@ -2280,4 +2280,3 @@ async def create_gist_from_project(
     except Exception:
         logger.exception("Unexpected error creating GitHub Gist")
         raise HTTPException(status_code=500, detail="An internal error occurred while creating the Gist.")
-

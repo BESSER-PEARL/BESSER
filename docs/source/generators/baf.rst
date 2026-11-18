@@ -5,7 +5,7 @@ The BAF generator produces a BAF Agent based on a given B-UML agent model.
 Let's generate the agent for Greetings Agent defined in :doc:`../buml_language/model_types/agent`. You should create a ``BAFGenerator`` object, provide the agent model, and use the ``generate`` method as follows:
 
 .. code-block:: python
-    
+
     from besser.generators.agents.baf_generator import BAFGenerator
 
     generator: BAFGenerator = BAFGenerator(model=agent)

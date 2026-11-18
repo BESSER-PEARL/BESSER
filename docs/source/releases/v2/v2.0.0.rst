@@ -6,7 +6,7 @@ New features
 
 **Web Modeling Editor**
 
-* The editor enables the design of B-UML models through a graphical dashboard 
+* The editor enables the design of B-UML models through a graphical dashboard
 * It provides access to BESSER code generators to directly download the generated code
 * Import/export models in B-UML and JSON formats
 

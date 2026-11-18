@@ -92,7 +92,7 @@ alexnet:
                 in_features=4096
                 out_features=1000
 
-        
+
 
     modules:
         - features

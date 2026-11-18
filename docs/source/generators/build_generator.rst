@@ -6,17 +6,17 @@ to automatically generate software artifacts from an input model (could be any :
 
 BESSER provides an interface (abstract class) called ``GeneratorInterface`` that you can inherit to build your code
 generator. This way, we standardize the use of BESSER code generators, improve maintainability, and usability (you can
-check the code of 
+check the code of
 `the GeneratorInterface in the repository <https://github.com/BESSER-PEARL/BESSER/blob/master/besser/generators/generator_interface.py>`_).
 
-As an example, let's look at our Python class code generator below. Notice how this generator inherits from the 
-``GeneratorInterface`` class and defines two methods: 
+As an example, let's look at our Python class code generator below. Notice how this generator inherits from the
+``GeneratorInterface`` class and defines two methods:
 
-* Constructor method ``__init__()`` 
-    this method contains the parameters ``model`` (indicating the B-UML model) and ``output_dir`` (the directory where 
+* Constructor method ``__init__()``
+    this method contains the parameters ``model`` (indicating the B-UML model) and ``output_dir`` (the directory where
     the generated code will be stored) which is optional.
-* ``generate()`` method 
-    to generate the ``classes.py`` file. The M2T transformation (lines 30 to 34) is performed using 
+* ``generate()`` method
+    to generate the ``classes.py`` file. The M2T transformation (lines 30 to 34) is performed using
     `Jinja <https://jinja.palletsprojects.com/>`_, a templating engine for generating template-based documents. However,
     you could use the tool of your choice for these transformations.
 

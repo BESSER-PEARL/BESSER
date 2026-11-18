@@ -2,7 +2,7 @@ Backend Generator
 =====================
 
 BESSER provides a code generator for backend services, utilizing the FastAPI framework, SQL Alchemy for database interactions,
-and Pydantic for data validation. This tool enables developers to seamlessly transform classes and relationships defined in a B-UML model 
+and Pydantic for data validation. This tool enables developers to seamlessly transform classes and relationships defined in a B-UML model
 into a fully functional backend service.
 
 The BESSER backend generator streamlines the development process by leveraging multiple specialized generators within the BESSER suite to automatically produce:
@@ -21,18 +21,18 @@ The BESSER backend generator streamlines the development process by leveraging m
 To generate the complete backend for a B-UML model, follow the steps below. The example uses the ``library`` example B-UML model as a reference.
 
 .. code-block:: python
-    
+
     from besser.generators.backend import BackendGenerator
-    
+
     backend = BackendGenerator(model=library_model, http_methods=['GET', 'POST', 'PUT', 'DELETE'], nested_creations = True, docker_image = True)
     backend.generate()
 
 You can customize the code generation patterns by selecting specific HTTP methods such as ``GET``, ``POST``, ``PUT``, and ``DELETE``.
 This selection allows for targeted code generation tailored to only the necessary components of the API.
 If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
-Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
-the linking of existing entities via identifiers and the nested creation of new entities. If set to False, the API only permits linking existing 
-entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the 
+Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both
+the linking of existing entities via identifiers and the nested creation of new entities. If set to False, the API only permits linking existing
+entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the
 ``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
 
 The ``api_title``, ``api_description`` and ``api_version`` parameters set the metadata of the generated FastAPI
@@ -121,19 +121,19 @@ copy your file into the image and change its start command the same way.
 
 Docker Image Generation
 -----------------------
-The Backend Generator offers the ``docker_image`` boolean parameter, designed to streamline the creation and uploading of Docker images for the generated backend. When 
+The Backend Generator offers the ``docker_image`` boolean parameter, designed to streamline the creation and uploading of Docker images for the generated backend. When
 you set this parameter to *True*, you have two options for creating your image:
 
 1. Automated DockerHub Integration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Our code generator can create and upload the Docker image to your `DockerHub <https://hub.docker.com>`_ in one step. Provide a configuration file through the ``docker_config_path`` parameter, which 
+Our code generator can create and upload the Docker image to your `DockerHub <https://hub.docker.com>`_ in one step. Provide a configuration file through the ``docker_config_path`` parameter, which
 enables the generator to automatically create and upload the image in your DockerHub accout using the provided configurations.
 This option uses the Docker SDK for Python: ``pip install "besser[docker]"``.
 
 To create the configuration file, use the following template and save it as a .conf file:
 
 .. code-block:: ini
-    
+
     [DEFAULT]
     docker_username = dockerhub_username
     docker_password = dockerhub_password
@@ -144,8 +144,8 @@ To create the configuration file, use the following template and save it as a .c
 
 2. Custom Dockerfile Generation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-The second option is to generate the Dockerfile with the instructions to create your Docker image and then run it yourself to build the image and upload it to 
-your repository. To follow this option, just don't use the ``docker_config_path`` parameter in the code generator. BESSER will then assume that you will handle 
+The second option is to generate the Dockerfile with the instructions to create your Docker image and then run it yourself to build the image and upload it to
+your repository. To follow this option, just don't use the ``docker_config_path`` parameter in the code generator. BESSER will then assume that you will handle
 running the Dockerfile and uploading the image to the repository yourself.
 
 The generator will create two files:
@@ -156,8 +156,8 @@ The generator will create two files:
 By providing this script and the Dockerfile, users can build and upload their Docker images by executing the script with their DockerHub credentials.
 
 .. warning::
-   
-   If you use the generator to generate and load the Docker image in DockerHub, you must make sure you have a Docker engine installed on your computer. 
+
+   If you use the generator to generate and load the Docker image in DockerHub, you must make sure you have a Docker engine installed on your computer.
    For example `Docker desktop <https://www.docker.com/products/docker-desktop>`_.
 
 

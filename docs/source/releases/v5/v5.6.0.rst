@@ -1,7 +1,7 @@
 Version 5.6.0
 =============
 
-This release introduces **OCL Constraint Validation** in the generated backend and frontend, 
+This release introduces **OCL Constraint Validation** in the generated backend and frontend,
 along with improved error handling in React components and comprehensive documentation restructuring.
 
 New Features
@@ -56,5 +56,3 @@ Improvements
     * Features section covering methods, OCL validation, error handling
     * REST API endpoints summary
 * Added OCL Constraint Validation section to Pydantic Generator documentation.
-
-

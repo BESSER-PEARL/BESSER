@@ -23,7 +23,7 @@ try:
 except ImportError:
     class _NNNamespace:
         """Minimal stand-in for ``torch.nn`` so class definitions below
-        (``class Permute(nn.Module)``) evaluate without torch 
+        (``class Permute(nn.Module)``) evaluate without torch
         installed."""
         class Module:
             pass
@@ -98,7 +98,7 @@ def _get_bidirectional_concat_var(lyr_input, modules_details):
     if f"{base_module}_layer" in modules_names:
         layer_details = modules_details[f"{base_module}_layer"]
         result = (
-            layer_details[4] 
+            layer_details[4]
             if len(layer_details) > 4 and layer_details[4]
             else layer_details[1]
         )
@@ -711,7 +711,7 @@ def get_out_var_input_reused(prev_out_var: str,
 
     Arguments:
         prev_out_var (str): The previous output variable.
-        modules_details (dict): Dict of existing modules to find next 
+        modules_details (dict): Dict of existing modules to find next
         available var.
     Returns:
         The current output variable.
@@ -980,7 +980,7 @@ def _get_lstm_cell_var_name(layer, hidden_var, model):
     if hasattr(layer, 'cell_state_var') and layer.cell_state_var is not None:
         if layer.cell_state_var == "_":
             return (
-                f"{hidden_var}_cell" 
+                f"{hidden_var}_cell"
                 if "_cell" not in hidden_var else hidden_var
             )
         return layer.cell_state_var
@@ -1056,7 +1056,7 @@ def handle_layer(layer: Layer, setup_layer: 'NNCodeGenerator',
         _initialize_layer_variables(layer, modules_details)
     )
 
-    # Temporarily strip counter suffix from layer.name for 
+    # Temporarily strip counter suffix from layer.name for
     # syntax generation if requested
     # Save original name to restore after syntax is created
     original_name = layer.name
@@ -1651,7 +1651,7 @@ def _add_tensorop_input_permute(tensorop, modules_details,
         in_permute = TensorOp(name=in_permute_name, tns_type="permute",
                               permute_dim=[0, 3, 1, 2])
         prev_module = (
-            list(modules_details.keys())[-1] 
+            list(modules_details.keys())[-1]
             if modules_details else None
         )
         in_var = (
@@ -1866,7 +1866,7 @@ def _collect_op_and_temp_vars(modules_details):
 
 
 def _create_op_renaming_map(op_names_in_use):
-    """Create mapping from old op_X names to 
+    """Create mapping from old op_X names to
     new sequential _op_Y names."""
 
     def get_base_op_num(op_name):
@@ -1900,8 +1900,8 @@ def _create_op_renaming_map(op_names_in_use):
 
 
 def _create_temp_renaming_map(temp_vars_by_prefix):
-    """Create mapping from old temp variable names to new sequential 
-    names. Renumbers in the order they appear in modules_details 
+    """Create mapping from old temp variable names to new sequential
+    names. Renumbers in the order they appear in modules_details
     (execution order), not by their original counter value."""
     old_to_new = {}
 
@@ -1921,7 +1921,7 @@ def _create_temp_renaming_map(temp_vars_by_prefix):
 
 
 def _apply_variable_renaming(modules_details, old_to_new):
-    """Apply variable renaming to all module entries in 
+    """Apply variable renaming to all module entries in
     modules_details."""
 
     for module_name, module_data in modules_details.items():
@@ -2003,14 +2003,14 @@ def _apply_variable_renaming(modules_details, old_to_new):
 
 def renumber_tensorop_variables(modules_details):
     """
-    Renumber op_X and temp variables sequentially to avoid 
-    gaps when some operations use their original variable 
+    Renumber op_X and temp variables sequentially to avoid
+    gaps when some operations use their original variable
     names from the source code.
 
     This function:
-    1. Finds all tensorop entries that use op_X naming 
+    1. Finds all tensorop entries that use op_X naming
         (not original names)
-    2. Creates a mapping from old op_X names to new sequential 
+    2. Creates a mapping from old op_X names to new sequential
         _op_1, _op_2, _op_3 and so on
     3. Finds all temp variables (_binop_temp_X, _nested_temp_X,
         _subscript_temp_X)

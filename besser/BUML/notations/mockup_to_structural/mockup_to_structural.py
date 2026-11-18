@@ -60,5 +60,3 @@ def mockup_to_structural(api_key: str, input_folder: str, output_folder: str = N
                                                 additional_info_path)
 
     print("✅ Processing completed successfully!")
-
-

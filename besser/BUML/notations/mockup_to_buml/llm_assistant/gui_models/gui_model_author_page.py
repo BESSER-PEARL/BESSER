@@ -30,10 +30,3 @@ MyModule: Module = Module(name="module_name", screens={AuthorListScreen})
 MyApp: Application = Application(name="Library Management", package="com.example.librarymanagement", versionCode="1",
                                  versionName="1.0", description="This is a comprehensive Flutter application for managing a library.",
                                  screenCompatibility=True, modules={MyModule})
-
-
-
-
-
-
-

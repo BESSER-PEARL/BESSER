@@ -73,7 +73,7 @@ def nn_buml():
 # Test nn subclassing
 def test_nn_subclassing(tmpdir):
     """Test nn subclassing"""
-    
+
     nn_model = nn_buml()
 
     # Using tmpdir to create a temporary output directory

@@ -99,7 +99,7 @@ sub_nn              : '-' ID ':'
                       layer+
                       ;
 
-trainingDataset     : 'TrainingDataset' ':' 
+trainingDataset     : 'TrainingDataset' ':'
                       'name' '=' ID
                       'path_data' '=' STRING
                       'task_type' '=' taskType
@@ -144,8 +144,8 @@ activityFuncType    : 'relu'
 
 returnTypeRRN       : 'last' | 'full' | 'hidden' ;
 
-tensorOpType        : 'reshape' 
-                      | 'concatenate' 
+tensorOpType        : 'reshape'
+                      | 'concatenate'
                       | 'multiply'
                       | 'matmultiply'
                       | 'permute'

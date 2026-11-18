@@ -59,6 +59,3 @@ class RefactoredModelGenerator(GeneratorInterface):
                 keyworld= self.keyworld
                 )
             f.write(generated_code)
-
-
-

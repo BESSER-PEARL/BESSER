@@ -119,4 +119,3 @@ def pin_requirements_file(path: str, root: str) -> list[str]:
         with open_plain_write(path, "w", root=root, encoding="utf-8") as f:
             f.write(new_content)
     return notes
-

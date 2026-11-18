@@ -7,7 +7,7 @@ Django App with Admin Panel
 
 **Getting started**
 
-To generate a Django App, you can either use the :doc:`../../web_editor` to create the 
+To generate a Django App, you can either use the :doc:`../../web_editor` to create the
 structural model and generate the code directly, or use the BESSER Python API as shown below.
 
 In this example, we’ll generate a Django web app using the :doc:`../../examples/library_example`

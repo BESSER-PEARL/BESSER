@@ -97,10 +97,10 @@ preferred-citation:
     given-names: "Jordi"
     orcid: "https://orcid.org/0000-0003-2418-2489"
   title: "Building BESSER: An Open-Source Low-Code Platform"
-  conference: 
+  conference:
     name: "International Conference on Evaluation and Modeling Methods for Systems Analysis and Development, EMMSAD 2024, Limassol, Cyprus, June 3-4, 2024"
-  start: 203 
-  end: 212 
+  start: 203
+  end: 212
   year: 2024
   publisher:
     name: Springer

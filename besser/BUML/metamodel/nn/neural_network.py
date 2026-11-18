@@ -43,9 +43,9 @@ class TensorOp(NamedElement):
             Restricted to 3D tensors. For higher-dimensional
             permutations use 'permute' instead.
         permute_dim (list[int]): Desired ordering of dimensions for
-            permute that performs a full arbitrary permutation 
+            permute that performs a full arbitrary permutation
             over any number of dimensions.
-        reduce_dim (int): Dimension for reduction operations like max 
+        reduce_dim (int): Dimension for reduction operations like max
             or mean.
         reduce_keepdims (bool): Whether to keep dimensions after
             reduction.
@@ -91,7 +91,7 @@ class TensorOp(NamedElement):
             Each inner list contains [before, after] padding for one
             dimension. Example: [[1, 1], [2, 2]] pads first dim by 1
             on each side, second dim by 2.
-        pad_mode (str): Padding mode like 'constant', 'reflect', or 
+        pad_mode (str): Padding mode like 'constant', 'reflect', or
             'replicate'.
         pad_value (float): Value for constant padding (default 0).
         dropout_rate (float): Dropout probability, range [0.0, 1.0].
@@ -104,12 +104,12 @@ class TensorOp(NamedElement):
             (int) or size per chunk (list).
         permute_in (bool): Whether to permute input dimensions for
             spatial ops.
-        permute_out (bool): Whether to permute output dimensions 
+        permute_out (bool): Whether to permute output dimensions
             for spatial ops.
         input_var (str): Input variable name for this tensor operation.
         output_var (str): Output variable name for this tensor
             operation.
-        output_vars (list[str]): Output variable names for multi-output 
+        output_vars (list[str]): Output variable names for multi-output
             operations (split/chunk).
 
     Attributes:
@@ -127,13 +127,13 @@ class TensorOp(NamedElement):
             Restricted to 3D tensors. For higher-dimensional
             permutations use 'permute' instead.
         permute_dim (list[int]): Desired ordering of dimensions for
-            permute that performs a full arbitrary permutation 
+            permute that performs a full arbitrary permutation
             over any number of dimensions.
         reduce_dim (int): Reduction dimension.
         reduce_keepdims (bool): Keep dimensions after reduction.
         shape_dim (int): Shape dimension to extract.
         input_reused (bool): Input reuse flag.
-        actual_vars (list[str]): Component type labels ("output" 
+        actual_vars (list[str]): Component type labels ("output"
             or "hidden") for each input. Used to select the correct
             component when layers have multiple outputs.
         subscript_indices (list[dict]): Subscript indices.
@@ -164,7 +164,7 @@ class TensorOp(NamedElement):
         input_var (str): Input variable name for this tensor operation.
         output_var (str): Output variable name for this tensor
             operation.
-        output_vars (list[str]): Output variable names for multi-output 
+        output_vars (list[str]): Output variable names for multi-output
             operations (split/chunk).
     """
     def __init__(
@@ -247,7 +247,7 @@ class TensorOp(NamedElement):
             'unsqueeze', 'binop_add', 'binop_subtract',
             'binop_multiply', 'binop_divide', 'binop_floor_divide',
             'subscript', 'shape_dim', 'normalize', 'repeat',
-            'interpolate', 'pad', 'dropout', 'zeros_like', 'split', 
+            'interpolate', 'pad', 'dropout', 'zeros_like', 'split',
             'identity'
         """
         if tns_type not in ALLOWED_TENSOR_OP_TYPES:
@@ -472,7 +472,7 @@ class TensorOp(NamedElement):
     def interpolate_mode(self, interpolate_mode: str):
         """str: Set interpolation mode. Must be one of the valid
         modes."""
-        
+
         valid_modes = {
             'nearest', 'linear', 'bilinear', 'bicubic', 'trilinear',
             'area', 'nearest-exact', 'lanczos3', 'lanczos5', 'gaussian',
@@ -490,7 +490,7 @@ class TensorOp(NamedElement):
 
     @property
     def pad_amount(self):
-        """list[list[int]]: Get padding amounts as nested list 
+        """list[list[int]]: Get padding amounts as nested list
            [[before, after], ...] per dimension."""
         return self.__pad_amount
 
@@ -521,7 +521,7 @@ class TensorOp(NamedElement):
 
     @property
     def pad_value(self) -> float:
-        """float: Get value for constant padding (used only when 
+        """float: Get value for constant padding (used only when
            pad_mode='constant')."""
         return self.__pad_value
 
@@ -623,19 +623,19 @@ class TensorOp(NamedElement):
 
     @property
     def output_vars(self) -> list[str]:
-        """list[str]: Get the output variable names for multi-output 
+        """list[str]: Get the output variable names for multi-output
         operations (split/chunk)."""
         return self.__output_vars
 
     @output_vars.setter
     def output_vars(self, output_vars: list[str]):
-        """list[str]: Set the output variable names for multi-output 
+        """list[str]: Set the output variable names for multi-output
         operations (split/chunk)."""
         self.__output_vars = output_vars
 
     @property
     def output_var_joined(self) -> str:
-        """str: Returns comma-joined string for multi-output 
+        """str: Returns comma-joined string for multi-output
         ops (split/chunk)."""
         if self.output_vars:
             return ", ".join(self.output_vars)
@@ -660,7 +660,7 @@ class TensorOp(NamedElement):
 class Layer(NamedElement):
     """
     This class represents a layer of the neural network.
-    It encapsulates attributes such as the name of the layer and 
+    It encapsulates attributes such as the name of the layer and
     the activation function.
 
     Args:
@@ -670,14 +670,14 @@ class Layer(NamedElement):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse). When True, the
             generator should NOT define this layer in __init__, only
             call it in forward/call.
-        permute_in (bool): Whether to permute input dimensions before 
+        permute_in (bool): Whether to permute input dimensions before
             processing. Used for format conversions
             (e.g., NHWC to NCHW).
-        permute_out (bool): Whether to permute output dimensions after 
+        permute_out (bool): Whether to permute output dimensions after
             processing. Used for format conversions
             (e.g., NCHW back to NHWC).
         input_var (str): Input variable name for this layer.
@@ -690,13 +690,13 @@ class Layer(NamedElement):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
-            an already-defined layer (layer reuse). When True, 
-            the generator should NOT define this layer in 
+        is_layer_call (bool): True if this represents a call to
+            an already-defined layer (layer reuse). When True,
+            the generator should NOT define this layer in
             __init__, only call it in forward/call.
-        permute_in (bool): Whether to permute input dimensions before 
+        permute_in (bool): Whether to permute input dimensions before
             processing.
-        permute_out (bool): Whether to permute output dimensions after 
+        permute_out (bool): Whether to permute output dimensions after
             processing.
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -852,8 +852,8 @@ class CNN(Layer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
-            an already-defined layer (layer reuse). When True, the 
+        is_layer_call (bool): True if this represents a call to
+            an already-defined layer (layer reuse). When True, the
             generator should NOT define this layer in __init__, only
             call it in forward/call.
 
@@ -882,9 +882,9 @@ class CNN(Layer):
             to this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is
             a call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
 
@@ -1001,7 +1001,7 @@ class ConvolutionalLayer(CNN):
         padding_type (str): The type of padding applied to the input.
         dilation (list[int]): Spacing between kernel elements.
             Default is [1].
-        groups (int): Number of blocked connections from input 
+        groups (int): Number of blocked connections from input
             to output channels. Default is 1.
         bias (bool): If True, adds a learnable bias to the output.
             Default is True.
@@ -1015,7 +1015,7 @@ class ConvolutionalLayer(CNN):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to an 
+        is_layer_call (bool): True if this represents a call to an
             already-defined layer (layer reuse).
 
     Attributes:
@@ -1037,7 +1037,7 @@ class ConvolutionalLayer(CNN):
         padding_type (str): Inherited from CNN. The type of padding
             applied to the input.
         dilation (list[int]): Spacing between kernel elements.
-        groups (int): Number of blocked connections from input 
+        groups (int): Number of blocked connections from input
             to output channels.
         bias (bool): If True, adds a learnable bias to the output.
         permute_in (bool): Inherited from CNN. Whether the dimensions
@@ -1054,9 +1054,9 @@ class ConvolutionalLayer(CNN):
             to this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is
             a call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
 
@@ -1137,13 +1137,13 @@ class ConvolutionalLayer(CNN):
 
     @property
     def groups(self) -> int:
-        """int: Get the number of blocked connections from input 
+        """int: Get the number of blocked connections from input
         to output channels."""
         return self.__groups
 
     @groups.setter
     def groups(self, groups: int):
-        """int: Set the number of blocked connections from input 
+        """int: Set the number of blocked connections from input
         to output channels."""
         self.__groups = groups
 
@@ -1192,7 +1192,7 @@ class Conv1D(ConvolutionalLayer):
             Default is [1].
         groups (int): Number of blocked connections from input to
             output channels. Default is 1.
-        bias (bool): If True, adds a learnable bias to the output. 
+        bias (bool): If True, adds a learnable bias to the output.
             Default is True.
         permute_in (bool): Whether the dimensions of the input need
             to be permuted. Relevant for PyTorch. It is used to make
@@ -1204,7 +1204,7 @@ class Conv1D(ConvolutionalLayer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
 
     Attributes:
@@ -1227,11 +1227,11 @@ class Conv1D(ConvolutionalLayer):
             amount of padding added to the input.
         padding_type (str): Inherited from CNN. It represents the type
             of padding applied to the input.
-        dilation (list[int]): Inherited from ConvolutionalLayer. 
+        dilation (list[int]): Inherited from ConvolutionalLayer.
             Spacing between kernel elements.
-        groups (int): Inherited from ConvolutionalLayer. 
+        groups (int): Inherited from ConvolutionalLayer.
             Number of blocked connections from input to output channels.
-        bias (bool): Inherited from ConvolutionalLayer. If True, 
+        bias (bool): Inherited from ConvolutionalLayer. If True,
             adds a learnable bias to the output.
         permute_in (bool): Inherited from CNN. Whether the dimensions
             of the input need to be permuted. Relevant for PyTorch.
@@ -1247,9 +1247,9 @@ class Conv1D(ConvolutionalLayer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -1362,9 +1362,9 @@ class Conv2D(ConvolutionalLayer):
         padding_type (str): The type of padding applied to the input.
         dilation (list[int]): Spacing between kernel elements.
             Default is [1].
-        groups (int): Number of blocked connections from input 
+        groups (int): Number of blocked connections from input
             to output channels. Default is 1.
-        bias (bool): If True, adds a learnable bias to the output. 
+        bias (bool): If True, adds a learnable bias to the output.
             Default is True.
         permute_in (bool): Whether the dimensions of the input need
             to be permuted. Relevant for PyTorch. It is used to make
@@ -1376,7 +1376,7 @@ class Conv2D(ConvolutionalLayer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
 
     Attributes:
@@ -1399,11 +1399,11 @@ class Conv2D(ConvolutionalLayer):
             amount of padding added to the input.
         padding_type (str): Inherited from CNN. It represents the
             type of padding applied to the input.
-        dilation (list[int]): Inherited from ConvolutionalLayer. 
+        dilation (list[int]): Inherited from ConvolutionalLayer.
             Spacing between kernel elements.
-        groups (int): Inherited from ConvolutionalLayer. Number of 
+        groups (int): Inherited from ConvolutionalLayer. Number of
             blocked connections from input to output channels.
-        bias (bool): Inherited from ConvolutionalLayer. If True, 
+        bias (bool): Inherited from ConvolutionalLayer. If True,
             adds a learnable bias to the output.
         permute_in (bool): Inherited from CNN. Whether the dimensions
             of the input need to be permuted. Relevant for PyTorch.
@@ -1419,9 +1419,9 @@ class Conv2D(ConvolutionalLayer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -1533,7 +1533,7 @@ class Conv3D(ConvolutionalLayer):
         padding_type (str): The type of padding applied to the input.
         dilation (list[int]): Spacing between kernel elements.
             Default is [1].
-        groups (int): Number of blocked connections from input to 
+        groups (int): Number of blocked connections from input to
             output channels. Default is 1.
         bias (bool): If True, adds a learnable bias to the output.
             Default is True.
@@ -1547,7 +1547,7 @@ class Conv3D(ConvolutionalLayer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
 
     Attributes:
@@ -1570,11 +1570,11 @@ class Conv3D(ConvolutionalLayer):
             amount of padding added to the input.
         padding_type (str): Inherited from CNN. It represents the type
             of padding applied to the input.
-        dilation (list[int]): Inherited from ConvolutionalLayer. 
+        dilation (list[int]): Inherited from ConvolutionalLayer.
             Spacing between kernel elements.
         groups (int): Inherited from ConvolutionalLayer. Number of
             blocked connections from input to output channels.
-        bias (bool): Inherited from ConvolutionalLayer. If True, 
+        bias (bool): Inherited from ConvolutionalLayer. If True,
             adds a learnable bias to the output.
         permute_in (bool): Inherited from CNN. Whether the dimensions
             of the input need to be permuted. Relevant for PyTorch.
@@ -1713,7 +1713,7 @@ class PoolingLayer(CNN):
             inputs originate.
         input_reused (bool): Whether the input to this layer is
             reused as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -1752,7 +1752,7 @@ class PoolingLayer(CNN):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name for 
+        input_var (str): Inherited from Layer. Input variable name for
             this layer.
         output_var (str): Inherited from Layer. Output variable name
             for this layer.
@@ -1938,7 +1938,7 @@ class LayerModifier(Layer):
             the inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -1954,7 +1954,7 @@ class LayerModifier(Layer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name for 
+        input_var (str): Inherited from Layer. Input variable name for
             this layer.
         output_var (str): Inherited from Layer. Output variable name
             for this layer.
@@ -1975,16 +1975,16 @@ class NormalizationLayer(LayerModifier):
         name (str): The name of the layer.
         eps (float): Epsilon for numerical stability.
         affine (bool): Whether to learn affine parameters gamma/beta.
-        permute_in (bool): Whether to permute input dimensions before 
+        permute_in (bool): Whether to permute input dimensions before
             processing.
-        permute_out (bool): Whether to permute output dimensions after 
+        permute_out (bool): Whether to permute output dimensions after
             processing.
         actv_func (str): The type of the activation function.
         name_module_input (str): The name of the layer from which the
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -2006,9 +2006,9 @@ class NormalizationLayer(LayerModifier):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -2086,7 +2086,7 @@ class BatchNormLayer(NormalizationLayer):
         eps (float): Epsilon for numerical stability.
         momentum (float): Momentum for running mean/variance.
         affine (bool): Whether to learn affine parameters gamma/beta.
-        track_running_stats (bool): Whether to track running 
+        track_running_stats (bool): Whether to track running
             mean/variance.
         permute_in (bool): Whether the dimensions of the input need
             to be permuted. Relevant for PyTorch. It is used to make
@@ -2098,7 +2098,7 @@ class BatchNormLayer(NormalizationLayer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -2112,10 +2112,10 @@ class BatchNormLayer(NormalizationLayer):
             input sample.
         dimension (str): The dimensionality (1D, 2D, or 3D) of the
             input data to be normalized using batch normalization.
-        eps (float): Inherited from NormalizationLayer. Epsilon value 
+        eps (float): Inherited from NormalizationLayer. Epsilon value
             for numerical stability.
         momentum (float): Momentum for running mean/variance.
-        affine (bool): Inherited from NormalizationLayer. Whether 
+        affine (bool): Inherited from NormalizationLayer. Whether
             to learn affine parameters (gamma/beta).
         track_running_stats (bool): Whether to track running
             mean/variance.
@@ -2131,7 +2131,7 @@ class BatchNormLayer(NormalizationLayer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name for 
+        input_var (str): Inherited from Layer. Input variable name for
             this layer.
         output_var (str): Inherited from Layer. Output variable name
             for this layer.
@@ -2242,9 +2242,9 @@ class LayerNormLayer(NormalizationLayer):
     Args:
         name (str): The name of the layer.
         actv_func (str): The type of the activation function.
-        normalized_shape (list[int]): A list of integers specifying 
-            the shape of the trailing dimensions over which layer 
-            normalization is applied. These correspond to the last N 
+        normalized_shape (list[int]): A list of integers specifying
+            the shape of the trailing dimensions over which layer
+            normalization is applied. These correspond to the last N
             dimensions of the input tensor.
         eps (float): Epsilon for numerical stability.
         affine (bool): Whether to learn affine parameters gamma/beta.
@@ -2252,7 +2252,7 @@ class LayerNormLayer(NormalizationLayer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -2262,13 +2262,13 @@ class LayerNormLayer(NormalizationLayer):
             the layer.
         actv_func (str): Inherited from Layer. It represents the type
             of the activation function.
-        normalized_shape (list[int]): A list of integers specifying 
-            the shape of the trailing dimensions over which layer 
-            normalization is applied. These correspond to the last N 
+        normalized_shape (list[int]): A list of integers specifying
+            the shape of the trailing dimensions over which layer
+            normalization is applied. These correspond to the last N
             dimensions of the input tensor.
-        eps (float): Inherited from NormalizationLayer. Epsilon value 
+        eps (float): Inherited from NormalizationLayer. Epsilon value
             for numerical stability.
-        affine (bool): Inherited from NormalizationLayer. Whether 
+        affine (bool): Inherited from NormalizationLayer. Whether
             to learn affine parameters (gamma/beta).
         name_module_input (str): Inherited from Layer. The name of the
             layer from which the inputs originate.
@@ -2276,9 +2276,9 @@ class LayerNormLayer(NormalizationLayer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -2342,15 +2342,15 @@ class DropoutLayer(LayerModifier):
             of the input units to drop.
         dimension (str | None): The dimensionality for spatial dropout
             ('1', '2', '3'). None for regular element-wise dropout.
-        permute_in (bool): Whether to permute input dimensions before 
+        permute_in (bool): Whether to permute input dimensions before
             processing.
-        permute_out (bool): Whether to permute output dimensions after 
+        permute_out (bool): Whether to permute output dimensions after
             processing.
         name_module_input (str): The name of the layer from which the
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -2371,9 +2371,9 @@ class DropoutLayer(LayerModifier):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -2462,14 +2462,14 @@ class RNN(Layer):
             last output in the output sequence or the full sequence.
         hx_source (str): The name of the source layer for initial
             hidden state (used in encoder-decoder architectures).
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         hidden_state_var (str): Variable name for hidden state output.
         cell_state_var (str): Variable name for cell state output
             (LSTM only).
-        hidden_unused (bool): Whether hidden state output is unused by 
+        hidden_unused (bool): Whether hidden state output is unused by
             subsequent layers.
-        cell_unused (bool): Whether cell state output is unused by 
+        cell_unused (bool): Whether cell state output is unused by
             subsequent layers (LSTM only).
         hidden_subscript_source (str): Source variable for hidden
             subscript assignment (e.g., 'h' in 'x = h').
@@ -2506,16 +2506,16 @@ class RNN(Layer):
             hidden state.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
         hidden_state_var (str): Variable name for hidden state output.
         cell_state_var (str): Variable name for cell state output
             (LSTM only).
-        hidden_unused (bool): Whether hidden state output is unused 
+        hidden_unused (bool): Whether hidden state output is unused
             by subsequent layers.
-        cell_unused (bool): Whether cell state output is unused 
+        cell_unused (bool): Whether cell state output is unused
             by subsequent layers (LSTM only).
         hidden_subscript_source (str): Source variable for hidden
             subscript assignment (e.g., 'h' in 'x = h').
@@ -2683,25 +2683,25 @@ class RNN(Layer):
 
     @property
     def cell_state_var(self) -> str:
-        """str: Get the variable name for cell state 
+        """str: Get the variable name for cell state
         output (LSTM only)."""
         return self.__cell_state_var
 
     @cell_state_var.setter
     def cell_state_var(self, cell_state_var: str):
-        """str: Set the variable name for cell state 
+        """str: Set the variable name for cell state
         output (LSTM only)."""
         self.__cell_state_var = cell_state_var
 
     @property
     def hidden_unused(self) -> bool:
-        """bool: Get whether hidden state output is unused 
+        """bool: Get whether hidden state output is unused
         by subsequent layers."""
         return self.__hidden_unused
 
     @hidden_unused.setter
     def hidden_unused(self, hidden_unused: bool):
-        """bool: Set whether hidden state output is unused 
+        """bool: Set whether hidden state output is unused
         by subsequent layers."""
         self.__hidden_unused = hidden_unused
 
@@ -2719,7 +2719,7 @@ class RNN(Layer):
 
     @property
     def hidden_subscript_source(self) -> str:
-        """str: Get the source variable for hidden subscript 
+        """str: Get the source variable for hidden subscript
         assignment."""
         return self.__hidden_subscript_source
 
@@ -2782,9 +2782,9 @@ class SimpleRNNLayer(RNN):
             as input to another layer.
         return_type (str): Whether to return the hidden states, the
             last output in the output sequence or the full sequence.
-        hx_source (str): The name of the source layer for initial 
+        hx_source (str): The name of the source layer for initial
             hidden state.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -2826,11 +2826,11 @@ class SimpleRNNLayer(RNN):
             layer for initial hidden state.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
-        hidden_state_var (str): Inherited from RNN. Variable name 
+        hidden_state_var (str): Inherited from RNN. Variable name
             for hidden state output.
         hidden_unused (bool): Inherited from RNN. Whether hidden state
             output is unused.
@@ -2881,7 +2881,7 @@ class LSTMLayer(RNN):
             last output in the output sequence or the full sequence.
         hx_source (str): The name of the source layer for initial
             hidden state (used in encoder-decoder architectures).
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -2927,15 +2927,15 @@ class LSTMLayer(RNN):
             layer for initial hidden state.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
-        hidden_state_var (str): Inherited from RNN. Variable name 
+        hidden_state_var (str): Inherited from RNN. Variable name
             for hidden state output.
-        cell_state_var (str): Inherited from RNN. Variable name 
+        cell_state_var (str): Inherited from RNN. Variable name
             for cell state output.
-        hidden_unused (bool): Inherited from RNN. Whether hidden state 
+        hidden_unused (bool): Inherited from RNN. Whether hidden state
             output is unused.
         cell_unused (bool): Inherited from RNN. Whether cell state
             output is unused.
@@ -2987,7 +2987,7 @@ class GRULayer(RNN):
             last output in the output sequence or the full sequence.
         hx_source (str): The name of the source layer for initial
             hidden state (used in encoder-decoder architectures).
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -3029,13 +3029,13 @@ class GRULayer(RNN):
             layer for initial hidden state.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
-        hidden_state_var (str): Inherited from RNN. Variable name for 
+        hidden_state_var (str): Inherited from RNN. Variable name for
             hidden state output.
-        hidden_unused (bool): Inherited from RNN. Whether hidden state 
+        hidden_unused (bool): Inherited from RNN. Whether hidden state
             output is unused.
         hidden_subscript_source (str): Inherited from RNN. Source
             variable for hidden subscript assignment.
@@ -3067,7 +3067,7 @@ class GeneralLayer(Layer):
             the inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -3083,9 +3083,9 @@ class GeneralLayer(Layer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
 
@@ -3112,7 +3112,7 @@ class LinearLayer(GeneralLayer):
             inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -3132,9 +3132,9 @@ class LinearLayer(GeneralLayer):
             to this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -3218,7 +3218,7 @@ class FlattenLayer(GeneralLayer):
             the inputs originate.
         input_reused (bool): Whether the input to this layer is
             reused as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -3236,9 +3236,9 @@ class FlattenLayer(GeneralLayer):
             to this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -3305,18 +3305,18 @@ class EmbeddingLayer(GeneralLayer):
         actv_func (str): The type of the activation function.
         num_embeddings (int): The size of the dictionary of embeddings.
         embedding_dim (int): The size of each embedding vector.
-        padding_idx (int): If specified, the entries at padding_idx 
+        padding_idx (int): If specified, the entries at padding_idx
             are masked and do not contribute to the gradient.
             Default is None.
-        permute_in (bool): Whether to permute input dimensions before 
+        permute_in (bool): Whether to permute input dimensions before
             processing.
-        permute_out (bool): Whether to permute output dimensions after 
+        permute_out (bool): Whether to permute output dimensions after
             processing.
         name_module_input (str): The name of the layer from which
             the inputs originate.
         input_reused (bool): Whether the input to this layer is reused
             as input to another layer.
-        is_layer_call (bool): True if this represents a call to 
+        is_layer_call (bool): True if this represents a call to
             an already-defined layer (layer reuse).
         input_var (str): Input variable name for this layer.
         output_var (str): Output variable name for this layer.
@@ -3330,9 +3330,9 @@ class EmbeddingLayer(GeneralLayer):
         embedding_dim (int): The size of each embedding vector.
         padding_idx (int): If specified, the entries at padding_idx
             are masked.
-        permute_in (bool): Whether to permute input dimensions before 
+        permute_in (bool): Whether to permute input dimensions before
             processing.
-        permute_out (bool): Whether to permute output dimensions after 
+        permute_out (bool): Whether to permute output dimensions after
             processing.
         name_module_input (str): Inherited from Layer. The name of
             the layer from which the inputs originate.
@@ -3340,9 +3340,9 @@ class EmbeddingLayer(GeneralLayer):
             this layer is reused as input to another layer.
         is_layer_call (bool): Inherited from Layer. True if this is a
             call to an already-defined layer.
-        input_var (str): Inherited from Layer. Input variable name 
+        input_var (str): Inherited from Layer. Input variable name
             for this layer.
-        output_var (str): Inherited from Layer. Output variable name 
+        output_var (str): Inherited from Layer. Output variable name
             for this layer.
     """
     def __init__(
@@ -3533,7 +3533,7 @@ class Image(Feature):
 class Structured(Feature):
     """
     Represents features organized in a systematic manner, typically
-    with well-defined columns and rows, often found in tabular 
+    with well-defined columns and rows, often found in tabular
     datasets.
 
     Args:
@@ -4077,13 +4077,13 @@ class NN(BehaviorImplementation):
 
     @property
     def return_vars(self) -> str:
-        """str: Get the comma-separated string of variable names 
+        """str: Get the comma-separated string of variable names
            returned by forward/call method."""
         return self.__return_vars
 
     @return_vars.setter
     def return_vars(self, return_vars: str):
-        """str: Set the comma-separated string of variable names 
+        """str: Set the comma-separated string of variable names
            returned by forward/call method."""
         if return_vars is not None:
             parts = [part.strip() for part in return_vars.split(",")]
@@ -4127,7 +4127,7 @@ class NN(BehaviorImplementation):
 
     def resolve_var_chain(self):
         """Propagate NN-level input_var and return_vars down into
-        the first and last modules respectively. 
+        the first and last modules respectively.
         It should be called explicitly before code generation."""
         if not self.modules:
             return
@@ -4333,7 +4333,7 @@ class NN(BehaviorImplementation):
                         f"input_var is required for concatenate operation"
                     )
 
-                # Single-input operations (only need explicit 
+                # Single-input operations (only need explicit
                 # input if prev module is multi-output)
                 elif (
                     tn_type in [
@@ -4375,7 +4375,7 @@ class NN(BehaviorImplementation):
                     )
 
     def _module_names(self) -> set:
-        """Names of every module declared in this NN (layers, 
+        """Names of every module declared in this NN (layers,
         tensor_ops, sub_nns)."""
         return {m.name for m in self.modules}
 
@@ -4442,7 +4442,7 @@ class NN(BehaviorImplementation):
                 )
 
     def _validate_sub_nn_acyclic(self, errors: list) -> bool:
-        """Detect cycles in the sub-NN graph rooted at this NN. 
+        """Detect cycles in the sub-NN graph rooted at this NN.
            Returns True if a cycle was found."""
         def visit(nn: NN, stack: set) -> bool:
             if id(nn) in stack:
@@ -4480,7 +4480,7 @@ class NN(BehaviorImplementation):
             )
 
     def _validate_dataset_consistency(self, warnings: list):
-        """Surface mismatches between training and test datasets that 
+        """Surface mismatches between training and test datasets that
         usually indicate user error."""
         train, test = self.train_data, self.test_data
         if test is not None and train is None:

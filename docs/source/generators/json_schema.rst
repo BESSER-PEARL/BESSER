@@ -13,7 +13,7 @@ To generate the JSON Schema, create a ``JSONSchemaGenerator`` object, provide th
 (``network_model`` in the example) and call the ``generate`` method as shown:
 
 .. code-block:: python
-    
+
     from besser.BUML.metamodel.structural import (
         Class, Property, Method, Parameter,
         BinaryAssociation, Generalization, DomainModel,
@@ -149,7 +149,7 @@ The generator also supports **Smart Data Models** mode, which creates schemas co
 To generate Smart Data Models compatible schemas:
 
 .. code-block:: python
-    
+
     from besser.generators.json import JSONSchemaGenerator
 
     # Output directory for generated schemas
@@ -248,4 +248,3 @@ The ``JSONSchemaGenerator`` constructor accepts the following parameters:
 - ``model`` (DomainModel): An instance of the DomainModel class representing the B-UML model.
 - ``output_dir`` (str, optional): The output directory where the generated code will be saved. Defaults to ``<<current_directory>>/output`` in ``regular`` mode. In ``smart_data`` mode it is **required** — the per-class directories are created from it directly, so leaving it unset raises a ``TypeError``.
 - ``mode`` (str, optional): The generation mode, either ``'regular'`` or ``'smart_data'``. Defaults to ``'regular'``.
-

@@ -62,6 +62,3 @@ def mockup_to_buml(api_key: str, input_folder: str, navigation_image_path: str=N
                                           default_output_folder)
 
     print("✅ Processing completed successfully!")
-
-
-

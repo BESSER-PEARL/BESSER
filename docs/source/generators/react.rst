@@ -1,7 +1,7 @@
 React Generator
 ===============
 
-The React Generator produces a modern React frontend application from your GUI model. 
+The React Generator produces a modern React frontend application from your GUI model.
 It is used internally by the :doc:`full_web_app` generator to create the frontend.
 It is also one of the :doc:`Spec-Driven Agent's <../spec_driven_agent/index>`
 generator tools, so an agentic run can produce this frontend and then customise
@@ -210,7 +210,7 @@ The React Generator is typically used via the Full Web App Generator:
 .. code-block:: python
 
     from besser.generators.web_app import WebAppGenerator
-    
+
     gen = WebAppGenerator(domain_model, gui_model, output_dir="output")
     gen.generate()
 
@@ -219,7 +219,7 @@ Or standalone:
 .. code-block:: python
 
     from besser.generators.react import ReactGenerator
-    
+
     gen = ReactGenerator(domain_model, gui_model, output_dir="frontend")
     gen.generate()
 

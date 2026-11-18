@@ -1,8 +1,8 @@
 Model Serializer
 ================
 
-The serializer component enables serialization (convert into a byte stream) and deserialization of models using the 
-`Pickle <https://docs.python.org/3/library/pickle.html>`_ tool. 
+The serializer component enables serialization (convert into a byte stream) and deserialization of models using the
+`Pickle <https://docs.python.org/3/library/pickle.html>`_ tool.
 
 Model serialization
 -------------------
@@ -32,7 +32,7 @@ However, you can also specify the output directory and name of the serialized mo
 Model deserialization
 ---------------------
 
-To deserialize a model (for example a Model Domain of B-UML) you can use the ``load()`` method providing the model path 
+To deserialize a model (for example a Model Domain of B-UML) you can use the ``load()`` method providing the model path
 (including the file name) in the following way.
 
 .. code-block:: python

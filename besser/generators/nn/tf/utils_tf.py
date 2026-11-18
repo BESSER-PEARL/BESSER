@@ -19,7 +19,7 @@ class SetupLayerSyntax:
         layer (Layer): the BUML layer object.
         modules_details (dict): A dict storing the NN modules syntax
             and attributes.
-        permute_out (bool | None): Whether to add a permute tensorop 
+        permute_out (bool | None): Whether to add a permute tensorop
             after the layer. It is only relevant for PyTorch and used
             here just to facilitate shared processing logic.
         permute_in (bool | None): Whether to add a permute tensorop
@@ -207,7 +207,7 @@ class SetupLayerSyntax:
         cls_name = self.layer.__class__.__name__
         parent_cls = self.layer.__class__.mro()[1].__name__
 
-        # BatchNorm, LayerNorm, Dropout, Embedding, Pooling 
+        # BatchNorm, LayerNorm, Dropout, Embedding, Pooling
         # don't support activation
         unsupported = (
             parent_cls in ["NormalizationLayer", "LayerModifier"]
@@ -492,7 +492,7 @@ def _handle_pad(tensorop, modules_details, in_var):
     )
 
     # pad_amount is nested list: [[left, right], [top, bottom], ...]
-    # PyTorch F.pad order: 
+    # PyTorch F.pad order:
     # (left, right, top, bottom) -> last dims first
     # TensorFlow expects NHWC: [[N], [H], [W], [C]]
     # Need to map PyTorch reversed order back to spatial dimensions
@@ -563,7 +563,7 @@ def _check_all_2d_layers(tensorop, modules_details):
     """Check if all source layers produce 2D output."""
     for source_layer in tensorop.layers_of_tensors:
         if (
-            isinstance(source_layer, str) 
+            isinstance(source_layer, str)
             and source_layer + "_layer" in modules_details
         ):
             layer_details = modules_details[source_layer + "_layer"]
@@ -626,7 +626,7 @@ def _check_2d_tensor_sources(tensorop, modules_details):
 
 def _check_linear_input_2d(layer_obj, modules_details):
     """Check if LinearLayer input is 2D."""
-    if (not hasattr(layer_obj, 'name_module_input') 
+    if (not hasattr(layer_obj, 'name_module_input')
         or not layer_obj.name_module_input):
         return False
 
@@ -960,7 +960,7 @@ def _handle_split_syntax(tensorop, modules_details, in_var, prev_out_var,
     # If split_sizes is an int, it's the size of each chunk
     # If it's a list, it's the sizes of each chunk
     if isinstance(split_sizes, list):
-        # List of sizes: 
+        # List of sizes:
         # tf.split(x, num_or_size_splits=[32, 32], axis=1)
         sizes_str = str(split_sizes)
         return (

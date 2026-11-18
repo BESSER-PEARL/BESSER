@@ -6,11 +6,11 @@ def test_named_element():
     named_element: NamedElement = NamedElement(name="element1")
     assert named_element.name == "element1"
     assert named_element.is_derived == False  # Default value should be False
-    
+
     # Test setting is_derived
     named_element.is_derived = True
     assert named_element.is_derived == True
-    
+
     # Test initialization with is_derived
     derived_element: NamedElement = NamedElement(name="element2", is_derived=True)
     assert derived_element.is_derived == True
@@ -254,7 +254,7 @@ def test_generalization_set_initialization():
     assert class2.parents() == {class1}
     assert class3.parents() == {class1}
     assert class2.specializations() == set()
-    
+
 # Testing enumeration and literals initialization
 def test_enumeration_initialization():
     literal1: EnumerationLiteral = EnumerationLiteral(name="literal_1", owner=None)
@@ -263,7 +263,7 @@ def test_enumeration_initialization():
     enum: Enumeration = Enumeration(name="Enumeration", literals={literal1,literal2,literal3})
     assert len(enum.literals) == 3
     assert literal1.owner == enum
-    
+
 # Testing no duplicated literal names in an enumeration
 def test_duplicated_name_literal():
     with pytest.raises(ValueError) as excinfo:
@@ -428,31 +428,31 @@ def test_all_parents_and_inherited_attributes():
     attribute2: Property = Property(name="attr2", type=PrimitiveDataType("str"), multiplicity=Multiplicity(1, 1))
     attribute3: Property = Property(name="attr3", type=PrimitiveDataType("bool"), multiplicity=Multiplicity(1, 1))
     attribute4: Property = Property(name="attr4", type=PrimitiveDataType("float"), multiplicity=Multiplicity(1, 1))
-    
+
     # Create classes with their attributes
     class_grandparent: Class = Class(name="GrandParent", attributes={attribute1})
     class_parent1: Class = Class(name="Parent1", attributes={attribute2})
     class_parent2: Class = Class(name="Parent2", attributes={attribute3})
     class_child: Class = Class(name="Child", attributes={attribute4})
-    
+
     # Create generalizations
     generalization1: Generalization = Generalization(general=class_grandparent, specific=class_parent1)
     generalization2: Generalization = Generalization(general=class_grandparent, specific=class_parent2)
     generalization3: Generalization = Generalization(general=class_parent1, specific=class_child)
-    
+
     # Test all_parents()
     assert class_child.parents() == {class_parent1}
     assert class_child.all_parents() == {class_parent1, class_grandparent}
     assert class_parent1.all_parents() == {class_grandparent}
     assert class_parent2.all_parents() == {class_grandparent}
     assert class_grandparent.all_parents() == set()
-    
+
     # Test inherited_attributes()
     assert class_child.inherited_attributes() == {attribute1, attribute2}
     assert class_parent1.inherited_attributes() == {attribute1}
     assert class_parent2.inherited_attributes() == {attribute1}
     assert class_grandparent.inherited_attributes() == set()
-    
+
     # Test all_attributes() which includes own and inherited attributes
     assert class_child.all_attributes() == {attribute1, attribute2, attribute4}
     assert class_parent1.all_attributes() == {attribute1, attribute2}
@@ -524,21 +524,21 @@ def test_domain_model_elements_recalculation():
     # Create types
     class1 = Class(name="Class1")
     class2 = Class(name="Class2")
-    
+
     # Create associations
     end1 = Property(name="end1", type=class2)
     end2 = Property(name="end2", type=class1)
     association = BinaryAssociation(name="Assoc1", ends={end1, end2})
-    
+
     # Create generalization
     generalization = Generalization(general=class1, specific=class2)
-    
+
     # Create package
     package = Package(name="Package1", elements={class1})
-    
+
     # Create constraint
     constraint = Constraint(name="Constraint1", context=class1, expression="self.name <> ''", language="OCL")
-    
+
     # Create domain model
     domain_model = DomainModel(
         name="TestModel",
@@ -548,12 +548,12 @@ def test_domain_model_elements_recalculation():
         packages={package},
         constraints={constraint}
     )
-    
+
     # Check that elements are properly calculated
     expected_elements = {class1, class2, association, generalization, package, constraint}
     # Add primitive data types that are automatically included
     expected_elements.update(data_types)
-    
+
     assert domain_model.elements == expected_elements
 
 
@@ -562,10 +562,10 @@ def test_element_uncertainty_default():
     """Test that Element uncertainty defaults to 0.0"""
     class1 = Class(name="TestClass")
     assert class1.uncertainty == 0.0
-    
+
     property1 = Property(name="testProp", type=StringType)
     assert property1.uncertainty == 0.0
-    
+
     association_end = Property(name="end1", type=class1)
     assert association_end.uncertainty == 0.0
 
@@ -574,10 +574,10 @@ def test_element_uncertainty_initialization():
     """Test that Element uncertainty can be set during initialization"""
     class1 = Class(name="TestClass", uncertainty=0.5)
     assert class1.uncertainty == 0.5
-    
+
     property1 = Property(name="testProp", type=StringType, uncertainty=0.8)
     assert property1.uncertainty == 0.8
-    
+
     # Test with association end
     class2 = Class(name="TestClass2")
     association_end = Property(name="end1", type=class2, uncertainty=0.3)
@@ -587,21 +587,21 @@ def test_element_uncertainty_initialization():
 def test_element_uncertainty_setter_valid_values():
     """Test that uncertainty setter accepts valid values between 0 and 1"""
     class1 = Class(name="TestClass")
-    
+
     # Test boundary values
     class1.uncertainty = 0.0
     assert class1.uncertainty == 0.0
-    
+
     class1.uncertainty = 1.0
     assert class1.uncertainty == 1.0
-    
+
     # Test intermediate values
     class1.uncertainty = 0.5
     assert class1.uncertainty == 0.5
-    
+
     class1.uncertainty = 0.25
     assert class1.uncertainty == 0.25
-    
+
     class1.uncertainty = 0.999
     assert class1.uncertainty == 0.999
 
@@ -609,21 +609,21 @@ def test_element_uncertainty_setter_valid_values():
 def test_element_uncertainty_setter_invalid_values():
     """Test that uncertainty setter rejects invalid values outside [0,1]"""
     class1 = Class(name="TestClass")
-    
+
     # Test values greater than 1
     with pytest.raises(ValueError) as excinfo:
         class1.uncertainty = 1.1
     assert "Uncertainty must be a probability between 0 and 1 inclusive" in str(excinfo.value)
-    
+
     with pytest.raises(ValueError) as excinfo:
         class1.uncertainty = 2.0
     assert "Uncertainty must be a probability between 0 and 1 inclusive" in str(excinfo.value)
-    
+
     # Test negative values
     with pytest.raises(ValueError) as excinfo:
         class1.uncertainty = -0.1
     assert "Uncertainty must be a probability between 0 and 1 inclusive" in str(excinfo.value)
-    
+
     with pytest.raises(ValueError) as excinfo:
         class1.uncertainty = -1.0
     assert "Uncertainty must be a probability between 0 and 1 inclusive" in str(excinfo.value)
@@ -634,19 +634,19 @@ def test_element_uncertainty_inheritance():
     # Test with different Element subclasses
     class1 = Class(name="TestClass", uncertainty=0.2)
     assert class1.uncertainty == 0.2
-    
+
     property1 = Property(name="testProp", type=StringType, uncertainty=0.3)
     assert property1.uncertainty == 0.3
-    
+
     method1 = Method(name="testMethod", uncertainty=0.4)
     assert method1.uncertainty == 0.4
-    
+
     parameter1 = Parameter(name="testParam", type=IntegerType, uncertainty=0.5)
     assert parameter1.uncertainty == 0.5
-    
+
     enum1 = Enumeration(name="TestEnum", uncertainty=0.6)
     assert enum1.uncertainty == 0.6
-    
+
     literal1 = EnumerationLiteral(name="TestLiteral", uncertainty=0.7)
     assert literal1.uncertainty == 0.7
 
@@ -655,12 +655,12 @@ def test_element_uncertainty_with_associations():
     """Test uncertainty property with associations"""
     class1 = Class(name="Class1", uncertainty=0.2)
     class2 = Class(name="Class2", uncertainty=0.3)
-    
+
     end1 = Property(name="end1", type=class2, uncertainty=0.4)
     end2 = Property(name="end2", type=class1, uncertainty=0.5)
-    
+
     association = BinaryAssociation(name="TestAssoc", ends={end1, end2}, uncertainty=0.6)
-    
+
     assert class1.uncertainty == 0.2
     assert class2.uncertainty == 0.3
     assert end1.uncertainty == 0.4
@@ -672,9 +672,9 @@ def test_element_uncertainty_with_generalization():
     """Test uncertainty property with generalization"""
     parent_class = Class(name="Parent", uncertainty=0.1)
     child_class = Class(name="Child", uncertainty=0.2)
-    
+
     generalization = Generalization(general=parent_class, specific=child_class, uncertainty=0.3)
-    
+
     assert parent_class.uncertainty == 0.1
     assert child_class.uncertainty == 0.2
     assert generalization.uncertainty == 0.3
@@ -684,16 +684,16 @@ def test_element_uncertainty_with_multiplicity():
     """Test uncertainty property with multiplicity"""
     multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=5, uncertainty=0.4)
     assert multiplicity.uncertainty == 0.4
-    
+
     # Test with property that has multiplicity
     class1 = Class(name="TestClass")
     property1 = Property(
-        name="testProp", 
-        type=StringType, 
+        name="testProp",
+        type=StringType,
         multiplicity=multiplicity,
         uncertainty=0.7
     )
-    
+
     assert property1.uncertainty == 0.7
     assert property1.multiplicity.uncertainty == 0.4
 
@@ -702,13 +702,13 @@ def test_element_uncertainty_domain_model():
     """Test uncertainty property in domain model context"""
     class1 = Class(name="Class1", uncertainty=0.1)
     class2 = Class(name="Class2", uncertainty=0.2)
-    
+
     end1 = Property(name="end1", type=class2, uncertainty=0.3)
     end2 = Property(name="end2", type=class1, uncertainty=0.4)
     association = BinaryAssociation(name="Assoc1", ends={end1, end2}, uncertainty=0.5)
-    
+
     generalization = Generalization(general=class1, specific=class2, uncertainty=0.6)
-    
+
     domain_model = DomainModel(
         name="TestModel",
         types={class1, class2},
@@ -716,7 +716,7 @@ def test_element_uncertainty_domain_model():
         generalizations={generalization},
         uncertainty=0.8
     )
-    
+
     assert domain_model.uncertainty == 0.8
     assert class1.uncertainty == 0.1
     assert class2.uncertainty == 0.2
@@ -727,39 +727,39 @@ def test_element_uncertainty_domain_model():
 def test_element_uncertainty_type_validation():
     """Test that uncertainty property accepts float values"""
     class1 = Class(name="TestClass")
-    
+
     # Test with integer that should be converted to float
     class1.uncertainty = 1
     assert class1.uncertainty == 1.0
     assert isinstance(class1.uncertainty, float)
-    
+
     class1.uncertainty = 0
     assert class1.uncertainty == 0.0
     assert isinstance(class1.uncertainty, float)
-    
+
     # Test with explicit float
     class1.uncertainty = 0.5
     assert class1.uncertainty == 0.5
     assert isinstance(class1.uncertainty, float)
-    
+
 
 def test_property_is_id_roundtrip():
     """Test that is_id attribute survives a simulated JSON round-trip."""
     json_data = {
         "name": "id_attr",
         "isId": True,
-        "isOptional": False 
+        "isOptional": False
     }
-    
+
     prop = Property(name=json_data["name"], type=StringType, is_id=json_data["isId"], is_optional=json_data["isOptional"])
-    
+
     assert prop.is_id is True
-    
+
     output_json = {
         "name": prop.name,
         "isId": prop.is_id
     }
-    
+
     assert output_json["isId"] is True
 
 
@@ -768,21 +768,21 @@ def test_property_is_id_validation():
     # Check default value (is_id should be False by default)
     prop_default = Property(name="normal_attr", type=StringType)
     assert prop_default.is_id is False
-    
+
     # Check correct initialization as an identifier
     prop = Property(name="id_attr", type=StringType, is_id=True)
     assert prop.is_id is True
     assert prop.is_optional is False
-    
+
     # Check validation rule: conflict between is_id and is_optional during initialization
     with pytest.raises(ValueError, match="cannot be both an identifier"):
         Property(name="invalid_prop", type=StringType, is_id=True, is_optional=True)
-        
+
     # Check validation rule: setting is_id=True on an already optional property
     prop_opt = Property(name="opt_to_id", type=StringType, is_optional=True)
     with pytest.raises(ValueError, match="cannot be both an identifier"):
         prop_opt.is_id = True
-    
+
     # Check validation rule: setting is_optional=True on an already identifier property
     prop_id = Property(name="id_to_opt", type=StringType, is_id=True)
     with pytest.raises(ValueError, match="cannot be both an identifier"):

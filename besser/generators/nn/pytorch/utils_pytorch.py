@@ -86,7 +86,7 @@ class SetupLayerSyntax:
         lyr_name = self.layer.name
 
         # Map activation function names to PyTorch layer classes
-        activs = {"relu": "ReLU", "leaky_relu": "LeakyReLU", 
+        activs = {"relu": "ReLU", "leaky_relu": "LeakyReLU",
                   "sigmoid": "Sigmoid", "softmax": "Softmax",
                   "tanh": "Tanh", "gelu": "GELU"}
         pytorch_actv = activs.get(actv_func, actv_func.capitalize())
@@ -233,7 +233,7 @@ class SetupLayerSyntax:
                 f"bias={bs})"
             )
             # Clear actv_func so setup_actv_func() won't create a
-            # separate activation layer (activation is already handled 
+            # separate activation layer (activation is already handled
             # internally by the nonlinearity parameter)
             self.layer.actv_func = None
         else:
@@ -519,14 +519,14 @@ def _handle_pad_pytorch(tensorop, modules_details, in_var, prev_out_var,
         else 'constant'
     )
     pad_value = (
-        tensorop.pad_value 
+        tensorop.pad_value
         if hasattr(tensorop, 'pad_value') and tensorop.pad_value is not None
         else 0
     )
 
     # pad_amount is nested list: [[left, right], [top, bottom], ...]
     # PyTorch F.pad expects flat tuple in reverse dimension order
-    # For 2D: [[left, right], [top, bottom]] -> 
+    # For 2D: [[left, right], [top, bottom]] ->
     # (left, right, top, bottom)
     pt_pad = []
     for dim_pad in pad_amount:
@@ -848,7 +848,7 @@ def get_rnn_hidden_var(layer_details, base_module):
     Get the correct variable name for RNN hidden state in PyTorch.
 
     For return_type="both": hidden var is at index 4 (e.g., x_1_h)
-    For return_type="hidden": hidden var is at index 1 after [-1] 
+    For return_type="hidden": hidden var is at index 1 after [-1]
     extraction (e.g., x_1)
 
     Arguments:
@@ -865,7 +865,7 @@ def get_rnn_hidden_var(layer_details, base_module):
             # Hidden variable is separate (x_1_h)
             return layer_details[4]
         else:
-            # For return_type="hidden", hidden is in index 1 
+            # For return_type="hidden", hidden is in index 1
             # after [-1] extraction
             return layer_details[1]
     elif len(layer_details) > 4:

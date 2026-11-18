@@ -72,4 +72,3 @@ that repository, then the submodule pointer updated in BESSER.
 * Run the WME frontend locally (``npm run dev`` in the WME repo or submodule) and confirm the new palette
   items, properties, and serialization work against the backend.
 * Run automated checks: ``python -m pytest`` for BESSER; ``npm run lint`` and ``npm run build:webapp`` for WME.
-

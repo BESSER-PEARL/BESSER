@@ -62,6 +62,3 @@ class CompeletedCodeGenerator(GeneratorInterface):
                 )
             f.write(generated_code)
             print("Code generated in the location: " + file_path)
-
-
-

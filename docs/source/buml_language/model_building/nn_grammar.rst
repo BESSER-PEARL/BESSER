@@ -5,10 +5,10 @@ Neural networks (NNs) can be described using various notations.
 we have designed a textual notation for their definition, supported by a grammar we
 developed to instantiate the concepts of the metamodel.
 
-A textual example of the neural network (NN) model is shown below. 
-The model definition begins by specifying the NN’s name (my_model). 
-Next, the layers are defined outlining three layers (l1, l2, and l3), 
-with l1 and l3 being 2D Convolutional layers, and l2 as a Pooling layer. Then, 
+A textual example of the neural network (NN) model is shown below.
+The model definition begins by specifying the NN’s name (my_model).
+Next, the layers are defined outlining three layers (l1, l2, and l3),
+with l1 and l3 being 2D Convolutional layers, and l2 as a Pooling layer. Then,
 the modules definition specifies the order of the layers.
 Finally, hyperparameters are defined, such as the “adam” optimiser.
 

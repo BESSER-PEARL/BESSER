@@ -1608,4 +1608,3 @@ class Phase3RepairMixin:
                     shutil.rmtree(path)
                 except Exception:
                     pass
-

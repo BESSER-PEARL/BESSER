@@ -27,7 +27,7 @@ copyright = f'{year} {author}. All Rights Reserved'
 
 extensions = [
     'sphinx.ext.duration',  # measure durations of Sphinx processing
-    'sphinx.ext.doctest',  
+    'sphinx.ext.doctest',
     'sphinx.ext.autodoc',  # include documentation from docstrings
     'sphinx.ext.autosummary',  # generate autodoc summaries
     'sphinx.ext.intersphinx',  # link to other projects’ documentation

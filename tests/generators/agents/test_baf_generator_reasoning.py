@@ -200,4 +200,3 @@ class TestBAFGeneratorReasoning:
 
         workspace_dir = os.path.join(str(tmp_path), "tmp", "cinema")
         assert os.path.isdir(workspace_dir)
-

@@ -155,11 +155,11 @@ def test_clean_json_response_strips_markdown_fence():
 ```"""
     cleaned = clean_json_response(fenced)
     assert cleaned == '{"className": "User"}'
-    
+
 def test_parse_json_safely_valid_json():
     result = parse_json_safely('{"key": "value"}')
     assert result == {"key": "value"}
-    
+
 
 def test_parse_json_safely_invalid_json():
     result = parse_json_safely('not json at all')
@@ -171,21 +171,21 @@ def test_convert_spec_json_to_buml_creates_valid_structure():
     """Test that convert_spec_json_to_buml creates proper BESSER WME / BUML JSON"""
     system_spec = _mock_system_spec()
     result = convert_spec_json_to_buml(system_spec)
-    
+
     # Verify top-level structure
     assert "title" in result
     assert "model" in result
     assert "nodes" in result["model"]
     assert "edges" in result["model"]
-    
+
     # Verify classes are created
     class_nodes = [n for n in result["model"]["nodes"] if n.get("type") == "class"]
     assert len(class_nodes) >= 2  # Person and Car
-    
+
     # Verify attributes are created
     attributes = [a for n in class_nodes for a in n["data"]["attributes"]]
     assert len(attributes) >= 4  # name, age for Person; model, year for Car
-    
+
     # Verify methods are created
     methods = [m for n in class_nodes for m in n["data"]["methods"]]
     assert len(methods) >= 1  # getName for Person
@@ -211,13 +211,13 @@ def test_convert_spec_json_to_buml_handles_void_return_type():
         ],
         "relationships": []
     }
-    
+
     result = convert_spec_json_to_buml(system_spec)
-    
+
     # Find the method row
     methods = [m for n in result["model"]["nodes"] for m in n["data"]["methods"]]
     assert len(methods) == 1
-    
+
     method = methods[0]
     # Void return type should result in empty string at the end
     assert method["name"].endswith(": ")
@@ -227,10 +227,10 @@ def test_convert_spec_json_to_buml_creates_relationships():
     """Test that relationships are properly converted"""
     system_spec = _mock_system_spec()
     result = convert_spec_json_to_buml(system_spec)
-    
+
     edges = result["model"]["edges"]
     assert len(edges) >= 1
-    
+
     # Check first relationship structure
     rel = edges[0]
     assert "id" in rel
@@ -244,7 +244,7 @@ def test_convert_spec_json_to_buml_handles_custom_title():
     """Test that custom title is applied"""
     system_spec = _mock_system_spec()
     result = convert_spec_json_to_buml(system_spec, title="My Custom Diagram")
-    
+
     assert result["title"] == "My_Custom_Diagram"
 
 
@@ -280,15 +280,15 @@ def test_kg_to_plantuml_returns_cleaned_diagram(mock_post, mock_file):
     mock_response.ok = True
     mock_response.json.return_value = _mock_openai_api_response(_mock_plantuml_response())
     mock_post.return_value = mock_response
-    
+
     result = kg_to_plantuml('fake_path.ttl', 'fake_token')
-    
+
     # Verify file was read
     mock_file.assert_called_once_with('fake_path.ttl', encoding='utf-8')
-    
+
     # Verify API was called
     assert mock_post.called
-    
+
     # Verify result is cleaned PlantUML
     assert result.startswith('@startuml')
     assert result.endswith('@enduml')
@@ -308,7 +308,7 @@ def test_kg_to_plantuml_handles_api_error(mock_post, mock_file):
         }
     })
     mock_post.return_value = mock_response
-    
+
     # The upstream error carries the status, never the provider's response body
     with pytest.raises(LLMUpstreamError, match="OpenAI API call failed: HTTP 401") as excinfo:
         kg_to_plantuml('fake_path.ttl', 'fake_token')
@@ -429,7 +429,7 @@ def test_kg_to_buml_handles_empty_response(mock_post, mock_file):
         ]
     }
     mock_post.return_value = mock_response
-    
+
     with pytest.raises(LLMUpstreamError, match="empty completion"):
         kg_to_buml('fake_path.json', 'fake_token')
 
@@ -442,7 +442,7 @@ def test_kg_to_buml_handles_invalid_json(mock_post, mock_file):
     mock_response.ok = True
     mock_response.json.return_value = _mock_openai_api_response("not valid json")
     mock_post.return_value = mock_response
-    
+
     with pytest.raises(LLMAnswerError, match="Failed to parse JSON"):
         kg_to_buml('fake_path.json', 'fake_token')
 
@@ -456,7 +456,7 @@ def test_kg_to_buml_handles_api_failure(mock_post, mock_file):
     mock_response.status_code = 401
     mock_response.text = "Unauthorized"
     mock_post.return_value = mock_response
-    
+
     with pytest.raises(LLMUpstreamError, match="OpenAI API call failed: HTTP 401") as excinfo:
         kg_to_buml('fake_path.json', 'fake_token')
     assert "Unauthorized" not in str(excinfo.value)
@@ -488,9 +488,9 @@ def test_kg_to_buml_uses_specified_model(mock_post, mock_file):
     mock_response.ok = True
     mock_response.json.return_value = _mock_openai_api_response(_mock_gpt_json_response())
     mock_post.return_value = mock_response
-    
+
     kg_to_buml('fake_path.json', 'fake_token', openai_model='gpt-3.5-turbo')
-    
+
     # Verify the model parameter in the API call
     call_args = mock_post.call_args
     payload = call_args[1]['json']

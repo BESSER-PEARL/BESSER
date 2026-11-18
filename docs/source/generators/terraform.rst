@@ -1,8 +1,8 @@
 Terraform Generator
 ====================
 
-BESSER offers a code generator designed to facilitate the multi-cloud deployment of your applications. This generator takes 
-as input a :doc:`deployment architecture model <../buml_language/model_types/deployment>` specified with B-UML. Within this 
+BESSER offers a code generator designed to facilitate the multi-cloud deployment of your applications. This generator takes
+as input a :doc:`deployment architecture model <../buml_language/model_types/deployment>` specified with B-UML. Within this
 model, you can define the specific characteristics of your cloud infrastructure environment and the containerized applications to be deployed.
 
 To create this deployment model using B-UML, we recomend to use :doc:`the grammar for deployment models <../buml_language/model_building/deployment_grammar>`
@@ -27,11 +27,11 @@ Basic Usage Example
    creates the directory immediately, so leaving it unset raises a ``TypeError``.
 
 
-Although B-UML enables the modeling of public clusters for different cloud providers and on-premises, currently the 
+Although B-UML enables the modeling of public clusters for different cloud providers and on-premises, currently the
 code generator supports the creation of Terraform files for AWS and Google Cloud Platform (GCP) only.
 
-In addition to giving the code generator your B-UML deployment model, you'll also need to provide a configuration 
-file specific to your chosen cloud provider. This file includes provider details (sometimes sensitive data), like the 
+In addition to giving the code generator your B-UML deployment model, you'll also need to provide a configuration
+file specific to your chosen cloud provider. This file includes provider details (sometimes sensitive data), like the
 login credentials necessary for Terraform deployment.
 
 **Configuration file for AWS**
@@ -92,15 +92,15 @@ For GCP with a cluster named "my-cluster", the folder structure would be:
 Multiple Clusters and Network Configuration
 -------------------------------------------
 
-The :doc:`B-UML deployment model <../buml_language/model_types/deployment>` supports multiple clusters for multiple 
-cloud providers. For public clusters, there is an attribute called `net_config`. If `net_config` is set to `True` (which is 
+The :doc:`B-UML deployment model <../buml_language/model_types/deployment>` supports multiple clusters for multiple
+cloud providers. For public clusters, there is an attribute called `net_config`. If `net_config` is set to `True` (which is
 the default), the generator will create the minimum network and subnetwork configurations required for each cloud provider.
 This way, you won't have to worry about modeling the networks and subnets as they will be configured automatically.
 
 Launching Your Terraform Code
 -----------------------------
 
-To launch your Terraform code, the generator also creates a setup file that initializes and applies the Terraform configuration. 
+To launch your Terraform code, the generator also creates a setup file that initializes and applies the Terraform configuration.
 Here is an example of the generated `setup.bat`:
 
 To run the setup script, use the following command in your terminal:

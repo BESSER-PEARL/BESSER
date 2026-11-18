@@ -1,7 +1,7 @@
 import enum
 from typing import List, Optional
 from sqlalchemy import (
-    create_engine, Column, ForeignKey, Table, Text, Boolean, String, Date, 
+    create_engine, Column, ForeignKey, Table, Text, Boolean, String, Date,
     Time, DateTime, Float, Integer, Enum
 )
 from sqlalchemy.orm import (

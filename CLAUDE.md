@@ -134,6 +134,9 @@ variables are documented in `docs/source/web_editor_backend.rst`. Backend facts 
   is `models/diagram_v4.py` (exported to `schemas/diagram-v4.schema.json`, which the editor and the modeling
   agent copy) with the prose in `docs/source/migrations/uml-v4-shape.md`; a converter field change updates
   both and reruns `python scripts/export_diagram_schema.py` (CI fails on a stale schema).
+- `BESSER_LOCAL_TOKEN` (set only by the desktop app for its local backend) makes every HTTP request need the
+  `X-BESSER-Local-Token` header (WebSockets: the `token` query parameter); unset, nothing is checked
+  (`middleware/local_token.py`).
 - No per-client rate limiting; the only throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on
   spec-driven runs (429 when full, 409 when that run id is already active).
 

@@ -329,6 +329,10 @@ class BackendSettings(BaseSettings):
                     "Read per store.")
 
     # -- Other services ----------------------------------------------------------
+    local_token: SecretStr = Field(
+        SecretStr(""), validation_alias="BESSER_LOCAL_TOKEN",
+        description="Per-launch token the desktop app gives its local backend; when set, every HTTP "
+                    "request must carry it in X-BESSER-Local-Token (401 otherwise). Unset: no check.")
     cors_origins: str = Field(
         "", validation_alias="CORS_ORIGINS",
         description="Comma-separated allowed origins; unset keeps the built-in list.")

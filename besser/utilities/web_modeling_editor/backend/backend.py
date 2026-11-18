@@ -38,7 +38,11 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEFAULT_CORS_ORIGINS,
     MAX_REQUEST_SIZE,
 )
-from besser.utilities.web_modeling_editor.backend.middleware import setup_middleware
+from besser.utilities.web_modeling_editor.backend.middleware import (
+    LOCAL_TOKEN_HEADER,
+    LocalTokenMiddleware,
+    setup_middleware,
+)
 
 # Backend response models
 from besser.utilities.web_modeling_editor.backend.models.responses import (
@@ -292,6 +296,9 @@ app = FastAPI(
 # Security middlewares (applied before CORS so headers are set on all responses)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestSizeLimitMiddleware)
+# Desktop sidecar only (BESSER_LOCAL_TOKEN): inside CORS, so a 401 still carries the CORS headers
+# the editor needs to read it, and CORS answers preflights before they reach it.
+app.add_middleware(LocalTokenMiddleware, token=get_settings().local_token.get_secret_value())
 
 # Configure CORS middleware
 _cors_env = get_settings().cors_origins
@@ -304,7 +311,7 @@ app.add_middleware(
     # Idempotency-Key lets the spec-driven client safely retry a run start
     # that failed at the transport layer (see spec_driven_router).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
-                   "Authorization", "Idempotency-Key"],
+                   "Authorization", "Idempotency-Key", LOCAL_TOKEN_HEADER],
     expose_headers=["Content-Disposition", "X-BESSER-Run-Id"],
 )
 

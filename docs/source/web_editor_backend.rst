@@ -469,7 +469,7 @@ contexts.
 Middleware and Request Security
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Four middlewares wrap every request, outermost first:
+Five middlewares wrap every request, outermost first:
 
 - **Request logging** (``middleware/request_logging.py``) -- a UUID request ID,
   timing, and a warning for any request slower than one second.
@@ -477,8 +477,14 @@ Four middlewares wrap every request, outermost first:
   built-in ``DEFAULT_CORS_ORIGINS``. Credentials are allowed; methods are
   ``GET``/``POST``/``PUT``/``DELETE``/``OPTIONS``; the allowed request headers
   are ``Content-Type``, ``X-GitHub-Session``, ``Content-Disposition``,
-  ``Authorization`` and ``Idempotency-Key``, and ``Content-Disposition`` plus ``X-BESSER-Run-Id`` are
-  exposed to the browser.
+  ``Authorization``, ``Idempotency-Key`` and ``X-BESSER-Local-Token``, and ``Content-Disposition`` plus
+  ``X-BESSER-Run-Id`` are exposed to the browser.
+- **Local token** (``middleware/local_token.py``) -- only when ``BESSER_LOCAL_TOKEN`` is set, which
+  the desktop app does for the backend it runs on ``127.0.0.1``: every HTTP request, ``/health`` and
+  the SSE streams included, must carry that value in the ``X-BESSER-Local-Token`` header, or gets
+  ``401`` with ``{"detail": "missing or invalid local token"}`` (constant-time comparison). CORS
+  preflights need no token. Unset or empty (every hosted deployment), nothing is checked. The agent
+  simulator's WebSocket keeps its own first-frame authentication.
 - **Request size limit** -- bodies over **50 MB** are rejected with ``413``,
   checked both from ``Content-Length`` and from the read body so the header
   cannot be spoofed. This is a global ceiling on top of the per-file limits
@@ -1068,6 +1074,9 @@ demo token are on ``BackendSettings``; the rest are on the agent's
 
 - ``CORS_ORIGINS`` -- Comma-separated allowed origins; overrides the built-in
   default list
+- ``BESSER_LOCAL_TOKEN`` -- Set by the desktop app for its local backend only:
+  every HTTP request must then send it in ``X-BESSER-Local-Token`` (see
+  Middleware and Request Security). Never set it on a shared deployment.
 - ``WME_NODE_SERVER_URL`` -- WME Node server used by ``/get-svg`` for headless
   SVG rendering (default ``http://localhost:8080``)
 - ``FEEDBACK_EMAIL`` -- Email recipients for feedback (comma-separated)

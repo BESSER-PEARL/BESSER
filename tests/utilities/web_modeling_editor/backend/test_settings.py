@@ -244,6 +244,8 @@ ROWS = [
      lambda: _get("USER_TOKENS_PATH"), lambda s: s.user_tokens_path),
     ("session_store_path", "SESSION_STORE_PATH", None,
      lambda: _get("SESSION_STORE_PATH", "<default>"), _new_session_store_path),
+    ("local_token", "BESSER_LOCAL_TOKEN", "",
+     lambda: _get("BESSER_LOCAL_TOKEN", ""), lambda s: _secret(s.local_token)),
     ("cors_origins", "CORS_ORIGINS", "",
      lambda: _get("CORS_ORIGINS", ""), lambda s: s.cors_origins),
     ("wme_node_server_url", "WME_NODE_SERVER_URL", "http://localhost:8080",

@@ -63,8 +63,8 @@ python -m pytest tests/utilities/web_modeling_editor/backend/spec_driven
 
 The Spec-Driven Agent's shell tests use a bubblewrap sandbox. Where it cannot
 start (no `bwrap`, or no unprivileged user namespaces, e.g. on Windows or
-macOS), `tests/spec_driven_agent/conftest.py` runs them unconfined with a
-warning; `test_shell_sandbox.py` sets its own policy either way.
+macOS), `tests/conftest.py` runs them (and every other test that starts a
+sandboxed command) unconfined with a warning; `test_shell_sandbox.py` sets its own policy either way.
 
 ---
 
@@ -88,12 +88,13 @@ warning; `test_shell_sandbox.py` sets its own policy either way.
 
 - **`tests/conftest.py`** — base domain models for the whole suite:
   `library_book_author_model`, `employee_self_assoc_model`,
-  `simple_library_book_model`, and the Player/Team models for OCL tests.
+  `simple_library_book_model`, the Player/Team models for OCL tests, and the
+  shell-sandbox fallback (above).
 - **`tests/generators/conftest.py`** — `library_model_with_enum`,
   `library_model_with_inheritance`, and an import-cycle breaker for
   `BAFGenerator`.
-- **`tests/spec_driven_agent/conftest.py`** — sandbox fallback (above) and an
-  autouse fixture that keeps tests off the network model catalog.
+- **`tests/spec_driven_agent/conftest.py`** — autouse fixtures that close
+  shell sessions and keep tests off the network model catalog.
 - Area-local conftests under `tests/BUML/metamodel/bpmn/`,
   `tests/BUML/notations/ocl/`, and the converter conftests, which fall back to
   a `MagicMock` for optional backend dependencies only when the real package

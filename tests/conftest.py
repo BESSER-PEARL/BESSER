@@ -10,6 +10,7 @@ the ``tests/`` directory without explicit imports.
 """
 
 import os
+import warnings
 
 import pytest
 
@@ -24,6 +25,37 @@ from besser.BUML.metamodel.structural import (  # noqa: E402
     Enumeration, EnumerationLiteral,
     StringType, IntegerType, FloatType, BooleanType, DateType,
 )
+
+
+def pytest_configure(config):
+    """Keep the shell tests runnable where no namespace sandbox can start.
+
+    Here, in the root conftest, so that it holds for every part of the suite: the generator tests
+    that run the Spec-Driven Agent's probes need it as much as ``tests/spec_driven_agent``, and a
+    conftest below ``tests/`` is not loaded when its directory is not collected (CI's second half
+    runs ``tests --ignore=tests/spec_driven_agent``).
+
+    ``run_command`` fails closed when the sandbox is mandatory and bubblewrap
+    cannot run — no package, or a kernel/container that forbids unprivileged
+    user namespaces. That is the right production behaviour and the wrong one
+    for a developer box, where it would turn every pre-existing shell test red
+    for a reason that has nothing to do with the test. ``test_shell_sandbox``
+    sets the policy explicitly and is unaffected either way.
+    """
+    from besser.spec_driven_agent.execution import sandbox
+
+    if os.environ.get(sandbox.SANDBOX_POLICY_ENV):
+        return
+    if not sandbox.sandbox_supported_platform():
+        return
+    problem = sandbox.sandbox_selftest_error()
+    if problem:
+        os.environ[sandbox.SANDBOX_POLICY_ENV] = "off"
+        warnings.warn(
+            "No shell sandbox on this host "
+            f"({problem}); running the shell tests unconfined.",
+            stacklevel=1,
+        )
 
 
 # ---------------------------------------------------------------------------

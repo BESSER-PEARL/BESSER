@@ -599,7 +599,9 @@ def test_output_paths_differing_only_in_case_are_refused(tmp_path, case_sensitiv
     b"'a' + get_key()",
     b"'x'  # note",
     b"'x\\'",
-    b'"x"',
+    b'"x\\"',
+    b'"x" + get_key()',
+    b"'x\"",
 ])
 def test_django_does_not_carry_over_anything_but_a_plain_key(line):
     from besser.generators.django import DjangoGenerator
@@ -611,14 +613,26 @@ def test_django_does_not_carry_over_anything_but_a_plain_key(line):
 
 
 @pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
-def test_django_carries_a_plain_key_over(ending):
+@pytest.mark.parametrize("quote", [b"'", b'"'])  # startproject's template / after its `black` pass
+def test_django_carries_a_plain_key_over(ending, quote):
     from besser.generators.django import DjangoGenerator
 
     settings = "s/s/settings.py"
-    previous = {settings: b"SECRET_KEY = 'django-insecure-!@#$%^&*(-_=+)'" + ending}
-    generated = {settings: b"SECRET_KEY = 'fresh'\nB = 2\n"}
+    key = b"SECRET_KEY = " + quote + b"django-insecure-!@#$%^&*(-_=+)" + quote
+    previous = {settings: key + ending}
+    generated = {settings: b"SECRET_KEY = " + quote + b"fresh" + quote + b"\nB = 2\n"}
     kept = DjangoGenerator(_shelf(), "s", "a")._keep_generated_values(previous, generated)
-    assert kept[settings] == b"SECRET_KEY = 'django-insecure-!@#$%^&*(-_=+)'\nB = 2\n"
+    assert kept[settings] == key + b"\nB = 2\n"
+
+
+@pytest.mark.parametrize("quote", [b"'", b'"'])
+def test_django_keeps_the_key_out_of_the_record_in_either_quote_style(quote):
+    from besser.generators.django import DjangoGenerator
+
+    settings = "s/s/settings.py"
+    files = {settings: b"A = 1\nSECRET_KEY = " + quote + b"django-insecure-k" + quote + b"\nB = 2\n"}
+    recorded = DjangoGenerator(_shelf(), "s", "a")._without_secrets(files)
+    assert recorded[settings] == b"A = 1\nSECRET_KEY = 'not-in-the-record'\nB = 2\n"
 
 
 def _web_app(tmp_path, agent_config):

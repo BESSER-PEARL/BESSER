@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 #    Django Generator
 ##############################
 # One plain literal, as startproject writes it: the record is a file, so it must not supply code.
-_SECRET_KEY_LINE = re.compile(rb"^SECRET_KEY = '[^'\\\r\n]*'(?=\r?$)", re.MULTILINE)
+# Single-quoted is Django's template; startproject reformats its files with `black` when one is on PATH,
+# which double-quotes the key. Either way the literal holds no quote or backslash.
+_SECRET_KEY_LINE = re.compile(rb"""^SECRET_KEY = (?:'[^'\\\r\n]*'|"[^"\\\r\n]*")(?=\r?$)""", re.MULTILINE)
 _RECORDED_SECRET_KEY = b"SECRET_KEY = 'not-in-the-record'"
 
 

@@ -90,6 +90,13 @@ jobs:
       - name: File size
         # No .py file over 1000 lines outside the allowlist, whose counts only shrink.
         run: python scripts/check_file_size.py
+      # The desktop app installs the backend from this lock with --require-hashes;
+      # uv keeps the committed pins as preferences, so this fails only when a
+      # requirement file changed without a refresh (or PyPI changed a pinned file).
+      - name: Desktop lock is current (requirements-desktop.lock)
+        run: |
+          pip install uv==0.11.32
+          python scripts/lock_desktop.py --check
 
   typecheck:
     # Pyright ratchet (basic mode, [tool.pyright] in pyproject.toml): fails when

@@ -51,7 +51,11 @@ lint-imports            # pip install import-linter==2.15
 python scripts/typecheck.py   # pyright ratchet; pip install pyright==1.1.408
 python scripts/check_file_size.py   # no .py over 1000 lines outside its allowlist
 python scripts/export_diagram_schema.py --check   # schemas/diagram-v4.schema.json is current (CI: openapi job)
+python scripts/lock_desktop.py --check   # requirements-desktop.lock is current; needs uv==0.11.32 and PyPI
 ```
+A change to `requirements.txt` or the backend's `requirements.txt` is committed with a refreshed
+`requirements-desktop.lock` (`python scripts/lock_desktop.py`): the desktop app installs the backend only from
+that hash-locked file.
 `scripts/typecheck.py` runs pyright in basic mode (`[tool.pyright]`) and fails when the error count rises
 above its `BASELINE`; lower `BASELINE` in the same change when you remove errors, never raise it.
 `scripts/check_file_size.py` fails on a `.py` file over 1000 lines unless `ALLOWLIST` records it, and on an

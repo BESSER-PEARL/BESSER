@@ -177,6 +177,29 @@ failure. ``torch`` and ``tensorflow`` are needed only to *run* the generated
 neural-network code, not to run ``tests/generators/nn/``, which passes without
 them.
 
+Changing a requirement file
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The desktop app (in the Web Modeling Editor repository) bundles this backend
+into its own Python and installs its dependencies only from
+``requirements-desktop.lock``, with ``pip install --require-hashes --no-deps``.
+The lock is resolved from ``requirements.txt`` and the backend's
+``requirements.txt`` for Python 3.11 on Linux, macOS (arm64 and x64) and
+Windows. After changing either file, refresh it and commit the result; CI's
+``lint`` job fails while it is stale:
+
+.. code-block:: bash
+
+   pip install uv==0.11.32
+   python scripts/lock_desktop.py            # refresh after a requirement change
+   python scripts/lock_desktop.py --upgrade  # move every pin forward
+   python scripts/lock_desktop.py --check    # what CI runs
+
+uv keeps the committed pins unless a requirement change forces a new one. A
+cap the bundle needs beyond the requirement files (for example a package that
+dropped the macOS x64 wheels) goes in ``BUNDLE_CONSTRAINTS`` in the script,
+with its reason.
+
 Verify the install
 ~~~~~~~~~~~~~~~~~~
 

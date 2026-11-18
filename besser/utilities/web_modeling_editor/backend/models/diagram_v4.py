@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 # Version of the schema file, not of the model format (that is ``version`` = "4.x.y" on a model).
 # Bump the major on a change that rejects JSON the previous schema accepted, else the minor.
-DIAGRAM_SCHEMA_VERSION = "1.0.0"
+DIAGRAM_SCHEMA_VERSION = "1.1.0"
 
 V4_MODEL_VERSION_PATTERN = r"^4\."
 
@@ -363,7 +363,8 @@ class StateCodeBlockNode(_Node):
 
 class StateTransitionData(EdgeData):
     guard: str | None = None
-    params: dict[str, str] | None = None
+    params: list[str] | dict[str, str] | None = Field(
+        default=None, description="The event's parameters, in order; older files hold a {'0': ..., '1': ...} dict.")
 
 
 class StateTransitionEdge(_Edge):

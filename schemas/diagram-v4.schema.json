@@ -7754,6 +7754,12 @@
         "params": {
           "anyOf": [
             {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
               "additionalProperties": {
                 "type": "string"
               },
@@ -7764,6 +7770,7 @@
             }
           ],
           "default": null,
+          "description": "The event's parameters, in order; older files hold a {'0': ..., '1': ...} dict.",
           "title": "Params"
         },
         "points": {
@@ -8308,7 +8315,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it.",
-  "diagramSchemaVersion": "1.0.0",
+  "diagramSchemaVersion": "1.1.0",
   "oneOf": [
     {
       "$ref": "#/$defs/ClassDiagram"

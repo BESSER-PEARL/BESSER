@@ -496,7 +496,7 @@ type StateCodeBlockData = {
 {
   name?: string;            // edge label
   guard?: string;           // optional guard expression in [brackets]
-  params: { [key: string]: string };  // ordered dictionary of parameters; v3 stored as { '0', '1', ... }
+  params?: string[];        // the event's parameters, in order; older files hold { '0': ..., '1': ... }
   points: IPoint[];
 }
 ```
@@ -510,10 +510,10 @@ type StateCodeBlockData = {
 - All other state element types each map 1:1 to a v4 node with the same
   type name (no rename).
 - A `StateCodeBlock` is its own node in v4 (was not parented in v3).
-- `StateTransition.params` is normalized to a dict in v4 just like v3 —
-  pass through. If a legacy diagram stored params as `string` or
-  `string[]`, the migrator coerces to dict (`{ '0': v }` or
-  `{ '0': v[0], '1': v[1], ... }`).
+- `StateTransition.params` is an ordered `string[]` in v4: the migrator
+  (`versionConverter.ts`) turns a v3 `string`, `string[]` or `{ '0', '1', ... }`
+  dict into one. The backend passes it through as it came (a dict from an
+  older file stays a dict).
 - Inheritance/initial relationships: `StateInitialNode → State` is
   represented by a regular `StateTransition` whose source is the initial
   node — there is no separate edge type.

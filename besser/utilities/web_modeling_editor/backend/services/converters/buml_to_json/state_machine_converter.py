@@ -201,7 +201,8 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
             edge_data: dict = {"name": event_var, "points": []}
             event_params = getattr(transition, '_event_params', None)
             if event_params:
-                edge_data["params"] = str(event_params)
+                # As the editor sent them: an ordered list of strings (or a legacy dict).
+                edge_data["params"] = event_params
             if transition.conditions:
                 cond = transition.conditions[0]
                 if cond.name in created_code_blocks:

@@ -42,7 +42,7 @@ ALLOWLIST = {
     "besser/generators/react/page_builder.py": 1376,
     "besser/generators/react/serialization.py": 1843,
     "besser/spec_driven_agent/agent/prompt_builder.py": 1384,
-    "besser/spec_driven_agent/agent/tool_executor.py": 3265,
+    "besser/spec_driven_agent/agent/tool_executor.py": 2866,
     "besser/spec_driven_agent/pipeline/modify_run.py": 1076,
     "besser/spec_driven_agent/pipeline/orchestrator.py": 4756,
     "besser/spec_driven_agent/pipeline/phase3_repair.py": 1610,

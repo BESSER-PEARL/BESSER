@@ -68,6 +68,8 @@ from besser.spec_driven_agent.agent.edit_guards import (  # noqa: F401
     _new_syntax_error,
     _occurrence_locations,
 )
+from besser.spec_driven_agent.agent.generator_tools import GeneratorToolsMixin
+from besser.spec_driven_agent.agent.model_queries import ModelQueriesMixin
 from besser.spec_driven_agent.agent.task_list import (  # noqa: F401
     _MAX_TASK_VERIFY_ATTEMPTS,
     _TASK_LABEL_CHARS,
@@ -475,7 +477,6 @@ def ends_shell_session(method):
     return wrapper
 
 
-
 # The ORM module every router star-imports. Breaking it does not break one
 # file, it takes the whole application down, and the Phase 3 repair loop
 # edits it often; a rollback catches that, but wastes the whole attempt.
@@ -546,7 +547,7 @@ def _breaks_module_import(path: str, before: str, after: str,
     return None if now_ok else (reason or "the module no longer imports")
 
 
-class ToolExecutor(TaskListMixin):
+class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
     """
     Executes LLM tool calls in a sandboxed workspace.
 
@@ -1251,284 +1252,6 @@ class ToolExecutor(TaskListMixin):
         ),
     }
 
-    def _gen_pydantic(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_pydantic")
-        if err:
-            return err
-        from besser.generators.pydantic_classes import PydanticGenerator
-        out = self._gen_dir("pydantic")
-        PydanticGenerator(
-            model=self.domain_model, output_dir=out,
-            backend=args.get("backend", False),
-            nested_creations=args.get("nested_creations", False),
-        ).generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out),
-            "guide": self._MODIFICATION_GUIDES.get("generate_pydantic", ""),
-        }
-
-    def _gen_sqlalchemy(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_sqlalchemy")
-        if err:
-            return err
-        from besser.generators.sql_alchemy import SQLAlchemyGenerator
-        out = self._gen_dir("sqlalchemy")
-        SQLAlchemyGenerator(model=self.domain_model, output_dir=out).generate(
-            dbms=args.get("dbms", "sqlite")
-        )
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out),
-            "guide": self._MODIFICATION_GUIDES.get("generate_sqlalchemy", ""),
-        }
-
-    def _gen_fastapi_backend(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_fastapi_backend")
-        if err:
-            return err
-        from besser.generators.backend import BackendGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_fastapi_backend"])
-        BackendGenerator(
-            model=self.domain_model, output_dir=out,
-            http_methods=args.get("http_methods", ["GET", "POST", "PUT", "DELETE"]),
-        ).generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out),
-            "guide": self._MODIFICATION_GUIDES.get("generate_fastapi_backend", ""),
-        }
-
-    def _gen_django(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_django")
-        if err:
-            return err
-        from besser.generators.django import DjangoGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_django"])
-        DjangoGenerator(
-            model=self.domain_model,
-            project_name=args.get("project_name", "myproject"),
-            app_name=args.get("app_name", "myapp"),
-            gui_model=self.gui_model, output_dir=out,
-        ).generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out),
-            "guide": self._MODIFICATION_GUIDES.get("generate_django", ""),
-        }
-
-    def _gen_python_classes(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_python_classes")
-        if err:
-            return err
-        from besser.generators.python_classes import PythonGenerator
-        out = self._gen_dir("python")
-        PythonGenerator(model=self.domain_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_qiskit(self, args: dict) -> dict:
-        if self.quantum_circuit is None:
-            return {
-                "error": (
-                    "generate_qiskit requires a quantum circuit model but this "
-                    "project does not include one. Skip this tool and use "
-                    "write_file / run_command instead."
-                ),
-            }
-        from besser.generators.qiskit.qiskit_generator import QiskitGenerator
-        out = self._gen_dir("qiskit")
-        QiskitGenerator(
-            model=self.quantum_circuit, output_dir=out,
-            backend_type=args.get("backend_type", "aer_simulator"),
-            shots=int(args.get("shots", 1024)),
-        ).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_supabase(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_supabase")
-        if err:
-            return err
-        from besser.generators.supabase.supabase_generator import SupabaseGenerator
-        out = self._gen_dir("supabase")
-        SupabaseGenerator(
-            model=self.domain_model, output_dir=out,
-            user_root=args.get("user_root", "User"),
-        ).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_json_object(self, args: dict) -> dict:
-        if self.object_model is None:
-            return {
-                "error": (
-                    "generate_json_object requires an object model (ObjectDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        from besser.generators.json.json_object_generator import JSONObjectGenerator
-        out = self._gen_dir("json_object")
-        JSONObjectGenerator(model=self.object_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_baf(self, args: dict) -> dict:
-        if self.agent_model is None:
-            return {
-                "error": (
-                    "generate_baf requires an agent model (AgentDiagram) but this "
-                    "project does not include one. Skip this tool and use write_file "
-                    "instead."
-                ),
-            }
-        # Pure templated generation (GenerationMode.FULL without a config emits the
-        # templated agent code); personalization needs a provider key we don't hold
-        # here, so we deliberately skip it. Wrapped so a generator error surfaces as
-        # a tool error rather than aborting the run.
-        try:
-            from besser.generators.agents.baf_generator import BAFGenerator
-            out = self._gen_dir("baf")
-            BAFGenerator(model=self.agent_model, output_dir=out).generate()
-        except Exception as exc:
-            return {"status": "error", "error": f"BAF generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_bpmn(self, args: dict) -> dict:
-        if self.bpmn_model is None:
-            return {
-                "error": (
-                    "generate_bpmn requires a BPMN model (BPMNDiagram) but this "
-                    "project does not include one. Skip this tool and use write_file "
-                    "instead."
-                ),
-            }
-        from besser.generators.bpmn.bpmn_generator import BPMNGenerator
-        out = self._gen_dir("bpmn")
-        BPMNGenerator(model=self.bpmn_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_pytorch(self, args: dict) -> dict:
-        if self.nn_model is None:
-            return {
-                "error": (
-                    "generate_pytorch requires a neural-network model (NNDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        # torch is an OPTIONAL dependency, not installed in the hosted image —
-        # import lazily and degrade to a clear tool error rather than crashing.
-        try:
-            from besser.generators.nn.pytorch.pytorch_code_generator import (
-                PytorchGenerator,
-            )
-            out = self._gen_dir("pytorch")
-            PytorchGenerator(
-                model=self.nn_model, output_dir=out,
-                generation_type=args.get("generation_type", "subclassing"),
-            ).generate()
-        except ImportError as exc:
-            return {"status": "error", "error": f"PyTorch is not installed in this environment ({exc})."}
-        except Exception as exc:
-            return {"status": "error", "error": f"PyTorch generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_tensorflow(self, args: dict) -> dict:
-        if self.nn_model is None:
-            return {
-                "error": (
-                    "generate_tensorflow requires a neural-network model (NNDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        # tensorflow is an OPTIONAL dependency — import lazily and degrade cleanly.
-        try:
-            from besser.generators.nn.tf.tf_code_generator import TFGenerator
-            out = self._gen_dir("tensorflow")
-            TFGenerator(
-                model=self.nn_model, output_dir=out,
-                generation_type=args.get("generation_type", "subclassing"),
-            ).generate()
-        except ImportError as exc:
-            return {"status": "error", "error": f"TensorFlow is not installed in this environment ({exc})."}
-        except Exception as exc:
-            return {"status": "error", "error": f"TensorFlow generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_java_classes(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_java_classes")
-        if err:
-            return err
-        from besser.generators.java_classes import JavaGenerator
-        out = self._gen_dir("java")
-        JavaGenerator(model=self.domain_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_sql(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_sql")
-        if err:
-            return err
-        from besser.generators.sql import SQLGenerator
-        out = self._gen_dir("sql")
-        SQLGenerator(model=self.domain_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_json_schema(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_json_schema")
-        if err:
-            return err
-        from besser.generators.json import JSONSchemaGenerator
-        out = self._gen_dir("jsonschema")
-        JSONSchemaGenerator(
-            model=self.domain_model, output_dir=out,
-            mode=args.get("mode", "regular"),
-        ).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_rest_api(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_rest_api")
-        if err:
-            return err
-        from besser.generators.rest_api import RESTAPIGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_rest_api"])
-        RESTAPIGenerator(
-            model=self.domain_model, output_dir=out,
-            http_methods=args.get("http_methods", ["GET", "POST", "PUT", "DELETE"]),
-        ).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_react(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_react")
-        if err:
-            return err
-        if not self.gui_model:
-            return {"error": "No GUI model available. The React generator requires a GUI model."}
-        from besser.generators.react import ReactGenerator
-        out = self._gen_dir("react")
-        ReactGenerator(model=self.domain_model, gui_model=self.gui_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_web_app(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_web_app")
-        if err:
-            return err
-        if not self.gui_model:
-            return {"error": "No GUI model available. The WebApp generator requires a GUI model."}
-        from besser.generators.web_app import WebAppGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_web_app"])
-        WebAppGenerator(
-            model=self.domain_model, gui_model=self.gui_model, output_dir=out,
-            agent_model=self.agent_model, agent_config=self.agent_config,
-        ).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
-
-    def _gen_rdf(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_rdf")
-        if err:
-            return err
-        from besser.generators.rdf import RDFGenerator
-        out = self._gen_dir("rdf")
-        RDFGenerator(model=self.domain_model, output_dir=out).generate()
-        return {"status": "ok", "files": self._track_generated_files(out)}
 
     # ------------------------------------------------------------------
     # File tools
@@ -3092,128 +2815,6 @@ class ToolExecutor(TaskListMixin):
     # Model query tools
     # ------------------------------------------------------------------
 
-    def _find_class_by_name(self, name: str):
-        """Case-sensitive class lookup in the domain model.
-
-        Returns the ``Class`` or ``None`` if not found. Used by every
-        model-query tool handler below.
-        """
-        if not self.domain_model or not name:
-            return None
-        for cls in self.domain_model.get_classes():
-            if cls.name == name:
-                return cls
-        return None
-
-    def _query_class(self, args: dict) -> dict:
-        """Return a richer view of one class than the prompt summary."""
-        name = args.get("name", "")
-        cls = self._find_class_by_name(name)
-        if cls is None:
-            return {"error": f"Class {name!r} not found in the domain model"}
-
-        from besser.spec_driven_agent.model_serializer import (
-            _attribute_entry,
-            _method_entry,
-            _type_name,
-        )
-
-        attrs = [_attribute_entry(a) for a in sorted(cls.attributes, key=lambda a: a.name)]
-        methods = [_method_entry(m) for m in sorted(cls.methods, key=lambda m: m.name)]
-
-        try:
-            parents = sorted([p.name for p in cls.parents()])
-        except Exception:
-            parents = []
-
-        try:
-            assoc_ends = []
-            for end in cls.all_association_ends():
-                assoc_ends.append({
-                    "role": end.name,
-                    "type": _type_name(end.type),
-                    "navigable": getattr(end, "is_navigable", True),
-                })
-        except Exception:
-            assoc_ends = []
-
-        return {
-            "name": cls.name,
-            "is_abstract": bool(getattr(cls, "is_abstract", False)),
-            "attributes": attrs,
-            "methods": methods,
-            "parents": parents,
-            "association_ends": assoc_ends,
-        }
-
-    def _list_classes_with(self, args: dict) -> dict:
-        """Filter the domain model's classes by a simple predicate."""
-        predicate = (args.get("predicate") or "").strip()
-        if not predicate:
-            return {"error": "predicate is required"}
-        if not self.domain_model:
-            return {"error": "No domain model loaded"}
-
-        classes = list(self.domain_model.get_classes())
-
-        # Predicate parsing — ``prefix:value`` or single keyword.
-        if ":" in predicate:
-            key, _, value = predicate.partition(":")
-            key = key.strip()
-            value = value.strip()
-        else:
-            key, value = predicate, None
-
-        def _has_constraint(cls) -> bool:
-            try:
-                return any(
-                    c for c in self.domain_model.constraints
-                    if getattr(c, "context", None) is cls
-                )
-            except Exception:
-                return False
-
-        matchers = {
-            "is_abstract": lambda c: bool(getattr(c, "is_abstract", False)),
-            "is_root": lambda c: not list(c.parents()),
-            "has_constraint": _has_constraint,
-            "has_attribute": lambda c: any(a.name == value for a in c.attributes),
-            "has_method": lambda c: any(m.name == value for m in c.methods),
-            "extends": lambda c: any(p.name == value for p in c.all_parents()),
-        }
-        if key not in matchers:
-            return {
-                "error": (
-                    f"Unknown predicate {predicate!r}. Supported: "
-                    f"{', '.join(sorted(matchers))}"
-                )
-            }
-        if key in {"has_attribute", "has_method", "extends"} and not value:
-            return {"error": f"predicate '{key}' requires a value (e.g. '{key}:name')"}
-
-        matched = sorted([c.name for c in classes if matchers[key](c)])
-        return {"predicate": predicate, "matches": matched, "count": len(matched)}
-
-    def _get_constraints_for(self, args: dict) -> dict:
-        """Return OCL / constraint expressions scoped to a given class."""
-        name = args.get("class_name", "")
-        cls = self._find_class_by_name(name)
-        if cls is None:
-            return {"error": f"Class {name!r} not found in the domain model"}
-        if not self.domain_model:
-            return {"error": "No domain model loaded"}
-
-        out = []
-        for c in self.domain_model.constraints:
-            context = getattr(c, "context", None)
-            if context is not cls:
-                continue
-            out.append({
-                "name": getattr(c, "name", ""),
-                "expression": getattr(c, "expression", ""),
-                "language": getattr(c, "language", None),
-            })
-        return {"class": name, "constraints": out, "count": len(out)}
 
     # ------------------------------------------------------------------
     # Handler dispatch table
@@ -3221,25 +2822,25 @@ class ToolExecutor(TaskListMixin):
 
     _handlers: dict[str, Any] = {
         # Generators
-        "generate_pydantic": _gen_pydantic,
-        "generate_sqlalchemy": _gen_sqlalchemy,
-        "generate_fastapi_backend": _gen_fastapi_backend,
-        "generate_django": _gen_django,
-        "generate_python_classes": _gen_python_classes,
-        "generate_java_classes": _gen_java_classes,
-        "generate_sql": _gen_sql,
-        "generate_json_schema": _gen_json_schema,
-        "generate_rest_api": _gen_rest_api,
-        "generate_react": _gen_react,
-        "generate_web_app": _gen_web_app,
-        "generate_rdf": _gen_rdf,
-        "generate_qiskit": _gen_qiskit,
-        "generate_supabase": _gen_supabase,
-        "generate_json_object": _gen_json_object,
-        "generate_baf": _gen_baf,
-        "generate_bpmn": _gen_bpmn,
-        "generate_pytorch": _gen_pytorch,
-        "generate_tensorflow": _gen_tensorflow,
+        "generate_pydantic": GeneratorToolsMixin._gen_pydantic,
+        "generate_sqlalchemy": GeneratorToolsMixin._gen_sqlalchemy,
+        "generate_fastapi_backend": GeneratorToolsMixin._gen_fastapi_backend,
+        "generate_django": GeneratorToolsMixin._gen_django,
+        "generate_python_classes": GeneratorToolsMixin._gen_python_classes,
+        "generate_java_classes": GeneratorToolsMixin._gen_java_classes,
+        "generate_sql": GeneratorToolsMixin._gen_sql,
+        "generate_json_schema": GeneratorToolsMixin._gen_json_schema,
+        "generate_rest_api": GeneratorToolsMixin._gen_rest_api,
+        "generate_react": GeneratorToolsMixin._gen_react,
+        "generate_web_app": GeneratorToolsMixin._gen_web_app,
+        "generate_rdf": GeneratorToolsMixin._gen_rdf,
+        "generate_qiskit": GeneratorToolsMixin._gen_qiskit,
+        "generate_supabase": GeneratorToolsMixin._gen_supabase,
+        "generate_json_object": GeneratorToolsMixin._gen_json_object,
+        "generate_baf": GeneratorToolsMixin._gen_baf,
+        "generate_bpmn": GeneratorToolsMixin._gen_bpmn,
+        "generate_pytorch": GeneratorToolsMixin._gen_pytorch,
+        "generate_tensorflow": GeneratorToolsMixin._gen_tensorflow,
         # Files
         "list_files": _list_files,
         "read_file": _read_file_once,
@@ -3252,9 +2853,9 @@ class ToolExecutor(TaskListMixin):
         "run_command": _run_command,
         "install_dependencies": _install_dependencies,
         # Model queries
-        "query_class": _query_class,
-        "list_classes_with": _list_classes_with,
-        "get_constraints_for": _get_constraints_for,
+        "query_class": ModelQueriesMixin._query_class,
+        "list_classes_with": ModelQueriesMixin._list_classes_with,
+        "get_constraints_for": ModelQueriesMixin._get_constraints_for,
         # Validation
         "validate_model": _validate_model,
         "validate_app": _validate_app,

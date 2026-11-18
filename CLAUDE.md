@@ -166,6 +166,8 @@ Pipeline, tools, severities, caps and configuration are documented in `docs/sour
   `pipeline/constants.py` — loop caps (the rest are `LLMOrchestrator` class constants).
 - `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations;
   `agent/task_list.py` — the `task_list` checklist (`TaskListMixin`, mixed into `ToolExecutor`);
+  `agent/generator_tools.py` — the `generate_*` handlers (`GeneratorToolsMixin`);
+  `agent/model_queries.py` — `query_class` / `list_classes_with` / `get_constraints_for` (`ModelQueriesMixin`);
   `agent/edit_guards.py` — write-time edit refusals and the changed-region display;
   `agent/edit_apply.py` — the lenient match ladder behind `modify_file`;
   `agent/compaction.py` / `agent/history_eviction.py` — context management.
@@ -273,7 +275,8 @@ in one response. (Spec-Driven code validation is a separate, fourth layer; see a
 4. `docs/source/generators/<name>.rst`, added to a toctree **and** the "Choosing a Generator" table in
    `docs/source/generators.rst`
 5. If the LLM agent should call it: an `agent_tool` (with its preview `label`) on its registry entry, its id in
-   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), a handler in
+   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), a `_gen_<name>` handler
+   in `agent/generator_tools.py` mapped in
    `ToolExecutor._handlers`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the pinned lists and
    snapshots of `test_generator_registry.py`
 

@@ -178,6 +178,13 @@ A full local run (Windows, Python 3.11) gives 4671 passed, 31 skipped,
   `test_backend_nn_methods.py` without `torch`; and the NN template tests in
   `converters/nn/test_nn_templates.py` when the frontend submodule is not
   checked out.
+- **Toolchain-dependent:** the React generator's API-client tests
+  (`tests/generators/react/test_api_client.py`) and the other generated-TypeScript
+  checks run `node` and `tsc` when they are on `PATH`, and skip otherwise. They
+  expect the `tsc` CI installs (`npm install --global typescript@4.9.5`, the
+  version the generated app's `package.json` resolves to); a newer global
+  `tsc` (6.x) refuses `tsc <files>` next to a `tsconfig.json` (TS5112) and the
+  type-check tests fail.
 - **Expected failures (`xfail`):** three self-association rendering tests in
   `tests/generators/django/test_django_self_assoc.py` (the Django template
   emits duplicate fields for self-associations).

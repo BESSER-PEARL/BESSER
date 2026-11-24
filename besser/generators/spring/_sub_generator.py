@@ -22,9 +22,6 @@ from besser.BUML.metamodel.structural import (
     Enumeration,
     TimeType,
 )
-from besser.utilities.generation_trace import (
-    FileTrace, TraceSource, extract_trace_regions, traced_environment,
-)
 from besser.generators.spring.java_types import (
     is_many,
     java_type_for,
@@ -32,6 +29,12 @@ from besser.generators.spring.java_types import (
     to_java_accessor_suffix,
     to_java_class_name,
     to_java_field_name,
+)
+from besser.utilities.generation_trace import (
+    FileTrace,
+    TraceSource,
+    extract_trace_regions,
+    traced_environment,
 )
 
 TEMPLATES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")

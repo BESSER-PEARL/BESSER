@@ -5,7 +5,7 @@ webapp; the ``trace`` payload is a trace file fragment, typed there as
 ``TraceFile``.
 """
 
-from typing import Any, Dict
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -48,4 +48,4 @@ class TracedGenerationResponse(BaseModel):
     fileName: str
     mediaType: str
     contentBase64: str
-    trace: Dict[str, Any]
+    trace: dict[str, Any]

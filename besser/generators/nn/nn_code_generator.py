@@ -14,9 +14,6 @@ from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.nn import NN
 from besser.BUML.metamodel.nn.neural_network import GRULayer, LSTMLayer, SimpleRNNLayer
 from besser.generators import GeneratorInterface
-from besser.utilities.generation_trace import (
-    FileTrace, TraceRegion, extract_trace_regions, trace_source, traced_environment,
-)
 from besser.generators.nn.pytorch.utils_pytorch import (
     SetupLayerSyntax as SetupLayerTorch,
     adjust_actv_func_name,
@@ -27,6 +24,13 @@ from besser.generators.nn.utils_nn import (
     handle_layer,
     handle_tensorop,
     renumber_tensorop_variables,
+)
+from besser.utilities.generation_trace import (
+    FileTrace,
+    TraceRegion,
+    extract_trace_regions,
+    trace_source,
+    traced_environment,
 )
 
 logger = logging.getLogger(__name__)

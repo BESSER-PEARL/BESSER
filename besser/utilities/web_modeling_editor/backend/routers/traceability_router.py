@@ -14,7 +14,9 @@ from besser.utilities.web_modeling_editor.backend.models.traceability import (
     TracedGenerationResponse,
     TracedProjectGenerationInput,
 )
-from besser.utilities.web_modeling_editor.backend.routers.error_handler import handle_endpoint_errors
+from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
+    handle_endpoint_errors,
+)
 from besser.utilities.web_modeling_editor.backend.services.traceability import (
     generate_project_with_trace,
     generate_with_trace,

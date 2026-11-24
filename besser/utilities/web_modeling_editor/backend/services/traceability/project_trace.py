@@ -12,7 +12,7 @@ import logging
 import os
 import tempfile
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.project import Project
 from besser.BUML.metamodel.traceability import TraceModel
@@ -22,13 +22,17 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     TEMP_DIR_PREFIX,
     TRACE_LEFT_OUT_NOTE,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import project_trace_to_json
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    project_trace_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def project_code_with_trace(project: Project, trace: Optional[TraceModel], emit_ids: bool) -> Tuple[str, Optional[str]]:
+def project_code_with_trace(project: Project, trace: TraceModel | None, emit_ids: bool) -> tuple[str, str | None]:
     """The B-UML code of ``project`` with its trace, and a warning when the trace was left out.
 
     The trace is left out when the file with it would be over ``MAX_BUML_SIZE``, the size the
@@ -44,7 +48,7 @@ def project_code_with_trace(project: Project, trace: Optional[TraceModel], emit_
     return f"{TRACE_LEFT_OUT_NOTE} {warning}\n{_project_code(project, None, emit_ids)}", warning
 
 
-def _project_code(project: Project, trace: Optional[TraceModel], emit_ids: bool) -> str:
+def _project_code(project: Project, trace: TraceModel | None, emit_ids: bool) -> str:
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
         path = os.path.join(temp_dir, "project.py")
         project_to_code(project=project, file_path=path, emit_ids=emit_ids, trace=trace)
@@ -52,7 +56,7 @@ def _project_code(project: Project, trace: Optional[TraceModel], emit_ids: bool)
             return file.read()
 
 
-def import_project_trace(content: str, project: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+def import_project_trace(content: str, project: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
     """The trace file JSON of a project file, and warnings for what kept it from being imported.
 
     Best effort: the project imports whatever happens to its trace. A file exported without its

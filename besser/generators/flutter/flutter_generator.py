@@ -1,8 +1,6 @@
 import logging
 import os
 
-from jinja2 import Environment, FileSystemLoader
-
 from besser.BUML.metamodel.gui import *
 from besser.BUML.metamodel.gui.dashboard import Map
 from besser.BUML.metamodel.structural import *

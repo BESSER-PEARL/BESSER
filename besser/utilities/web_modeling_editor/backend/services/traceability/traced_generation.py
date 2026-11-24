@@ -14,25 +14,37 @@ import asyncio
 import base64
 import io
 import zipfile
-from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, List, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime
 
 from besser.utilities.generation_trace import (
-    ElementRef, GeneratedFile, InputModel, build_generation_trace, generated_text_files, input_model,
+    ElementRef,
+    GeneratedFile,
+    InputModel,
+    build_generation_trace,
+    generated_text_files,
+    input_model,
 )
 from besser.utilities.provenance import PROVENANCE_FILENAME, get_besser_version
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     TRACE_MAX_STORED_CONTENT_BYTES,
     TRACE_MAX_TOTAL_CONTENT_BYTES,
 )
-from besser.utilities.web_modeling_editor.backend.models import DiagramInput, ProjectInput
+from besser.utilities.web_modeling_editor.backend.models import (
+    DiagramInput,
+    ProjectInput,
+)
 from besser.utilities.web_modeling_editor.backend.models.traceability import (
     TracedGenerationInput,
     TracedGenerationResponse,
     TracedProjectGenerationInput,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import trace_buml_to_json
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ValidationError
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    trace_buml_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ValidationError,
+)
 from besser.utilities.web_modeling_editor.backend.services.generation import (
     DiagramRead,
     GeneratedOutput,
@@ -72,9 +84,9 @@ async def generate_project_with_trace(input_data: TracedProjectGenerationInput) 
 async def _traced(generate: Callable[[], Awaitable[Generation]], generator: str,
                   actor_name: str) -> TracedGenerationResponse:
     """Run ``generate`` and return what it delivered with the trace fragment of the run."""
-    started_at = datetime.now(timezone.utc)
+    started_at = datetime.now(UTC)
     generation = await generate()
-    ended_at = datetime.now(timezone.utc)
+    ended_at = datetime.now(UTC)
     models = _input_models(generation.diagrams)
     delivered = _delivered_bytes(generation.output)
     trace = await asyncio.to_thread(
@@ -87,7 +99,7 @@ async def _traced(generate: Callable[[], Awaitable[Generation]], generator: str,
     )
 
 
-def _input_models(diagrams: Sequence[DiagramRead]) -> List[InputModel]:
+def _input_models(diagrams: Sequence[DiagramRead]) -> list[InputModel]:
     """The models of a trace, one per diagram read.
 
     Raises:
@@ -105,7 +117,7 @@ def _delivered_bytes(output: GeneratedOutput) -> bytes:
     return output.content.getvalue() if output.is_zip else output.content
 
 
-def _delivered_files(output: GeneratedOutput, delivered: bytes) -> List[GeneratedFile]:
+def _delivered_files(output: GeneratedOutput, delivered: bytes) -> list[GeneratedFile]:
     """The text files of the delivery, with what they were rendered from. The provenance note a
     ZIP carries is added by the delivery, not generated, so it is left out."""
     if not output.is_zip:
@@ -116,8 +128,8 @@ def _delivered_files(output: GeneratedOutput, delivered: bytes) -> List[Generate
     return generated_text_files(entries, output.traced_files)
 
 
-def _trace_json(output: GeneratedOutput, delivered: bytes, models: List[InputModel], generator: str,
-                actor_name: str, started_at: datetime, ended_at: datetime) -> Dict:
+def _trace_json(output: GeneratedOutput, delivered: bytes, models: list[InputModel], generator: str,
+                actor_name: str, started_at: datetime, ended_at: datetime) -> dict:
     trace = build_generation_trace(
         _delivered_files(output, delivered),
         models=models,

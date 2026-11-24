@@ -17,10 +17,19 @@ schemas and columns of generated apps.
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
-from besser.generators.backend.api_generator import clean_method_name, get_pk_names, method_route_code
+from besser.BUML.metamodel.structural import (
+    AssociationClass,
+    Class,
+    DomainModel,
+    Enumeration,
+    Property,
+)
+from besser.generators.backend.api_generator import (
+    clean_method_name,
+    get_pk_names,
+    method_route_code,
+)
 from besser.generators.backend.nn_methods import collect_nn_modules
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
@@ -59,7 +68,7 @@ ERROR_SHAPES = [
 
 
 def _field(name: str, type_name: str, *, many: bool = False, nullable: bool = False,
-           required: Optional[bool] = None, link: Optional[str] = None) -> dict:
+           required: bool | None = None, link: str | None = None) -> dict:
     field = {"name": name, "type": type_name, "many": many, "nullable": nullable}
     if required is not None:
         field["required"] = required
@@ -160,7 +169,7 @@ class _ContractBuilder:
 
     # -- records as the backend returns them (SQLAlchemy columns) -------------------------------
 
-    def _own_columns(self, cls: Class) -> List[dict]:
+    def _own_columns(self, cls: Class) -> list[dict]:
         columns = []
         if cls.name in self.assoc_classes:
             if cls.name not in self.declared_ids and cls.name in self.referenced_links:
@@ -191,16 +200,16 @@ class _ContractBuilder:
             columns.append(_field("type_spec", "str"))
         return columns
 
-    def _attribute_columns(self, cls: Class) -> List[dict]:
+    def _attribute_columns(self, cls: Class) -> list[dict]:
         return [
             _field(attribute.name, attribute.type.name, nullable=attribute.is_optional and not attribute.is_id)
             for attribute in sorted(cls.attributes, key=lambda a: a.name)
             if not is_shadowed_by_association_end(attribute)
         ]
 
-    def read_fields(self, cls: Class) -> List[dict]:
+    def read_fields(self, cls: Class) -> list[dict]:
         """The keys of a record: its own columns and those of the classes it inherits from."""
-        fields: Dict[str, dict] = {}
+        fields: dict[str, dict] = {}
         for owner in [cls] + sorted(cls.all_parents(), key=lambda c: c.name):
             for column in self._own_columns(owner):
                 fields.setdefault(column["name"], column)
@@ -211,15 +220,15 @@ class _ContractBuilder:
 
     # -- request bodies (the <Class>Create schema) ----------------------------------------------
 
-    def write_fields(self, cls: Class) -> List[dict]:
+    def write_fields(self, cls: Class) -> list[dict]:
         """The keys ``<Class>Create`` accepts, the parents' first (pydantic inheritance)."""
-        fields: Dict[str, dict] = {}
+        fields: dict[str, dict] = {}
         for owner in sorted(cls.all_parents(), key=lambda c: c.name) + [cls]:
             for field in self._own_write_fields(owner):
                 fields[field["name"]] = field
         return list(fields.values())
 
-    def _own_write_fields(self, cls: Class) -> List[dict]:
+    def _own_write_fields(self, cls: Class) -> list[dict]:
         fields = []
         inherited = {attribute.name for attribute in cls.inherited_attributes()} if cls.parents() else set()
         for attribute in sorted(cls.attributes, key=lambda a: a.name):
@@ -237,7 +246,7 @@ class _ContractBuilder:
                 fields.extend(self._association_write_fields(cls, association))
         return fields
 
-    def _association_write_fields(self, cls: Class, association) -> List[dict]:
+    def _association_write_fields(self, cls: Class, association) -> list[dict]:
         ends = _sorted_ends(association)
         link_class = self.assoc_by_association.get(association.name)
         if link_class:
@@ -305,7 +314,7 @@ class _ContractBuilder:
             "record_ids": [] if is_link else self._record_ids(relations),
         }
 
-    def _detailed_fields(self, relations: _Relations) -> List[dict]:
+    def _detailed_fields(self, relations: _Relations) -> list[dict]:
         """Keys ``GET /<class>/?detailed=true`` adds to each record (none when it adds nothing)."""
         if not (relations.one or relations.many or relations.one_to_many or relations.links):
             return []
@@ -317,19 +326,19 @@ class _ContractBuilder:
         for x in relations.links:
             fields.append(_field(f"{x[3]}_links", x[4], many=True))
             fields.append(_field(x[3], x[1], many=True))
-        unique: Dict[str, dict] = {}
+        unique: dict[str, dict] = {}
         for field in fields:
             unique[field["name"]] = field
         return list(unique.values())
 
-    def _record_ids(self, relations: _Relations) -> List[dict]:
+    def _record_ids(self, relations: _Relations) -> list[dict]:
         """The ``<end>_ids`` lists that GET by id (and wrapped writes) send next to the record."""
         ids = [_field(f"{relations.many_name[x[3]]}_ids", self.pk_type(x[1]), many=True) for x in relations.many]
         ids += [_field(f"{x[3]}_ids", self.pk_type(x[1]), many=True) for x in relations.links]
         ids += [_field(f"{x[2]}_ids", self.pk_type(x[0]), many=True) for x in relations.one_to_many]
         return ids
 
-    def routes(self, cls: Class, relations: _Relations) -> List[dict]:
+    def routes(self, cls: Class, relations: _Relations) -> list[dict]:
         name, lower = cls.name, cls.name.lower()
         base = f"/{lower}/"
         is_link = name in self.assoc_classes
@@ -413,7 +422,7 @@ class _ContractBuilder:
                 path_params=own_id, group="relation", extra={"end": x[2], "target": x[0]})
         return routes
 
-    def _search_params(self, cls: Class) -> List[Property]:
+    def _search_params(self, cls: Class) -> list[Property]:
         params = []
         for owner in sorted(cls.all_parents(), key=lambda c: c.name) + [cls]:
             for attribute in sorted(owner.attributes, key=lambda a: a.name):
@@ -422,7 +431,7 @@ class _ContractBuilder:
                     params.append(attribute)
         return params
 
-    def method_routes(self, cls: Class) -> List[dict]:
+    def method_routes(self, cls: Class) -> list[dict]:
         if "POST" not in self.http_methods:
             return []
         name, lower = cls.name, cls.name.lower()
@@ -448,7 +457,7 @@ class _ContractBuilder:
             routes.append(route)
         return routes
 
-    def _method_code(self, cls: Class, method) -> Optional[str]:
+    def _method_code(self, cls: Class, method) -> str | None:
         """The method's route body, or None for a BAL body that does not parse (routed per instance).
 
         The backend generator refuses such a body (``parse_bal`` raises), so no route serves it
@@ -512,7 +521,7 @@ class _ContractBuilder:
             "routes": routes,
         }
 
-    def system_routes(self) -> List[dict]:
+    def system_routes(self) -> list[dict]:
         return [
             {"entity": None, "group": "system", "op": op, "method": "GET", "path": path, "path_params": [],
              "query": [], "body": None, "response": {"kind": kind}}
@@ -544,7 +553,7 @@ def _value_type(field: dict, enums: dict) -> str:
     return type_name + ("[]" if field.get("many") else "")
 
 
-def _body_keys(fields: List[dict], enums: dict) -> str:
+def _body_keys(fields: list[dict], enums: dict) -> str:
     parts = []
     for field in fields:
         flags = "required" if field.get("required") else "optional"
@@ -554,7 +563,7 @@ def _body_keys(fields: List[dict], enums: dict) -> str:
     return ", ".join(parts) or "none"
 
 
-def _record_keys(fields: List[dict], enums: dict) -> str:
+def _record_keys(fields: list[dict], enums: dict) -> str:
     return ", ".join(
         f"`{field['name']}` {_value_type(field, enums)}{' | null' if field.get('nullable') else ''}"
         for field in fields
@@ -600,7 +609,7 @@ def _response_text(response: dict, entities: dict) -> str:
             "statistics": '`{"<class>_count": int, ..., "total_entities": int}`'}[kind]
 
 
-def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
+def _body_text(body: dict | None, route: dict, contract: dict) -> str:
     if body is None:
         return ""
     kind = body["kind"]
@@ -649,7 +658,7 @@ def render_api_markdown(contract: dict) -> str:
         lines.extend(f"- `{name}`: " + " | ".join(f'"{literal}"' for literal in literals)
                      for name, literals in enums.items())
         lines.append("")
-    routes_by_entity: Dict[Optional[str], List[dict]] = {}
+    routes_by_entity: dict[str | None, list[dict]] = {}
     for route in contract["routes"]:
         routes_by_entity.setdefault(route["entity"], []).append(route)
     for entity in contract["entities"]:

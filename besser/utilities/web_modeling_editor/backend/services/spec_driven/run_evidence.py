@@ -19,9 +19,14 @@ import os
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
-from besser.spec_driven_agent.state.tracing import EVENT_PHASE_ENTER, EVENT_PHASE_EXIT, EVENT_TOOL_CALL
+from besser.spec_driven_agent.state.tracing import (
+    EVENT_PHASE_ENTER,
+    EVENT_PHASE_EXIT,
+    EVENT_TOOL_CALL,
+)
 from besser.utilities.secret_redaction import redact_record_text
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 

@@ -238,4 +238,3 @@ def test_the_report_explains_a_warning_and_a_missing_absence():
         "Changed since the previous version: x.tsx."]
     (found,) = report.shippedUnenforced
     assert found.why == "the delivered app has what it excludes; an export button downloads every order"
-

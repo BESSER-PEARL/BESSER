@@ -230,4 +230,3 @@ than a template (Django's ``startproject`` and ``startapp`` files) are file leve
    * - ``jsonobject``
      - ObjectModel
      - File level: an ``Object`` cannot carry an id
-

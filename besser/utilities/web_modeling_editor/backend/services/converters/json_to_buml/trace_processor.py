@@ -6,19 +6,47 @@ processors it is strict: a trace is a record, so a missing or malformed field
 is a ConversionError naming it, never a silently defaulted value.
 """
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from besser.BUML.metamodel.traceability import (
-    LLM, AIEvidence, Agent, ChangeEvent, ChangeKind, CodeArtifact, CodeGeneration, CodeGenerator, Confidence,
-    Conversation, Editor, ExecutionStatus, LogRecord, LogType, ModelArtifact, ModelGenerator,
-    ModelingSession, Person, PromptArtifact,
-    RequirementArtifact, RequirementExtraction, RequirementKind, RuleEvidence, ToolCall, TraceLink, TraceModel,
+    LLM,
+    Agent,
+    AIEvidence,
+    ChangeEvent,
+    ChangeKind,
+    CodeArtifact,
+    CodeGeneration,
+    CodeGenerator,
+    Confidence,
+    Conversation,
+    Editor,
+    ExecutionStatus,
+    LogRecord,
+    LogType,
+    ModelArtifact,
+    ModelGenerator,
+    ModelingSession,
+    Person,
+    PromptArtifact,
+    RequirementArtifact,
+    RequirementExtraction,
+    RequirementKind,
+    RuleEvidence,
+    ToolCall,
+    TraceLink,
+    TraceModel,
 )
 from besser.BUML.metamodel.traceability.traceability import link_artifacts
 from besser.utilities.utils import parse_iso_timestamp
-from besser.utilities.web_modeling_editor.backend.constants.constants import TRACE_MAX_ELEMENTS, TRACE_SCHEMA_VERSION
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    TRACE_MAX_ELEMENTS,
+    TRACE_SCHEMA_VERSION,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
+)
 
 _ACTOR_TYPES = {"Person": Person, "Agent": Agent}
 _OPERATION_TYPES = {
@@ -28,7 +56,7 @@ _OPERATION_TYPES = {
 _TOOL_TYPES = {"Editor": Editor, "CodeGenerator": CodeGenerator, "ModelGenerator": ModelGenerator, "LLM": LLM}
 
 
-def _field(data: Dict[str, Any], key: str, where: str, optional: bool = False) -> Any:
+def _field(data: dict[str, Any], key: str, where: str, optional: bool = False) -> Any:
     if not isinstance(data, dict):
         raise ConversionError(f"{where} must be an object.")
     if key not in data or data[key] is None:
@@ -38,14 +66,14 @@ def _field(data: Dict[str, Any], key: str, where: str, optional: bool = False) -
     return data[key]
 
 
-def _list(data: Dict[str, Any], key: str, where: str) -> List[Any]:
+def _list(data: dict[str, Any], key: str, where: str) -> list[Any]:
     value = data.get(key, [])
     if not isinstance(value, list):
         raise ConversionError(f"{where}.{key} must be a list.")
     return value
 
 
-def _timestamp(data: Dict[str, Any], key: str, where: str, optional: bool = False) -> Optional[datetime]:
+def _timestamp(data: dict[str, Any], key: str, where: str, optional: bool = False) -> datetime | None:
     raw = _field(data, key, where, optional)
     if raw is None:
         return None
@@ -55,7 +83,7 @@ def _timestamp(data: Dict[str, Any], key: str, where: str, optional: bool = Fals
     return parsed
 
 
-def _enum(enum_type, data: Dict[str, Any], key: str, where: str):
+def _enum(enum_type, data: dict[str, Any], key: str, where: str):
     raw = _field(data, key, where)
     try:
         return enum_type(raw)
@@ -64,13 +92,13 @@ def _enum(enum_type, data: Dict[str, Any], key: str, where: str):
             f"{where}.{key} must be one of {[e.value for e in enum_type]}, got {raw!r}.") from None
 
 
-def _resolve(index: Dict[str, Any], ref_id: Any, what: str, where: str):
+def _resolve(index: dict[str, Any], ref_id: Any, what: str, where: str):
     if not isinstance(ref_id, str) or ref_id not in index:
         raise ConversionError(f"{where} references unknown {what} {ref_id!r}.")
     return index[ref_id]
 
 
-def _confidence(raw: dict, where: str) -> Optional[Confidence]:
+def _confidence(raw: dict, where: str) -> Confidence | None:
     """The optional ``confidence`` of a trace link or an operation."""
     raw_conf = raw.get("confidence")
     if raw_conf is None:
@@ -92,12 +120,12 @@ def _build(factory: Callable, where: str, **kwargs):
 
 # How a trace of an older schema version becomes one of the next. Version 6 added
 # ``CodeArtifact.revisionOfId``, optional: a version 5 trace is a valid version 6 one.
-_MIGRATIONS: Dict[int, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
+_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     5: lambda data: data,
 }
 
 
-def _migrated(data: Dict[str, Any]) -> Dict[str, Any]:
+def _migrated(data: dict[str, Any]) -> dict[str, Any]:
     """``data`` brought to ``TRACE_SCHEMA_VERSION``.
 
     Raises:
@@ -113,7 +141,7 @@ def _migrated(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
-def process_trace(data: Dict[str, Any]) -> TraceModel:
+def process_trace(data: dict[str, Any]) -> TraceModel:
     """Build a TraceModel from trace file JSON of the current schema version or an older one
     (migrated on read, see ``_MIGRATIONS``).
 

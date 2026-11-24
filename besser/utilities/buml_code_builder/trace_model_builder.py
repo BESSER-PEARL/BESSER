@@ -26,17 +26,43 @@ the importer matches it by name.
 
 import re
 from collections import Counter
-from typing import Dict, Iterable, List, Optional, Sequence, TextIO, Tuple
+from collections.abc import Iterable, Sequence
+from typing import TextIO
 
-from besser.BUML.metamodel.traceability import (
-    AIEvidence, Agent, Artifact, ChangeEvent, CodeArtifact, CodeGeneration, Confidence, Evidence, LLM,
-    Conversation, LogRecord, ModelArtifact, ModelingSession, Operation, PromptArtifact,
-    RequirementArtifact, RequirementExtraction, RuleEvidence, ToolCall, TraceElement, TraceLink, TraceModel,
-)
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel
+from besser.BUML.metamodel.traceability import (
+    LLM,
+    Agent,
+    AIEvidence,
+    Artifact,
+    ChangeEvent,
+    CodeArtifact,
+    CodeGeneration,
+    Confidence,
+    Conversation,
+    Evidence,
+    LogRecord,
+    ModelArtifact,
+    ModelingSession,
+    Operation,
+    PromptArtifact,
+    RequirementArtifact,
+    RequirementExtraction,
+    RuleEvidence,
+    ToolCall,
+    TraceElement,
+    TraceLink,
+    TraceModel,
+)
 from besser.utilities.buml_code_builder.common import (
-    TRACE_IMPORT_NAMES, _comment_safe, _escape_python_string, attribute_var_name, buml_header, method_var_name,
-    safe_class_name, section_banner,
+    TRACE_IMPORT_NAMES,
+    _comment_safe,
+    _escape_python_string,
+    attribute_var_name,
+    buml_header,
+    method_var_name,
+    safe_class_name,
+    section_banner,
 )
 
 __all__ = ["trace_model_to_code", "structural_variables", "TRACE_SECTION_KEYWORD"]
@@ -56,7 +82,7 @@ _T = TRACE_IMPORT_NAMES
 
 
 def trace_model_to_code(model: TraceModel, file_path: str, model_var_name: str = "trace_model",
-                        references: Optional[Dict[str, str]] = None):
+                        references: dict[str, str] | None = None):
     """
     Generates Python code for a TraceModel.
 
@@ -83,10 +109,10 @@ def model_key(name: str) -> str:
     return f"model:{name}"
 
 
-def structural_variables(domain_models: Sequence[Tuple[DomainModel, str]],
+def structural_variables(domain_models: Sequence[tuple[DomainModel, str]],
                          other_models: Iterable[DomainModel] = (),
-                         association_variables: Optional[Dict[str, str]] = None,
-                         other_association_variables: Iterable[str] = ()) -> Dict[str, str]:
+                         association_variables: dict[str, str] | None = None,
+                         other_association_variables: Iterable[str] = ()) -> dict[str, str]:
     """The variables a project file binds model elements to, for the trace to reference.
 
     Keyed by element id (classes, enumerations, association classes, their attributes and
@@ -104,7 +130,7 @@ def structural_variables(domain_models: Sequence[Tuple[DomainModel, str]],
             (written ``books`` and ``books_1``) are told apart.
         other_association_variables: The association variables of ``other_models``, which can collide.
     """
-    candidates: List[Tuple[Optional[str], str]] = []  # (key or None when not referenced, variable)
+    candidates: list[tuple[str | None, str]] = []  # (key or None when not referenced, variable)
 
     def collect(model: DomainModel, key: bool):
         for type_ in model.types:
@@ -148,17 +174,17 @@ def _common(element: TraceElement) -> str:
     return f"id={_string(element.id)}, timestamp=datetime.datetime.fromisoformat({_string(iso)})"
 
 
-def _var_list(variables: List[str]) -> str:
+def _var_list(variables: list[str]) -> str:
     return "[" + ", ".join(variables) + "]"
 
 
 class _TraceWriter:
     """Writes one trace, keeping the variable bound to each element id."""
 
-    def __init__(self, out: TextIO, references: Dict[str, str]):
+    def __init__(self, out: TextIO, references: dict[str, str]):
         self.out = out
         self.references = references
-        self.vars: Dict[str, str] = {}
+        self.vars: dict[str, str] = {}
         self.counts: Counter = Counter()
 
     def _bind(self, element: TraceElement, prefix: str, constructor: str):
@@ -202,7 +228,7 @@ class _TraceWriter:
         self.out.write(f"    trace_links={self._refs(model.trace_links)},\n")
         self.out.write(")\n")
 
-    def _reference(self, artifact: ModelArtifact) -> Optional[str]:
+    def _reference(self, artifact: ModelArtifact) -> str | None:
         """The variable of the element the artifact stands for, when the file defines one."""
         if artifact.element_type == "DomainModel" and artifact.parent is None:
             return self.references.get(model_key(artifact.name))
@@ -307,13 +333,13 @@ class _TraceWriter:
                 f"explanation={_optional(confidence.explanation)}, {_common(confidence)})")
 
 
-def _parents_first(artifacts: List[Artifact]) -> List[Artifact]:
+def _parents_first(artifacts: list[Artifact]) -> list[Artifact]:
     """``artifacts`` reordered so that each comes after its parent and the version it revises,
     which its constructor call references. Iterative: a chain can be thousands long."""
-    ordered: List[Artifact] = []
+    ordered: list[Artifact] = []
     placed = set()
 
-    def before(artifact: Artifact) -> List[Artifact]:
+    def before(artifact: Artifact) -> list[Artifact]:
         earlier = [artifact.parent]
         if isinstance(artifact, CodeArtifact):
             earlier.append(artifact.revision_of)

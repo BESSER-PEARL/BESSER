@@ -39,9 +39,10 @@ inherit :class:`Element`, not :class:`NamedElement`; every one has an ``id``
 import uuid
 from abc import ABC
 from collections import deque
-from datetime import datetime, timezone
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Deque, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Optional
 
 from besser.BUML.metamodel.structural import Element, Model
 
@@ -160,7 +161,7 @@ def _text(value, owner: str, field: str) -> str:
     return value
 
 
-def _optional_text(value, owner: str, field: str) -> Optional[str]:
+def _optional_text(value, owner: str, field: str) -> str | None:
     """``value`` when it is None or a str, else ValueError."""
     if value is not None and not isinstance(value, str):
         raise ValueError(f"{owner}.{field} must be a string or None.")
@@ -183,7 +184,7 @@ def _instance(value, expected_type, owner: str, field: str, optional: bool = Fal
     return value
 
 
-def _end_time(ended_at: Optional[datetime], started_at: datetime, owner: str) -> Optional[datetime]:
+def _end_time(ended_at: datetime | None, started_at: datetime, owner: str) -> datetime | None:
     """``ended_at`` as naive UTC (as ``Element.timestamp`` is, so the two compare), or None.
 
     Raises:
@@ -191,13 +192,13 @@ def _end_time(ended_at: Optional[datetime], started_at: datetime, owner: str) ->
     """
     _instance(ended_at, datetime, owner, "ended_at", optional=True)
     if ended_at is not None and ended_at.tzinfo is not None:
-        ended_at = ended_at.astimezone(timezone.utc).replace(tzinfo=None)
+        ended_at = ended_at.astimezone(UTC).replace(tzinfo=None)
     if ended_at is not None and ended_at < started_at:
         raise ValueError(f"{owner}.ended_at cannot be before started_at.")
     return ended_at
 
 
-def _instances(values: Optional[Iterable], expected_type, owner: str, field: str) -> list:
+def _instances(values: Iterable | None, expected_type, owner: str, field: str) -> list:
     """``values`` as a list without duplicates (first occurrence kept), each an ``expected_type``."""
     return _Members(values, expected_type, owner, field).items
 
@@ -212,9 +213,9 @@ class _Members:
 
     __slots__ = ("items", "_seen", "_type", "_owner", "_field")
 
-    def __init__(self, values: Optional[Iterable], expected_type, owner: str, field: str):
+    def __init__(self, values: Iterable | None, expected_type, owner: str, field: str):
         self.items: list = []
-        self._seen: Set[int] = set()  # id() of each item; stable, since the list keeps the item alive
+        self._seen: set[int] = set()  # id() of each item; stable, since the list keeps the item alive
         self._type, self._owner, self._field = expected_type, owner, field
         for value in values or ():
             self.add(value)
@@ -247,7 +248,7 @@ class TraceElement(Element, ABC):
     """
 
     def __init__(self, id: str = None, timestamp: datetime = None):
-        super().__init__(timestamp=timestamp if timestamp is not None else datetime.now(timezone.utc),
+        super().__init__(timestamp=timestamp if timestamp is not None else datetime.now(UTC),
                          id=id if id is not None else str(uuid.uuid4()))
         _text(self.id, type(self).__name__, "id")
 
@@ -259,8 +260,8 @@ _FRAGMENT_OF_ITSELF = "Artifact {id!r} cannot be a fragment of itself."
 _REVISION_OF_ITSELF = "CodeArtifact {id!r} cannot be a revision of itself."
 
 
-def link_artifacts(parents: Iterable[Tuple["Artifact", Optional["Artifact"]]] = (),
-                   revisions: Iterable[Tuple["CodeArtifact", Optional["CodeArtifact"]]] = ()) -> None:
+def link_artifacts(parents: Iterable[tuple["Artifact", Optional["Artifact"]]] = (),
+                   revisions: Iterable[tuple["CodeArtifact", Optional["CodeArtifact"]]] = ()) -> None:
     """Set the parents and revised versions of many artifacts at once, as loading a trace does.
 
     The ``parent`` and ``revision_of`` setters each walk the chain above the artifact, which over
@@ -290,7 +291,7 @@ def link_artifacts(parents: Iterable[Tuple["Artifact", Optional["Artifact"]]] = 
         artifact._set_revision_of(earlier)
 
 
-def _refuse_cycles(links: List[Tuple["Artifact", Optional["Artifact"]]], current, message: str) -> None:
+def _refuse_cycles(links: list[tuple["Artifact", Optional["Artifact"]]], current, message: str) -> None:
     """Raise ValueError when following ``links`` (else the ``current`` link) from any artifact comes back
     to one on the way. Each artifact is walked once: an artifact already cleared ends a walk."""
     following = {id(artifact): target for artifact, target in links}
@@ -388,18 +389,18 @@ class ModelArtifact(Artifact):
 
     def __init__(self, name: str = None, element_id: str = None, element_type: str = None, parent: Artifact = None,
                  id: str = None, timestamp: datetime = None, element: Element = None):
-        self.element: Optional[Element] = element  # first: name, id and type fall back to it
+        self.element: Element | None = element  # first: name, id and type fall back to it
         super().__init__(name, parent, id, timestamp)
-        self.element_id: Optional[str] = element_id
-        self.element_type: Optional[str] = element_type
+        self.element_id: str | None = element_id
+        self.element_type: str | None = element_type
 
     @property
-    def element(self) -> Optional[Element]:
+    def element(self) -> Element | None:
         """Element: Get the referenced B-UML element (None when only recorded)."""
         return self.__element
 
     @element.setter
-    def element(self, element: Optional[Element]):
+    def element(self, element: Element | None):
         """Element: Set the referenced B-UML element."""
         self.__element = _instance(element, Element, "ModelArtifact", "element", optional=True)
 
@@ -409,19 +410,19 @@ class ModelArtifact(Artifact):
         return self.__element.name if self.__element is not None else self.__name
 
     @name.setter
-    def name(self, name: Optional[str]):
+    def name(self, name: str | None):
         """str: Set the recorded name (optional when an element is referenced)."""
         self.__name = None if name is None and self.__element is not None else _text(name, "ModelArtifact", "name")
 
     @property
-    def element_id(self) -> Optional[str]:
+    def element_id(self) -> str | None:
         """str: Get the element's persistent id: the recorded one, else the referenced element's."""
         if self.__element_id is not None:
             return self.__element_id
         return self.__element.id if self.__element is not None else None
 
     @element_id.setter
-    def element_id(self, element_id: Optional[str]):
+    def element_id(self, element_id: str | None):
         """str: Set the recorded id (optional when an element is referenced).
 
         Raises:
@@ -438,14 +439,14 @@ class ModelArtifact(Artifact):
         return type(self.__element).__name__ if self.__element is not None else self.__element_type
 
     @element_type.setter
-    def element_type(self, element_type: Optional[str]):
+    def element_type(self, element_type: str | None):
         """str: Set the recorded metaclass name (optional when an element is referenced)."""
         if element_type is None and self.__element is not None:
             self.__element_type = None
         else:
             self.__element_type = _text(element_type, "ModelArtifact", "element_type")
 
-    def resolve(self, model: Model) -> Optional[Element]:
+    def resolve(self, model: Model) -> Element | None:
         """The element of ``model`` this artifact stands for, or None when it is not there: the
         referenced element when it belongs to ``model``, else the one with this ``element_id``.
 
@@ -480,14 +481,14 @@ def model_elements(model: Model) -> Iterator[Element]:
         yield element
 
 
-def model_elements_by_depth(model: Model) -> Iterator[Tuple[Element, int]]:
+def model_elements_by_depth(model: Model) -> Iterator[tuple[Element, int]]:
     """Every element of ``model``, as :func:`model_elements` walks them, with its depth: how many
     objects it is reached through from the model (1 for an element the model holds itself, as a
     domain model holds its classes; more for an element held by one of them, or only referenced,
     as a GUI's table references the class it shows). Elements come shallowest first, and each at
     the smallest depth it is reached at."""
-    seen: Set[int] = {id(model)}
-    pending: Deque[Tuple[object, int]] = deque([(model, 0)])
+    seen: set[int] = {id(model)}
+    pending: deque[tuple[object, int]] = deque([(model, 0)])
     while pending:
         current, depth = pending.popleft()
         for value in _held_values(current):
@@ -546,7 +547,7 @@ class CodeArtifact(Artifact):
         super().__init__(name, parent, id, timestamp)
         self.path: str = path
         self.content_hash: str = content_hash
-        self.content: Optional[str] = content
+        self.content: str | None = content
         self.set_line_range(start_line, end_line)
         # A new version is nobody's revision yet, so the chain it revises cannot hold it.
         self._set_revision_of(revision_of)
@@ -605,12 +606,12 @@ class CodeArtifact(Artifact):
         self.__content_hash = _text(content_hash, "CodeArtifact", "content_hash")
 
     @property
-    def content(self) -> Optional[str]:
+    def content(self) -> str | None:
         """str: Get the stored content (None when it was over the size cap)."""
         return self.__content
 
     @content.setter
-    def content(self, content: Optional[str]):
+    def content(self, content: str | None):
         """str: Set the stored content.
 
         Raises:
@@ -619,16 +620,16 @@ class CodeArtifact(Artifact):
         self.__content = _optional_text(content, "CodeArtifact", "content")
 
     @property
-    def start_line(self) -> Optional[int]:
+    def start_line(self) -> int | None:
         """int: Get the first line of the fragment (None for a whole file)."""
         return self.__start_line
 
     @property
-    def end_line(self) -> Optional[int]:
+    def end_line(self) -> int | None:
         """int: Get the last line of the fragment (None for a whole file)."""
         return self.__end_line
 
-    def set_line_range(self, start_line: Optional[int], end_line: Optional[int]):
+    def set_line_range(self, start_line: int | None, end_line: int | None):
         """Set both ends of the line range together, so they are checked against each other.
 
         Raises:
@@ -781,15 +782,15 @@ class Agent(Actor):
 
     def __init__(self, name: str, version: str = None, id: str = None, timestamp: datetime = None):
         super().__init__(name, id, timestamp)
-        self.version: Optional[str] = version
+        self.version: str | None = version
 
     @property
-    def version(self) -> Optional[str]:
+    def version(self) -> str | None:
         """str: Get the version of the agent."""
         return self.__version
 
     @version.setter
-    def version(self, version: Optional[str]):
+    def version(self, version: str | None):
         """str: Set the version of the agent."""
         self.__version = _optional_text(version, "Agent", "version")
 
@@ -807,7 +808,7 @@ class Tool(TraceElement, ABC):
     def __init__(self, name: str, version: str = None, id: str = None, timestamp: datetime = None):
         super().__init__(id, timestamp)
         self.name: str = name
-        self.version: Optional[str] = version
+        self.version: str | None = version
 
     @property
     def name(self) -> str:
@@ -824,12 +825,12 @@ class Tool(TraceElement, ABC):
         self.__name = _text(name, type(self).__name__, "name")
 
     @property
-    def version(self) -> Optional[str]:
+    def version(self) -> str | None:
         """str: Get the version of the tool."""
         return self.__version
 
     @version.setter
-    def version(self, version: Optional[str]):
+    def version(self, version: str | None):
         """str: Set the version of the tool."""
         self.__version = _optional_text(version, type(self).__name__, "version")
 
@@ -955,16 +956,16 @@ class ToolCall(TraceElement):
     """
 
     def __init__(self, tool: Tool, sequence_number: int, status: ExecutionStatus = ExecutionStatus.SUCCEEDED,
-                 started_at: datetime = None, ended_at: datetime = None, logs: List[LogRecord] = None,
+                 started_at: datetime = None, ended_at: datetime = None, logs: list[LogRecord] = None,
                  input_tokens: int = None, output_tokens: int = None, id: str = None):
         super().__init__(id, started_at)
         self.tool: Tool = tool
         self.sequence_number: int = sequence_number
         self.status: ExecutionStatus = status
-        self.ended_at: Optional[datetime] = ended_at
-        self.logs: List[LogRecord] = logs
-        self.input_tokens: Optional[int] = input_tokens
-        self.output_tokens: Optional[int] = output_tokens
+        self.ended_at: datetime | None = ended_at
+        self.logs: list[LogRecord] = logs
+        self.input_tokens: int | None = input_tokens
+        self.output_tokens: int | None = output_tokens
 
     @property
     def tool(self) -> Tool:
@@ -984,7 +985,7 @@ class ToolCall(TraceElement):
             raise ValueError("A ToolCall that records tokens calls an LLM.")
         self.__tool = tool
 
-    def _tokens(self, value: Optional[int], field: str) -> Optional[int]:
+    def _tokens(self, value: int | None, field: str) -> int | None:
         """A token count: None, or a non-negative int on a call to an LLM."""
         if value is None:
             return None
@@ -995,12 +996,12 @@ class ToolCall(TraceElement):
         return value
 
     @property
-    def input_tokens(self) -> Optional[int]:
+    def input_tokens(self) -> int | None:
         """int: Get how many tokens the LLM read (None when not reported)."""
         return self.__input_tokens
 
     @input_tokens.setter
-    def input_tokens(self, input_tokens: Optional[int]):
+    def input_tokens(self, input_tokens: int | None):
         """int: Set how many tokens the LLM read.
 
         Raises:
@@ -1009,12 +1010,12 @@ class ToolCall(TraceElement):
         self.__input_tokens = self._tokens(input_tokens, "input_tokens")
 
     @property
-    def output_tokens(self) -> Optional[int]:
+    def output_tokens(self) -> int | None:
         """int: Get how many tokens the LLM wrote (None when not reported)."""
         return self.__output_tokens
 
     @output_tokens.setter
-    def output_tokens(self, output_tokens: Optional[int]):
+    def output_tokens(self, output_tokens: int | None):
         """int: Set how many tokens the LLM wrote.
 
         Raises:
@@ -1052,12 +1053,12 @@ class ToolCall(TraceElement):
         return self.timestamp
 
     @property
-    def ended_at(self) -> Optional[datetime]:
+    def ended_at(self) -> datetime | None:
         """datetime: Get when the call ended (None while it runs)."""
         return self.__ended_at
 
     @ended_at.setter
-    def ended_at(self, ended_at: Optional[datetime]):
+    def ended_at(self, ended_at: datetime | None):
         """datetime: Set when the call ended.
 
         Raises:
@@ -1066,12 +1067,12 @@ class ToolCall(TraceElement):
         self.__ended_at = _end_time(ended_at, self.started_at, "ToolCall")
 
     @property
-    def logs(self) -> List[LogRecord]:
+    def logs(self) -> list[LogRecord]:
         """list[LogRecord]: Get the messages exchanged, in order."""
         return list(self.__logs)
 
     @logs.setter
-    def logs(self, logs: List[LogRecord]):
+    def logs(self, logs: list[LogRecord]):
         """list[LogRecord]: Set the messages exchanged."""
         self.__logs = _instances(logs, LogRecord, "ToolCall", "logs")
 
@@ -1098,8 +1099,8 @@ class ChangeEvent(TraceElement):
         super().__init__(id, timestamp)
         self.artifact: Artifact = artifact
         self.set_kind(kind, feature)
-        self.old_value: Optional[str] = old_value
-        self.new_value: Optional[str] = new_value
+        self.old_value: str | None = old_value
+        self.new_value: str | None = new_value
 
     @property
     def kind(self) -> ChangeKind:
@@ -1107,11 +1108,11 @@ class ChangeEvent(TraceElement):
         return self.__kind
 
     @property
-    def feature(self) -> Optional[str]:
+    def feature(self) -> str | None:
         """str: Get the changed feature (None unless UPDATED)."""
         return self.__feature
 
-    def set_kind(self, kind: ChangeKind, feature: Optional[str]):
+    def set_kind(self, kind: ChangeKind, feature: str | None):
         """Set the kind and the changed feature together, so they are checked against each other.
 
         Raises:
@@ -1137,22 +1138,22 @@ class ChangeEvent(TraceElement):
         self.__artifact = _instance(artifact, Artifact, "ChangeEvent", "artifact")
 
     @property
-    def old_value(self) -> Optional[str]:
+    def old_value(self) -> str | None:
         """str: Get the value before the change."""
         return self.__old_value
 
     @old_value.setter
-    def old_value(self, old_value: Optional[str]):
+    def old_value(self, old_value: str | None):
         """str: Set the value before the change."""
         self.__old_value = _optional_text(old_value, "ChangeEvent", "old_value")
 
     @property
-    def new_value(self) -> Optional[str]:
+    def new_value(self) -> str | None:
         """str: Get the value after the change."""
         return self.__new_value
 
     @new_value.setter
-    def new_value(self, new_value: Optional[str]):
+    def new_value(self, new_value: str | None):
         """str: Set the value after the change."""
         self.__new_value = _optional_text(new_value, "ChangeEvent", "new_value")
 
@@ -1178,29 +1179,29 @@ class Operation(TraceElement, ABC):
         TypeError: When instantiated directly, or as a bare Transformation.
     """
 
-    def __init__(self, performed_by: List[Actor], status: ExecutionStatus = ExecutionStatus.SUCCEEDED,
-                 started_at: datetime = None, ended_at: datetime = None, tool_calls: List[ToolCall] = None,
-                 reads: List[Artifact] = None, writes: List[Artifact] = None, confidence: "Confidence" = None,
+    def __init__(self, performed_by: list[Actor], status: ExecutionStatus = ExecutionStatus.SUCCEEDED,
+                 started_at: datetime = None, ended_at: datetime = None, tool_calls: list[ToolCall] = None,
+                 reads: list[Artifact] = None, writes: list[Artifact] = None, confidence: "Confidence" = None,
                  id: str = None):
         if type(self) in (Operation, Transformation):
             raise TypeError(f"{type(self).__name__} is abstract: use ModelingSession, CodeGeneration, "
                             "RequirementExtraction or Conversation.")
         super().__init__(id, started_at)
-        self.performed_by: List[Actor] = performed_by
+        self.performed_by: list[Actor] = performed_by
         self.status: ExecutionStatus = status
-        self.ended_at: Optional[datetime] = ended_at
-        self.tool_calls: List[ToolCall] = tool_calls
-        self.reads: List[Artifact] = reads
-        self.writes: List[Artifact] = writes
-        self.confidence: Optional[Confidence] = confidence
+        self.ended_at: datetime | None = ended_at
+        self.tool_calls: list[ToolCall] = tool_calls
+        self.reads: list[Artifact] = reads
+        self.writes: list[Artifact] = writes
+        self.confidence: Confidence | None = confidence
 
     @property
-    def performed_by(self) -> List[Actor]:
+    def performed_by(self) -> list[Actor]:
         """list[Actor]: Get who performed the operation."""
         return list(self.__performed_by)
 
     @performed_by.setter
-    def performed_by(self, performed_by: List[Actor]):
+    def performed_by(self, performed_by: list[Actor]):
         """list[Actor]: Set who performed the operation.
 
         Raises:
@@ -1227,12 +1228,12 @@ class Operation(TraceElement, ABC):
         return self.timestamp
 
     @property
-    def ended_at(self) -> Optional[datetime]:
+    def ended_at(self) -> datetime | None:
         """datetime: Get when the operation ended (None while it runs)."""
         return self.__ended_at
 
     @ended_at.setter
-    def ended_at(self, ended_at: Optional[datetime]):
+    def ended_at(self, ended_at: datetime | None):
         """datetime: Set when the operation ended.
 
         Raises:
@@ -1241,37 +1242,37 @@ class Operation(TraceElement, ABC):
         self.__ended_at = _end_time(ended_at, self.started_at, "Operation")
 
     @property
-    def tool_calls(self) -> List[ToolCall]:
+    def tool_calls(self) -> list[ToolCall]:
         """list[ToolCall]: Get the tools the operation called, in order, with their messages."""
         return list(self.__tool_calls)
 
     @tool_calls.setter
-    def tool_calls(self, tool_calls: List[ToolCall]):
+    def tool_calls(self, tool_calls: list[ToolCall]):
         """list[ToolCall]: Set the operation's tool calls."""
         self.__tool_calls = _instances(tool_calls, ToolCall, "Operation", "tool_calls")
 
     @property
-    def tools(self) -> List[Tool]:
+    def tools(self) -> list[Tool]:
         """list[Tool]: ``Operation./tools``, derived: the distinct tools its calls invoked, in call order."""
         return _instances([call.tool for call in self.__tool_calls], Tool, "Operation", "tools")
 
     @property
-    def reads(self) -> List[Artifact]:
+    def reads(self) -> list[Artifact]:
         """list[Artifact]: Get the artifacts the operation read."""
         return list(self.__reads)
 
     @reads.setter
-    def reads(self, reads: List[Artifact]):
+    def reads(self, reads: list[Artifact]):
         """list[Artifact]: Set the artifacts the operation read."""
         self.__reads = _instances(reads, Artifact, "Operation", "reads")
 
     @property
-    def writes(self) -> List[Artifact]:
+    def writes(self) -> list[Artifact]:
         """list[Artifact]: Get the artifacts the operation wrote."""
         return list(self.__writes)
 
     @writes.setter
-    def writes(self, writes: List[Artifact]):
+    def writes(self, writes: list[Artifact]):
         """list[Artifact]: Set the artifacts the operation wrote."""
         self.__writes = _instances(writes, Artifact, "Operation", "writes")
 
@@ -1300,17 +1301,17 @@ class ModelingSession(Operation):
         **kwargs: The other :class:`Operation` arguments.
     """
 
-    def __init__(self, performed_by: List[Actor], changes: List[ChangeEvent] = None, **kwargs):
+    def __init__(self, performed_by: list[Actor], changes: list[ChangeEvent] = None, **kwargs):
         super().__init__(performed_by, **kwargs)
-        self.changes: List[ChangeEvent] = changes
+        self.changes: list[ChangeEvent] = changes
 
     @property
-    def changes(self) -> List[ChangeEvent]:
+    def changes(self) -> list[ChangeEvent]:
         """list[ChangeEvent]: Get the session's edits, in order."""
         return list(self.__changes.items)
 
     @changes.setter
-    def changes(self, changes: List[ChangeEvent]):
+    def changes(self, changes: list[ChangeEvent]):
         """list[ChangeEvent]: Set the session's edits."""
         self.__changes = _Members(changes, ChangeEvent, "ModelingSession", "changes")
 
@@ -1370,17 +1371,17 @@ class Evidence(TraceElement, ABC):
         timestamp (datetime): When it was recorded.
     """
 
-    def __init__(self, logs: List[LogRecord] = None, id: str = None, timestamp: datetime = None):
+    def __init__(self, logs: list[LogRecord] = None, id: str = None, timestamp: datetime = None):
         super().__init__(id, timestamp)
-        self.logs: List[LogRecord] = logs
+        self.logs: list[LogRecord] = logs
 
     @property
-    def logs(self) -> List[LogRecord]:
+    def logs(self) -> list[LogRecord]:
         """list[LogRecord]: Get the log records the evidence is based on."""
         return list(self.__logs)
 
     @logs.setter
-    def logs(self, logs: List[LogRecord]):
+    def logs(self, logs: list[LogRecord]):
         """list[LogRecord]: Set the log records the evidence is based on."""
         self.__logs = _instances(logs, LogRecord, type(self).__name__, "logs")
 
@@ -1395,7 +1396,7 @@ class RuleEvidence(Evidence):
         timestamp (datetime): When it was recorded.
     """
 
-    def __init__(self, rule: str, logs: List[LogRecord] = None, id: str = None, timestamp: datetime = None):
+    def __init__(self, rule: str, logs: list[LogRecord] = None, id: str = None, timestamp: datetime = None):
         super().__init__(logs, id, timestamp)
         self.rule: str = rule
 
@@ -1421,7 +1422,7 @@ class AIEvidence(Evidence):
         timestamp (datetime): When it was recorded.
     """
 
-    def __init__(self, algorithm: str, logs: List[LogRecord] = None, id: str = None, timestamp: datetime = None):
+    def __init__(self, algorithm: str, logs: list[LogRecord] = None, id: str = None, timestamp: datetime = None):
         super().__init__(logs, id, timestamp)
         self.algorithm: str = algorithm
 
@@ -1450,7 +1451,7 @@ class Confidence(TraceElement):
     def __init__(self, value: float, explanation: str = None, id: str = None, timestamp: datetime = None):
         super().__init__(id, timestamp)
         self.value: float = value
-        self.explanation: Optional[str] = explanation
+        self.explanation: str | None = explanation
 
     @property
     def value(self) -> float:
@@ -1469,12 +1470,12 @@ class Confidence(TraceElement):
         self.__value = float(value)
 
     @property
-    def explanation(self) -> Optional[str]:
+    def explanation(self) -> str | None:
         """str: Get how the value was obtained."""
         return self.__explanation
 
     @explanation.setter
-    def explanation(self, explanation: Optional[str]):
+    def explanation(self, explanation: str | None):
         """str: Set how the value was obtained."""
         self.__explanation = _optional_text(explanation, "Confidence", "explanation")
 
@@ -1495,13 +1496,13 @@ class TraceLink(TraceElement):
         timestamp (datetime): When it was created.
     """
 
-    def __init__(self, source: Artifact, target: Artifact, operation: Operation, evidence: List[Evidence] = None,
+    def __init__(self, source: Artifact, target: Artifact, operation: Operation, evidence: list[Evidence] = None,
                  confidence: Confidence = None, id: str = None, timestamp: datetime = None):
         super().__init__(id, timestamp)
         self.set_ends(source, target)
         self.operation: Operation = operation
-        self.evidence: List[Evidence] = evidence
-        self.confidence: Optional[Confidence] = confidence
+        self.evidence: list[Evidence] = evidence
+        self.confidence: Confidence | None = confidence
 
     @property
     def source(self) -> Artifact:
@@ -1538,22 +1539,22 @@ class TraceLink(TraceElement):
         self.__operation = _instance(operation, Operation, "TraceLink", "operation")
 
     @property
-    def evidence(self) -> List[Evidence]:
+    def evidence(self) -> list[Evidence]:
         """list[Evidence]: Get why the link holds."""
         return list(self.__evidence)
 
     @evidence.setter
-    def evidence(self, evidence: List[Evidence]):
+    def evidence(self, evidence: list[Evidence]):
         """list[Evidence]: Set why the link holds."""
         self.__evidence = _instances(evidence, Evidence, "TraceLink", "evidence")
 
     @property
-    def confidence(self) -> Optional[Confidence]:
+    def confidence(self) -> Confidence | None:
         """Confidence: Get how sure the link is."""
         return self.__confidence
 
     @confidence.setter
-    def confidence(self, confidence: Optional[Confidence]):
+    def confidence(self, confidence: Confidence | None):
         """Confidence: Set how sure the link is."""
         self.__confidence = _instance(confidence, Confidence, "TraceLink", "confidence", optional=True)
 
@@ -1572,34 +1573,34 @@ class TraceModel(Model):
         tools (list[Tool]): Every tool.
     """
 
-    def __init__(self, name: str = "trace_model", project_id: str = None, artifacts: List[Artifact] = None,
-                 operations: List[Operation] = None, trace_links: List[TraceLink] = None,
-                 actors: List[Actor] = None, tools: List[Tool] = None):
+    def __init__(self, name: str = "trace_model", project_id: str = None, artifacts: list[Artifact] = None,
+                 operations: list[Operation] = None, trace_links: list[TraceLink] = None,
+                 actors: list[Actor] = None, tools: list[Tool] = None):
         super().__init__(name)
-        self.project_id: Optional[str] = project_id
-        self.artifacts: List[Artifact] = artifacts
-        self.operations: List[Operation] = operations
-        self.trace_links: List[TraceLink] = trace_links
-        self.actors: List[Actor] = actors
-        self.tools: List[Tool] = tools
+        self.project_id: str | None = project_id
+        self.artifacts: list[Artifact] = artifacts
+        self.operations: list[Operation] = operations
+        self.trace_links: list[TraceLink] = trace_links
+        self.actors: list[Actor] = actors
+        self.tools: list[Tool] = tools
 
     @property
-    def project_id(self) -> Optional[str]:
+    def project_id(self) -> str | None:
         """str: Get the id of the project the trace belongs to."""
         return self.__project_id
 
     @project_id.setter
-    def project_id(self, project_id: Optional[str]):
+    def project_id(self, project_id: str | None):
         """str: Set the id of the project the trace belongs to."""
         self.__project_id = _optional_text(project_id, "TraceModel", "project_id")
 
     @property
-    def artifacts(self) -> List[Artifact]:
+    def artifacts(self) -> list[Artifact]:
         """list[Artifact]: Get every artifact recorded."""
         return list(self.__artifacts.items)
 
     @artifacts.setter
-    def artifacts(self, artifacts: List[Artifact]):
+    def artifacts(self, artifacts: list[Artifact]):
         """list[Artifact]: Set every artifact recorded."""
         self.__artifacts = _Members(artifacts, Artifact, "TraceModel", "artifacts")
 
@@ -1609,12 +1610,12 @@ class TraceModel(Model):
         return artifact
 
     @property
-    def operations(self) -> List[Operation]:
+    def operations(self) -> list[Operation]:
         """list[Operation]: Get every operation, in order."""
         return list(self.__operations.items)
 
     @operations.setter
-    def operations(self, operations: List[Operation]):
+    def operations(self, operations: list[Operation]):
         """list[Operation]: Set every operation."""
         self.__operations = _Members(operations, Operation, "TraceModel", "operations")
 
@@ -1624,12 +1625,12 @@ class TraceModel(Model):
         return operation
 
     @property
-    def trace_links(self) -> List[TraceLink]:
+    def trace_links(self) -> list[TraceLink]:
         """list[TraceLink]: Get every trace link."""
         return list(self.__trace_links.items)
 
     @trace_links.setter
-    def trace_links(self, trace_links: List[TraceLink]):
+    def trace_links(self, trace_links: list[TraceLink]):
         """list[TraceLink]: Set every trace link."""
         self.__trace_links = _Members(trace_links, TraceLink, "TraceModel", "trace_links")
 
@@ -1639,12 +1640,12 @@ class TraceModel(Model):
         return trace_link
 
     @property
-    def actors(self) -> List[Actor]:
+    def actors(self) -> list[Actor]:
         """list[Actor]: Get every actor."""
         return list(self.__actors.items)
 
     @actors.setter
-    def actors(self, actors: List[Actor]):
+    def actors(self, actors: list[Actor]):
         """list[Actor]: Set every actor."""
         self.__actors = _Members(actors, Actor, "TraceModel", "actors")
 
@@ -1654,12 +1655,12 @@ class TraceModel(Model):
         return actor
 
     @property
-    def tools(self) -> List[Tool]:
+    def tools(self) -> list[Tool]:
         """list[Tool]: Get every tool."""
         return list(self.__tools.items)
 
     @tools.setter
-    def tools(self, tools: List[Tool]):
+    def tools(self, tools: list[Tool]):
         """list[Tool]: Set every tool."""
         self.__tools = _Members(tools, Tool, "TraceModel", "tools")
 
@@ -1668,22 +1669,22 @@ class TraceModel(Model):
         self.__tools.add(tool)
         return tool
 
-    def fragments_of(self, artifact: Artifact) -> List[Artifact]:
+    def fragments_of(self, artifact: Artifact) -> list[Artifact]:
         """The artifacts whose parent is ``artifact``."""
         return [a for a in self.__artifacts if a.parent is artifact]
 
-    def model_artifact_for(self, element_id: str) -> Optional[ModelArtifact]:
+    def model_artifact_for(self, element_id: str) -> ModelArtifact | None:
         """The model artifact referencing ``element_id``, or None."""
         return next((a for a in self.__artifacts
                      if isinstance(a, ModelArtifact) and a.element_id == element_id), None)
 
-    def changes_of(self, artifact: Artifact) -> List[ChangeEvent]:
+    def changes_of(self, artifact: Artifact) -> list[ChangeEvent]:
         """Every change recorded on ``artifact``, in time order."""
         changes = [c for op in self.__operations if isinstance(op, ModelingSession) for c in op.changes
                    if c.artifact is artifact]
         return sorted(changes, key=lambda c: c.timestamp)
 
-    def with_fragments(self, artifact: Artifact) -> List[Artifact]:
+    def with_fragments(self, artifact: Artifact) -> list[Artifact]:
         """``artifact`` and all its fragments, recursively."""
         result, pending = [], [artifact]
         while pending:
@@ -1692,7 +1693,7 @@ class TraceModel(Model):
             pending.extend(self.fragments_of(current))
         return result
 
-    def changed_since(self, artifact: Artifact, trace_link: TraceLink) -> List[ChangeEvent]:
+    def changed_since(self, artifact: Artifact, trace_link: TraceLink) -> list[ChangeEvent]:
         """The changes to ``artifact``, or a fragment of it, made after ``trace_link`` by another
         operation than the link's (that operation's own changes are part of making the link), in
         time order."""
@@ -1701,7 +1702,7 @@ class TraceModel(Model):
                    for c in op.changes if id(c.artifact) in parts and c.timestamp > trace_link.timestamp]
         return sorted(changes, key=lambda c: c.timestamp)
 
-    def out_of_date(self, trace_link: TraceLink) -> Set[OutOfDateReason]:
+    def out_of_date(self, trace_link: TraceLink) -> set[OutOfDateReason]:
         """``TraceLink./outOfDate``, derived: why the link may no longer hold, empty while it holds.
 
         Only a changed source travels downstream: an edited target is the source of the next link,
@@ -1808,7 +1809,7 @@ class TraceModel(Model):
             raise ValueError("\n".join(errors))
         return result
 
-    def _all_elements(self) -> List[TraceElement]:
+    def _all_elements(self) -> list[TraceElement]:
         """Every trace element owned by the model, each once."""
         elements: list = self.artifacts + self.actors + self.tools + self.operations
         for operation in self.__operations:

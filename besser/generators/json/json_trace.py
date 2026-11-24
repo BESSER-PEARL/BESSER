@@ -7,22 +7,23 @@ from the structure alone (:func:`json_line_ranges`), and the output is not touch
 """
 
 import logging
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any
 
 from besser.utilities.generation_trace import FileTrace, TraceRegion, element_ref
 
 logger = logging.getLogger(__name__)
 
-Path = Tuple[Any, ...]
+Path = tuple[Any, ...]
 
 
-def json_line_ranges(document: Any) -> Dict[Path, Tuple[int, int]]:
+def json_line_ranges(document: Any) -> dict[Path, tuple[int, int]]:
     """The 1-based inclusive line range of every part of ``json.dumps(document, indent=...)``.
 
     A part is named by its path: the keys (and list positions) leading to it from the root, ``()`` for the
     root itself. A ``"key": value`` pair spans the lines of its value.
     """
-    ranges: Dict[Path, Tuple[int, int]] = {}
+    ranges: dict[Path, tuple[int, int]] = {}
 
     def layout(value: Any, start: int, path: Path) -> int:
         """Record ``value``'s range from line ``start``; return the next free line."""
@@ -48,7 +49,7 @@ class JsonTraceBuilder:
 
     def __init__(self, template: str):
         self.template = template
-        self.entries: List[Tuple[Any, str, Path]] = []
+        self.entries: list[tuple[Any, str, Path]] = []
 
     def add(self, element, label: str, path: Path) -> None:
         """Record that the part of the document at ``path`` is rendered from ``element`` (rule ``<template>#<label>``).
@@ -62,7 +63,7 @@ class JsonTraceBuilder:
         """Forget the entries at ``path``: a later key of the same name replaced that part of the document."""
         self.entries = [e for e in self.entries if e[2] != path]
 
-    def regions(self, document: Any, line_count: Optional[int] = None) -> List[TraceRegion]:
+    def regions(self, document: Any, line_count: int | None = None) -> list[TraceRegion]:
         """The regions of ``document`` (as dumped with an indent), sorted by position.
 
         ``line_count`` is the number of lines of the text actually written; when it differs from the layout
@@ -86,8 +87,8 @@ class JsonTraceBuilder:
         return regions
 
 
-def write_json_traced(generator, relative_path: str, text: str, document: Any, builder: Optional[JsonTraceBuilder],
-                      *sources, output_dir: Optional[str] = None) -> str:
+def write_json_traced(generator, relative_path: str, text: str, document: Any, builder: JsonTraceBuilder | None,
+                      *sources, output_dir: str | None = None) -> str:
     """Write ``text`` (the dump of ``document``) through ``generator._write_file`` and record the regions
     ``builder`` collected for it next to the whole-file ``sources``."""
     written = generator._write_file(relative_path, text, *sources, output_dir=output_dir)

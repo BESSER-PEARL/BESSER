@@ -467,4 +467,3 @@ def test_a_recipe_without_a_regeneration_has_no_regenerated_files(tmp_path):
     _orch(tmp_path, _domain(HOTEL))._save_recipe("build it", elapsed=1.0)
     recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
     assert "regenerated_files" not in recipe
-

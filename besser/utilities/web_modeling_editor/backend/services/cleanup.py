@@ -92,7 +92,9 @@ def cleanup_old_temp_files(max_age_hours: int = TEMP_DIR_MAX_AGE_HOURS) -> None:
     if removed:
         logger.info("Cleaned up %d stale BESSER temp directories", removed)
     # Imported here: the spec_driven package imports this module.
-    from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_evidence import prune_run_evidence
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_evidence import (
+        prune_run_evidence,
+    )
     prune_run_evidence()
 
 

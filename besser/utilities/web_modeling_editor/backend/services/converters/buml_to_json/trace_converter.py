@@ -11,22 +11,42 @@ are left out when unset.
 """
 
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any
 
 import besser.BUML.metamodel.traceability.traceability as traceability_module
 from besser.BUML.metamodel.traceability import (
-    AIEvidence, Artifact, ChangeEvent, CodeArtifact, Confidence, Evidence, LogRecord, ModelArtifact,
-    ModelingSession, Operation, PromptArtifact, RequirementArtifact, RuleEvidence, ToolCall, TraceLink, TraceModel,
+    AIEvidence,
+    Artifact,
+    ChangeEvent,
+    CodeArtifact,
+    Confidence,
+    Evidence,
+    LogRecord,
+    ModelArtifact,
+    ModelingSession,
+    Operation,
+    PromptArtifact,
+    RequirementArtifact,
+    RuleEvidence,
+    ToolCall,
+    TraceLink,
+    TraceModel,
 )
 from besser.utilities.buml_code_builder.common import TRACE_IMPORT_NAMES
-from besser.utilities.web_modeling_editor.backend.constants.constants import MAX_BUML_SIZE, TRACE_SCHEMA_VERSION
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    MAX_BUML_SIZE,
+    TRACE_SCHEMA_VERSION,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
+    SAFE_DATETIME_MODULE,
+    safe_load_buml,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
     structural_allowed_names,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
-    SAFE_DATETIME_MODULE, safe_load_buml,
+from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 # A trace section (with the structural code it references) is part of a project file, so
 # its caps are those of the whole file: the import's MAX_BUML_SIZE, and the AST nodes trace
@@ -41,13 +61,13 @@ def utc_iso(value: datetime) -> str:
     return value.isoformat(timespec="milliseconds") + "Z"
 
 
-def _with_optional(target: Dict[str, Any], **fields: Optional[Any]) -> Dict[str, Any]:
+def _with_optional(target: dict[str, Any], **fields: Any | None) -> dict[str, Any]:
     """``target`` plus every field whose value is not None."""
     target.update({key: value for key, value in fields.items() if value is not None})
     return target
 
 
-def _artifact(artifact: Artifact) -> Dict[str, Any]:
+def _artifact(artifact: Artifact) -> dict[str, Any]:
     data = {"id": artifact.id, "type": type(artifact).__name__, "name": artifact.name,
             "timestamp": utc_iso(artifact.timestamp)}
     if artifact.parent is not None:
@@ -69,7 +89,7 @@ def _artifact(artifact: Artifact) -> Dict[str, Any]:
     return data
 
 
-def _change(change: ChangeEvent) -> Dict[str, Any]:
+def _change(change: ChangeEvent) -> dict[str, Any]:
     return _with_optional(
         {"id": change.id, "kind": change.kind.value, "artifactId": change.artifact.id,
          "timestamp": utc_iso(change.timestamp)},
@@ -77,12 +97,12 @@ def _change(change: ChangeEvent) -> Dict[str, Any]:
     )
 
 
-def _log(log: LogRecord) -> Dict[str, Any]:
+def _log(log: LogRecord) -> dict[str, Any]:
     return {"id": log.id, "content": log.content, "sequenceNumber": log.sequence_number,
             "logType": log.log_type.value, "timestamp": utc_iso(log.timestamp)}
 
 
-def _tool_call(call: ToolCall) -> Dict[str, Any]:
+def _tool_call(call: ToolCall) -> dict[str, Any]:
     return _with_optional(
         {"id": call.id, "toolId": call.tool.id, "sequenceNumber": call.sequence_number,
          "status": call.status.value, "startedAt": utc_iso(call.started_at),
@@ -92,7 +112,7 @@ def _tool_call(call: ToolCall) -> Dict[str, Any]:
     )
 
 
-def _operation(operation: Operation) -> Dict[str, Any]:
+def _operation(operation: Operation) -> dict[str, Any]:
     data = _with_optional(
         {
             "id": operation.id,
@@ -112,7 +132,7 @@ def _operation(operation: Operation) -> Dict[str, Any]:
     return data
 
 
-def _evidence(evidence: Evidence) -> Dict[str, Any]:
+def _evidence(evidence: Evidence) -> dict[str, Any]:
     data = {"id": evidence.id, "type": type(evidence).__name__, "timestamp": utc_iso(evidence.timestamp)}
     if isinstance(evidence, RuleEvidence):
         data["rule"] = evidence.rule
@@ -123,7 +143,7 @@ def _evidence(evidence: Evidence) -> Dict[str, Any]:
     return data
 
 
-def _confidence(confidence: Confidence) -> Dict[str, Any]:
+def _confidence(confidence: Confidence) -> dict[str, Any]:
     return _with_optional(
         {"id": confidence.id, "value": confidence.value,
          "timestamp": utc_iso(confidence.timestamp)},
@@ -131,7 +151,7 @@ def _confidence(confidence: Confidence) -> Dict[str, Any]:
     )
 
 
-def _trace_link(link: TraceLink) -> Dict[str, Any]:
+def _trace_link(link: TraceLink) -> dict[str, Any]:
     return _with_optional(
         {"id": link.id, "sourceId": link.source.id, "targetId": link.target.id, "operationId": link.operation.id,
          "evidence": [_evidence(e) for e in link.evidence], "timestamp": utc_iso(link.timestamp)},
@@ -139,7 +159,7 @@ def _trace_link(link: TraceLink) -> Dict[str, Any]:
     )
 
 
-def trace_buml_to_json(trace: TraceModel) -> Dict[str, Any]:
+def trace_buml_to_json(trace: TraceModel) -> dict[str, Any]:
     """Serialize a TraceModel to the trace file JSON."""
     return {
         "schemaVersion": TRACE_SCHEMA_VERSION,
@@ -160,7 +180,7 @@ def trace_buml_to_json(trace: TraceModel) -> Dict[str, Any]:
     }
 
 
-def parse_trace_code(content: str, context_code: Optional[str] = None) -> TraceModel:
+def parse_trace_code(content: str, context_code: str | None = None) -> TraceModel:
     """Load the TraceModel that trace B-UML code (``trace_model_builder``) builds.
 
     ``content`` comes from a user upload, so it runs through ``safe_load_buml``:
@@ -178,7 +198,7 @@ def parse_trace_code(content: str, context_code: Optional[str] = None) -> TraceM
     Raises:
         ConversionError: If the code is refused, fails, or builds no TraceModel.
     """
-    allowed_names: Dict[str, Any] = structural_allowed_names() if context_code else {}
+    allowed_names: dict[str, Any] = structural_allowed_names() if context_code else {}
     allowed_names["datetime"] = SAFE_DATETIME_MODULE
     metaclasses = {name: getattr(traceability_module, name) for name in traceability_module.__all__}
     allowed_names.update({alias: metaclasses[name] for name, alias in TRACE_IMPORT_NAMES.items()})

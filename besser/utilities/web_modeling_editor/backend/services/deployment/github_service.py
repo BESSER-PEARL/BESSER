@@ -20,7 +20,6 @@ from typing import Any
 import httpx
 
 from besser.generators.agents.baf_version import BAF_VERSION
-
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import (
     RENDER_DEPLOY_URL,

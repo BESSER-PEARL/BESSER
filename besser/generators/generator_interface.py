@@ -1,11 +1,17 @@
 import functools
 import os
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Callable, Dict, Optional, Sequence, Set
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Optional
 
 from besser.BUML.metamodel.structural import DomainModel, Model
 from besser.utilities.generation_trace import (
-    FileTrace, TraceRegion, TraceSource, extract_trace_regions, prefixed_traces, trace_run,
+    FileTrace,
+    TraceRegion,
+    TraceSource,
+    extract_trace_regions,
+    prefixed_traces,
+    trace_run,
 )
 
 if TYPE_CHECKING:
@@ -119,25 +125,25 @@ class GeneratorInterface(ABC):
         return files
 
     @property
-    def traced_files(self) -> Dict[str, FileTrace]:
+    def traced_files(self) -> dict[str, FileTrace]:
         """dict[str, FileTrace]: What each file the last run wrote was rendered from, by path relative to the
         output directory (``/``-separated). Empty until ``generate()`` writes a traced file, and
         emptied when it starts again."""
         # Created on first use: a subclass need not call this __init__ for its traces to be kept.
         if "_traced_files" not in self.__dict__:
-            self._traced_files: Dict[str, FileTrace] = {}
+            self._traced_files: dict[str, FileTrace] = {}
         return self._traced_files
 
     @property
-    def ai_files(self) -> Set[str]:
+    def ai_files(self) -> set[str]:
         """set[str]: The files, by path relative to the output directory, an LLM wrote or changed in the
         last run (a generator's optional LLM step). Empty for a deterministic run."""
         if "_ai_files" not in self.__dict__:
-            self._ai_files: Set[str] = set()
+            self._ai_files: set[str] = set()
         return self._ai_files
 
     @ai_files.setter
-    def ai_files(self, paths: Set[str]):
+    def ai_files(self, paths: set[str]):
         self._ai_files = set(paths)
 
     @property
@@ -149,8 +155,8 @@ class GeneratorInterface(ABC):
     def ai_llm(self, llm: Optional["LLM"]):
         self._ai_llm = llm
 
-    def _write_traced(self, relative_path: str, rendered: str, *sources: Optional[TraceSource],
-                      output_dir: Optional[str] = None) -> str:
+    def _write_traced(self, relative_path: str, rendered: str, *sources: TraceSource | None,
+                      output_dir: str | None = None) -> str:
         """Write a template render without its trace markers, and record what it was rendered from.
 
         The file is written as UTF-8 with ``\\n`` line endings, whatever the platform, so its
@@ -172,8 +178,8 @@ class GeneratorInterface(ABC):
         self._record_file(relative_path, code, regions, sources, output_dir)
         return code
 
-    def _write_file(self, relative_path: str, text: str, *sources: Optional[TraceSource],
-                    output_dir: Optional[str] = None) -> str:
+    def _write_file(self, relative_path: str, text: str, *sources: TraceSource | None,
+                    output_dir: str | None = None) -> str:
         """Write text that is not a template render (a user's own config or skill) as :meth:`_write_traced` does.
 
         Nothing is extracted from it: it holds no trace markers, and what looks like one is
@@ -186,7 +192,7 @@ class GeneratorInterface(ABC):
         return text
 
     def _record_file(self, relative_path: str, code: str, regions: Sequence[TraceRegion],
-                     sources: Sequence[Optional[TraceSource]], output_dir: Optional[str]) -> None:
+                     sources: Sequence[TraceSource | None], output_dir: str | None) -> None:
         base = os.path.realpath(output_dir if output_dir is not None else self.build_generation_dir())
         file_path = os.path.realpath(os.path.join(base, relative_path))
         try:

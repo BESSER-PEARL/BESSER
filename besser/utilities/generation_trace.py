@@ -36,12 +36,12 @@ import os
 import re
 import secrets
 from bisect import bisect_left
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import lru_cache
-from typing import Callable, Collection, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from functools import cache, lru_cache
 
 from jinja2 import BaseLoader, Environment, FileSystemLoader, nodes
 from jinja2.ext import Extension
@@ -49,8 +49,19 @@ from markupsafe import Markup
 
 from besser.BUML.metamodel.structural import Constraint, Model, NamedElement
 from besser.BUML.metamodel.traceability import (
-    AIEvidence, CodeArtifact, CodeGeneration, CodeGenerator, Confidence, ExecutionStatus, LLM, ModelArtifact, Person,
-    RuleEvidence, ToolCall, TraceLink, TraceModel,
+    LLM,
+    AIEvidence,
+    CodeArtifact,
+    CodeGeneration,
+    CodeGenerator,
+    Confidence,
+    ExecutionStatus,
+    ModelArtifact,
+    Person,
+    RuleEvidence,
+    ToolCall,
+    TraceLink,
+    TraceModel,
 )
 from besser.BUML.metamodel.traceability.traceability import model_elements_by_depth
 from besser.utilities.secret_redaction import redact_shared_file
@@ -63,7 +74,7 @@ logger = logging.getLogger(__name__)
 # stays in the output as written and cannot open, close or forge a region.
 _START, _END = "\x02", "\x03"
 _NONCE_BYTES = 16
-_RUN_NONCE: ContextVar[str] = ContextVar("besser_trace_nonce", default=secrets.token_hex(_NONCE_BYTES))
+_RUN_NONCE: ContextVar[str] = ContextVar("besser_trace_nonce", default=secrets.token_hex(_NONCE_BYTES))  # noqa: B039 (a str: immutable)
 _NEWLINE = re.compile("\n")
 
 
@@ -108,7 +119,7 @@ class ElementRef:
 _TRACED_AS = (Constraint,)
 
 
-def element_ref(element) -> Optional[ElementRef]:
+def element_ref(element) -> ElementRef | None:
     """The reference of a B-UML element, or None when it has no ``id`` (it cannot be traced)."""
     element_id = getattr(element, "id", None)
     if not element_id:
@@ -117,7 +128,7 @@ def element_ref(element) -> Optional[ElementRef]:
     return ElementRef(element_id, _traced_type_name(type(element)), name)
 
 
-@lru_cache(maxsize=None)
+@cache
 def _traced_type_name(cls: type) -> str:
     """The metaclass name a trace records an element of class ``cls`` by (cached: a render asks per element)."""
     return next((base for base in _TRACED_AS if issubclass(cls, base)), cls).__name__
@@ -136,7 +147,7 @@ class TraceRegion:
     rule: str
     start_line: int
     end_line: int
-    owner: Optional[ElementRef] = None
+    owner: ElementRef | None = None
 
 
 @dataclass(frozen=True)
@@ -146,7 +157,7 @@ class TraceSource:
     rule: str
 
 
-def trace_source(element, rule: str) -> Optional[TraceSource]:
+def trace_source(element, rule: str) -> TraceSource | None:
     """The source of a whole file, or None when the element has no ``id``."""
     ref = element_ref(element)
     return TraceSource(ref, rule) if ref else None
@@ -156,8 +167,8 @@ def trace_source(element, rule: str) -> Optional[TraceSource]:
 class FileTrace:
     """What one generated file was rendered from: the line ranges of its traced blocks, and the
     elements it was generated from as a whole."""
-    regions: Tuple[TraceRegion, ...] = ()
-    sources: Tuple[TraceSource, ...] = ()
+    regions: tuple[TraceRegion, ...] = ()
+    sources: tuple[TraceSource, ...] = ()
 
 
 def shift_file_trace(trace: FileTrace, lines: int) -> FileTrace:
@@ -165,7 +176,7 @@ def shift_file_trace(trace: FileTrace, lines: int) -> FileTrace:
     return FileTrace(tuple(shift_regions(trace.regions, lines)), trace.sources) if lines else trace
 
 
-def prefixed_traces(traced_files: Mapping[str, FileTrace], prefix: str) -> Dict[str, FileTrace]:
+def prefixed_traces(traced_files: Mapping[str, FileTrace], prefix: str) -> dict[str, FileTrace]:
     """``traced_files`` with every path under ``prefix`` (a folder, relative, ``/``-separated)."""
     prefix = prefix.replace(os.sep, "/").strip("/")
     return {f"{prefix}/{path}" if prefix else path: trace for path, trace in traced_files.items()}
@@ -184,8 +195,8 @@ class GeneratedFile:
         return _sha256(self.content)
 
 
-def generated_text_files(entries: Iterable[Tuple[str, bytes]],
-                         traced_files: Optional[Mapping[str, FileTrace]] = None) -> List[GeneratedFile]:
+def generated_text_files(entries: Iterable[tuple[str, bytes]],
+                         traced_files: Mapping[str, FileTrace] | None = None) -> list[GeneratedFile]:
     """The text files among ``entries`` (path, bytes), each with its trace from ``traced_files``.
 
     A file that is not UTF-8 (model weights, an image) has no lines to trace: it is left out,
@@ -205,7 +216,7 @@ def generated_text_files(entries: Iterable[Tuple[str, bytes]],
 
 
 def collect_generated_files(output_dir: str,
-                            traced_files: Optional[Mapping[str, FileTrace]] = None) -> List[GeneratedFile]:
+                            traced_files: Mapping[str, FileTrace] | None = None) -> list[GeneratedFile]:
     """Every text file under ``output_dir``, by path relative to it (``/``-separated), with the
     trace a generator recorded for it in ``traced_files`` (none for an uninstrumented generator).
 
@@ -234,11 +245,11 @@ class InputModel:
     under the model that holds it most directly.
     """
     ref: ElementRef
-    element_ids: FrozenSet[str] = frozenset()
+    element_ids: frozenset[str] = frozenset()
     element_depths: Mapping[str, int] = field(default_factory=dict, compare=False, hash=False)
 
 
-def input_model(model: Model, model_id: Optional[str] = None, name: Optional[str] = None) -> InputModel:
+def input_model(model: Model, model_id: str | None = None, name: str | None = None) -> InputModel:
     """The :class:`InputModel` of a B-UML model.
 
     Args:
@@ -252,7 +263,7 @@ def input_model(model: Model, model_id: Optional[str] = None, name: Optional[str
     model_id = model_id or getattr(model, "id", None)
     if not model_id:
         raise ValueError(f"Model {model.name!r} has no id: a trace refers to a model by its id.")
-    depths: Dict[str, int] = {}
+    depths: dict[str, int] = {}
     for element, depth in model_elements_by_depth(model):
         if getattr(element, "id", None):
             depths.setdefault(element.id, depth)
@@ -296,7 +307,7 @@ class TraceExtension(Extension):
         return f"{start}{body}{close}"
 
 
-def traced_environment(templates: Union[str, BaseLoader], **options) -> Environment:
+def traced_environment(templates: str | BaseLoader, **options) -> Environment:
     """A Jinja environment whose templates can use ``{% trace %}``.
 
     Args:
@@ -309,7 +320,7 @@ def traced_environment(templates: Union[str, BaseLoader], **options) -> Environm
     return Environment(loader=loader, extensions=extensions, **options)
 
 
-def extract_trace_regions(rendered: str) -> Tuple[str, List[TraceRegion]]:
+def extract_trace_regions(rendered: str) -> tuple[str, list[TraceRegion]]:
     """Remove the trace markers of the current run (:func:`trace_run`) from ``rendered``.
 
     Anything else, including text that only looks like a marker, is left as it is.
@@ -319,7 +330,7 @@ def extract_trace_regions(rendered: str) -> Tuple[str, List[TraceRegion]]:
         region spans the lines of its block's non-whitespace content; a block that
         rendered only whitespace gives no region.
     """
-    pieces: List[str] = []
+    pieces: list[str] = []
     length = 0
     open_regions: list = []  # (payload, start offset in the clean text)
     spans: list = []
@@ -364,7 +375,7 @@ def extract_trace_regions(rendered: str) -> Tuple[str, List[TraceRegion]]:
     return clean, regions
 
 
-def shift_regions(regions: Sequence[TraceRegion], lines: int) -> List[TraceRegion]:
+def shift_regions(regions: Sequence[TraceRegion], lines: int) -> list[TraceRegion]:
     """``regions`` moved down by ``lines``, for a header added above the rendered text."""
     return [replace(r, start_line=r.start_line + lines, end_line=r.end_line + lines) for r in regions]
 
@@ -378,7 +389,7 @@ def _sha256(text: str) -> str:
 MAX_TRACED_REGIONS = 10_000
 
 
-def _redacted_content(path: str, content: str) -> Optional[str]:
+def _redacted_content(path: str, content: str) -> str | None:
     """The content a trace keeps of a generated file: the file with its credentials redacted
     (``secret_redaction.redact_shared_file``), since a trace is exported and shared while the
     delivered file keeps its keys. ``contentHash`` stays the hash of the delivered file, so a
@@ -405,13 +416,13 @@ class ContentBudget:
     trace stays small enough to ship next to its ZIP and to keep in the editor.
     """
 
-    def __init__(self, max_file_bytes: int, max_total_bytes: Optional[int] = None):
+    def __init__(self, max_file_bytes: int, max_total_bytes: int | None = None):
         self.max_file_bytes = max_file_bytes
         self.remaining = max_total_bytes
         self.max_total_bytes = max_total_bytes
-        self.withheld: List[str] = []
+        self.withheld: list[str] = []
 
-    def keep(self, path: str, content: str) -> Optional[str]:
+    def keep(self, path: str, content: str) -> str | None:
         """The content to store for the file at ``path``, or None when only its hash is kept."""
         size = len(content.encode("utf-8"))
         if size > self.max_file_bytes or (self.remaining is not None and size > self.remaining):
@@ -431,7 +442,7 @@ class ContentBudget:
                            ", ".join(self.withheld[:5]))
 
 
-def holding_model(models: Sequence[InputModel], element_id: str) -> Optional[int]:
+def holding_model(models: Sequence[InputModel], element_id: str) -> int | None:
     """The index in ``models`` of the model that holds ``element_id`` most directly (the first of
     those equally direct), or None when none holds it."""
     holders = [(model.element_depths.get(element_id, 0), index)
@@ -453,16 +464,16 @@ class ElementArtifacts:
     def __init__(self, roots: Sequence[ModelArtifact], models: Sequence[InputModel],
                  add: Callable[[ModelArtifact], object]):
         self._roots, self._models, self._add = list(roots), list(models), add
-        self._by_id: Dict[str, ModelArtifact] = {}
+        self._by_id: dict[str, ModelArtifact] = {}
 
-    def root_for(self, element_id: str) -> Optional[ModelArtifact]:
+    def root_for(self, element_id: str) -> ModelArtifact | None:
         """The root of the model that holds ``element_id``; the first root when none does."""
         index = holding_model(self._models, element_id)
         if index is not None:
             return self._roots[index]
         return self._roots[0] if self._roots else None
 
-    def artifact(self, ref: ElementRef, owner: Optional[ElementRef] = None) -> ModelArtifact:
+    def artifact(self, ref: ElementRef, owner: ElementRef | None = None) -> ModelArtifact:
         """The artifact of the element ``ref``, made under ``owner``'s (or its model's root) the first time."""
         found = self._by_id.get(ref.element_id)
         if found is None:
@@ -478,14 +489,14 @@ def build_generation_trace(
     *,
     models: Sequence[InputModel],
     generator: str,
-    generator_version: Optional[str],
+    generator_version: str | None,
     actor_name: str,
     max_stored_content_bytes: int,
     started_at: datetime,
     ended_at: datetime,
     ai_files: Collection[str] = (),
-    llm: Optional[LLM] = None,
-    max_total_content_bytes: Optional[int] = None,
+    llm: LLM | None = None,
+    max_total_content_bytes: int | None = None,
 ) -> TraceModel:
     """The trace fragment of one generation run.
 

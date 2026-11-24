@@ -26,13 +26,13 @@ its recorded id.
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from besser.BUML.metamodel.traceability import ModelArtifact, TraceModel
 
 logger = logging.getLogger(__name__)
 
-Key = Tuple[str, ...]
+Key = tuple[str, ...]
 
 _TOP_LEVEL_TYPES = {"Class", "AbstractClass", "Interface", "Enumeration", "AssociationClass"}
 _METHOD_NAME = re.compile(r"^\s*[+\-#~]?\s*([^(\s]+)")
@@ -47,11 +47,11 @@ def _method_name(label: str) -> str:
 _CLASS_NODE_KINDS = {"abstract": "AbstractClass", "interface": "Interface", "enumeration": "Enumeration"}
 
 
-def _diagram_keys(model: Dict[str, Any]) -> Dict[Key, str]:
+def _diagram_keys(model: dict[str, Any]) -> dict[Key, str]:
     """Qualified-name key -> element id, for one imported class diagram (editor v4 JSON: ``class``
     nodes with their attribute and method rows, ``ClassOCLConstraint`` nodes, and edges)."""
-    keys: Dict[Key, str] = {}
-    names: Dict[str, str] = {}
+    keys: dict[Key, str] = {}
+    names: dict[str, str] = {}
     for node in model.get("nodes") or []:
         data = node.get("data") or {}
         name = data.get("name") or ""
@@ -85,7 +85,7 @@ def _diagram_keys(model: Dict[str, Any]) -> Dict[Key, str]:
     return keys
 
 
-def _artifact_keys(artifact: ModelArtifact) -> List[Key]:
+def _artifact_keys(artifact: ModelArtifact) -> list[Key]:
     """The keys an artifact may match, best first."""
     kind, name = artifact.element_type, artifact.name
     owner = artifact.parent.name if artifact.parent is not None else ""
@@ -102,7 +102,7 @@ def _artifact_keys(artifact: ModelArtifact) -> List[Key]:
     if kind == "Generalization" and " → " in name:
         return [("generalization", *name.split(" → ", 1))]
     if kind == "BinaryAssociation":
-        keys: List[Key] = [("association", name)]
+        keys: list[Key] = [("association", name)]
         if " – " in name:  # the editor's label of an unnamed association: "Book – Library"
             keys.append(("association-ends", *sorted(name.split(" – ", 1))))
         return keys
@@ -126,11 +126,11 @@ _DIAGRAM_TYPE_OF_MODEL = {
 _CLASS_DIAGRAM = "ClassDiagram"
 
 
-def _ids_in(model: Any) -> Set[str]:
+def _ids_in(model: Any) -> set[str]:
     """Every id an imported diagram's JSON holds: the keys of its ``elements`` and ``relationships``
     and every ``id`` value, at any depth (a GUI's pages and components carry theirs in ``id`` and
     ``attributes.id``)."""
-    ids: Set[str] = set()
+    ids: set[str] = set()
     pending = [model]
     while pending:
         value = pending.pop()
@@ -156,7 +156,7 @@ _NAMED_ELEMENT_TYPES = {
 _MATCHED_BY_NAME = {"AgentDiagram", "StateMachineDiagram"}
 
 
-def _named_elements(model: Dict[str, Any]):
+def _named_elements(model: dict[str, Any]):
     """``(type, name, id, data)`` of the canvas nodes and the off-canvas agent components."""
     for node in model.get("nodes") or []:
         if isinstance(node, dict):
@@ -167,10 +167,10 @@ def _named_elements(model: Dict[str, Any]):
             yield component.get("type"), component.get("name"), component.get("id") or component_id, component
 
 
-def _named_keys(model: Dict[str, Any]) -> Dict[Key, str]:
+def _named_keys(model: dict[str, Any]) -> dict[Key, str]:
     """(metaclass, name) -> element id, for the elements whose name is the only one of their kind."""
-    keys: Dict[Key, str] = {}
-    ambiguous: Set[Key] = set()
+    keys: dict[Key, str] = {}
+    ambiguous: set[Key] = set()
     for element_type, name, element_id, data in _named_elements(model):
         metaclass = _NAMED_ELEMENT_TYPES.get(element_type)
         if metaclass == "AgentState" and data.get("stateType") == "reasoning":
@@ -190,7 +190,7 @@ def _root(artifact: ModelArtifact) -> ModelArtifact:
     return artifact
 
 
-def match_trace_to_project(trace: TraceModel, project: Dict[str, Any], model_names: List[str]) -> int:
+def match_trace_to_project(trace: TraceModel, project: dict[str, Any], model_names: list[str]) -> int:
     """Give the trace's model artifacts the ids of the matching elements of ``project``.
 
     Args:
@@ -203,7 +203,7 @@ def match_trace_to_project(trace: TraceModel, project: Dict[str, Any], model_nam
     """
     all_diagrams = project.get("diagrams", {})
 
-    def diagram_of(root: ModelArtifact) -> Optional[Dict[str, Any]]:
+    def diagram_of(root: ModelArtifact) -> dict[str, Any] | None:
         diagram_type = _DIAGRAM_TYPE_OF_MODEL.get(root.element_type)
         diagrams = all_diagrams.get(diagram_type, []) if diagram_type else []
         if len(diagrams) == 1:
@@ -212,8 +212,8 @@ def match_trace_to_project(trace: TraceModel, project: Dict[str, Any], model_nam
         indexes = [i for i, name in enumerate(names) if name == root.name]
         return diagrams[indexes[0]] if len(indexes) == 1 and indexes[0] < len(diagrams) else None
 
-    keys_of: Dict[int, Dict[Key, str]] = {}
-    ids_of: Dict[int, Set[str]] = {}
+    keys_of: dict[int, dict[Key, str]] = {}
+    ids_of: dict[int, set[str]] = {}
     # The roots' recorded ids, before they take their diagram's: a quantum gate's id starts with it.
     recorded_root_ids = {id(a): a.element_id for a in trace.artifacts if isinstance(a, ModelArtifact) and a.parent is None}
     unmatched = 0

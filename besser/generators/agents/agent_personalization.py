@@ -8,7 +8,11 @@ from besser.BUML.metamodel.state_machine.agent import (
     WebSocketReplyMarkdown,
     WebSocketReplyOptions,
 )
-from besser.generators.agents.markdown_segments import join_markdown, same_inline_markup, split_markdown
+from besser.generators.agents.markdown_segments import (
+    join_markdown,
+    same_inline_markup,
+    split_markdown,
+)
 from besser.llm import openai_client
 from besser.llm.retry import (
     backoff_seconds,

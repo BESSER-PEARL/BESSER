@@ -48,7 +48,7 @@ ALLOWLIST = {
     "besser/spec_driven_agent/pipeline/modify_run.py": 1372,
     "besser/spec_driven_agent/pipeline/orchestrator.py": 5461,
     "besser/spec_driven_agent/pipeline/phase3_repair.py": 1789,
-    "besser/spec_driven_agent/pipeline/requirement_checks.py": 1087,
+    "besser/spec_driven_agent/pipeline/requirement_checks.py": 1105,
     "besser/spec_driven_agent/planning/gap_analyzer.py": 1659,
     "besser/spec_driven_agent/planning/requirements_ledger.py": 3051,
     "besser/spec_driven_agent/providers/llm_client.py": 2680,

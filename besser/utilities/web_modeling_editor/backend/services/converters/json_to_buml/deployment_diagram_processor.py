@@ -32,6 +32,9 @@ from besser.BUML.metamodel.uml_deployment import (
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEPLOYMENT_REQUIRED_INTERFACE_EDGE_TYPES,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    EditorIds,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     edge_layout,
     node_data,
@@ -78,10 +81,12 @@ def process_deployment_diagram(json_data: dict) -> DeploymentModel:
     edges = [e for e in (model_data.get("edges") or []) if isinstance(e, dict)]
     name = json_data.get("title") or "Generated_Deployment_Model"
 
-    objects_by_id, parsed_multiplicities = _build_nodes(nodes)
+    # Elements and relationships take their editor id: the id a trace refers to them by.
+    editor_ids = EditorIds()
+    objects_by_id, parsed_multiplicities = _build_nodes(nodes, editor_ids)
     owner_links = _reconstruct_containment(nodes, objects_by_id)
     relationship_objects = _build_relationships(
-        edges, objects_by_id, parsed_multiplicities, owner_links,
+        edges, objects_by_id, parsed_multiplicities, owner_links, editor_ids,
     )
 
     root_nodes = {obj for obj in objects_by_id.values()
@@ -99,7 +104,7 @@ def process_deployment_diagram(json_data: dict) -> DeploymentModel:
     )
 
 
-def _build_nodes(nodes: list) -> tuple:
+def _build_nodes(nodes: list, editor_ids: EditorIds) -> tuple:
     """Pass 1 — create every element object, indexed by node id.
 
     Returns ``(objects_by_id, parsed_multiplicities)`` — the second map keys
@@ -129,6 +134,7 @@ def _build_nodes(nodes: list) -> tuple:
         if parsed_mult is not None and raw_name != obj.name:
             layout["original_name"] = raw_name
         obj.layout = layout
+        editor_ids.assign(obj, node_id)
         objects_by_id[node_id] = obj
     return objects_by_id, parsed_multiplicities
 
@@ -214,7 +220,7 @@ def _reconstruct_containment(nodes: list, objects_by_id: dict) -> dict:
 
 
 def _build_relationships(edges: list, objects_by_id: dict,
-                         parsed_multiplicities: dict, owner_links: dict) -> list:
+                         parsed_multiplicities: dict, owner_links: dict, editor_ids: EditorIds) -> list:
     """Pass 3 — build relationship objects, discriminating
     ``DeploymentAssociation`` by endpoint type, applying parsed multiplicity
     on ``DeploymentRelation``, and deduplicating against parent links.
@@ -251,6 +257,7 @@ def _build_relationships(edges: list, objects_by_id: dict,
         layout["type"] = edge.get("type")
         layout["wme_origin"] = "association"
         obj.layout = layout
+        editor_ids.assign(obj, edge_id)
         out.append(obj)
 
     # Synthesise DeploymentRelation for parent-link artifact-on-node pairs

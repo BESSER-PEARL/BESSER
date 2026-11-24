@@ -38,6 +38,9 @@ from besser.utilities.utils import parse_iso_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     VALID_PRIMITIVE_TYPES,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    is_valid_element_id,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     absolute_bounds,
     node_data,
@@ -1068,10 +1071,14 @@ def _process_constraints(
             continue
         all_warnings.extend(warnings)
         # A box holding a single constraint is that constraint, so it carries
-        # the box's timestamp; split boxes keep their own creation times.
+        # the box's id and timestamp. Boxes with several blocks are split into
+        # separate constraints, which keep their own creation times and no id.
         box_timestamp = parse_iso_timestamp(row.get("timestamp"))
-        if box_timestamp is not None and len(routing) == 1:
-            routing[0][1].timestamp = box_timestamp
+        if len(routing) == 1:
+            if is_valid_element_id(row.get("id")):
+                routing[0][1].id = row.get("id")
+            if box_timestamp is not None:
+                routing[0][1].timestamp = box_timestamp
         for issue in parser_issues:
             conversion_issues.append({
                 **provenance(row, owner_class, issue),

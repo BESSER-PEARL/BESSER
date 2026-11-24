@@ -35,6 +35,9 @@ from besser.BUML.metamodel.uml_component import (
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     COMPONENT_REQUIRED_INTERFACE_EDGE_TYPES,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    EditorIds,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     edge_layout,
     node_data,
@@ -94,9 +97,11 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     name = json_data.get("title") or "Generated_Component_Model"
 
     permissions_by_scope: dict = {}
-    objects_by_id = _build_nodes(nodes)
+    # Elements and relationships take their editor id: the id a trace refers to them by.
+    editor_ids = EditorIds()
+    objects_by_id = _build_nodes(nodes, editor_ids)
     _reconstruct_containment(nodes, objects_by_id)
-    relationship_objects = _build_relationships(edges, objects_by_id, permissions_by_scope)
+    relationship_objects = _build_relationships(edges, objects_by_id, permissions_by_scope, editor_ids)
 
     components = {obj for obj in objects_by_id.values() if isinstance(obj, Component)}
     interfaces = {obj for obj in objects_by_id.values() if isinstance(obj, Interface)}
@@ -125,7 +130,7 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     )
 
 
-def _build_nodes(nodes: list) -> dict:
+def _build_nodes(nodes: list, editor_ids: EditorIds) -> dict:
     """Pass 1 — create every element object, indexed by node id."""
     nodes_by_id = {n.get("id"): n for n in nodes if n.get("id")}
     objects_by_id: dict = {}
@@ -140,6 +145,7 @@ def _build_nodes(nodes: list) -> dict:
         if obj is None:
             continue
         obj.layout = node_layout(node, nodes_by_id)
+        editor_ids.assign(obj, node_id)
         objects_by_id[node_id] = obj
     return objects_by_id
 
@@ -228,7 +234,8 @@ def _reconstruct_containment(nodes: list, objects_by_id: dict) -> None:
             ) from exc
 
 
-def _build_relationships(edges: list, objects_by_id: dict, permissions_by_scope: dict) -> list:
+def _build_relationships(edges: list, objects_by_id: dict, permissions_by_scope: dict,
+                         editor_ids: EditorIds) -> list:
     """Pass 3 — build relationship objects from the ``edges`` list.
 
     AgenticEdge dispatch and permission-suffix parsing happen here.
@@ -256,6 +263,7 @@ def _build_relationships(edges: list, objects_by_id: dict, permissions_by_scope:
         layout = edge_layout(edge)
         layout["type"] = edge.get("type")
         obj.layout = layout
+        editor_ids.assign(obj, edge_id)
         out.append(obj)
     return out
 

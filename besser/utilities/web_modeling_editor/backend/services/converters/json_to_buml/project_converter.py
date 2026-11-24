@@ -299,7 +299,8 @@ def json_to_buml_project(project):
     # ── Process ALL AgentDiagrams ─────────────────────────────────────
     for agent_diag in diagrams.get("AgentDiagram", []):
         agent_json = agent_diag.model_dump()
-        agent_model = process_agent_diagram(agent_json)
+        # An export keeps a transition the agent could not run, with a logged warning.
+        agent_model = process_agent_diagram(agent_json, warnings=[])
         annotate_agent_with_a2a(agent_model, agent_json)
         model_list.append(agent_model)
         _remember(agent_model, "AgentDiagram", agent_diag)

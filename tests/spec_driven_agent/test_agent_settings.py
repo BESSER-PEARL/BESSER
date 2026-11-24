@@ -61,6 +61,13 @@ ROWS = [
      lambda: _get("BESSER_FREE_LLM_TOKEN", "").strip(), lambda s: _secret(s.free_llm_token).strip()),
     ("free_llm_alt_models", "BESSER_FREE_LLM_ALT_MODELS", "",
      lambda: _get("BESSER_FREE_LLM_ALT_MODELS", ""), lambda s: s.free_llm_alt_models),
+    ("free_llm_secondary_base_url", "BESSER_FREE_LLM_SECONDARY_BASE_URL", "",
+     lambda: _get("BESSER_FREE_LLM_SECONDARY_BASE_URL", "").strip(), _strip("free_llm_secondary_base_url")),
+    ("free_llm_secondary_models", "BESSER_FREE_LLM_SECONDARY_MODELS", "",
+     lambda: _get("BESSER_FREE_LLM_SECONDARY_MODELS", ""), lambda s: s.free_llm_secondary_models),
+    ("free_llm_secondary_token", "BESSER_FREE_LLM_SECONDARY_TOKEN", "",
+     lambda: _get("BESSER_FREE_LLM_SECONDARY_TOKEN", "").strip(),
+     lambda s: _secret(s.free_llm_secondary_token).strip()),
     ("free_llm_fallback_base_url", "BESSER_FREE_LLM_FALLBACK_BASE_URL", "",
      lambda: _get("BESSER_FREE_LLM_FALLBACK_BASE_URL", "").strip(), _strip("free_llm_fallback_base_url")),
     ("free_llm_fallback_model", "BESSER_FREE_LLM_FALLBACK_MODEL", "",
@@ -92,7 +99,8 @@ ROWS = [
      lambda: int(_get("BESSER_LLM_MAX_COMPACT_THRESHOLD", "200000") or 200_000),
      lambda s: s.llm_max_compact_threshold),
     ("llm_history_eviction", "BESSER_LLM_HISTORY_EVICTION", False,
-     lambda: _get("BESSER_LLM_HISTORY_EVICTION", "0") == "1", lambda s: s.llm_history_eviction),
+     lambda: _get("BESSER_LLM_HISTORY_EVICTION", "0").strip().lower() not in ("0", "false", "no"),
+     lambda s: s.llm_history_eviction),
     ("llm_inline_scaffold", "BESSER_LLM_INLINE_SCAFFOLD", False,
      lambda: _get("BESSER_LLM_INLINE_SCAFFOLD", "0").lower() in ("1", "true"), lambda s: s.llm_inline_scaffold),
     ("llm_shell_sandbox", "BESSER_LLM_SHELL_SANDBOX", None,
@@ -110,6 +118,9 @@ ROWS = [
     ("llm_shell_session_max", "BESSER_LLM_SHELL_SESSION_MAX", 10,
      lambda: _old_env_int("BESSER_LLM_SHELL_SESSION_MAX", 10),
      lambda s: s.llm_shell_session_max),
+    ("llm_screen_check", "BESSER_LLM_SCREEN_CHECK", True,
+     lambda: _get("BESSER_LLM_SCREEN_CHECK", "1").strip().lower() not in ("0", "false", "no"),
+     lambda s: s.llm_screen_check),
 ]
 
 EDGE_VALUES = [

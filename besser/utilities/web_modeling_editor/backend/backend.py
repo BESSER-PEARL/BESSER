@@ -36,6 +36,7 @@ from besser.utilities.web_modeling_editor.backend.config import (
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     API_VERSION,
     DEFAULT_CORS_ORIGINS,
+    EXPORT_WARNING_HEADER,
     MAX_REQUEST_SIZE,
 )
 from besser.utilities.web_modeling_editor.backend.middleware import (
@@ -60,6 +61,7 @@ from besser.utilities.web_modeling_editor.backend.routers import (
     kg_router,
     spec_driven_router,
     telemetry_router,
+    traceability_router,
     validation_router,
 )
 
@@ -312,7 +314,7 @@ app.add_middleware(
     # that failed at the transport layer (see spec_driven_router).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
                    "Authorization", "Idempotency-Key", LOCAL_TOKEN_HEADER],
-    expose_headers=["Content-Disposition", "X-BESSER-Run-Id"],
+    expose_headers=["Content-Disposition", "X-BESSER-Run-Id", EXPORT_WARNING_HEADER],
 )
 
 # Request logging middleware (outermost – added last so it wraps everything)
@@ -333,6 +335,7 @@ app.include_router(deployment_router.router)
 app.include_router(spec_driven_router.router)
 app.include_router(telemetry_router.router)
 app.include_router(agent_simulator_router.router)
+app.include_router(traceability_router.router)
 
 
 # Exception handlers

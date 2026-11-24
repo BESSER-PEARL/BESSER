@@ -16,6 +16,9 @@ class ProjectInput(BaseModel):
     currentDiagramIndices: dict[str, int] | None = None
     diagrams: dict[str, list[DiagramInput]]
     settings: dict[str, Any] | None = None
+    # The project trace (trace file JSON, see services/converters/json_to_buml/trace_processor.py),
+    # sent only when the user exports the project with its trace.
+    trace: dict[str, Any] | None = None
 
     @model_validator(mode="before")
     @classmethod

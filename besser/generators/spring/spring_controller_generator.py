@@ -14,6 +14,7 @@ from besser.generators.spring.java_types import (
     to_java_field_name,
     validate_java_package,
 )
+from besser.utilities.generation_trace import trace_source
 
 
 class SpringControllerGenerator(SpringSubGenerator):
@@ -74,4 +75,5 @@ class SpringControllerGenerator(SpringSubGenerator):
             "id_accessor": to_java_accessor_suffix(id_attr.name),
         }
 
-        self.write(f"{class_name}Controller.java", controller_template.render(**context))
+        self.write(f"{class_name}Controller.java", controller_template.render(**context),
+                   trace_source(cls, "controller.java.j2#class"))

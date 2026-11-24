@@ -5,6 +5,7 @@ Quantum diagram conversion from BUML to JSON format.
 from typing import Any
 
 from besser.BUML.metamodel.quantum.quantum import (
+    CNOT,
     ArithmeticGate,
     BellGate,
     CHGate,
@@ -189,7 +190,8 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
         return "Bell"
 
     # === Controlled Gates (Map to base symbol) ===
-    if isinstance(op, CXGate):
+    # A CNOT is an X with a control, as the editor draws it (• and X); "CNOT" would read back as a custom gate.
+    if isinstance(op, (CXGate, CNOT)):
         return "X"
     if isinstance(op, CYGate):
         return "Y"

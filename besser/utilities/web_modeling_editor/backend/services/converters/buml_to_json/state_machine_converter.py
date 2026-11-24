@@ -22,6 +22,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     make_edge,
     make_node,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    element_id_taker,
+)
 
 
 def _call_arg_name(call: ast.Call):
@@ -69,6 +72,8 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     """Convert a StateMachine metamodel instance to the v4 wire shape."""
     nodes: list = []
     edges: list = []
+    # States, transitions and code-block bodies keep their ids (the editor's, when the machine came from it).
+    take_id = element_id_taker()
 
     states_x = -550
     states_y = -300
@@ -104,9 +109,9 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
 
     created_code_blocks: dict = {}
 
-    def _emit_code_block(name: str, source: str) -> None:
+    def _emit_code_block(name: str, source: str, element=None) -> None:
         nonlocal code_blocks_x
-        code_block_id = str(uuid.uuid4())
+        code_block_id = take_id(element) if element is not None else str(uuid.uuid4())
         cleaned = "\n".join(line.rstrip() for line in source.splitlines() if line.strip())
         nodes.append(make_node(
             node_id=code_block_id,
@@ -130,7 +135,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
         if not source_code and getattr(body, "code", None):
             source_code = body.code
         if source_code:
-            _emit_code_block(name, source_code)
+            _emit_code_block(name, source_code, body)
 
     for name, event in all_events.items():
         if name in created_code_blocks:
@@ -147,7 +152,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
             _emit_code_block(name, source_code)
 
     for state in sm.states:
-        state_id = str(uuid.uuid4())
+        state_id = take_id(state)
         state_id_map[state] = state_id
         bodies_data: list = []
         fallbacks_data: list = []
@@ -214,7 +219,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
                 edge_data["guard"] = guard_value
 
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=take_id(transition),
                 source=source_id,
                 target=dest_id,
                 type_="StateTransition",

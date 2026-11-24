@@ -8,10 +8,19 @@ import probe (``_breaks_module_import``) stays in ``tool_executor``, which it
 shares the confined runner with.
 """
 
+import ast
 import re
+from collections import Counter
 from difflib import SequenceMatcher
+from typing import NamedTuple
 
+from besser.spec_driven_agent.agent.edit_apply import (
+    _OMISSION_PHRASES,
+    elided_lines,
+    find_elision,
+)
 from besser.spec_driven_agent.validation import frontend_source
+from besser.spec_driven_agent.validation.frontend_resolution import _strip_comments
 
 _DEF_HEADER_RE = re.compile(r"^\s*(?:async\s+)?(def|class)\s+(\w+)", re.MULTILINE)
 
@@ -74,6 +83,143 @@ def _anchored_occurrences(content: str, old_text: str) -> list[int]:
             out.append(pos)
         pos = content.find(old_text, pos + max(1, len(old_text)))
     return out
+
+
+# A column-0 TS/JS declaration and its name (none for `export default class extends X`).
+_TOP_LEVEL_DECL_RE = re.compile(
+    r"^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    r"(?:function\*?|class|(?:const\s+)?enum|const|let|var|interface|type)\s+"
+    r"(?!(?:extends|implements)\b)([A-Za-z_$][\w$]*)",
+    re.MULTILINE,
+)
+_EXPORT_DEFAULT_RE = re.compile(r"^export\s+default\b", re.MULTILINE)
+_ROUTE_ELEMENT_RE = re.compile(r"<Route\b")
+# `export { A } from "./a"` / `export * from "./b"`: a barrel's re-exports.
+_REEXPORT_RE = re.compile(r"^export\s+(?:type\s+)?(?:\*|\{)[^;\n]*\bfrom\b", re.MULTILINE)
+# A rewrite of a large file shorter than this share of its non-blank lines has left code out.
+_MIN_REWRITE_SHARE = 0.6
+# A range edit over at least this share of a file's non-blank lines rewrites the file,
+# so one that writes new code there is held to the rewrite rule.
+_REWRITE_SPAN_SHARE = 0.9
+# Above these sizes a rewrite of a file this run did not create must keep its code.
+_GENERATED_REWRITE_LINES = 200
+_MODIFY_RUN_REWRITE_LINES = 15
+# A line that is only a comment (`// ...`, `/* ... */`, JSX `{/* ... */}`).
+_COMMENT_ONLY_LINE_RE = re.compile(r"^\s*\{?\s*(?:/\*.*\*/|//.*?)\s*\}?\s*$")
+# Fewer lost lines beside a new "remaining unchanged" comment is an edit, not left-out code.
+_PLACEHOLDER_MIN_REPLACED = 3
+
+
+def _placeholder_comments(source: str) -> set[str]:
+    """Comment-only lines that stand in for omitted code ("remaining rows unchanged")."""
+    return {line.strip() for line in source.splitlines()
+            if _COMMENT_ONLY_LINE_RE.match(line) and any(p in line.lower() for p in _OMISSION_PHRASES)}
+
+
+def _placeholder_standing_in(before: str, after: str) -> str | None:
+    """Why a new placeholder comment stands in for code: it takes the place of at least
+    ``_PLACEHOLDER_MIN_REPLACED`` lines the rewrite has fewer copies of, or it is added
+    while a block of that many such lines is deleted elsewhere; else None."""
+    new = _placeholder_comments(after) - _placeholder_comments(before)
+    if not new:
+        return None
+    old, cur = ([line.strip() for line in text.splitlines() if line.strip()] for text in (before, after))
+    missing = Counter(old) - Counter(cur)
+    replaced, inserted, deleted = None, None, 0
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, cur, autojunk=False).get_opcodes():
+        lost = sum((Counter(old[i1:i2]) & missing).values())
+        comment = next((line for line in cur[j1:j2] if line in new), None)
+        if tag == "replace" and comment and lost >= _PLACEHOLDER_MIN_REPLACED:
+            replaced = replaced or f"this rewrite replaces {lost} lines with a placeholder comment ({comment[:80]})"
+        elif tag == "insert" and comment:
+            inserted = inserted or comment
+        elif tag == "delete":
+            deleted = max(deleted, lost)
+    if replaced:
+        return replaced
+    if inserted and deleted >= _PLACEHOLDER_MIN_REPLACED:
+        return f"this rewrite removes {deleted} lines and adds a placeholder comment ({inserted[:80]})"
+    return None
+
+
+class _Outline(NamedTuple):
+    """What a rewrite must keep of a source file: its top-level names (and a Python
+    class's members), and counts of the registrations a name check misses
+    (decorators, routes, module-level calls)."""
+    names: set[str]
+    counts: dict[str, int]
+
+
+def _declared_names(body: list) -> set[str]:
+    """The functions, classes and assigned names a Python block defines."""
+    names = set()
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(target.id for target in targets if isinstance(target, ast.Name))
+    return names
+
+
+def _outline(rel_path: str, code: str) -> _Outline | None:
+    """The outline of Python or TS/JS source; None for other files and unparsable Python."""
+    if rel_path.lower().endswith(".py"):
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError):
+            return None
+        names, decorators, calls = _declared_names(tree.body), 0, 0
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                decorators += len(node.decorator_list)
+            if isinstance(node, ast.ClassDef):
+                names.update(f"{node.name}.{member}" for member in _declared_names(node.body))
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                calls += 1
+        return _Outline(names, {"decorators": decorators, "module-level calls": calls})
+    if frontend_source.supports(rel_path):
+        code = _strip_comments(code, rel_path)
+        return _Outline(set(_TOP_LEVEL_DECL_RE.findall(code)), {
+            "`export default` statements": len(_EXPORT_DEFAULT_RE.findall(code)),
+            "<Route> elements": len(_ROUTE_ELEMENT_RE.findall(code)),
+            "re-exports": len(_REEXPORT_RE.findall(code))})
+    return None
+
+
+def _non_blank_lines(text: str) -> int:
+    return sum(1 for line in text.splitlines() if line.strip())
+
+
+def _rewrites_whole_file(before: str, replaced: str, replacement: str, times: int = 1) -> bool:
+    """True when an edit writes new code over at least ``_REWRITE_SPAN_SHARE`` of the
+    file (``replaced`` counted ``times``); a pure removal (blank replacement) is a targeted edit."""
+    return bool(replacement.strip()) and (
+        times * _non_blank_lines(replaced) >= _REWRITE_SPAN_SHARE * _non_blank_lines(before))
+
+
+def _rewrite_loss(rel_path: str, before: str, after: str) -> str:
+    """Why a whole rewrite of an existing file loses its code; ``""`` when it keeps it."""
+    old_lines, new_lines = (_non_blank_lines(text) for text in (before, after))
+    if new_lines < _MIN_REWRITE_SHARE * old_lines:
+        return (f"this rewrite has {new_lines} non-blank lines, under {_MIN_REWRITE_SHARE:.0%} "
+                f"of the file's {old_lines}")
+    old, new = _outline(rel_path, before), _outline(rel_path, after)
+    if old and new:
+        dropped = sorted(old.names - new.names)
+        if dropped:
+            shown = ", ".join(dropped[:20]) + (f" and {len(dropped) - 20} more" if len(dropped) > 20 else "")
+            return f"this rewrite drops {len(dropped)} of its declarations: {shown}"
+        for what, count in old.counts.items():
+            if new.counts[what] < count:
+                return f"this rewrite has {new.counts[what]} {what} where the file has {count}"
+    elision = find_elision(after)
+    if elision and elision[1].strip() not in elided_lines(before):
+        return f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]})"
+    placeholder = _placeholder_standing_in(before, after)
+    if placeholder:
+        return placeholder
+    return ""
 
 
 def _new_syntax_error(rel_path: str, before: str, after: str) -> tuple[str, int] | None:

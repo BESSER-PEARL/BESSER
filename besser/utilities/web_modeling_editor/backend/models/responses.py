@@ -65,6 +65,8 @@ class ProjectExportResponse(ResponseModel):
     project: dict[str, Any]
     exportedAt: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     version: str = "1.0.0"
+    # The project trace (trace file JSON) when the B-UML file has a TRACEABILITY section.
+    trace: dict[str, Any] | None = None
     warnings: list[dict[str, Any]] | None = None
 
 

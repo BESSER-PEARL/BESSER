@@ -12,7 +12,6 @@ Errors are returned as strings (not raised) so the LLM can handle
 them intelligently — e.g., read the error, fix the code, retry.
 """
 
-import ast
 import fnmatch
 import functools
 import hashlib
@@ -24,6 +23,7 @@ import shlex
 import stat
 import sys
 import threading
+import time
 import weakref
 from collections import Counter
 from collections.abc import Callable
@@ -57,22 +57,45 @@ from besser.spec_driven_agent.agent.edit_guards import (  # noqa: F401
     _ANCHOR_ADVICE,
     _CHANGED_REGION_DIFF_MAX_CELLS,
     _CHANGED_REGION_END_WINDOW,
+    _COMMENT_ONLY_LINE_RE,
     _DEF_HEADER_RE,
+    _EXPORT_DEFAULT_RE,
+    _GENERATED_REWRITE_LINES,
     _GUTTER_STRIPPED_NOTE,
     _IMPORT_BREAK_ADVICE,
+    _MIN_REWRITE_SHARE,
+    _MODIFY_RUN_REWRITE_LINES,
+    _PLACEHOLDER_MIN_REPLACED,
+    _REEXPORT_RE,
+    _REWRITE_SPAN_SHARE,
+    _ROUTE_ELEMENT_RE,
+    _TOP_LEVEL_DECL_RE,
     _anchored_occurrences,
     _changed_region,
+    _declared_names,
     _first_hunk_length,
     _gutter_refusal,
     _missing_definition,
     _new_syntax_error,
+    _non_blank_lines,
     _occurrence_locations,
+    _Outline,
+    _outline,
+    _placeholder_comments,
+    _placeholder_standing_in,
+    _rewrite_loss,
+    _rewrites_whole_file,
 )
 from besser.spec_driven_agent.agent.generator_tools import GeneratorToolsMixin
-from besser.spec_driven_agent.agent.model_queries import ModelQueriesMixin
+from besser.spec_driven_agent.agent.history_eviction import (
+    EVICTED_EDIT_BODY,
+    REJECTED_DRAFT_PLACEHOLDER,
+)
+from besser.spec_driven_agent.agent.runbook import backend_files, files_the_app_wrote
 from besser.spec_driven_agent.agent.task_list import (  # noqa: F401
-    _MAX_TASK_VERIFY_ATTEMPTS,
     _TASK_LABEL_CHARS,
+    _TASK_LIST_ACTION_ARGUMENTS,
+    _TASK_LIST_ACTION_SCHEMA,
     TaskListMixin,
     _task_id,
     _task_label,
@@ -86,6 +109,7 @@ from besser.spec_driven_agent.agent.tools import (
     dumps_for_model,
     get_all_tools_including_generators,
 )
+from besser.spec_driven_agent.execution.deadline import OUT_OF_TIME
 from besser.spec_driven_agent.execution.process import (
     _SAFE_ENV_ALLOWLIST as _SAFE_ENV_ALLOWLIST,
     _SECRET_SUBSTRINGS as _SECRET_SUBSTRINGS,
@@ -101,6 +125,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
     REGENERABLE_GENERATORS,
     WORKSPACE_SKIP_DIRS,
+    is_regenerated,
 )
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
@@ -110,6 +135,7 @@ from besser.spec_driven_agent.state.agent_trace import (
 )
 from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 from besser.spec_driven_agent.state.generator_output import store_written_files
+from besser.spec_driven_agent.state.trace_model import generator_output_record
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.workspace_fs import (
     makedirs_plain,
@@ -129,7 +155,8 @@ _INPUT_SCHEMAS = {
     tool["name"]: tool["input_schema"] for tool in get_all_tools_including_generators()
 }
 
-_REGENERABLE_OUTPUT_DIRS = frozenset(_APPLICATION_OUTPUT_DIRS[name] for name in REGENERABLE_GENERATORS)
+# The folder of each regenerable generator, to its generator.
+_REGENERABLE_OUTPUT_DIRS = {_APPLICATION_OUTPUT_DIRS[name]: name for name in REGENERABLE_GENERATORS}
 
 
 # OpenCode edit.ts serializes the complete read/validate/write transaction by
@@ -254,11 +281,13 @@ class ToolExecutionResult:
     def to_json(self) -> str:
         return dumps_for_model(self.payload)
 
+# The file tools' arguments that carry code or text to match.
+_EDIT_BODY_KEYS = ("content", "old_text", "new_text")
+
 # Default time a shell command can run (seconds); the model may ask for up to
-# MAX_COMMAND_TIMEOUT for a long build. install_dependencies gets INSTALL_TIMEOUT.
+# MAX_COMMAND_TIMEOUT for a long build or a first install.
 COMMAND_TIMEOUT = 120
 MAX_COMMAND_TIMEOUT = 600
-INSTALL_TIMEOUT = 300
 
 # What the model sees when run_command cannot be confined. The cause and the
 # operator override go to the server log only: named here, the model tried to
@@ -335,6 +364,8 @@ _SHOWN_READS_MAX = 128
 
 # Workspace-wide findings attached to one write, per check.
 _CROSS_FILE_FINDINGS_MAX = 10
+# Files a refusal outside a fix attempt's edit scope lists.
+_SCOPE_FILES_LISTED = 25
 # Workspace paths a cross-file finding names ("backend/routers/book.py line 3",
 # "src/App.tsx:12:", "(BookCreate in backend/pydantic_classes.py)").
 _NAMED_SOURCE_PATH_RE = re.compile(r"[\w./-]+\.(?:pyi?|[cm]?[jt]sx?)\b")
@@ -547,7 +578,7 @@ def _breaks_module_import(path: str, before: str, after: str,
     return None if now_ok else (reason or "the module no longer imports")
 
 
-class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
+class ToolExecutor(TaskListMixin, GeneratorToolsMixin):
     """
     Executes LLM tool calls in a sandboxed workspace.
 
@@ -561,6 +592,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         gui_model: Optional GUI model.
         agent_model: Optional agent model.
         agent_config: Optional agent config dict.
+        app_name: The project's name, given to the generators that show one (web app, React).
     """
 
     def __init__(
@@ -574,14 +606,15 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         object_model: Any = None,
         bpmn_model: Any = None,
         nn_model: Any = None,
-        protect_scaffold: bool = False,
         per_write_diagnostics: bool = True,
         allow_shell: bool = False,
+        app_name: str | None = None,
     ):
         self.workspace = _normalize_path_for_comparison(os.path.realpath(workspace))
+        self.app_name = app_name
         self.allow_shell = allow_shell
-        # The run's one shell: cwd, exported env and background processes
-        # carry over between run_command calls. No process until first use.
+        # The run's one shell: exported env and background processes carry
+        # over between run_command calls; each command starts in the root. No process until first use.
         self._shell = ShellSession(self.workspace)
         # Seconds left in the run, set by the orchestrator; caps every command.
         self.time_left: Callable[[], float | None] | None = None
@@ -597,14 +630,19 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         self.nn_model = nn_model
         # Track files created by generators — used to warn if LLM overwrites them
         self._generator_files: set[str] = set()
+        # Files the running app wrote under the backend during a shell command
+        # (runbook.files_the_app_wrote): {path: [size, mtime_ns]}, left out of the output.
+        self.command_app_files: dict[str, list[int]] = {}
+        # Called with each generator call's files and traced regions (the run
+        # log's ``generator_output`` record); set by the orchestrator.
+        self.on_generated: Callable[[dict], None] | None = None
+        # Per generator output dir: when the call writing into it started.
+        self._generation_started: dict[str, float] = {}
         # Per generator output dir: file stamps taken just before the
         # generator ran (see _gen_dir / _track_generated_files).
         self._pre_generation: dict[str, dict[str, tuple[int, int]]] = {}
-        # Per-path targeted edit attempts (modify_file and replace_file_lines,
-        # landed or refused). Two unlock write_file on a large generator file
-        # and in a modify run - the rewrite the recovery ladder sends to after
-        # two refused edits of either kind.
-        self._edit_attempts: dict[str, int] = {}
+        # Files write_file created this run: rewritten without the loss check.
+        self._created_files: set[str] = set()
         # Consecutive failed modify_file attempts per path. Escalates the
         # error message from "not found" to "stop retyping old_text, read the
         # file".
@@ -638,12 +676,13 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         # line displayed (possibly over several windows), inlined or written in
         # full. A partial read or a one-line modify is not enough.
         self._fully_seen: set[str] = set()
+        # Files seen whole whose last whole copy eviction removed from the conversation.
+        self._evicted_views: set[str] = set()
         self._read_coverage: dict[str, tuple[str, set[int]]] = {}
         # Finding replacement text in a file is not proof that an edit happened.
         # Receipts bind the exact request to the entire successful post-write
         # state. They are intentionally not inferred from resumed file contents.
         self._edit_receipts: dict[tuple[str, str, str, bool], str] = {}
-        self._successful_writes: dict[str, str] = {}
         # A range edit names a server-issued read, not model-reconstructed old
         # code. Bind the visible lines to the resolved file and its full digest.
         # These capabilities deliberately expire on resume (read again).
@@ -651,17 +690,14 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         self._read_epoch = uuid4().hex[:12]
         # Reads per path, to catch a model crawling one file in tiny windows.
         self._read_counts: dict[str, int] = {}
+        # path -> (start, end) of its last read, 0-based end-exclusive: a crawl continues it.
+        self._last_read_spans: dict[str, tuple[int, int]] = {}
         self._read_views: dict[str, tuple[str, str, int, int]] = {}
         # Consecutive refused edits per path: the edit-recovery ladder's rung.
         self._edit_recovery: dict[str, int] = {}
         self.app_validator = None  # supplied by the orchestrator; no arbitrary command input
+        self.requirement_citer = None  # validate_app citations; supplied by the orchestrator
         self.api_tester = None
-        # When True (weak / free-tier models only), the deterministic Phase-1
-        # scaffold is IMMUTABLE to delete_file: the model may edit those files
-        # in place but cannot tear them down and rebuild in another framework.
-        # Observed with the free qwen tier deleting a whole FastAPI backend to
-        # rewrite it in Flask; capable cloud models keep full delete_file.
-        self._protect_scaffold = protect_scaffold
         self._per_write_diagnostics = per_write_diagnostics
         # Data contract from the domain model (id types, server-owned
         # fields). Every write_file/modify_file result carries the lint
@@ -681,11 +717,9 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         # items are open.
         self._tasks: list[dict] = []
         self._autoclose_lock = threading.Lock()
-        # Edit-first guardrail for MODIFY runs (set via
-        # ``enable_modify_guard``). In a modify run every existing file
-        # is a user's working app, so whole-file rewrites are rejected
-        # until the model has demonstrably tried targeted edits — the
-        # rewrite habit is where modify-run regressions come from.
+        # MODIFY runs (set via ``enable_modify_guard``): every existing file is
+        # part of the user's working app, so a rewrite of one over
+        # _MODIFY_RUN_REWRITE_LINES must keep its code.
         self._modify_guard = False
         # Whole-application generators refused once the scaffold exists (#666).
         self._locked_generators: frozenset[str] = frozenset()
@@ -697,6 +731,37 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         # answered with a stub. See _read_file_once; forget_shown_results.
         self._shown_reads: dict[tuple, tuple[str, str, int, int]] = {}
         self._stubbed_reads: set[tuple] = set()
+        # The files a Phase 3 fix attempt may write (None: any), and the writes
+        # outside them a call justified with ``needed_for``, for the trace.
+        self._edit_scope: set[str] | None = None
+        self.scope_widenings: list[dict] = []
+
+    def set_edit_scope(self, allowed) -> None:
+        """Limit the write tools to ``allowed`` paths and new files; None lifts the limit."""
+        self._edit_scope = None if allowed is None else set(allowed)
+
+    def _edit_scope_refusal(self, tool_name: str, rel_path: str, needed_for: str) -> dict | None:
+        """The refusal of a write outside the edit scope, or None when it may run.
+
+        A new file, or a call naming the blocker it is ``needed_for``, joins the scope.
+        """
+        scope = self._edit_scope
+        if scope is None or rel_path in scope:
+            return None
+        if needed_for or not os.path.exists(os.path.join(self.workspace, rel_path)):
+            scope.add(rel_path)
+            if needed_for:
+                self.scope_widenings.append({"tool": tool_name, "path": rel_path, "needed_for": needed_for[:300]})
+            return None
+        listed = sorted(scope)
+        shown = ", ".join(listed[:_SCOPE_FILES_LISTED]) + (
+            f" (+{len(listed) - _SCOPE_FILES_LISTED} more)" if len(listed) > _SCOPE_FILES_LISTED else "")
+        return {"error": (
+            f"{tool_name} refused: {rel_path} is outside this fix attempt. It may edit the files its "
+            f"blockers name and the files those import or that import them ({shown}), and create new "
+            f"files. If {rel_path} is needed to fix a listed blocker, resend this call with needed_for "
+            "set to that blocker."
+        )}
 
     def forget_shown_results(self) -> None:
         """The conversation no longer holds earlier tool results (compaction,
@@ -704,6 +769,14 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         self._shown_reads.clear()
         self._stubbed_reads.clear()
         self._reported_findings.clear()
+
+    def forget_full_views(self, paths) -> None:
+        """The conversation no longer shows these files whole: write_file needs a read first."""
+        for path in map(self._rel_key, paths):
+            if path in self._fully_seen:
+                self._evicted_views.add(path)
+            self._fully_seen.discard(path)
+            self._read_coverage.pop(path, None)
 
     def close(self) -> None:
         """End the run's shell session; every process it holds is killed."""
@@ -850,6 +923,15 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                 # An optional cross-file check must not erase parser findings
                 # already collected for the successful write.
                 logger.debug("Frontend/schema write diagnostics failed", exc_info=True)
+            try:
+                from besser.spec_driven_agent.validation.api_call_shapes import (
+                    collect_api_call_diagnostics,
+                )
+
+                diagnostics.extend(self._cross_file_findings("api-call", rel_path, content,
+                    collect_api_call_diagnostics(self.workspace, changed_path=rel_path, content=content)))
+            except Exception:
+                logger.debug("API call shape write diagnostics failed", exc_info=True)
         if diagnostics:
             result["diagnostics"] = diagnostics
             result["diagnostic_message"] = (
@@ -989,6 +1071,10 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                 f"{tool_name} is missing required argument(s): {', '.join(missing)}. "
                 "Nothing was done; resend the call with every required field."
             )})
+        declared = schema.get("properties") or {}
+        ignored = [name for name in arguments if name not in declared and name != "needed_for"
+                   and not (tool_name == "task_list" and "action" in arguments
+                            and name in _TASK_LIST_ACTION_ARGUMENTS)]
         arguments, problems = _normalize_arguments(schema, arguments)
         if problems:
             return ToolExecutionResult("error", {"error": (
@@ -1011,16 +1097,54 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                             "BESSER (trace, checkpoint, attribution, logs). It can be read but "
                             "not written, edited or deleted. Change the project's own files instead."
                         )})
+                    placeholder = next((key for key in _EDIT_BODY_KEYS if any(
+                        marker in str(arguments.get(key) or "")
+                        for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY))), None)
+                    if placeholder:
+                        return ToolExecutionResult("error", {"error": (
+                            f"{tool_name} refused: {placeholder} holds a placeholder the "
+                            "conversation shows in place of an omitted body, not code. Nothing "
+                            "was written. Read the current source and send the real text."
+                        ), "rejection_kind": "placeholder"})
+                    if tool_name != "read_file":
+                        needed_for = str(arguments.pop("needed_for", None) or "").strip()
+                        refusal = self._edit_scope_refusal(tool_name, arguments["path"], needed_for)
+                        if refusal:
+                            logger.warning("Refused %s on %s: outside the fix attempt's files",
+                                           tool_name, arguments["path"])
+                            return ToolExecutionResult("error", refusal)
                 raw_result = handler(self, arguments)
                 if file_tool and isinstance(raw_result, dict):
                     self._add_edit_recovery(tool_name, arguments, raw_result)
+                    self._pin_written_requirements(tool_name, arguments["path"], raw_result)
             payload = raw_result if isinstance(raw_result, dict) else {"result": raw_result}
+            if ignored:
+                payload["ignored_arguments"] = (
+                    f"{', '.join(ignored)} not used: {tool_name} takes "
+                    f"{', '.join(declared) or 'no arguments'}.")
             return ToolExecutionResult(self._result_status(payload), payload)
         except Exception as e:
             logger.warning("Tool %s failed: %s", tool_name, e, exc_info=True)
             return ToolExecutionResult(
                 "error", {"error": f"{tool_name} failed: {self._model_error_text(e)}"}
             )
+
+    def _pin_written_requirements(self, tool_name: str, rel_path: str, result: dict) -> None:
+        """Apply the known-incompatible pins to a requirements.txt a write tool just wrote."""
+        if (tool_name not in ("write_file", "modify_file", "replace_file_lines")
+                or os.path.basename(rel_path) != "requirements.txt" or self._result_status(result) != "ok"):
+            return
+        try:
+            pinned = pin_requirements_file(self._safe_path(rel_path), self.workspace)
+        except OSError:
+            logger.warning("dependency pin failed for %s", rel_path, exc_info=True)
+            return
+        if pinned:
+            result["pinned"] = pinned
+            result["pinned_note"] = (
+                "The file was pinned after your write, so it now differs from what you sent. "
+                "Packages installed from it earlier no longer match it: install them again "
+                "before running the app.")
 
     def _model_error_text(self, error: Exception) -> str:
         """``error`` as the model may see it: no absolute server path.
@@ -1148,6 +1272,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         d = os.path.join(self.workspace, name)
         os.makedirs(d, exist_ok=True)
         self._pre_generation[os.path.normpath(d)] = self._file_stamps(d)
+        self._generation_started[os.path.normpath(d)] = time.time()
         return d
 
     def _file_stamps(self, directory: str) -> dict[str, tuple[int, int]]:
@@ -1160,9 +1285,14 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             stamps[f["path"]] = (st.st_mtime_ns, st.st_size)
         return stamps
 
-    def _track_generated_files(self, directory: str) -> list[dict]:
+    def _track_generated_files(self, directory: str, tool: str | None = None,
+                               generator: Any = None) -> list[dict]:
         """List files in a generator output dir and mark the ones this call
-        wrote as generator-created."""
+        wrote as generator-created.
+
+        ``tool`` and ``generator`` (the tool name and the generator instance)
+        let the call's files and ``traced_files`` reach the run log.
+        """
         files = self._list_dir(directory)
         # Only the files this call wrote or rewrote are generator output: on a
         # Phase 2 re-run the folder also holds the model's own files, which
@@ -1175,8 +1305,18 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         out_dir = os.path.basename(os.path.normpath(directory))
         record_generated_files(self.workspace, written, out_dir, get_besser_version())
         if out_dir in _REGENERABLE_OUTPUT_DIRS:
-            # The base a later model change is merged against (#659).
-            store_written_files(self.workspace, out_dir, written, get_besser_version())
+            # The base a later model change is merged against (#659): the part a regeneration writes.
+            regenerated = [path for path in written if is_regenerated(_REGENERABLE_OUTPUT_DIRS[out_dir], path)]
+            store_written_files(self.workspace, out_dir, regenerated, get_besser_version())
+        started = self._generation_started.pop(os.path.normpath(directory), time.time())
+        if self.on_generated is not None and tool:
+            try:
+                self.on_generated(generator_output_record(
+                    self.workspace, directory, written, getattr(generator, "traced_files", None) or {},
+                    tool, started))
+            except Exception:
+                # The run log is instrumentation: the generator call stands.
+                logger.warning("Could not log the output of %s", tool, exc_info=True)
         return files
 
     @staticmethod
@@ -1221,6 +1361,8 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         "generate_sqlalchemy": (
             "To change the database: modify the create_engine() call. "
             "To add indexes: find the Column definition and add index=True. "
+            "A str column is Text, which MySQL, SQL Server and Oracle cannot index: change it to "
+            "String_(255) before adding index=True or unique=True to it. "
             "To add constraints: add __table_args__ to the class."
         ),
         "generate_fastapi_backend": (
@@ -1236,6 +1378,8 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             "endpoints in routers/<Class>.py. "
             "To add a new endpoint: add it to the appropriate routers/<Class>.py (use @router), "
             "or create a new router file and register it with include_router() in main_api.py. "
+            "A str column is Text, which MySQL, SQL Server and Oracle cannot index: change it to "
+            "String_(255) before adding index=True or unique=True to it. "
             "NEVER rewrite these files — use modify_file for surgical edits."
         ),
         "generate_django": (
@@ -1327,6 +1471,14 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             if len(self._read_views) > 128:
                 del self._read_views[next(iter(self._read_views))]
         return read_id
+
+    def _whole_view_id(self, path: str, content: str) -> str | None:
+        """A live ``read_id`` that shows all of ``content`` at ``path``, or None."""
+        key, digest = os.path.normcase(path), self._content_digest(content)
+        last = content.count("\n") + (not content.endswith("\n"))
+        with self._bookkeeping_lock:
+            return next((read_id for read_id, view in reversed(self._read_views.items())
+                         if view[:2] == (key, digest) and view[2] == 1 and view[3] >= last), None)
 
     def _read_file_once(self, args: dict) -> dict:
         """read_file, except for an identical re-read of unchanged content.
@@ -1461,19 +1613,25 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             # model to crawl a file in tiny windows.
             result["total_lines"] = total_lines
 
-        # Crawling a file that fits in one read in 10-line windows can burn a
-        # third of the turn budget. Prose in the tool description does not
-        # stop it, so say it where the behaviour happens.
+        # Crawling a file in narrow windows, or in wide ones each continuing the
+        # last, can burn a third of the turn budget. Prose in the tool
+        # description does not stop it, so say it where the behaviour happens.
         rel = args["path"].replace("\\", "/").strip()
         self._read_counts[rel] = self._read_counts.get(rel, 0) + 1
         window = end - start
+        last = self._last_read_spans.get(rel)
+        self._last_read_spans[rel] = (start, end)
+        # Paging without a limit through a file larger than one read is not a crawl.
+        continues = (args.get("limit") is not None and last is not None
+                     and last[0] < start <= last[1] < end)
         if (self._read_counts[rel] >= 3 and not truncated
-                and 0 < window < 40 and total_lines > 2 * window):
+                and window > 0 and (window < 40 or continues) and total_lines > 2 * window):
             result["hint"] = (
                 f"This is read {self._read_counts[rel]} of {rel}, covering {window} "
                 f"of {total_lines} lines. Read the whole function or class you intend "
-                "to change in one call - a file this size fits in a single read. "
-                "Each narrow window costs a turn and still omits the enclosing block."
+                f"to change in one call: read_file without limit returns up to "
+                f"{MAX_FILE_READ:,} characters from offset. Each window costs a turn "
+                "and still omits the enclosing block."
             )
 
         return result
@@ -1572,8 +1730,6 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         frozen = self._frozen(args["path"])
         if frozen:
             return frozen
-        rel_path = args["path"].replace("\\", "/")
-        self._edit_attempts[rel_path] = self._edit_attempts.get(rel_path, 0) + 1
         view = self._read_views.get(args.get("read_id", ""))
         if view is None or view[0] != os.path.normcase(path):
             return {"error": "Unknown read_id for this file. Call read_file on the target region first.",
@@ -1653,6 +1809,10 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                              "read_file on the region to see what is actually there, then send "
                              "the change you meant - or mark the task blocked with a reason.",
                     "status": "no_change", "replacements": 0}
+        if _rewrites_whole_file(before, old, replacement):
+            refusal = self._rewrite_refusal(args["path"].replace("\\", "/"), path, before, after)
+            if refusal:
+                return refusal
         broke = _new_syntax_error(args["path"], before, after)
         if broke:
             message, line = broke
@@ -1672,7 +1832,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         after, auto_imports = self._repair_imports(args["path"], after)
         with open_plain_write(path, "w", root=self.workspace, encoding="utf-8", newline="\n") as target:
             target.write(after)
-        self._successful_writes[os.path.normcase(path)] = self._content_digest(after)
+        self._note_task_write(args["path"])
         result = {"status": "modified", "path": args["path"], "replacements": 1,
                   "matched_by": "read_bound_range", "snippet": _changed_region(before, after)}
         if stripped_numbering:
@@ -1752,64 +1912,25 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                 "file with modify_file instead."
             )}
         if os.path.isfile(path) and rel_path.strip() not in self._fully_seen:
+            if rel_path.strip() in self._evicted_views:
+                return {"error": (
+                    f"{args['path']} exists and the conversation no longer shows all of it: "
+                    "its earlier copies were omitted. Read it again with read_file before "
+                    "rewriting it, or edit it with modify_file."
+                )}
             return {"error": (
                 f"{args['path']} exists and you have read only part of it this run; "
                 "a full rewrite would drop the lines you have not seen. Read the "
                 "rest with read_file, or edit the part you read with modify_file."
             )}
 
-        # Edit-first guardrail (MODIFY runs only): every existing
-        # non-trivial file is part of the user's working app — reject a
-        # whole-file rewrite until the model has tried at least two
-        # targeted edits on it. The >= 2 relaxation is what lets the
-        # recovery ladder's rewrite step (two refused edits) run.
-        if (
-            self._modify_guard
-            and os.path.isfile(path)
-            and self._edit_attempts.get(rel_path, 0) < 2
-        ):
-            with open_plain(path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
-                existing_lines = f.read().count("\n") + 1
-            if existing_lines > 15:
-                return {
-                    "error": (
-                        f"'{rel_path}' already exists ({existing_lines} lines) and "
-                        "this is a MODIFY run — edit it in place with modify_file "
-                        "(exact old_text → new_text). A full rewrite risks dropping "
-                        "the customisations the app already carries. write_file "
-                        "unlocks for this file after two modify_file attempts, as "
-                        "a last resort."
-                    ),
-                }
-
-        # Size rule: a whole-file rewrite is cheapest and
-        # safest on a SMALL file (<=200 lines), which the model can reproduce
-        # faithfully after one read; it is a large file that risks dropping
-        # code. So small generated files unlock write_file immediately and
-        # large ones keep the targeted-edit requirement until two modify_file
-        # attempts have been made.
-        if rel_path in self._generator_files and os.path.isfile(path):
-            with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
-                existing_lines = f.read().count("\n") + 1
-            if existing_lines > 200 and self._edit_attempts.get(rel_path, 0) < 2:
-                return {
-                    "error": (
-                        f"'{rel_path}' was created by a BESSER generator and is large "
-                        f"({existing_lines} lines) - too large to reproduce faithfully "
-                        "from one read. Use modify_file for targeted edits. write_file "
-                        "unlocks for this file after two modify_file attempts."
-                    ),
-                }
-            # Rewrite allowed (large file, or repeated modifies already tried) — log it
-            logger.info(
-                "Allowing rewrite of generated file: %s (%d lines, %d prior targeted edits)",
-                rel_path, existing_lines, self._edit_attempts.get(rel_path, 0),
-            )
-
         before = None
         if os.path.isfile(path):
             with open_plain(path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
                 before = f.read()
+            refusal = self._rewrite_refusal(rel_path, path, before, args["content"])
+            if refusal:
+                return refusal
             broke = _new_syntax_error(rel_path, before, args["content"])
             if broke:
                 msg, line_no = broke
@@ -1843,8 +1964,10 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         makedirs_plain(os.path.dirname(path), root=self.workspace)
         with open_plain_write(path, "w", root=self.workspace, encoding="utf-8") as f:
             f.write(args["content"])
+        if before is None:
+            self._created_files.add(rel_path)
         if before != args["content"]:
-            self._successful_writes[os.path.normcase(path)] = self._content_digest(args["content"])
+            self._note_task_write(args["path"])
         result = {"status": "written", "path": args["path"], "size": len(args["content"])}
         if unnumbered is not None:
             result["note"] = _GUTTER_STRIPPED_NOTE
@@ -1854,6 +1977,29 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         self._fully_seen.add(args["path"].replace("\\", "/").strip())
         self._append_write_feedback(result, rel_path, args["content"])
         return result
+
+    def _rewrite_refusal(self, rel_path: str, path: str, before: str, after: str) -> dict | None:
+        """The rewrite rule: ``after`` must keep the code of a file this run did not
+        create, when it is a generated file over 200 lines or, in a modify run, any
+        file over 15 lines. Small files and the model's own files change freely."""
+        limit = (_MODIFY_RUN_REWRITE_LINES if self._modify_guard
+                 else _GENERATED_REWRITE_LINES if rel_path in self._generator_files else None)
+        existing_lines = before.count("\n") + 1
+        if not limit or rel_path in self._created_files or existing_lines <= limit:
+            return None
+        loss = _rewrite_loss(rel_path, before, after)
+        if not loss:
+            return None
+        origin = ("was created by a BESSER generator" if rel_path in self._generator_files
+                  else "existed before this run")
+        read_id = self._whole_view_id(path, before)
+        tools = (f"modify_file, or replace_file_lines with read_id {read_id}"
+                 if read_id else "modify_file or replace_file_lines")
+        return {"error": (
+            f"'{rel_path}' {origin} ({existing_lines} lines) and {loss}. Keep that code. To remove "
+            f"code on purpose, replace only its own lines with an empty new_text ({tools}); to "
+            "rename it, edit only the line that names it."
+        ), "rejection_kind": "rewrite_loss"}
 
     def mark_known(self, paths) -> None:
         """Record files whose contents the model was shown (scaffold snapshot)."""
@@ -1961,7 +2107,6 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         if frozen:
             self._note_rejection(rel_path, old_text, new_text)
             return frozen
-        self._edit_attempts[rel_path] = self._edit_attempts.get(rel_path, 0) + 1
         with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
             content = f.read()
         replace_all = args.get("replace_all") is True
@@ -2250,6 +2395,13 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                          "this is not evidence of completion. Read the current region for a different change.",
             }
 
+        if _rewrites_whole_file(content, old_text, new_text, occurrences if replace_all and occurrences else 1):
+            refusal = self._rewrite_refusal(rel_path, path, content, new_content)
+            if refusal:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, old_text, new_text)
+                return refusal
+
         # A valid file must never leave this tool unparseable.
         broke = _new_syntax_error(rel_path, content, new_content)
         if broke:
@@ -2295,14 +2447,11 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             f.write(new_content)
         digest = self._content_digest(new_content)
         self._edit_receipts[receipt_key] = digest
-        self._successful_writes[os.path.normcase(path)] = digest
+        self._note_task_write(args["path"])
         self._failed_modifies.pop(rel_path, None)
         self._last_missed_old_text.pop(rel_path, None)
         self._clear_rejections(rel_path)
         self._known_paths.add(rel_path.strip())
-        # Keeps the modify guard's "write_file unlocks after two modify_file
-        # attempts" escalation reachable.
-        self._fully_seen.add(rel_path.strip())
         result = {
             "status": "modified",
             "path": args["path"],
@@ -2320,27 +2469,16 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         self._append_write_feedback(result, rel_path, new_content)
         return result
 
-    def _scaffold_edit_route(self, rel_path: str, path: str) -> str:
-        """The write route ``_write_file`` actually permits for a generator file.
-
-        A rewrite of a generator file over 200 lines is itself refused until
-        two modify_file edits have been tried, so blanket "or write_file"
-        advice in another refusal walks the model into a second refusal.
-        """
-        try:
-            with open_plain(path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as fh:
-                existing_lines = fh.read().count("\n") + 1
-        except OSError:
-            existing_lines = 0
-        if existing_lines > 200 and self._edit_attempts.get(rel_path, 0) < 2:
-            return (
-                "Edit it in place with modify_file; write_file on this file "
-                "unlocks only after two modify_file attempts."
-            )
-        return (
-            "Edit it in place with modify_file, or read it in full and "
-            "write_file it back."
+    def _import_findings(self) -> list[str]:
+        """The workspace's Python and frontend imports that resolve to no file."""
+        from besser.spec_driven_agent.validation.frontend_resolution import (
+            collect_frontend_resolution_issues,
         )
+        from besser.spec_driven_agent.validation.python_imports import (
+            _unresolvable_local_imports,
+        )
+
+        return [*_unresolvable_local_imports(self.workspace), *collect_frontend_resolution_issues(self.workspace)]
 
     def _delete_file(self, args: dict) -> dict:
         """Delete a regular file from the workspace.
@@ -2349,7 +2487,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         recursively wipe a tree, and an accidental glob expansion at the
         prompt level would be catastrophic. Path traversal is blocked by
         ``_safe_path`` (same containment check used by every other file
-        tool).
+        tool). The result names the imports the delete left unresolved.
         """
         path = self._safe_path(args["path"])
         if not os.path.exists(path):
@@ -2361,25 +2499,17 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                     "delete_file only removes regular files."
                 ),
             }
-        # Scaffold protection (weak / free-tier models only): the deterministic
-        # Phase-1 scaffold is the app's foundation and must not be torn down and
-        # rebuilt in another framework. Files the model created this run are not
-        # tracked here, so it can still delete its own junk.
-        rel_path = args["path"].replace("\\", "/")
-        if self._protect_scaffold and rel_path in self._generator_files:
-            return {
-                "error": (
-                    f"Refused to delete: '{args['path']}' is part of the generated "
-                    "scaffold — the app's foundation. Do NOT remove or replace it. "
-                    f"{self._scaffold_edit_route(rel_path, path)} Keep the existing "
-                    "framework and build on top of what is already generated."
-                ),
-            }
+        unresolved_before = set(self._import_findings())
         try:
             remove_plain(path, root=self.workspace)
         except OSError as exc:
             return {"error": f"Failed to delete {args['path']}: {exc}"}
-        return {"status": "deleted", "path": args["path"]}
+        result = {"status": "deleted", "path": args["path"]}
+        still_imported = [finding for finding in self._import_findings() if finding not in unresolved_before]
+        if still_imported:
+            result["still_imported"] = still_imported[:10]
+            result["note"] = "Other files still import what was deleted: change or remove those imports."
+        return result
 
     def _search_in_files(self, args: dict) -> dict:
         """Search for a pattern across workspace files."""
@@ -2498,21 +2628,16 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         return rel
 
     def _command_timeout(self, requested: Any) -> int:
-        """The requested timeout within [1, MAX_COMMAND_TIMEOUT], or the default,
-        and never past the run's deadline."""
+        """The requested timeout within [1, MAX_COMMAND_TIMEOUT], or the default."""
         timeout = COMMAND_TIMEOUT
         if requested is not None and not isinstance(requested, bool):
             try:
                 timeout = int(float(requested))
             except (TypeError, ValueError):
                 pass
-        timeout = max(1, min(timeout, MAX_COMMAND_TIMEOUT))
-        left = self.time_left() if self.time_left else None
-        if left is not None:
-            timeout = max(1, min(timeout, int(left)))
-        return timeout
+        return max(1, min(timeout, MAX_COMMAND_TIMEOUT))
 
-    def _run_command(self, args: dict, *, adopt_state: bool = True) -> dict:
+    def _run_command(self, args: dict) -> dict:
         """
         Run a shell command in the run's shell session.
 
@@ -2525,14 +2650,16 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         - Timeout enforced per command
         - Output truncated to prevent context blow-up, full log spilled to
           the workspace when it is
-
-        ``adopt_state=False`` (install_dependencies) runs in the same session
-        without moving its directory or changing its environment.
         """
         command = args["command"]
-        working_dir = args.get("working_dir")
-        start_dir = self._safe_cwd(working_dir) if working_dir else None
-        timeout = self._command_timeout(args.get("timeout"))
+        # The workspace root unless working_dir says otherwise: a cd never carries over.
+        start_dir = self._safe_cwd(args.get("working_dir") or ".")
+        own_timeout = self._command_timeout(args.get("timeout"))
+        left = self.time_left() if self.time_left else None
+        # Never past the run's deadline; when that is what sets the timeout, a
+        # kill at the timeout is the run's stop, not the command's own limit.
+        timeout = own_timeout if left is None else max(1, min(own_timeout, int(left)))
+        cut_by_run = timeout < own_timeout
 
         # Refuse obviously-destructive or exfil commands before we hand
         # them to the shell. Returned as a normal tool error so the LLM
@@ -2546,19 +2673,19 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                 "exit_code": None,
                 "success": False,
             }
+        if left is not None and left < 1:
+            return {"error": f"Command stopped: {OUT_OF_TIME}. It was not run.",
+                    "stopped": OUT_OF_TIME, "command": command}
 
-        logger.info("Running command: %s (in %s)", command, start_dir or self._shell.cwd)
-        # Read before the outcome: relative paths resolved against a directory an earlier `cd` left.
-        carried_over = None if working_dir else self._shell.relative_cwd()
-        located = ({"ran_in": f"{carried_over} (an earlier cd still applies; not the workspace root)"}
-                   if carried_over not in (None, ".") else {})
+        logger.info("Running command: %s (in %s)", command, start_dir)
         records = {name: self._guarded_record(name) for name in _COMMAND_GUARDED_RECORDS}
+        before = backend_files(self.workspace)
         try:
             # Fail closed: a command that cannot be confined is not run.
             # Falling back to an unconfined shell would silently restore both
             # holes the sandbox exists to close.
             result = self._shell.run(command, working_dir=start_dir,
-                                     timeout=timeout, adopt_state=adopt_state)
+                                     timeout=timeout)
         except SandboxUnavailable as exc:
             logger.error("run_command refused, sandbox unavailable: %s", exc)
             return {
@@ -2573,6 +2700,8 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             return {"error": f"Failed to run command: {e}"}
 
         extra: dict = {}
+        self.command_app_files.update(
+            files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
         restored, not_restored = self._restore_guarded_records(records)
         if restored:
             extra["run_records_restored"] = restored
@@ -2587,12 +2716,20 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
                 + "; ".join(f"{name} ({why})" for name, why in sorted(not_restored.items()))
                 + ". Undo what the command did to them and do not write, move or delete .besser_* files."
             )
-        cwd = self._shell.relative_cwd()
-        if cwd != ".":
-            extra["cwd"] = cwd
         if result.notes:
             extra["notes"] = result.notes
 
+        stopped = result.stopped or (OUT_OF_TIME if result.timed_out and cut_by_run else "")
+        if stopped:
+            return {
+                "error": f"Command stopped: {stopped}. It was not run, or was killed "
+                         "with everything it started.",
+                "stopped": stopped,
+                "command": command,
+                "stdout": self._truncate(result.stdout, MAX_OUTPUT_SIZE // 2),
+                "stderr": self._truncate(result.stderr, MAX_OUTPUT_SIZE // 2, keep_tail=True),
+                **extra,
+            }
         if result.timed_out:
             # What it printed before the kill is often the reason it hung.
             survivors = (" The shell session and processes earlier commands left "
@@ -2613,7 +2750,6 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         stderr = self._truncate(raw_stderr, MAX_OUTPUT_SIZE // 2, keep_tail=True)
 
         payload = {
-            **located,
             "exit_code": result.returncode,
             "stdout": stdout,
             "stderr": stderr,
@@ -2704,91 +2840,22 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
             restored.append(name)
         return restored, failed
 
-    def _install_dependencies(self, args: dict) -> dict:
-        """
-        Install project dependencies with auto-detection.
-
-        Checks for requirements.txt (pip) or package.json (npm) and runs
-        the appropriate install command.
-        """
-        working_dir = self._safe_cwd(args.get("working_dir", "."))
-        custom_command = args.get("command")
-        requirements_txt = os.path.join(working_dir, "requirements.txt")
-
-        # Pin known-incompatible pairs before pip resolves them: the rewritten
-        # file is also what ships.
-        pinned: list[str] = []
-        if os.path.isfile(requirements_txt) and self._resolves_inside(requirements_txt):
-            try:
-                pinned = pin_requirements_file(requirements_txt, self.workspace)
-            except OSError:
-                logger.warning("dependency pin failed for %s", requirements_txt, exc_info=True)
-
-        result = self._install_detected(args, working_dir, custom_command, requirements_txt)
-        if pinned:
-            result["pinned"] = pinned
-        return result
-
-    def _install_detected(self, args: dict, working_dir: str, custom_command, requirements_txt: str) -> dict:
-        if custom_command:
-            return self._run_command({"command": custom_command, "working_dir": args.get("working_dir", "."), "timeout": INSTALL_TIMEOUT},
-                                     adopt_state=False)
-
-        # Auto-detect
-        package_json = os.path.join(working_dir, "package.json")
-
-        results = []
-
-        if os.path.isfile(requirements_txt):
-            pip_cmd = f"{sys.executable} -m pip install -r requirements.txt --quiet"
-            pip_result = self._run_command({"command": pip_cmd, "working_dir": args.get("working_dir", "."), "timeout": INSTALL_TIMEOUT},
-                                           adopt_state=False)
-            results.append({"type": "pip", "result": pip_result})
-
-        if os.path.isfile(package_json):
-            npm_result = self._run_command({"command": "npm install --quiet", "working_dir": args.get("working_dir", "."), "timeout": INSTALL_TIMEOUT},
-                                           adopt_state=False)
-            results.append({"type": "npm", "result": npm_result})
-
-        if not results:
-            return {"error": "No requirements.txt or package.json found. Specify a custom install command."}
-
-        # The status classifier reads only the top level, so a failed install
-        # must surface here or the whole call is recorded as a success.
-        failed = [
-            r for r in results
-            if r["result"].get("error") is not None or r["result"].get("success") is False
-        ]
-        if failed:
-            details = []
-            for r in failed:
-                res = r["result"]
-                tail = "\n".join(str(res.get("stderr") or res.get("error") or "").strip().splitlines()[-6:])
-                details.append(f"{r['type']} install failed (exit code {res.get('exit_code')}):\n{tail}")
-            return {"installs": results, "success": False, "error": "\n\n".join(details)}
-
-        return {"installs": results}
-
     # ------------------------------------------------------------------
     # Validation tools
     # ------------------------------------------------------------------
 
-    def _validate_model(self, args: dict) -> dict:
-        err = self._require_domain_model("validate_model")
-        if err:
-            return err
-        try:
-            result = self.domain_model.validate()
-            return {"validation": result}
-        except Exception as e:
-            return {"error": f"Validation failed: {e}"}
-
     def _validate_app(self, args: dict) -> dict:
         if self.app_validator is None:
             return {"error": "Application verification is unavailable in this executor; do not claim the app was verified."}
+        citations = args.get("citations")
+        # Cited first, so the result's requirement blockers reflect the accepted citations.
+        cited = self.requirement_citer(citations) if citations and self.requirement_citer else None
         result = self.app_validator()
-        if isinstance(result, dict) and result.get("verified") is True and self._tasks:
+        if cited is not None and isinstance(result, dict):
+            result = {**result, "citations": cited}
+        if isinstance(result, dict) and result.get("blocker_count") == 0 and self._tasks:
             # The ids task_list(done) needs: without them the next turn was a task_list 'list' alone.
+            # Not only on verified: a check this server never runs withholds that on every call.
             # A copy: the orchestrator caches and re-serves its result.
             result = {**result, "open_items": [
                 {"id": t["id"], "label": _task_label(t["text"])} for t in self.open_tasks()]}
@@ -2798,23 +2865,6 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
         return self.api_tester(args)
-
-    def _check_syntax(self, args: dict) -> dict:
-        path = self._safe_path(args["path"])
-        if not os.path.isfile(path):
-            return {"error": f"File not found: {args['path']}"}
-        with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
-            source = f.read()
-        try:
-            ast.parse(source, filename=args["path"])
-            return {"status": "ok", "message": "Syntax is valid"}
-        except SyntaxError as e:
-            return {"error": f"Syntax error at line {e.lineno}: {e.msg}"}
-
-    # ------------------------------------------------------------------
-    # Model query tools
-    # ------------------------------------------------------------------
-
 
     # ------------------------------------------------------------------
     # Handler dispatch table
@@ -2851,16 +2901,9 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin, ModelQueriesMixin):
         "delete_file": _delete_file,
         # Execution
         "run_command": _run_command,
-        "install_dependencies": _install_dependencies,
-        # Model queries
-        "query_class": ModelQueriesMixin._query_class,
-        "list_classes_with": ModelQueriesMixin._list_classes_with,
-        "get_constraints_for": ModelQueriesMixin._get_constraints_for,
         # Validation
-        "validate_model": _validate_model,
         "validate_app": _validate_app,
         "test_api": _test_api,
-        "check_syntax": _check_syntax,
         # Work checklist
         "task_list": TaskListMixin._task_list,
     }

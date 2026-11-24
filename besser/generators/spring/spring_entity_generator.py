@@ -31,6 +31,7 @@ from besser.generators.spring.java_types import (
     to_snake_case,
     validate_java_package,
 )
+from besser.utilities.generation_trace import trace_source
 
 #: An association seen from one of its two sides: (association, source end, target end).
 AssociationView = tuple[BinaryAssociation, Property, Property]
@@ -169,6 +170,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 )
 
             relations.append({
+                "element": assoc,
                 "assoc": join_table,
                 "source_property": to_java_field_name(source.name),
                 "target_property": to_java_field_name(target.name),
@@ -217,7 +219,8 @@ class SpringEntityGenerator(SpringSubGenerator):
             "relations": relations,
         }
 
-        self.write(f"{class_name}.java", entity_template.render(**context))
+        self.write(f"{class_name}.java", entity_template.render(**context),
+                   trace_source(cls, "entity.java.j2#class"))
 
     def _prepare_attributes(self, cls: Class) -> list[dict]:
         attributes: list[dict] = []
@@ -232,6 +235,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 attr_type = f"List<{attr_type}>"
 
             attributes.append({
+                "element": attr,
                 "is_id": attr.is_id,
                 # Hibernate can only auto-generate identifiers of an integral
                 # type; a natural key such as an ISBN is supplied by the caller.
@@ -289,6 +293,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             ]
 
             methods.append({
+                "element": method,
                 "name": to_java_field_name(method.name),
                 "visibility": java_visibility(method.visibility) or "public",
                 "return_type": java_type_for(method.type, self.model_type_names) if method.type else "void",
@@ -316,7 +321,8 @@ class SpringEntityGenerator(SpringSubGenerator):
             ),
         }
 
-        self.write(f"{enum_name}.java", enum_template.render(**context))
+        self.write(f"{enum_name}.java", enum_template.render(**context),
+                   trace_source(enum, "enum.java.j2#enumeration"))
 
     # ------------------------------------------------------------------
     # Imports

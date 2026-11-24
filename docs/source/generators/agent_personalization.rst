@@ -156,7 +156,7 @@ When the personalization asks the LLM (``agentLanguage``, ``agentStyle``, ``lang
 now hold LLM-written text, so a generation trace records them as AI output rather than deterministic template output.
 
 What Gets Personalized
-~~~~~~~~~~~~~~~~~~~~~~
+^^^^^^^^^^^^^^^^^^^^^^
 
 - **Plain text replies** (``AgentReply``): the whole text.
 - **Markdown replies** (``WebSocketReplyMarkdown``): the prose, line by line. Markdown

@@ -21,7 +21,7 @@ _INVENTORY_UNREACHABLE = "failed to reach any of the inventories"
 def unexpected_warnings(text: str) -> list[str]:
     """Warning and error lines that fail the build."""
     return [line for line in text.splitlines()
-            if re.search(r"WARNING|ERROR", line) and _INVENTORY_UNREACHABLE not in line]
+            if re.search(r"WARNING|ERROR|SEVERE|CRITICAL", line) and _INVENTORY_UNREACHABLE not in line]
 
 
 def main() -> int:

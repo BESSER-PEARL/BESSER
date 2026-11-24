@@ -19,6 +19,9 @@
 # GitHub's no-reply address for the account `ademait`. Maintainers: confirm the account
 # has write access, or GitHub ignores the line.
 /besser/BUML/metamodel/bpmn/                            @ademait @ArmenSl
+# Traceability (8.11.0): the metamodel and the generators' trace helpers.
+/besser/BUML/metamodel/traceability/                    @ivan-alfonso @ArmenSl
+/besser/utilities/generation_trace.py                   @ivan-alfonso @ArmenSl
 # TODO(maintainers): knowledge graph import/export (kg_rdf, kg_to_buml).
 # /besser/BUML/notations/kg_rdf/                        @ArmenSl @TODO
 # /besser/BUML/notations/kg_to_buml/                    @ArmenSl @TODO

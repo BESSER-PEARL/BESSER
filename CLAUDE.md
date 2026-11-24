@@ -168,8 +168,7 @@ Pipeline, tools, severities, caps and configuration are documented in `docs/sour
 - `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations;
   `agent/task_list.py` — the `task_list` checklist (`TaskListMixin`, mixed into `ToolExecutor`);
   `agent/generator_tools.py` — the `generate_*` handlers (`GeneratorToolsMixin`);
-  `agent/model_queries.py` — `query_class` / `list_classes_with` / `get_constraints_for` (`ModelQueriesMixin`);
-  `agent/edit_guards.py` — write-time edit refusals and the changed-region display;
+  `agent/edit_guards.py` — write-time edit refusals (incl. the whole-file rewrite rule) and the changed-region display;
   `agent/edit_apply.py` — the lenient match ladder behind `modify_file`;
   `agent/compaction.py` / `agent/history_eviction.py` — context management.
 - `providers/llm_client.py` — provider clients, keyless `free` and `sponsored` tiers, planning-model

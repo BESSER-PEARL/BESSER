@@ -352,7 +352,7 @@ class TestAgentNextToAGui:
             "GUINoCodeDiagram": [{"id": "gui1", "title": "Screens",
                                   "model": {"type": "GUINoCodeDiagram", "pages": []}}],
             "AgentDiagram": [{"id": "ad1", "title": "Helper",
-                              "model": {"type": "AgentDiagram", "elements": {}, "relationships": {}}}],
+                              "model": {"version": "4.0.0", "type": "AgentDiagram", "nodes": [], "edges": []}}],
         })
         return assemble_models_from_project(project, **kwargs), agent
 

@@ -217,7 +217,7 @@ def test_the_spec_driven_push_writes_ids_only_when_the_deployment_turns_it_on(tm
 
 def _with_ocl_box(text: str) -> dict:
     diagram = _diagram()
-    diagram["model"]["elements"]["ocl"]["constraint"] = text
+    next(node for node in diagram["model"]["nodes"] if node["id"] == "ocl")["data"]["expression"] = text
     return diagram
 
 
@@ -226,14 +226,14 @@ def test_a_single_constraint_box_keeps_its_id():
     model = process_class_diagram(_diagram())
     (invariant,) = model.constraints
     assert invariant.id == "ocl"
-    assert class_buml_to_json(model)["elements"]["ocl"]["type"] == "ClassOCLConstraint"
+    assert _elements(class_buml_to_json(model))["ocl"][0] == "ClassOCLConstraint"
 
 
 def test_a_method_contract_box_keeps_its_id():
     model = process_class_diagram(_with_ocl_box("context Library::renew(days: int) pre: days > 0"))
     (renew,) = model.get_class_by_name("Library").methods
     assert [c.id for c in renew.pre] == ["ocl"]
-    assert class_buml_to_json(model)["elements"]["ocl"]["type"] == "ClassOCLConstraint"
+    assert _elements(class_buml_to_json(model))["ocl"][0] == "ClassOCLConstraint"
 
 
 def test_the_constraints_of_a_box_with_several_have_no_id():

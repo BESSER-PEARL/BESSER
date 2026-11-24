@@ -22,6 +22,27 @@ def class_diagram(class_name, attributes):
             "nodes": [node], "edges": [], "assessments": {}}
 
 
+def class_node(class_json, class_name):
+    """The v4 ``class`` node of ``class_name`` (id ``cls-<name>``) in a ``class_diagram`` model."""
+    return next(node for node in class_json["nodes"] if node["id"] == f"cls-{class_name}")
+
+
+def attribute_row(class_json, class_name, attr_name):
+    """The attribute row ``attr-<class>-<attr>`` of a class node."""
+    return next(row for row in class_node(class_json, class_name)["data"]["attributes"]
+                if row["id"] == f"attr-{class_name}-{attr_name}")
+
+
+def enumeration_node(name, literals, x=400):
+    """A v4 enumeration node (id ``enum-<name>``, literal row ids ``lit-<literal lowercased>``)."""
+    return {
+        "id": f"enum-{name}", "type": "class", "position": {"x": x, "y": 0},
+        "width": 200, "height": 100, "measured": {"width": 200, "height": 100},
+        "data": {"name": name, "stereotype": "Enumeration", "methods": [],
+                 "attributes": [{"id": f"lit-{literal.lower()}", "name": literal} for literal in literals]},
+    }
+
+
 def import_gui(components, class_json):
     """The GUI model of one dashboard page holding ``components`` (editor JSON)."""
     domain = process_class_diagram({"title": "Domain", "model": class_json})

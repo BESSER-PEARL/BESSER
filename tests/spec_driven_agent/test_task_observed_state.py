@@ -11,6 +11,7 @@ closes it on its word.
 import pytest
 
 import besser.spec_driven_agent.pipeline.orchestrator as orchestrator_module
+import besser.spec_driven_agent.pipeline.requirement_checks as requirement_checks_module
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.validation.issues import (
@@ -197,7 +198,7 @@ def test_the_mark_survives_a_resume_and_an_old_checkpoint_has_none(orchestrator)
 def test_the_rule_and_derived_attribute_items_are_seeded_unchecked(orchestrator, monkeypatch):
     monkeypatch.setattr(orchestrator, "_unenforced_rule_tasks", lambda: ["rule item"])
     orchestrator._generator_used = "generate_fastapi_backend"
-    monkeypatch.setattr(orchestrator_module, "derived_attribute_tasks", lambda model: ["derived item"])
+    monkeypatch.setattr(requirement_checks_module, "derived_attribute_tasks", lambda model: ["derived item"])
 
     seeded = {t["text"]: t.get("unchecked") for t in orchestrator._deterministic_gap_tasks()
               if isinstance(t, dict) and t["text"].endswith("item")}
@@ -240,9 +241,9 @@ def test_an_action_stub_is_reported_once(orchestrator, monkeypatch):
     orchestrator.executor.set_tasks([{"text": "Implement POST cancel", "verify": lambda: False,
                                       "_action_contract": ACTION}])
 
-    monkeypatch.setattr(orchestrator_module, "action_implementation_issues", lambda *a: [ACTION_CONTRACT])
+    monkeypatch.setattr(requirement_checks_module, "action_implementation_issues", lambda *a: [ACTION_CONTRACT])
     assert _task_findings(orchestrator) == []
-    monkeypatch.setattr(orchestrator_module, "action_implementation_issues", lambda *a: [])
+    monkeypatch.setattr(requirement_checks_module, "action_implementation_issues", lambda *a: [])
     assert [f.message.split(":")[0] for f in _task_findings(orchestrator)] == ["task incomplete"]
 
 

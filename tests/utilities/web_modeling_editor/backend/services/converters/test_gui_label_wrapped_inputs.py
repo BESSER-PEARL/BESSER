@@ -6,7 +6,7 @@ Keeping it must not stop the form from binding to its class when that input
 """
 from besser.BUML.metamodel.gui import Form, InputFieldType
 
-from .utils_gui_binding_tests import class_diagram, import_gui
+from .utils_gui_binding_tests import attribute_row, class_diagram, class_node, import_gui
 
 
 def _text(content):
@@ -38,11 +38,13 @@ def _classes(*names):
     class_json = None
     for name in names:
         one = class_diagram(name, [("title", "str"), ("done", "bool")])
-        one["elements"][f"attr-{name}-done"]["isOptional"] = True
+        attribute_row(one, name, "done")["isOptional"] = True
         if class_json is None:
             class_json = one
         else:
-            class_json["elements"].update(one["elements"])
+            node = class_node(one, name)
+            node["position"] = {"x": 300 * len(class_json["nodes"]), "y": 0}
+            class_json["nodes"].append(node)
     return class_json
 
 
@@ -80,8 +82,8 @@ def test_a_labelled_input_naming_an_attribute_still_chooses_the_class():
     assert _bound_class(form) is None
 
     classes = _classes("Task", "Note")
-    del classes["elements"]["attr-Note-done"]
-    classes["elements"]["cls-Note"]["attributes"].remove("attr-Note-done")
+    note = class_node(classes, "Note")["data"]
+    note["attributes"] = [row for row in note["attributes"] if row["id"] != "attr-Note-done"]
     form = _form_of(import_gui([_form(_label(_input(type="checkbox", name="done"), " Done"))], classes))
     assert _bound_class(form) == "Task"
 
@@ -94,12 +96,8 @@ def test_a_labelled_input_naming_nothing_does_not_pick_a_class():
 
 def test_a_labelled_input_naming_another_class_does_not_unbind_the_form():
     classes = _classes("Task", "Note")
-    for attr in ("title", "done"):
-        del classes["elements"][f"attr-Note-{attr}"]
-    classes["elements"]["cls-Note"]["attributes"] = []
-    pinned = class_diagram("Note", [("pinned", "bool")])["elements"]
-    classes["elements"].update({k: v for k, v in pinned.items() if k != "cls-Note"})
-    classes["elements"]["cls-Note"]["attributes"] = ["attr-Note-pinned"]
+    pinned = class_diagram("Note", [("pinned", "bool")])
+    class_node(classes, "Note")["data"]["attributes"] = class_node(pinned, "Note")["data"]["attributes"]
 
     form = _form_of(import_gui([_form(_label(_input(type="checkbox", name="pinned"), " Pinned"))], classes))
     # Read without the labelled input, as before such inputs were kept: Task

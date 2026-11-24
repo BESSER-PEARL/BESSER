@@ -55,22 +55,24 @@ def _record_editing(trace, diagram):
                         "newValue": name, "timestamp": T})
         return artifacts[element_id]
 
-    elements = model["elements"]
-    for element in elements.values():
-        if element.get("owner") is None and element["type"] in ("Class", "Enumeration"):
-            artifact(element["id"], element["name"], element["type"], root)
-    for element in elements.values():
-        owner = elements.get(element.get("owner") or "")
-        if owner is not None:
-            kind = ("EnumerationLiteral" if owner["type"] == "Enumeration" else
-                    "Method" if element["type"] == "ClassMethod" else "Property")
-            artifact(element["id"], element["name"], kind, artifacts[owner["id"]])
-    for rel in model["relationships"].values():
-        ends = [elements[rel[side]["element"]]["name"] for side in ("source", "target")]
-        if rel["type"] == "ClassInheritance":
-            artifact(rel["id"], f"{ends[0]} → {ends[1]}", "Generalization", root)
-        else:
-            artifact(rel["id"], rel.get("name") or f"{ends[0]} – {ends[1]}", "BinaryAssociation", root)
+    names = {}
+    for node in model["nodes"]:
+        if node["type"] != "class":
+            continue
+        data = node["data"]
+        names[node["id"]] = data["name"]
+        is_enum = (data.get("stereotype") or "").lower() == "enumeration"
+        owner = artifact(node["id"], data["name"], "Enumeration" if is_enum else "Class", root)
+        for row in data.get("attributes") or []:
+            artifact(row["id"], row["name"], "EnumerationLiteral" if is_enum else "Property", owner)
+        for row in data.get("methods") or []:
+            artifact(row["id"], row["name"], "Method", owner)
+    for edge in model["edges"]:
+        ends = [names.get(edge[side], "") for side in ("source", "target")]
+        if edge["type"] == "ClassInheritance":
+            artifact(edge["id"], f"{ends[0]} → {ends[1]}", "Generalization", root)
+        elif edge["type"].startswith("Class"):
+            artifact(edge["id"], edge["data"].get("name") or f"{ends[0]} – {ends[1]}", "BinaryAssociation", root)
     artifact("gone", "Ghost", "Class", root)  # drawn, then deleted: only the record is left
     changes.append({"id": "c-gone-deleted", "kind": "DELETED", "artifactId": "a-gone", "oldValue": "Ghost",
                     "timestamp": "2026-10-29T09:31:00.000Z"})
@@ -109,7 +111,29 @@ def _export(client, project) -> str:
 
 def _class_names(body) -> set:
     (diagram,) = body["project"]["diagrams"]["ClassDiagram"]
-    return {e["name"] for e in diagram["model"]["elements"].values() if e["type"] == "Class"}
+    return {n["data"]["name"] for n in diagram["model"]["nodes"]
+            if n["type"] == "class" and (n["data"].get("stereotype") or "").lower() != "enumeration"}
+
+
+def _named_ids(model) -> dict:
+    """Element id -> name in a v4 diagram: nodes, their attribute and method rows, edges and components."""
+    names = {}
+    for node in model.get("nodes") or []:
+        data = node.get("data") or {}
+        names[node["id"]] = data.get("name") or ""
+        for key in ("attributes", "methods"):
+            for row in data.get(key) or []:
+                if isinstance(row, dict) and row.get("id"):
+                    names[row["id"]] = row.get("name") or ""
+    for edge in model.get("edges") or []:
+        names[edge["id"]] = (edge.get("data") or {}).get("name") or ""
+    for component_id, component in (model.get("components") or {}).items():
+        names[component_id] = component.get("name") or ""
+    return names
+
+
+def _class_id(model, name) -> str:
+    return next(n["id"] for n in model["nodes"] if (n.get("data") or {}).get("name") == name)
 
 
 def _without_element_ids(trace):
@@ -145,7 +169,7 @@ def test_every_traced_element_is_found_in_the_imported_project(client, project, 
     """Without ids in the structural section the import gives elements new ids; the trace follows."""
     body = _import(client, _export(client, {**project, "trace": trace})).json()
     (diagram,) = body["project"]["diagrams"]["ClassDiagram"]
-    imported = {**diagram["model"]["elements"], **diagram["model"]["relationships"]}
+    imported = _named_ids(diagram["model"])
     for artifact in body["trace"]["artifacts"]:
         if artifact["type"] != "ModelArtifact" or artifact["name"] == "Ghost":
             continue
@@ -153,7 +177,7 @@ def test_every_traced_element_is_found_in_the_imported_project(client, project, 
             assert artifact["elementId"] == diagram["id"]
             continue
         assert artifact["elementId"] in imported, artifact
-        label = imported[artifact["elementId"]].get("name") or ""
+        label = imported[artifact["elementId"]]
         assert artifact["name"] in label or label in artifact["name"], artifact  # "open" in "+ open()"
     ghost = next(a for a in body["trace"]["artifacts"] if a["name"] == "Ghost")
     assert ghost["elementId"] == "gone"  # deleted: nothing to match, the record keeps its id
@@ -163,12 +187,12 @@ def test_two_associations_of_the_same_name_keep_their_own_trace(client, project,
     """Live: the Library template's two "books" associations; the import names the second ``books_1``,
     and its trace followed the first one by name."""
     model = class_diagram["model"]
-    author = next(e for e in model["elements"].values() if e.get("name") == "Publication")
-    (holds_id,) = [k for k, r in model["relationships"].items() if r.get("name") == "holds"]
-    model["relationships"][holds_id]["name"] = "books"
-    second = copy.deepcopy(model["relationships"][holds_id])
-    second.update(id="writes", source={**second["source"], "element": author["id"]})
-    model["relationships"]["writes"] = second
+    author = _class_id(model, "Publication")
+    holds = next(e for e in model["edges"] if (e.get("data") or {}).get("name") == "holds")
+    holds["data"]["name"] = "books"
+    second = copy.deepcopy(holds)
+    second.update(id="writes", source=author)
+    model["edges"].append(second)
     project = {**project, "diagrams": {"ClassDiagram": [class_diagram]}}
     response = client.post("/besser_api/traceability/generate-output", json={
         **class_diagram, "generator": "sqlalchemy", "config": {"dbms": "sqlite"}, "actorName": "Ada Lovelace",
@@ -181,9 +205,9 @@ def test_two_associations_of_the_same_name_keep_their_own_trace(client, project,
     body = _import(client, _export(client, {**project, "trace": trace})).json()
     (diagram,) = body["project"]["diagrams"]["ClassDiagram"]
     imported = diagram["model"]
-    names = {e["id"]: e.get("name") for e in imported["elements"].values()}
-    ends_of = {rid: {names[r["source"]["element"]], names[r["target"]["element"]]}
-               for rid, r in imported["relationships"].items() if r["type"] != "ClassInheritance"}
+    names = _named_ids(imported)
+    ends_of = {e["id"]: {names[e["source"]], names[e["target"]]}
+               for e in imported["edges"] if e["type"] != "ClassInheritance"}
     associations = [a for a in body["trace"]["artifacts"]
                     if a["type"] == "ModelArtifact" and a["elementType"] == "BinaryAssociation"]
     # Each artifact found its own association, not both the first one.
@@ -293,7 +317,7 @@ def gui_trace(client, gui_project):
         **class_diagram, "generator": "sqlalchemy", "config": {"dbms": "sqlite"}, "actorName": "Ada Lovelace"})
     assert response.status_code == 200, response.text
     trace = {**response.json()["trace"], "projectId": "project-1"}
-    book_id = next(e["id"] for e in class_diagram["model"]["elements"].values() if e.get("name") == "Book")
+    book_id = _class_id(class_diagram["model"], "Book")
     book = next(a for a in trace["artifacts"] if a.get("elementId") == book_id)
     gui_artifacts = [
         {"id": "a-gui", "type": "ModelArtifact", "name": "GUI Diagram", "elementId": "gui-diagram",
@@ -338,7 +362,7 @@ def test_a_gui_trace_matches_the_imported_gui_not_the_class_diagram(client, gui_
         assert f'"{artifacts[artifact_id]["elementId"]}"' in gui_json
     assert artifacts["a-gone"]["elementId"] == "gone-button"  # deleted: kept as a record
     # The class side still matches by name.
-    book = next(e["id"] for e in class_diagram["model"]["elements"].values() if e.get("name") == "Book")
+    book = _class_id(class_diagram["model"], "Book")
     assert any(a.get("elementId") == book and a["elementType"] == "Class" for a in artifacts.values())
     assert body["trace"]["traceLinks"] == gui_trace["traceLinks"]
 
@@ -400,17 +424,16 @@ def test_generated_element_traces_find_their_elements_in_the_imported_project(cl
     (agent_back,), (bpmn_back,), (quantum_back,) = (diagrams["AgentDiagram"], diagrams["BPMN"],
                                                      diagrams["QuantumCircuitDiagram"])
 
-    agent_elements = {**agent_back["model"]["elements"], **agent_back["model"].get("components", {})}
+    agent_elements = _named_ids(agent_back["model"])
     states_and_intents = [a for a in _element_artifacts(body["trace"], "Agent")
                           if a["elementType"] in ("AgentState", "Intent")]
     assert states_and_intents
     for artifact in states_and_intents:
-        assert agent_elements[artifact["elementId"]]["name"] == artifact["name"]
+        assert agent_elements[artifact["elementId"]] == artifact["name"]
 
     bpmn_elements = _element_artifacts(body["trace"], "BPMNModel")
     assert bpmn_elements
-    assert {a["elementId"] for a in bpmn_elements} <= (set(bpmn_back["model"]["elements"])
-                                                        | set(bpmn_back["model"]["relationships"]))
+    assert {a["elementId"] for a in bpmn_elements} <= set(_named_ids(bpmn_back["model"]))
 
     gates = _element_artifacts(body["trace"], "QuantumCircuit")
     assert {a["elementId"] for a in gates} == {f"{quantum_back['id']}:gate:0:0", f"{quantum_back['id']}:gate:1:1"}

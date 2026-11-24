@@ -67,15 +67,15 @@ FORECAST_DIAGRAM = {"id": "forecast-diagram", "title": "Forecast", "model": nn_m
 
 def _deployment_diagram(agent_diagram_id=None) -> dict:
     """A node running two artifacts, one of them the agent of ``agent_diagram_id`` when given."""
-    def element(element_id, element_type, name, owner=None, **extra):
-        return {"id": element_id, "type": element_type, "name": name, "owner": owner,
-                "bounds": {"x": 0, "y": 0, "width": 200, "height": 100}, **extra}
+    def node(node_id, node_type, name, parent=None, **data):
+        return {"id": node_id, "type": node_type, "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                "data": {"name": name, **data}, **({"parentId": parent} if parent else {})}
     agent = {"agentModelRef": agent_diagram_id} if agent_diagram_id else {}
     return {"id": "deployment-diagram", "title": "Cloud", "model": {
-        "version": "3.0.0", "type": "DeploymentDiagram", "relationships": {},
-        "elements": {"node-1": element("node-1", "DeploymentNode", "server"),
-                     "artifact-api": element("artifact-api", "DeploymentArtifact", "api", "node-1"),
-                     "artifact-bot": element("artifact-bot", "DeploymentArtifact", "librarybot", "node-1", **agent)}}}
+        "version": "4.0.0", "type": "DeploymentDiagram", "edges": [],
+        "nodes": [node("node-1", "deploymentNode", "server", stereotype="node"),
+                  node("artifact-api", "deploymentArtifact", "api", "node-1"),
+                  node("artifact-bot", "deploymentArtifact", "librarybot", "node-1", **agent)]}}
 
 
 DEPLOYMENT_DIAGRAM = _deployment_diagram()
@@ -84,20 +84,23 @@ DEPLOYMENT_DIAGRAM = _deployment_diagram()
 def _alloy_class_diagram() -> dict:
     """The library diagram without the attribute types the Alloy translation refuses (float, datetime, ...)."""
     diagram = json.loads(json.dumps(CLASS_DIAGRAM))
-    elements = diagram["model"]["elements"]
-    refused = {key for key, element in elements.items() if element.get("type") == "ClassAttribute"
-               and str(element.get("attributeType", "")).lower() in {"float", "datetime", "time", "timedelta", "any"}}
-    for key in refused:
-        del elements[key]
-    for element in elements.values():
-        if isinstance(element.get("attributes"), list):
-            element["attributes"] = [key for key in element["attributes"] if key not in refused]
+    refused = {"float", "datetime", "time", "timedelta", "any"}
+    for node in diagram["model"]["nodes"]:
+        data = node.get("data") or {}
+        if node["type"] == "class" and isinstance(data.get("attributes"), list):
+            data["attributes"] = [row for row in data["attributes"]
+                                  if str(row.get("attributeType", "")).lower() not in refused]
     return diagram
 
 
+def _class_node_id(name: str) -> str:
+    return next(n["id"] for n in CLASS_DIAGRAM["model"]["nodes"] if (n.get("data") or {}).get("name") == name)
+
+
 OBJECT_DIAGRAM = {"id": "object-diagram", "title": "Books", "model": {
-    "type": "ObjectDiagram", "relationships": {},
-    "elements": {"o1": {"id": "o1", "type": "ObjectName", "name": "dune", "className": "Book", "attributes": []}},
+    "version": "4.0.0", "type": "ObjectDiagram", "edges": [],
+    "nodes": [{"id": "o1", "type": "objectName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+               "data": {"name": "dune", "classId": _class_node_id("Book"), "attributes": [], "methods": []}}],
     "referenceDiagramData": {"title": CLASS_DIAGRAM["title"], "model": CLASS_DIAGRAM["model"]}}}
 
 # What each generator runs on: the diagram it reads at /generate-output, its config, and the
@@ -300,7 +303,7 @@ def test_the_web_app_traces_the_lines_of_its_backend(client):
     trace = client.post(TRACED_PROJECT, json=project).json()["trace"]
     fragments = {a["path"] for a in trace["artifacts"] if a["type"] == "CodeArtifact" and "startLine" in a}
     assert {"backend/sql_alchemy.py", "backend/pydantic_classes.py", "backend/main_api.py"} <= fragments
-    book = next(e["id"] for e in CLASS_DIAGRAM["model"]["elements"].values() if e.get("name") == "Book")
+    book = _class_node_id("Book")
     book_artifact = next(a for a in trace["artifacts"] if a.get("elementId") == book)
     class_root = next(a for a in trace["artifacts"] if a.get("elementId") == "class-diagram")
     assert book_artifact["parentId"] == class_root["id"]

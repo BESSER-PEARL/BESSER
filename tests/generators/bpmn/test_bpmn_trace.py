@@ -17,19 +17,21 @@ def _bounds(x, y, w, h):
 
 
 def _editor_diagram() -> dict:
-    """A start event, two tasks each fed by a data object, and an end event, as the web editor sends them."""
-    elements, relationships = {}, {}
+    """A start event, two tasks each fed by a data object, and an end event, as the web editor sends
+    them (v4 ``{nodes, edges}``)."""
+    nodes, edges = [], []
+    node_types = {"BPMNStartEvent": "bpmnStartEvent", "BPMNTask": "bpmnTask",
+                  "BPMNDataObject": "bpmnDataObject", "BPMNEndEvent": "bpmnEndEvent"}
+    edge_types = {"sequence": "BPMNSequenceFlow", "data association": "BPMNDataAssociationFlow"}
 
     def node(elem_id, type_, name, x, y, w, h, **extra):
-        elements[elem_id] = {"id": elem_id, "name": name, "type": type_, "owner": None,
-                             "bounds": _bounds(x, y, w, h), **extra}
+        nodes.append({"id": elem_id, "type": node_types[type_], "position": {"x": x, "y": y},
+                      "width": w, "height": h, "data": {"name": name, **extra}})
 
     def rel(rel_id, source, target, flow_type):
-        relationships[rel_id] = {
-            "id": rel_id, "name": "", "type": "BPMNFlow", "owner": None, "bounds": _bounds(0, 0, 100, 1),
-            "path": [{"x": 0, "y": 0}, {"x": 100, "y": 0}], "source": {"element": source, "direction": "Right"},
-            "target": {"element": target, "direction": "Left"}, "isManuallyLayouted": False, "flowType": flow_type,
-            "isDefault": False}
+        edges.append({"id": rel_id, "type": edge_types[flow_type], "source": source, "target": target,
+                      "sourceHandle": "right", "targetHandle": "left",
+                      "data": {"name": "", "points": [], "isManuallyLayouted": False}})
 
     node("start", "BPMNStartEvent", "Started", -300, 10, 40, 40, eventType="default")
     previous = "start"
@@ -41,9 +43,8 @@ def _editor_diagram() -> dict:
         previous = f"t{i}"
     node("end", "BPMNEndEvent", "Ready", 300, 10, 40, 40, eventType="default")
     rel("f_end", previous, "end", "sequence")
-    return {"title": "Cell", "model": {"version": "3.0.0", "type": "BPMNDiagram", "size": {"width": 800, "height": 400},
-                                       "elements": elements, "relationships": relationships,
-                                       "interactive": {"elements": {}, "relationships": {}}, "assessments": {}}}
+    return {"title": "Cell", "model": {"version": "4.0.0", "type": "BPMNDiagram", "size": {"width": 800, "height": 400},
+                                       "nodes": nodes, "edges": edges, "assessments": {}}}
 
 
 def _generate(model, out, file_name="bpmn_diagram.bpmn"):

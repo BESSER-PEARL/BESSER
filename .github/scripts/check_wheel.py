@@ -22,6 +22,7 @@ for path in (
     "llm/data/model_prices.json",
     "generators/spring/resources/mvnw",
     "utilities/data/gitleaks_rules.toml",
+    "spec_driven_agent/validation/ui_probe_driver.mjs",
 ):
     assert root.joinpath(path).is_file(), f"missing from the wheel: {path}"
 templates = list(root.joinpath("generators/django/templates").iterdir())

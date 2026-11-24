@@ -61,8 +61,10 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
     from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    from besser.spec_driven_agent.execution.deadline import Deadline
     from besser.spec_driven_agent.planning.target import Target
     from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient
+    from besser.spec_driven_agent.state.tracing import NullTraceWriter, TraceWriter
 
 logger = logging.getLogger(__name__)
 
@@ -170,9 +172,25 @@ class RequirementChecksMixin:
     _FRONTEND_CHECKLIST_TASK: str
     _FRONTEND_TASK_FILES_CLAUSE: str
     _FRONTEND_TASK_PREFIX: str
+    tool_calls_log: list[dict]
+    primary_kind: str
+    target_generator: str | None
+    deadline: Deadline
+    _trace: TraceWriter | NullTraceWriter
+    _followup_states_nothing_new: bool
+    _seed_source_hashes: dict[str, str] | None
+    _previous_instructions: str | None
 
     if TYPE_CHECKING:
         def _scaffold_family(self) -> str | None: ...
+
+        def _frontend_task_text(self) -> str: ...
+
+        def _report_round_step(self, step: str) -> None: ...
+
+        def _budget_stop_reason(self) -> str: ...
+
+        def _safe_usage_counters(self) -> dict[str, Any]: ...
 
         def _traced_llm_call(self, purpose: str) -> AbstractContextManager[dict]: ...
 

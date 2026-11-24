@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 # Version of the schema file, not of the model format (that is ``version`` = "4.x.y" on a model).
 # Bump the major on a change that rejects JSON the previous schema accepted, else the minor.
-DIAGRAM_SCHEMA_VERSION = "1.1.0"
+DIAGRAM_SCHEMA_VERSION = "1.2.0"
 
 V4_MODEL_VERSION_PATTERN = r"^4\."
 
@@ -429,6 +429,8 @@ class AgentActionRow(_Open):
     ws_message: str | None = None
     ws_audio_speed: float | None = None
     ws_options: str | None = None
+    ws_options_label: str | None = Field(default=None, description="ws_options: the text shown above the "
+                                         "buttons (BAF's ws_options label); blank means BAF's default.")
     ws_latitude: float | None = None
     ws_longitude: float | None = None
     guiId: str | None = None

@@ -609,6 +609,7 @@ type AgentActionRow = {
   system_message_prefix?: string; systemMessagePrefixUseSessionVars?: boolean;
   // websocket replies
   ws_message?: string; ws_audio_speed?: number | null; ws_options?: string; // options: one per line
+  ws_options_label?: string;         // ws_options: text above the buttons; blank = BAF's "Choose an option"
   ws_latitude?: number; ws_longitude?: number;
   guiId?: string;                    // gui_reply: gui_id of an AgentGUI component
 };

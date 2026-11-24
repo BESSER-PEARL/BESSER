@@ -455,6 +455,19 @@
           ],
           "default": null,
           "title": "Ws Options"
+        },
+        "ws_options_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ws_options: the text shown above the buttons (BAF's ws_options label); blank means BAF's default.",
+          "title": "Ws Options Label"
         }
       },
       "required": [
@@ -8315,7 +8328,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it.",
-  "diagramSchemaVersion": "1.1.0",
+  "diagramSchemaVersion": "1.2.0",
   "oneOf": [
     {
       "$ref": "#/$defs/ClassDiagram"

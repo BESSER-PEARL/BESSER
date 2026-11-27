@@ -384,11 +384,48 @@ whole-swarm structural and runtime-allocation views backing the
 They are standalone diagrams for normal import/export, and they also
 participate in project-level multi-agent system generation.
 
-**Agentic profile.** The Component diagram's agentic vocabulary is carried in
-the WME ``stereotype`` string. The converter promotes a component to
-``AgenticComponent`` / ``Skill`` / ``Tool`` (and a dependency to
-``AgenticEdge``) by matching stereotype tokens; permission scopes ride in a
-``{permission: ...}`` suffix on agentic-edge stereotypes.
+**Component dependency JSON.** A ``ComponentDependency`` carries its agentic
+kind in the ``stereotype`` string. The five tokens are ``knows``, ``uses``,
+``supervises``, ``submits`` and ``collaborates``. Use one kind per relationship.
+For a collaboration, store one relationship per unordered pair of distinct
+agents with the same effective role. The optional ``collaborationDirection``
+field is exclusive to ``collaborates`` dependencies. Use ``"directed"`` for
+source-to-target traversal or ``"reciprocal"`` for traversal in either direction.
+An omitted field denotes a legacy reciprocal collaboration. JSON and B-UML
+round trips preserve the explicit direction, relationship ID, endpoint order
+and layout. Agent nodes carry one role token, including ``none`` for an
+unassigned role. An ordinary UML dependency can carry its own free-form
+stereotypes, such as ``«use»``.
+The importer interprets these five tokens as typed relationships, including
+when the JSON came from a Python ``ComponentDependency`` with that stereotype.
+A Python ``AgenticEdge`` declares the kind explicitly and supports
+``interface_binding``.
+
+A dependency with an explicit capability binding has the following semantic
+fields in the model's ``relationships`` map. Endpoint and interface references
+are element IDs in the same diagram.
+
+.. code-block:: json
+
+    {
+      "id": "search-dependency",
+      "type": "ComponentDependency",
+      "stereotype": "knows",
+      "source": {"element": "agent"},
+      "target": {"element": "search-skill"},
+      "interfaceBinding": {"required": "agent-query", "provided": "skill-search"}
+    }
+
+Both binding IDs must name ``ComponentInterface`` elements. Model ownership
+with ``ComponentInterfaceRequired`` from ``agent`` to ``agent-query`` and
+``ComponentInterfaceProvided`` from ``search-skill`` to ``skill-search``.
+Omit ``interfaceBinding`` for a capability with zero modeled interfaces or
+to use the single-interface shorthand. A provider exposing several interfaces
+requires an explicit pair. A missing component endpoint or a dangling
+interface reference on a participating required or provided relationship
+is a conversion error. The backend checks the agentic relationship rules
+before emitting JSON or Python. See the :doc:`UML Component model
+<buml_language/model_types/uml_component>` for the endpoint and role rules.
 
 **JSON ↔ BUML.** ``/export-buml`` converts a Component, Deployment, or BPMN
 diagram JSON into a BUML Python file; ``/get-json-model`` reads it back,

@@ -14,6 +14,7 @@ from besser.BUML.metamodel.uml_component import (
     AgenticComponentModel,
     AgenticEdge,
     AgenticEdgeKind,
+    CollaborationDirection,
     Component,
     ComponentDependency,
     ComponentModel,
@@ -23,17 +24,19 @@ from besser.BUML.metamodel.uml_component import (
     InterfaceRequired,
     LLM,
     Locality,
-    Permission,
     RAG,
     Skill,
     Subsystem,
     Tool,
+    validate_agentic_edges,
 )
+from besser.BUML.metamodel.uml_component._stereotypes import tokenise_component_stereotype
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     format_agentic_edge_stereotype,
     format_component_stereotype,
     format_component_subtype_stereotype,
+    validate_component_role_tokens,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
@@ -56,6 +59,10 @@ def component_object_to_json(model: ComponentModel) -> dict:
             f"component_object_to_json expects a ComponentModel, "
             f"got {type(model).__name__}."
         )
+
+    errors = validate_agentic_edges(model, raise_exception=False)
+    if errors:
+        raise ConversionError("\n".join(errors))
 
     elements: dict = {}
     relationships: dict = {}
@@ -126,6 +133,11 @@ def _emit_component_entry(component: Component, id_for) -> dict:
         stereotype = format_component_stereotype(component)
     else:
         stereotype = format_component_subtype_stereotype(component)
+    if isinstance(component, AgenticComponent):
+        try:
+            validate_component_role_tokens(tokenise_component_stereotype(stereotype))
+        except ValueError as exc:
+            raise ConversionError(f"Component '{component.name}': {exc}") from exc
     if stereotype:
         entry["stereotype"] = stereotype
         entry["displayStereotype"] = bool(layout.get("displayStereotype", True))
@@ -179,9 +191,7 @@ def _emit_relationship_entry(rel, id_for) -> dict:
         stereotype = " ".join(rel.stereotypes)
     elif isinstance(rel, AgenticEdge):
         wme_type = "ComponentDependency"
-        stereotype = format_agentic_edge_stereotype(
-            rel.kind, rel.permissions, list(rel.stereotypes),
-        )
+        stereotype = format_agentic_edge_stereotype(rel.kind, rel.stereotypes)
     elif isinstance(rel, ComponentDependency):
         wme_type = "ComponentDependency"
         stereotype = " ".join(rel.stereotypes)
@@ -203,6 +213,12 @@ def _emit_relationship_entry(rel, id_for) -> dict:
     }
     if stereotype:
         entry["stereotype"] = stereotype
+    if isinstance(rel, AgenticEdge):
+        if rel.interface_binding is not None:
+            required, provided = rel.interface_binding
+            entry["interfaceBinding"] = {"required": id_for(required), "provided": id_for(provided)}
+        if rel.collaboration_direction is not None:
+            entry["collaborationDirection"] = rel.collaboration_direction.value
     return entry
 
 
@@ -235,7 +251,7 @@ def component_buml_to_json(content: str) -> dict:
     loader and an explicit allowlist of Component metamodel names. Find the
     resulting ``ComponentModel`` and delegate to ``component_object_to_json``.
 
-    Syntax, name, type, and value errors, including rejected AST constructs,
+    Syntax, name, attribute, type, and value errors, including rejected AST constructs,
     become ``ConversionError``. Unexpected exceptions propagate to the
     endpoint's error handler.
     """
@@ -245,6 +261,7 @@ def component_buml_to_json(content: str) -> dict:
         "AgenticComponentModel": AgenticComponentModel,
         "AgenticEdge": AgenticEdge,
         "AgenticEdgeKind": AgenticEdgeKind,
+        "CollaborationDirection": CollaborationDirection,
         "Component": Component,
         "ComponentDependency": ComponentDependency,
         "ComponentModel": ComponentModel,
@@ -254,7 +271,6 @@ def component_buml_to_json(content: str) -> dict:
         "InterfaceRequired": InterfaceRequired,
         "LLM": LLM,
         "Locality": Locality,
-        "Permission": Permission,
         "RAG": RAG,
         "Skill": Skill,
         "Subsystem": Subsystem,
@@ -265,7 +281,7 @@ def component_buml_to_json(content: str) -> dict:
             content,
             allowed_names,
         )
-    except (SyntaxError, NameError, TypeError, ValueError) as exc:
+    except (SyntaxError, NameError, AttributeError, TypeError, ValueError) as exc:
         raise ConversionError(
             f"Component BUML file failed to execute: {exc}"
         ) from exc

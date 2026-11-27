@@ -188,10 +188,8 @@ COMPONENT_SUBTYPE_TOKENS = {
 # Locality tokens (shared Component/Deployment side).
 LOCALITY_TOKENS = frozenset(locality.value for locality in ComponentLocality)
 
-# AgentCategory tokens (Component side). NONE has no token: it is the default.
-AGENT_CATEGORY_TOKENS = frozenset(
-    category.value for category in AgentCategory if category is not AgentCategory.NONE
-)
+# AgentCategory tokens (Component side), including agents with unspecified roles.
+AGENT_CATEGORY_TOKENS = frozenset(category.value for category in AgentCategory)
 
 # AgenticEdgeKind tokens (Component side, on ComponentDependency edges).
 AGENTIC_EDGE_KIND_TOKENS = frozenset(kind.value for kind in AgenticEdgeKind)

@@ -44,9 +44,8 @@ Base metamodel
 Agentic extension
 -----------------
 
-The agentic extension adds the collaborative-agent profile used to model the
-system-wide structure of an multi-agent system project. It is a pure addition -- the
-base module is untouched and remains valid vanilla UML 2.5 on its own.
+The agentic extension describes agents, the capabilities they rely on, and
+the relationships between agents.
 
 * ``AgenticComponent`` — a ``Component`` that is an *agent*. Carries an
   ``agent_category`` (``AgentCategory``: ``NONE`` / ``SOLUTION`` /
@@ -55,18 +54,57 @@ base module is untouched and remains valid vanilla UML 2.5 on its own.
   agent participates in.
 * ``Skill`` / ``Tool`` — agent capabilities (plain ``Component``
   subclasses).
-* ``Permission`` — a named authority (with a ``scope``) carried on an
-  agentic edge.
-* ``AgenticEdge`` — a typed dependency between agents and / or capabilities.
-  The ``AgenticEdgeKind`` covers agent-to-agent edges (``DELEGATES`` /
-  ``SUPERVISES`` / ``REVISES`` / ``COLLABORATES``), agent-to-capability
-  edges (``HAS`` → Skill, ``USES`` → Tool, ``GRANTED`` → Permission), and
-  capability composition (``IMPLEMENTS``, Tool → Skill). Each kind enforces
-  its endpoint types at construction.
-* ``AgenticComponentModel`` — a ``ComponentModel`` that additionally holds
-  the model's ``Permission`` set and runs the agentic validation rules
-  (agent-endpoint typing, permission membership, and structural-smell
-  warnings).
+* ``AgenticEdge`` is a ``ComponentDependency`` with one of five kinds.
+
+  ================  ==============================================================
+  Kind              Endpoints
+  ================  ==============================================================
+  ``KNOWS``         Agent → skill
+  ``USES``          Agent → tool or other resource component, including LLM, DB, RAG
+  ``SUPERVISES``    Supervision agent → solution agent
+  ``SUBMITS``       Solution agent → supervision agent
+  ``COLLABORATES``  Two distinct agents with the same effective role
+  ================  ==============================================================
+
+* Both ``ComponentModel.validate()`` and ``AgenticComponentModel.validate()``
+  check role direction, collaboration constraints and interface ownership
+  for any ``AgenticEdge`` in the model.
+  Matching roles include ``SOLUTION``/``SOLUTION``,
+  ``SUPERVISION``/``SUPERVISION``, and ``NONE``/``NONE``.
+  Each unordered pair can have one collaboration across both forms.
+  Supervision and submission are independent. Each agent can participate
+  in any number of relationships that satisfy the role rules.
+* Set ``collaboration_direction=CollaborationDirection.DIRECTED`` on a
+  ``COLLABORATES`` edge to match only its stored ``source`` and ``target``
+  in ``agentic_edges()``. Set ``CollaborationDirection.RECIPROCAL`` to match
+  in either direction. Omitting the direction preserves legacy reciprocal
+  behavior.
+
+Capability interfaces
+^^^^^^^^^^^^^^^^^^^^^
+
+For ``KNOWS`` and ``USES``, count the distinct interfaces the target component
+provides through ``InterfaceProvided``.
+
+* **Zero** — The dependency records the capability alone.
+  ``model.resolve_interface_binding(edge)`` returns ``None``.
+* **One** — The dependency implies that the source requires that interface.
+  The resolver returns the same interface in both positions of the
+  ``(required, provided)`` pair. The diagram can retain its shorthand.
+* **Several** — Set ``edge.interface_binding = (required, provided)``.
+  Both interfaces must belong to the model. The source must have an
+  ``InterfaceRequired`` relationship to the first, and the target must have
+  an ``InterfaceProvided`` relationship to the second. The same explicit form
+  also works for a provider with one interface.
+
+When editing an existing model, call
+``model.add_provided_interface(repository, write_api)``. This registers
+``write_api`` and connects it to the provider. If the repository previously
+provided only ``read_api``, every incoming shorthand dependency keeps its
+identity and gains the explicit pair ``(read_api, read_api)``. The operation
+reuses or creates the corresponding required relationship for each agent.
+Constructors, JSON import and ordinary ``add_relationship()`` calls assemble
+the supplied graph. Validation reports ambiguous shorthand in that graph.
 
 .. _uml-component-locality:
 
@@ -90,10 +128,10 @@ Example
 
     advisor = AgenticComponent("CodeAdvisor", agent_category=AgentCategory.SOLUTION)
     search = Skill("CodeSearch")
-    has = AgenticEdge(advisor, search, kind=AgenticEdgeKind.HAS)
+    knows = AgenticEdge(advisor, search, kind=AgenticEdgeKind.KNOWS)
 
     model = AgenticComponentModel(
-        "agentic_swarm", components={advisor, search}, relationships={has},
+        "agentic_swarm", components={advisor, search}, relationships={knows},
     )
     result = model.validate()  # {"success": ..., "errors": [...], "warnings": [...]}
 

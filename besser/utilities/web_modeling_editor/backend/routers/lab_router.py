@@ -1,9 +1,9 @@
 """BESSER Lab routes: changes, their runs and pull requests, the review loop, the preview, settings, team memory.
 
 Every route needs the ``X-GitHub-Session`` of a login on ``BESSER_LAB_ALLOWED_LOGINS`` (``LabUserDep``: 404
-with the lab off, 401 without a valid session, 403 for another login). Every allowed login may see and continue
-any change; dropping one is for its owner or an admin. A refusal answers ``{"detail": {"code", "message"}}``
-(``LabRefusalResponse``) with the status of its code.
+with the lab off, 401 without a valid session, 403 for another login). A user sees and continues their own
+changes only: another user's change answers ``not_found``, except that an admin may drop it. A refusal answers
+``{"detail": {"code", "message"}}`` (``LabRefusalResponse``) with the status of its code.
 
 The handlers parse the request and call ``LabService``; what runs git or reads files runs off the event loop.
 """
@@ -144,8 +144,8 @@ async def lab_home(user: LabUserDep, lab: LabServiceDep) -> LabHomeResponse:
 
 @router.get("/lab/changes", response_model=LabChangesResponse)
 async def lab_changes(user: LabUserDep, lab: LabServiceDep) -> LabChangesResponse:
-    """Every open change and draft, most recently updated first, then the 10 most recently closed changes."""
-    return await _call(lab.changes)
+    """The user's open changes and drafts, most recently updated first, then their 10 most recently closed ones."""
+    return await _call(lab.changes, user)
 
 
 @router.post("/lab/change", response_model=LabChangeDetail, responses=_refusals("user_cap", "instance_cap"))
@@ -159,8 +159,8 @@ async def lab_create_change(user: LabUserDep, lab: LabServiceDep) -> LabChangeDe
 
 @router.get("/lab/change", response_model=LabChangeDetail, responses=_refusals("not_found"))
 async def lab_get_change(user: LabUserDep, lab: LabServiceDep, changeId: ChangeIdQuery) -> LabChangeDetail:
-    """One change: its files, last run, branches, bases, thread and run records."""
-    return await _call(lab.change_detail, changeId)
+    """One of the user's changes: its files, last run, branches, bases, thread and run records."""
+    return await _call(lab.change_detail, user, changeId)
 
 
 @router.post("/lab/message", response_class=StreamingResponse,
@@ -268,7 +268,7 @@ async def lab_diff(
     Refused for a draft (no trees yet) and for a closed change (its branches are gone; the diff is on the pull
     request).
     """
-    return await _call(lab.diff, changeId, repo, path)
+    return await _call(lab.diff, user, changeId, repo, path)
 
 
 @router.get("/lab/issues", response_model=LabIssuesResponse)

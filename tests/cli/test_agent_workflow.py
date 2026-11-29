@@ -29,7 +29,7 @@ def test_a_command_that_writes_files_prints_one_line_off_a_terminal(besser, mode
     run = besser("generate", "backend", model, "-o", "api", output=None)
 
     assert run.returncode == 0
-    assert run.stdout == "Generated 9 files in api with the 'backend' generator.\n"
+    assert run.stdout == "Generated 11 files in api with the 'backend' generator.\n"
     assert run.stderr == ""  # no note about the record, nothing the generator printed
 
 
@@ -132,7 +132,7 @@ def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
         "/backend/*\n!/backend/extensions.py\n**/.besser_generated.json\n# besser:end\n")
     assert applied.returncode == 0
     # The generated API tests run (tests/cli/test_api_tests.py has the rest of that story).
-    assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 12 files in shop/backend with the "
+    assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 14 files in shop/backend with the "
                         r"'backend' generator; tests: 3 passed in [\d.]+s\n", applied.stdout), applied.stdout
     assert (tmp_path / "shop" / "backend" / "main_api.py").is_file()
 
@@ -327,7 +327,7 @@ def test_apply_builds_and_runs_the_tests_in_one_line(besser, model, write):
     again = besser("apply", "--json")
 
     assert run.returncode == 0
-    assert run.stdout == ("OK: 1 output, 0 failed: [api] Generated 9 files in api with the 'backend' generator; "
+    assert run.stdout == ("OK: 1 output, 0 failed: [api] Generated 11 files in api with the 'backend' generator; "
                           "tests: 3 passed\n")
     assert again.json["command"] == "apply" and again.json["test"]["exit_code"] == 0
     assert again.json["test"]["output_tail"] == ["3 passed"]

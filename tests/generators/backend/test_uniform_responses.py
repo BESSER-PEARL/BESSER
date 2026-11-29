@@ -220,6 +220,9 @@ def test_web_app_passes_the_option_to_its_backend(monkeypatch, tmp_path, uniform
     built = {}
 
     class Recorder:
+        traced_files = {}
+        ai_files = set()
+
         def __init__(self, model, **kwargs):
             built.update(kwargs)
 

@@ -49,6 +49,15 @@ jobs:
       # zsh and fish check the syntax of the 'besser completion' scripts; without them those tests skip.
       - name: Install zsh and fish (completion scripts)
         run: sudo apt-get install -y zsh fish
+      # The React generator tests run generated TypeScript with Node.js
+      # (22.6+ strips the types); without it they skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      # The generated API client's type checks run tsc, at the version the generated
+      # app's package.json resolves to; without it they skip.
+      - name: Install the TypeScript compiler
+        run: npm install --global typescript@4.9.5
       # The nn extra (torch, numpy) lets the tests that run generated PyTorch
       # code (the forecaster, the backend's NN methods) run instead of skip.
       # Torch comes first from the CPU-only index: the default wheel pulls in

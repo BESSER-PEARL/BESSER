@@ -33,6 +33,7 @@ from besser.BUML.metamodel.uml_component import (
     Subsystem,
     Tool,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     agentic_edge_extra_tokens,
     apply_component_stereotype_tokens,
@@ -82,9 +83,11 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     relationships = model_data.get("relationships") or {}
     name = json_data.get("title") or "Generated_Component_Model"
 
-    nodes_by_id: dict = _build_nodes(elements)
+    editor_ids = EditorIds()
+    nodes_by_id: dict = _build_nodes(elements, editor_ids)
     _reconstruct_containment(elements, nodes_by_id)
-    relationships_set = set(_build_relationships(relationships, nodes_by_id))
+    relationships_set = set(_build_relationships(relationships, nodes_by_id, editor_ids))
+
     components = {obj for obj in nodes_by_id.values() if isinstance(obj, Component)}
     interfaces = {obj for obj in nodes_by_id.values() if isinstance(obj, Interface)}
     is_agentic = any(isinstance(c, (AgenticComponent, Skill, Tool)) for c in components)
@@ -92,7 +95,7 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     return model_type(name=name, components=components, interfaces=interfaces, relationships=relationships_set)
 
 
-def _build_nodes(elements: dict) -> dict:
+def _build_nodes(elements: dict, editor_ids: EditorIds) -> dict:
     """Pass 1 — create every element object, indexed by WME id."""
     nodes_by_id: dict = {}
     for elem_id, elem in elements.items():
@@ -117,6 +120,7 @@ def _build_nodes(elements: dict) -> dict:
             "displayStereotype": elem.get("displayStereotype", True),
             "wme_type": elem.get("type"),
         }
+        editor_ids.assign(obj, elem_id)
         nodes_by_id[elem_id] = obj
     return nodes_by_id
 
@@ -213,8 +217,8 @@ def _reconstruct_containment(elements: dict, nodes_by_id: dict) -> None:
             ) from exc
 
 
-def _build_relationships(relationships: dict, nodes_by_id: dict) -> list:
-    """Pass 3 — build relationships after all referenced elements exist."""
+def _build_relationships(relationships: dict, nodes_by_id: dict, editor_ids: EditorIds) -> list:
+    """Pass 3: build relationships after all referenced elements exist."""
     out: list = []
     dangling_ownership = []
     for rel_id, rel in relationships.items():
@@ -243,6 +247,7 @@ def _build_relationships(relationships: dict, nodes_by_id: dict) -> list:
             "isManuallyLayouted": rel.get("isManuallyLayouted", False),
             "wme_type": rel.get("type"),
         }
+        editor_ids.assign(obj, rel_id)
         out.append(obj)
     if dangling_ownership:
         # Skipping one of these links could turn an ambiguous dependency into shorthand.

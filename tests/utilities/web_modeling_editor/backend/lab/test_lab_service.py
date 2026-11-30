@@ -253,13 +253,13 @@ def test_a_busy_change_refuses_a_second_run_naming_who_runs_it(lab_env):
     ticket = service.begin_run(change.id, "r1", "ana")
     ticket.step = "build"
 
-    refusal = refused("change_busy", service.begin_run, change.id, "r2", "ana")  # from another tab
+    refusal = refused("change_busy", service.begin_run, change.id, "r2", "ben")
 
     assert "@ana's build" in refusal.message
     assert [e.detail for e in service.audit.entries(service.audit.current_month())
             if e.action == "run_refused"] == ["change_busy"]
     service.end_run(ticket, status="done", record=record("r1", "ana"), done=None, error=None)
-    service.begin_run(change.id, "r2", "ana")  # free again
+    service.begin_run(change.id, "r2", "ben")  # free again
 
 
 def test_runs_beyond_the_cap_are_refused_naming_the_runs_in_progress(lab_env):
@@ -296,7 +296,7 @@ def test_a_run_on_the_users_own_key_reserves_nothing_and_is_not_counted_towards_
     line = service.audit.entries(service.audit.current_month())[-1]
     assert (line.action, line.cost_usd, line.own_key) == ("run", 3.0, True)
     assert service.budget.meters("ana").user.spentUsd == pytest.approx(74.9)
-    assert service.change_detail(user("ana"), change.id).cost.usd == pytest.approx(3.0)
+    assert service.change_detail(change.id).cost.usd == pytest.approx(3.0)
     # A reloaded log does not count it either.
     assert AuditLog(service.workspace.state_dir).spent("ana") == pytest.approx(74.9)
 
@@ -330,12 +330,13 @@ def test_an_unknown_or_closed_change_refuses_a_run(lab_env):
     refused("state", service.begin_run, change.id, "r2", "ana")
 
 
-def test_the_owner_and_an_admin_may_stop_a_run(lab_env):
+def test_the_starter_the_owner_and_an_admin_may_stop_a_run(lab_env):
     service = make_service(lab_env.workspace())
-    change = service.workspace.create_draft(owner="ana")
+    change = service.workspace.create_draft(owner="jordi")
     service.begin_run(change.id, "r1", "ana")
 
-    assert service.can_stop("r1", "Ana") is True
+    assert service.can_stop("r1", "ana") is True
+    assert service.can_stop("r1", "Jordi") is True
     assert service.can_stop("r1", ADMIN) is True
     assert service.can_stop("r1", "ben") is False
     assert service.can_stop("another-run", "ana") is None
@@ -355,7 +356,7 @@ def test_only_the_owner_or_an_admin_drops_a_change(lab_env):
     listed = service.drop(user(ADMIN), other.id)
     assert other.id not in [summary.changeId for summary in listed.changes]
     service.drop(user("ana"), change.id)
-    assert service.changes(user("ana")).changes == []
+    assert service.changes().changes == []
 
 
 def test_a_running_change_cannot_be_dropped(lab_env):
@@ -403,23 +404,23 @@ def test_the_phase_follows_the_last_run(lab_env, history, phase):
         run(service, change.id, "ana", step=step["step"], stop=step.get("stop", "completed"),
             result=results[step["result"]]())
 
-    assert service.change_detail(user("ana"), change.id).phase == phase
+    assert service.change_detail(change.id).phase == phase
 
 
 def test_running_in_review_merged_and_closed_phases(lab_env):
     service = make_service(lab_env.workspace())
     change = service.workspace.create_draft(owner="ana")
     service.begin_run(change.id, "r1", "ana")
-    assert service.change_detail(user("ana"), change.id).phase == "running"
+    assert service.change_detail(change.id).phase == "running"
 
     reviewed = service.workspace.create_draft(owner="ana")
     service.workspace.save_change(replace(reviewed, pull_requests={REPO_BESSER: 7}))
-    assert service.change_detail(user("ana"), reviewed.id).phase == "in_review"
+    assert service.change_detail(reviewed.id).phase == "in_review"
 
     for outcome in ("merged", "closed"):
         closed = service.workspace.create_draft(owner="ana")
         service.workspace.save_change(replace(closed, status="closed", outcome=outcome, closed_at=time.time()))
-        detail = service.change_detail(user("ana"), closed.id)
+        detail = service.change_detail(closed.id)
         assert (detail.phase, detail.outcome, detail.status) == (outcome, outcome, "closed")
 
 
@@ -454,7 +455,7 @@ def test_change_detail_of_an_open_change(lab_env):
     write(os.path.join(tree, "besser", "note.py"), "NOTE = 1\n")
     service.thread(change.id).add_message(login="ben", text="Add a note element", action="auto", model=None)
 
-    detail = service.change_detail(user("ana"), change.id)
+    detail = service.change_detail(change.id)
 
     assert (detail.status, detail.phase, detail.owner, detail.repos) == ("open", "planned", "ana", [REPO_BESSER])
     assert detail.branches == {key: "lab/ana/add-a-note-element" for key in REPO_ORDER}
@@ -464,7 +465,7 @@ def test_change_detail_of_an_open_change(lab_env):
     assert [item.type for item in detail.thread] == ["message"]
     assert (detail.requestedBy, detail.runs, detail.run, detail.pullRequests) == (["ben"], [], None, [])
 
-    summary = service.changes(user("ana")).changes[0]
+    summary = service.changes().changes[0]
     assert (summary.changeId, summary.repos, summary.behind) == (change.id, [REPO_BESSER], detail.behind)
 
 
@@ -474,18 +475,18 @@ def test_a_change_whose_trees_git_cannot_read_does_not_hide_the_list(lab_env, ca
     service = make_service(lab_env.workspace())
     broken = service.workspace.open_change(service.workspace.create_draft(owner="ana"), title="Broken",
                                            kind=ChangeKind.EDITOR_ELEMENT)
-    fine = service.workspace.create_draft(owner="ana")
+    fine = service.workspace.create_draft(owner="ben")
     service.workspace.run_git(REPO_FRONTEND, "worktree", "remove", "--force",
                               service.workspace.change_repos(broken)[REPO_FRONTEND].path)
     service.workspace.run_git(REPO_FRONTEND, "worktree", "prune")
 
-    listed = service.changes(user("ana")).changes
+    listed = service.changes().changes
 
     assert sorted(summary.changeId for summary in listed) == sorted([broken.id, fine.id])
     assert next(summary for summary in listed if summary.changeId == broken.id).repos == []
     assert f"change {broken.id} is listed without its trees' files" in caplog.text
     with pytest.raises(LabWorkspaceError, match="no worktree"):
-        service.change_detail(user("ana"), broken.id)
+        service.change_detail(broken.id)
 
 
 def test_end_run_keeps_the_last_run_and_the_plan(lab_env):
@@ -499,7 +500,7 @@ def test_end_run_keeps_the_last_run_and_the_plan(lab_env):
     folder = Path(lab_env.state_dir, "changes", change.id)
     assert LabPlan.model_validate_json((folder / "plan.json").read_text(encoding="utf-8")) == plan
     assert json.loads((folder / "last_run.json").read_text(encoding="utf-8"))["step"] == "plan"
-    detail = service.change_detail(user("ana"), change.id)
+    detail = service.change_detail(change.id)
     assert detail.view.summary == "What changed"
     assert [(item.type, item.status, item.planVersion) for item in detail.thread] == [("run", "done", 1)]
 
@@ -538,7 +539,7 @@ def test_the_thread_lists_only_the_proposals_still_pending(lab_env):
                                                fromProposal=LabProposalRef(changeId=change.id, id="p1")))
     service.dismiss_proposal(user("ben"), LabProposalRef(changeId=change.id, id="p3"))
 
-    (item,) = service.change_detail(user("ana"), change.id).thread
+    (item,) = service.change_detail(change.id).thread
 
     assert [proposal.id for proposal in item.lab.noteProposals] == ["p2"]
 

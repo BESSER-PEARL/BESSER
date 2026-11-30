@@ -536,9 +536,8 @@ so the OpenAPI schema does not depend on ``BESSER_LAB_ENABLED``. A refusal
 answers ``{"detail": {"code", "message"}}`` with the status of its code:
 ``change_busy`` 409, ``runs_full`` 429, ``user_cap`` 409, ``instance_cap``
 409, ``not_owner`` 403, ``preview_full`` 409, ``not_found`` 404, ``state``
-409. A user sees and continues only the changes they started: another user's
-change answers ``not_found``, as one that does not exist, except that an admin
-may drop it.
+409. Every allowed login may see and continue any change; dropping one is for
+its owner or an admin.
 
 .. list-table::
    :header-rows: 1
@@ -554,8 +553,8 @@ may drop it.
        state
    * - ``GET /lab/changes``
      -
-     - ``LabChangesResponse``: the user's open changes and drafts, last updated
-       first, then their 10 most recently closed
+     - ``LabChangesResponse``: open changes and drafts, last updated first, then
+       the 10 most recently closed
    * - ``POST /lab/change``
      -
      - ``LabChangeDetail``: a new draft owned by the user (``user_cap``,

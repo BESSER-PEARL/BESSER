@@ -152,16 +152,15 @@ Who may do what:
 
    * - Action
      - Who
-   * - List a change, open it, send it messages, open and push its pull
-       requests, update it from its base, close it, try it
-     - Its owner (who started it) only; for anyone else the change does not
-       exist (``not_found``, 404), and it is not in their list
-   * - Keep or dismiss a proposed team note
+   * - See any change, send it messages, open and push its pull requests,
+       update it from its base, close it, try it, keep or dismiss a proposed
+       team note
      - Every allowed login
    * - Drop a change
-     - Its owner or an admin (``BESSER_LAB_ADMIN_LOGINS``)
+     - Its owner (who started it) or an admin (``BESSER_LAB_ADMIN_LOGINS``)
    * - Stop a run (``POST /spec-driven/cancel/{run_id}``)
-     - The change's owner, who started it, or an admin; anyone else gets 403
+     - Who started the run, the change's owner, or an admin; anyone else gets
+       403
    * - Refresh the bases, read the settings and the audit log
      - Every allowed login
 
@@ -173,10 +172,11 @@ each build is committed with the change's title as its message.
 of a change is appended to its ``thread.jsonl``: a message with its login,
 action and the class diagram it carried (one over 512 KB is not kept, and a
 notice says so); a run as ``running`` and then how it ended, with its result
-(``LabDone``). The editor rebuilds the conversation from it, so a reload or
-another browser sees the same thread. A run's cost comes from the change's run
-records. The run card rebuilt from the thread offers only the proposed team
-notes still pending: one already kept or dismissed is left out.
+(``LabDone``). The editor rebuilds the conversation from it, so a reload,
+another browser or a teammate sees the same thread. A run's cost comes from
+the change's run records. The run card a teammate rebuilds from the thread
+offers only the proposed team notes still pending: one already kept or
+dismissed is left out.
 
 **Several people at once.** A message goes to the change named in the request
 (the one in the editor's URL); the lab never picks a change, and a new change
@@ -187,8 +187,8 @@ while it works, and anyone else is refused at once with who holds it
 ``BESSER_LAB_MAX_CONCURRENT_RUNS`` runs are in progress (``runs_full``, naming
 each run in progress). A run that loses its stream goes on until no one has
 followed it for ``BESSER_LLM_DISCONNECTED_GRACE_SECONDS``;
-``/spec-driven/runs/{run_id}/events`` replays it, so the owner's other tab
-that opens the change follows it live.
+``/spec-driven/runs/{run_id}/events`` replays it, so a teammate who opens the
+change follows it live.
 
 **Caps.** Each run reserves its cost cap when it starts:
 ``min(BESSER_LAB_MAX_COST_USD, what the user has left this UTC month, what the

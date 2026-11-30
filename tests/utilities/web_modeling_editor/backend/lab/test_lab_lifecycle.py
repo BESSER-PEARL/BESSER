@@ -51,7 +51,7 @@ def test_lifecycle_partly_merged_then_merged_and_closable(lab, lab_env):  # noqa
 
     assert [(view.repo, view.number, view.branch) for view in opened] == [(REPO_FRONTEND, 1, BRANCH),
                                                                          (REPO_BESSER, 1, BRANCH)]
-    detail = service.change_detail(change_id)
+    detail = service.change_detail(JORDI, change_id)
     assert detail.phase == "in_review" and detail.pullRequests == opened
     assert [item.type for item in detail.thread] == ["pull_requests"]
     assert ("pull_requests_opened", "frontend #1, besser #1") in _audit(service)
@@ -61,7 +61,7 @@ def test_lifecycle_partly_merged_then_merged_and_closable(lab, lab_env):  # noqa
     assert (partly.lifecycle, partly.closable) == ("partly_merged", False)
     refusal = _refused("state", service.close(JORDI, change_id))
     assert "still open" in refusal.message
-    assert service.change_detail(change_id).status == "open"
+    assert service.change_detail(JORDI, change_id).status == "open"
 
     lab.fake.merge_pull(lab.remote(REPO_BESSER), 1)
     closed = asyncio.run(service.close(JORDI, change_id))
@@ -75,6 +75,33 @@ def test_lifecycle_partly_merged_then_merged_and_closable(lab, lab_env):  # noqa
     assert ("change_closed", "merged") in _audit(service)
     again = asyncio.run(service.close(JORDI, change_id))  # a second viewer's close answers the detail
     assert (again.status, again.thread) == ("closed", closed.thread)
+
+
+class _RecordingPreview:
+    """A preview pool that records whether the change's trees were still there when it was released."""
+
+    def __init__(self, tree: Path):
+        self.tree = tree
+        self.trees_present_at_release: list[bool] = []
+
+    def release(self, change_id: str) -> None:
+        self.trees_present_at_release.append(self.tree.is_dir())
+
+
+def test_closing_a_merged_change_stops_its_preview_before_removing_its_trees(lab, lab_env):  # noqa: F811
+    # BESSER-PEARL/BESSER#848: a preview still running wrote into the trees while git deleted them ("Directory not
+    # empty"), and the close stopped part way.
+    service = make_service(lab.workspace)
+    change_id = lab.change.id
+    lab.write(REPO_BESSER, "besser/note.py", "NOTE = 1\n")
+    _open(service, change_id)
+    lab.fake.merge_pull(lab.remote(REPO_BESSER), 1)
+    service.preview = preview = _RecordingPreview(lab.path(REPO_BESSER))
+
+    closed = asyncio.run(service.close(JORDI, change_id))
+
+    assert closed.status == "closed"
+    assert preview.trees_present_at_release == [True]
 
 
 def test_two_viewers_auto_closing_at_once_both_get_the_closed_change(lab, lab_env):  # noqa: F811
@@ -101,9 +128,9 @@ def test_closed_unmerged_pull_requests_close_the_change_on_a_click(lab, lab_env)
     lab.write(REPO_BESSER, "besser/note.py", "NOTE = 1\n")
     _open(service, change_id)
     lab.fake.close_pull(lab.remote(REPO_BESSER), 1)
-    ticket = service.begin_run(change_id, "r1", "ana")
-    assert "@ana" in _refused("change_busy", service.close(JORDI, change_id)).message
-    service.end_run(ticket, status="cancelled", record=record("r1", "ana", usd=0.1), done=None, error=None)
+    ticket = service.begin_run(change_id, "r1", LOGIN)
+    assert f"@{LOGIN}" in _refused("change_busy", service.close(JORDI, change_id)).message
+    service.end_run(ticket, status="cancelled", record=record("r1", LOGIN, usd=0.1), done=None, error=None)
 
     closed = asyncio.run(service.close(JORDI, change_id))
 
@@ -122,7 +149,7 @@ def test_update_from_base_without_a_pull_request_merges_locally_and_says_so(lab,
     result = asyncio.run(service.update_from_base(JORDI, change_id, REPO_BESSER))
 
     assert (result.outcome, result.conflicts) == ("updated", [])
-    detail = service.change_detail(change_id)
+    detail = service.change_detail(JORDI, change_id)
     assert (detail.thread[-1].type, detail.thread[-1].text) == ("notice", result.message)
     besser = next(base for base in detail.bases if base.repo == REPO_BESSER)
     assert (besser.sha, besser.latest, besser.behind) == (upstream, upstream, 0)
@@ -142,12 +169,12 @@ def test_update_from_base_with_a_pull_request_merges_on_github(lab, lab_env):  #
 
     assert result.outcome == "updated" and "GitHub merged" in result.message
     assert lab.fake.is_ancestor(besser, upstream, lab.fake.ref(besser, BRANCH))
-    assert service.change_detail(change_id).thread[-1].text == result.message
+    assert service.change_detail(JORDI, change_id).thread[-1].text == result.message
 
 
 def test_update_from_base_needs_an_open_change(lab_env):  # noqa: F811
     service = make_service(lab_env.workspace())
-    draft = service.workspace.create_draft(owner="ana")
+    draft = service.workspace.create_draft(owner=LOGIN)
 
     assert "draft" in _refused("state", service.update_from_base(JORDI, draft.id, REPO_BESSER)).message
     _refused("state", service.open_pull_requests(JORDI, draft.id, title=None, body=None, closes_issues=[]))

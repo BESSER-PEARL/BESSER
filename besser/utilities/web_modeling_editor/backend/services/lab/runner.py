@@ -300,7 +300,7 @@ class LabRunner:
                     f"The build's work is in the change's working copy but was not committed: {exc}")))
         totals = self._totals()
         try:
-            detail = self._lab.change_detail(change_id)
+            detail = self._lab.change_detail(self._user, change_id)
         except LabRefusal:  # dropped while it ran
             detail = None
         before = detail.cost if detail is not None else LabChangeCost(usd=0.0, turns=0, elapsedSeconds=0.0, runs=0)

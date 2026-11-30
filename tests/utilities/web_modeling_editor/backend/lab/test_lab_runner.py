@@ -143,13 +143,13 @@ def lab(lab_env, lab_settings):  # noqa: F811 - lab_env is the imported fixture
 
 @pytest.fixture
 def draft(lab):
-    return lab.workspace.create_draft(owner="jordi")
+    return lab.workspace.create_draft(owner=LOGIN)
 
 
 @pytest.fixture
 def opened(lab):
-    """An open change of jordi's with its worktrees."""
-    return lab.workspace.open_change(lab.workspace.create_draft(owner="jordi"), title="Add a note element",
+    """An open change of the user's with its worktrees."""
+    return lab.workspace.open_change(lab.workspace.create_draft(owner=LOGIN), title="Add a note element",
                                      kind=ChangeKind.METAMODEL)
 
 
@@ -212,9 +212,9 @@ def message(change, text: str = "Add a note element to class diagrams", **fields
 
 def assert_free(lab, change) -> None:
     """The change and the run slot were given back: another run may start on the change."""
-    ticket = lab.begin_run(change.id, "f" * 32, "ben")
+    ticket = lab.begin_run(change.id, "f" * 32, LOGIN)
     lab.end_run(ticket, status="cancelled", record=service_module.LabRunRecord(
-        runId="f" * 32, step="plan", login="ben", model="m", usd=0.0, turns=0, elapsedSeconds=0.0,
+        runId="f" * 32, step="plan", login=LOGIN, model="m", usd=0.0, turns=0, elapsedSeconds=0.0,
         stopReason="cancelled", startedAt=time.time()), done=None, error=None)
 
 
@@ -257,7 +257,7 @@ def test_the_thread_after_a_run_holds_the_message_running_and_done(
     seen_while_running = []
 
     def script(session, text):
-        seen_while_running.extend(lab.change_detail(draft.id).thread)
+        seen_while_running.extend(lab.change_detail(USER, draft.id).thread)
         return plan_outcome(draft)
 
     session_script(script)
@@ -267,7 +267,7 @@ def test_the_thread_after_a_run_holds_the_message_running_and_done(
     # While it runs: the message, then the run as ``running``.
     assert [(item.type, getattr(item, "status", None)) for item in seen_while_running] == [
         ("message", None), ("run", "running")]
-    detail = lab.change_detail(draft.id)
+    detail = lab.change_detail(USER, draft.id)
     sent, run = detail.thread
     assert (sent.login, sent.text, sent.action) == (LOGIN, "Add a note element to class diagrams", "auto")
     assert sent.model["type"] == "ClassDiagram"  # the change's class diagram the message carried
@@ -307,7 +307,7 @@ def test_the_session_gets_the_labs_wiring(lab, draft, spec_driven_runtime, lab_s
                                 "login": LOGIN, "action": "auto", "model_spec": None,
                                 "issues": [IssueRef("besser", 744)]}]
     # A plan's record names the plan model.
-    assert lab.change_detail(draft.id).runs[0].model == "claude-plan"
+    assert lab.change_detail(USER, draft.id).runs[0].model == "claude-plan"
 
 
 def test_the_runs_cost_cap_is_what_the_month_has_left(lab, draft, spec_driven_runtime, lab_settings, session_script):
@@ -349,7 +349,7 @@ def test_a_build_reports_files_checks_report_and_note_proposals_and_commits_as_t
     assert lab.workspace.run_git(REPO_BESSER, "status", "--porcelain", change=opened).strip() == ""
     # The proposals wait for approval; the run's step is recorded.
     assert [p.id for p in lab._read_proposals(opened.id)] == [f"{run_id[:8]}-1"]
-    assert lab.change_detail(opened.id).runs[0].step == "build"
+    assert lab.change_detail(USER, opened.id).runs[0].step == "build"
 
 
 def test_a_build_whose_work_cannot_be_committed_says_so(lab, opened, spec_driven_runtime, lab_settings,
@@ -397,7 +397,7 @@ def test_fix_ci_message_carries_the_failing_log_tail_and_forces_build(
     # Read fresh, with the user's own token.
     assert reads == [(opened.id, USER.access_token, True)]
     assert events(frames)[-1]["event"] == "done"
-    assert lab.change_detail(opened.id).thread[0].action == "build"
+    assert lab.change_detail(USER, opened.id).thread[0].action == "build"
 
 
 def test_a_review_task_whose_pull_requests_cannot_be_read_fails_before_the_session(
@@ -413,7 +413,7 @@ def test_a_review_task_whose_pull_requests_cannot_be_read_fails_before_the_sessi
 
     assert events(frames)[-1]["code"] == "BAD_REQUEST" and "sign in again" in events(frames)[-1]["message"]
     assert session_script.sessions == []
-    run = lab.change_detail(opened.id).thread[-1]
+    run = lab.change_detail(USER, opened.id).thread[-1]
     assert (run.status, run.error.code) == ("failed", "BAD_REQUEST")
     assert_free(lab, opened)
 
@@ -447,7 +447,7 @@ def test_a_stream_closed_early_keeps_the_change_until_the_session_has_ended(
 
     assert started.is_set() and session_had_ended
     assert asyncio.run(spec_driven_runtime.active_runs.request_cancellation(run_id)) is False
-    run = lab.change_detail(opened.id).thread[-1]
+    run = lab.change_detail(USER, opened.id).thread[-1]
     assert (run.runId, run.status) == (run_id, "cancelled")
     assert_free(lab, opened)
 
@@ -468,7 +468,7 @@ def test_cost_ticks_while_the_session_works_and_once_at_the_end(
     assert len(costs) >= 3 and costs[0]["usd"] == 0.12
     assert got[-2]["event"] == "cost" and got[-2]["usd"] == 0.3 and got[-1]["event"] == "done"
     assert got[-1]["lab"]["cost"]["usd"] == pytest.approx(0.3)
-    assert lab.change_detail(opened.id).runs[0].usd == pytest.approx(0.3)
+    assert lab.change_detail(USER, opened.id).runs[0].usd == pytest.approx(0.3)
 
 
 @pytest.mark.parametrize("stop_reason, code", [
@@ -483,7 +483,7 @@ def test_a_run_that_stopped_early_warns_then_reports_what_it_did(
 
     assert got[-2]["event"] == "error" and got[-2]["code"] == code
     assert got[-1]["event"] == "done" and got[-1]["lab"]["stopReason"] == stop_reason
-    assert lab.change_detail(opened.id).runs[0].stopReason == stop_reason
+    assert lab.change_detail(USER, opened.id).runs[0].stopReason == stop_reason
 
 
 def test_the_cancel_route_stops_the_session_through_the_run_id(
@@ -517,7 +517,7 @@ def test_the_cancel_route_stops_the_session_through_the_run_id(
     assert got[-1]["event"] == "done" and got[-1]["cancelled"] is True
     assert [c["id"] for c in got[-1]["lab"]["checks"]] == ["besser:tests", "besser:docs"]
     assert all(e["event"] != "error" for e in got)
-    assert lab.change_detail(opened.id).thread[-1].status == "cancelled"
+    assert lab.change_detail(USER, opened.id).thread[-1].status == "cancelled"
     assert_free(lab, opened)
 
 
@@ -534,9 +534,9 @@ def test_a_refused_key_is_invalid_key_and_gives_the_run_back(
     run_id, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(draft))
 
     assert events(frames)[-1]["event"] == "error" and events(frames)[-1]["code"] == "INVALID_KEY"
-    run = lab.change_detail(draft.id).thread[-1]
+    run = lab.change_detail(USER, draft.id).thread[-1]
     assert (run.status, run.error.code) == ("failed", "INVALID_KEY")
-    assert lab.change_detail(draft.id).runs[0].stopReason == "api_error"
+    assert lab.change_detail(USER, draft.id).runs[0].stopReason == "api_error"
     assert asyncio.run(spec_driven_runtime.active_runs.request_cancellation(run_id)) is False
     assert_free(lab, draft)
 
@@ -578,7 +578,7 @@ def test_a_session_refusal_of_the_change_is_a_bad_request(
     _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(draft, "go", action="build"))
 
     assert events(frames)[-1]["code"] == "BAD_REQUEST" and "is a draft" in events(frames)[-1]["message"]
-    assert lab.change_detail(draft.id).runs[0].step == "build"
+    assert lab.change_detail(USER, draft.id).runs[0].step == "build"
 
 
 def test_the_lab_key_never_reaches_the_stream(lab, draft, spec_driven_runtime, lab_settings, session_script):
@@ -614,7 +614,7 @@ def test_a_message_with_the_users_key_runs_on_it_and_keeps_it_out_of_everything_
     assert sessions[0].wiring["plan_model"] is None
     start = events(frames)[0]
     assert (start["provider"], start["llmModel"]) == ("openai", "gpt-test")
-    assert lab.change_detail(draft.id).runs[0].model == "gpt-test"
+    assert lab.change_detail(USER, draft.id).runs[0].model == "gpt-test"
     # The key is in no frame, no file of the lab's state and not in the request's own text form.
     assert USER_KEY not in b"".join(frames).decode()
     for folder, _, files in os.walk(lab.workspace.state_dir):
@@ -681,7 +681,7 @@ def _review(change_id: str) -> LabReviewResponse:
 ])
 def test_a_step_of_a_model_change_reads_the_changes_class_diagram(
         lab, spec_driven_runtime, lab_settings, session_script, kind, action, expected):
-    change = lab.workspace.open_change(lab.workspace.create_draft(owner="jordi"), title="Note", kind=kind)
+    change = lab.workspace.open_change(lab.workspace.create_draft(owner=LOGIN), title="Note", kind=kind)
     session_script(lambda session, text: plan_outcome(change))
 
     run_lab(lab, spec_driven_runtime, lab_settings, message(change, "build it", action=action,
@@ -699,7 +699,7 @@ def test_a_draft_does_not_read_the_project(lab, draft, spec_driven_runtime, lab_
 
 
 def test_an_unreadable_class_diagram_is_a_bad_request(lab, spec_driven_runtime, lab_settings, session_script):
-    change = lab.workspace.open_change(lab.workspace.create_draft(owner="jordi"), title="N",
+    change = lab.workspace.open_change(lab.workspace.create_draft(owner=LOGIN), title="N",
                                        kind=ChangeKind.METAMODEL)
     model = proposal_from_plan(plan_outcome(None).plan)["model"]
     note = next(i for i, e in model["elements"].items() if e["type"] == "Class")

@@ -10,6 +10,9 @@ Per change, beside its ``state.json``: ``runs.jsonl`` (one :class:`LabRunRecord`
 ``last_run.json`` (the last run's :class:`LabChangeView`), ``plan.json`` (the last plan), ``note_proposals.json``
 (team notes the agent proposed, pending approval) and the thread (``thread.py``). The audit log (``audit.py``)
 outlives dropped changes.
+
+A change is its owner's: the list holds the user's own changes only, and any other action on another user's
+change is refused ``not_found``, as for a change that does not exist. An admin may still drop it or stop its run.
 """
 
 from __future__ import annotations
@@ -288,13 +291,13 @@ class LabService:
         monthly caps; its cost cap is the per-run cap.
 
         Raises:
-            LabRefusal: ``not_found``; ``state`` for a closed change, or when the lab has no key of its own and
-                the run brings none; ``change_busy`` naming who holds it; ``runs_full`` at
-                ``BESSER_LAB_MAX_CONCURRENT_RUNS``; ``user_cap`` or ``instance_cap``. Each refusal is written
-                to the audit log (``run_refused``).
+            LabRefusal: ``not_found``, also for another user's change; ``state`` for a closed change, or when
+                the lab has no key of its own and the run brings none; ``change_busy`` naming who holds it;
+                ``runs_full`` at ``BESSER_LAB_MAX_CONCURRENT_RUNS``; ``user_cap`` or ``instance_cap``. Each
+                refusal is written to the audit log (``run_refused``).
         """
         try:
-            change = self._change(change_id)
+            change = self._own_change(login, change_id)
             if change.status == "closed":
                 raise LabRefusal("state", f'Change "{change.title}" is closed: start a new change to go on.')
             if not own_key and not self.has_own_key():
@@ -384,21 +387,27 @@ class LabService:
             meters=self.budget.meters(user.login), previewSlots=self._preview_slots(),
             linkMode=self.environments.mode, memory=self._memory_info(), labKey=self.has_own_key())
 
-    def changes(self) -> LabChangesResponse:
-        """Open changes and drafts, last updated first, then the newest :data:`CLOSED_CHANGES_LISTED` closed."""
-        current = sorted(self.workspace.changes(statuses=("draft", "open")), key=lambda c: c.updated_at,
-                         reverse=True)
-        closed = sorted(self.workspace.changes(statuses=("closed",)), key=lambda c: c.closed_at,
-                        reverse=True)[:CLOSED_CHANGES_LISTED]
-        return LabChangesResponse(changes=[self._summary(change, self._records(change.id))
-                                           for change in [*current, *closed]])
+    def changes(self, user: LabUser) -> LabChangesResponse:
+        """``user``'s open changes and drafts, last updated first, then their newest :data:`CLOSED_CHANGES_LISTED`
+        closed ones."""
+        def own(statuses: tuple[str, ...]) -> list[LabChange]:
+            return [change for change in self.workspace.changes(statuses=statuses)
+                    if _same_login(change.owner, user.login)]
 
-    def change_detail(self, change_id: str) -> LabChangeDetail:
-        """One change: its summary, branches, bases, last run, thread and run records.
+        current = sorted(own(("draft", "open")), key=lambda c: c.updated_at, reverse=True)
+        closed = sorted(own(("closed",)), key=lambda c: c.closed_at, reverse=True)[:CLOSED_CHANGES_LISTED]
+        return LabChangesResponse(changes=[self._listed(change) for change in [*current, *closed]])
+
+    def change_detail(self, user: LabUser, change_id: str) -> LabChangeDetail:
+        """One of ``user``'s changes: its summary, branches, bases, last run, thread and run records.
 
         Raises:
-            LabRefusal: ``not_found``.
+            LabRefusal: ``not_found``, also for another user's change.
         """
+        self._own_change(user.login, change_id)
+        return self._detail(change_id)
+
+    def _detail(self, change_id: str) -> LabChangeDetail:
         change = self._change(change_id)
         records = self._records(change_id)
         repo_changes = self._repo_changes(change)
@@ -410,30 +419,31 @@ class LabService:
             view=self._view(change, records, repo_changes), thread=self._thread_items(change_id, records),
             runs=records)
 
-    def diff(self, change_id: str, repo: Optional[str], path: Optional[str]) -> LabDiffResponse:
-        """The change's working trees against their bases (blocking: git).
+    def diff(self, user: LabUser, change_id: str, repo: Optional[str], path: Optional[str]) -> LabDiffResponse:
+        """The working trees of ``user``'s change against their bases (blocking: git).
 
         Raises:
-            LabRefusal: ``not_found``.
+            LabRefusal: ``not_found``, also for another user's change.
             LabWorkspaceError: The change is closed, or git failed.
             ValueError: ``path`` without ``repo``.
         """
-        return diff_view.diff_response(self.workspace, self._change(change_id), repo=repo, path=path)
+        return diff_view.diff_response(self.workspace, self._own_change(user.login, change_id), repo=repo,
+                                       path=path)
 
     async def review(self, user: LabUser, change_id: str) -> LabReviewResponse:
         """The change's pull requests as GitHub reports them, read with ``user``'s token (cached briefly).
 
         Raises:
-            LabRefusal: ``not_found``.
+            LabRefusal: ``not_found``, also for another user's change.
             PullRequestError: GitHub refused or could not be reached (``PullRequestSignInError``: sign in again).
         """
-        change = await asyncio.to_thread(self._change, change_id)
+        change = await asyncio.to_thread(self._own_change, user.login, change_id)
         return await review.fetch_review(self.workspace, change, GitHubService(user.access_token),
                                          self.review_cache)
 
     async def review_task_message(self, user: LabUser, change_id: str, task: LabReviewTask, user_text: str) -> str:
         """The build step's message for a review task, from a fresh read of the pull requests."""
-        change = await asyncio.to_thread(self._change, change_id)
+        change = await asyncio.to_thread(self._own_change, user.login, change_id)
         status = await review.fetch_review(self.workspace, change, GitHubService(user.access_token),
                                            self.review_cache, fresh=True)
         return review.review_message(status, task, user_text)
@@ -450,7 +460,7 @@ class LabService:
         self.budget.settle(user.login, self.budget.reserve(user.login), 0.0)
         change = self.workspace.create_draft(owner=user.login)
         self._audit(user.login, "change_created", change_id=change.id)
-        return self.change_detail(change.id)
+        return self._detail(change.id)
 
     def drop(self, user: LabUser, change_id: str) -> LabChangesResponse:
         """Delete the change: its trees, branches and state; its cost stays in the audit log.
@@ -459,7 +469,7 @@ class LabService:
             LabRefusal: ``not_found``; ``not_owner`` unless ``user`` owns it or is an admin; ``change_busy``.
         """
         change = self._change(change_id)
-        if change.owner.lower() != user.login.lower() and not is_admin(self.settings, user.login):
+        if not _same_login(change.owner, user.login) and not is_admin(self.settings, user.login):
             raise LabRefusal("not_owner", f'Only @{change.owner}, who started "{change.title or "this change"}", '
                                           "or a lab admin can drop it.")
         with self._holding(change_id, user.login, "drop", change.title):
@@ -467,7 +477,7 @@ class LabService:
                 self.preview.release(change_id)
             self.workspace.drop(self._change(change_id))
             self._audit(user.login, "change_dropped", change_id=change_id, detail=change.title)
-        return self.changes()
+        return self.changes(user)
 
     async def close(self, user: LabUser, change_id: str) -> LabChangeDetail:
         """Close the change once GitHub has its pull requests merged or closed: trees and branches go, state stays.
@@ -476,23 +486,23 @@ class LabService:
         says it to every viewer. A change already closed (by another viewer) answers its detail unchanged.
 
         Raises:
-            LabRefusal: ``not_found``; ``change_busy``; ``state`` while it may not close (a pull request open,
-                work not on GitHub; the message says which).
+            LabRefusal: ``not_found``, also for another user's change; ``change_busy``; ``state`` while it may not
+                close (a pull request open, work not on GitHub; the message says which).
             PullRequestError: GitHub refused or could not be reached.
         """
-        change = await asyncio.to_thread(self._change, change_id)
+        change = await asyncio.to_thread(self._own_change, user.login, change_id)
         await self._other_close_ended(change_id)
         with self._holding(change_id, user.login, "close", change.title):
             change = await asyncio.to_thread(self._change, change_id)  # another close may have ended meanwhile
             if change.status == "closed":
-                return await asyncio.to_thread(self.change_detail, change_id)
+                return await asyncio.to_thread(self._detail, change_id)
             status = await review.fetch_review(self.workspace, change, GitHubService(user.access_token),
                                                self.review_cache, fresh=True)
             if not status.closable:
                 raise LabRefusal("state", f'Change "{change.title}" cannot close yet: {status.closableNote}')
             outcome = "merged" if status.lifecycle == "merged" else "closed"
             await asyncio.to_thread(self._close, user, change_id, outcome)
-        return await asyncio.to_thread(self.change_detail, change_id)
+        return await asyncio.to_thread(self._detail, change_id)
 
     async def _other_close_ended(self, change_id: str) -> None:
         """Wait (bounded) while another viewer's close holds the change, so the second close answers the detail."""
@@ -509,10 +519,11 @@ class LabService:
         local merge (conflicts are left for a "Resolve conflicts" build step). The outcome goes in the thread.
 
         Raises:
-            LabRefusal: ``not_found``; ``change_busy``; ``state`` for a change that is not open.
+            LabRefusal: ``not_found``, also for another user's change; ``change_busy``; ``state`` for a change
+                that is not open.
             PullRequestError: GitHub refused or could not be reached, or the merge was refused.
         """
-        change = await asyncio.to_thread(self._change, change_id)
+        change = await asyncio.to_thread(self._own_change, user.login, change_id)
         self._require_open(change, "be updated from its base")
         with self._holding(change_id, user.login, "update", change.title):
             result = await review.update_branch(self.workspace, change, repo, access_token=user.access_token,
@@ -528,10 +539,11 @@ class LabService:
         keeps the stored ticks. Returns the pull requests and the note on the checks the change passed.
 
         Raises:
-            LabRefusal: ``not_found``; ``change_busy``; ``state`` for a change that is not open.
+            LabRefusal: ``not_found``, also for another user's change; ``change_busy``; ``state`` for a change
+                that is not open.
             PullRequestError: Nothing to open, an issue that is not the change's, or a git or GitHub failure.
         """
-        change = await asyncio.to_thread(self._change, change_id)
+        change = await asyncio.to_thread(self._own_change, user.login, change_id)
         self._require_open(change, "open pull requests")
         with self._holding(change_id, user.login, "pull requests", change.title):
             plan, last, records, requested_by = await asyncio.to_thread(self._pull_request_inputs, change)
@@ -562,10 +574,10 @@ class LabService:
         """Show the change in a preview slot (prepared in the background).
 
         Raises:
-            LabRefusal: ``not_found``; ``preview_full`` naming each slot's change and user; ``state`` when the
-                preview is off or the change has no working trees.
+            LabRefusal: ``not_found``, also for another user's change; ``preview_full`` naming each slot's change
+                and user; ``state`` when the preview is off or the change has no working trees.
         """
-        change = self._change(change_id)
+        change = self._own_change(user.login, change_id)
         try:
             slot = self._pool().take(change, user.login)
         except PreviewFullError as exc:
@@ -711,6 +723,14 @@ class LabService:
                 raise LabRefusal("not_found", f"There is no change {change_id}.") from None
             raise
 
+    def _own_change(self, login: str, change_id: str) -> LabChange:
+        """The change when ``login`` started it. Another user's change is refused as one that does not exist, so
+        its title and owner are not told either."""
+        change = self._change(change_id)
+        if not _same_login(change.owner, login):
+            raise LabRefusal("not_found", f"There is no change {change_id}.")
+        return change
+
     @staticmethod
     def _require_open(change: LabChange, action: str) -> None:
         if change.status != "open":
@@ -758,12 +778,13 @@ class LabService:
 
     def _close(self, user: LabUser, change_id: str, outcome: str) -> None:
         change = self._change(change_id)  # a fresh copy: the review may have saved this change
+        # Before the trees go, as for a drop: a preview still running writes into them while git deletes them.
+        if self.preview is not None:
+            self.preview.release(change_id)
         try:
             self.workspace.close(change, outcome=outcome)
         except LabWorkspaceError as exc:
             raise LabRefusal("state", f'Change "{change.title}" cannot close: {exc}') from None
-        if self.preview is not None:
-            self.preview.release(change_id)
         how = "was merged" if outcome == "merged" else "was closed without being merged"
         self.thread(change_id).add_notice(user.login, f'Change "{change.title}" {how}; the lab closed it.')
         self._audit(user.login, "change_closed", change_id=change_id, detail=outcome)
@@ -793,6 +814,17 @@ class LabService:
         self._audit(login, "bases_refreshed", detail="by hand" if login else "scheduled")
 
     # -- Internals: views ---------------------------------------------------------------------------------------
+
+    def _listed(self, change: LabChange) -> LabChangeSummary:
+        """The change's summary for the list. A change whose trees git cannot read (a close that stopped part way)
+        is listed without what its trees hold, with a warning logged, so it does not hide the others; opening it
+        says what is wrong."""
+        records = self._records(change.id)
+        try:
+            return self._summary(change, records)
+        except LabWorkspaceError as exc:
+            logger.warning("BESSER Lab: change %s is listed without its trees' files: %s", change.id, exc)
+            return self._summary(change, records, repo_changes=[], behind={})
 
     def _summary(self, change: LabChange, records: list[LabRunRecord], *,
                  repo_changes: Optional[list[LabRepoChange]] = None,
@@ -1021,6 +1053,11 @@ class LabService:
 
 
 # -- Module helpers ------------------------------------------------------------------------------------------------
+
+def _same_login(a: str, b: str) -> bool:
+    """Whether two GitHub logins are the same user (GitHub logins ignore case)."""
+    return a.strip().lower() == b.strip().lower()
+
 
 def _run_view(ticket: LabRunTicket) -> LabRun:
     return LabRun(runId=ticket.run_id, changeId=ticket.change_id, login=ticket.login, step=ticket.step,

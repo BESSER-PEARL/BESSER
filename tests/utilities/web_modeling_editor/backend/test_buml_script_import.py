@@ -76,6 +76,23 @@ if __name__ == "__main__":
     assert any("print" in w for w in warnings)
 
 
+def test_an_import_under_the_main_guard_is_dropped_like_a_top_level_one():
+    """Scripts often import the generator inside the main block, next to its call."""
+    model, warnings = _import(IMPORTS + """
+def build_model():
+    return DomainModel(name="Shop", types={Class(name="Order")})
+
+
+if __name__ == "__main__":
+    from besser.generators.python_classes import PythonGenerator
+    import besser.BUML.metamodel.structural as st
+    model = build_model()
+    PythonGenerator(model=model, output_dir="out").generate()
+""")
+    assert _names(model) == ["Order"]
+    assert len(warnings) == 1 and "PythonGenerator" in warnings[0]
+
+
 def test_the_skills_scaffold_imports():
     """besser-user/scripts/scaffold_model.py ends with a validation check that prints."""
     model, warnings = _import(IMPORTS + """

@@ -786,11 +786,15 @@ def safe_load_buml(
     script = warnings is not None
     body = []
     aliases: Dict[str, Any] = {}
+    statements = []
     for stmt in tree.body:
         if _is_main_guard(stmt):
             if script:
-                body.extend(stmt.body)
-        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                statements.extend(stmt.body)
+        else:
+            statements.append(stmt)
+    for stmt in statements:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             aliases.update(_import_aliases(stmt, allowed_names))
         else:
             body.append(stmt)

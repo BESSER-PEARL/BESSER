@@ -716,6 +716,21 @@ def test_the_link_file_says_the_pushed_model_is_the_runs(monkeypatch, tmp_path):
     assert fake.push["link"]["run_model"]["matches_run"] is True
 
 
+def test_the_link_file_says_a_model_synced_push_is_the_runs_own_model(monkeypatch, tmp_path):
+    """A modify run whose model sync added a class pushes its own updated model; comparing it with the
+    model the run read before the sync said every such push was not the run's."""
+    run_id = _seed_run(tmp_path)
+    _run_read(tmp_path, run_id, CLASS_DIAGRAM_MODEL)
+    entry = asyncio.run(current_runtime().registry.get(run_id))
+    entry.updated_project_export = _project({**CLASS_DIAGRAM_MODEL, "elements": {}})
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert fake.push["link"]["run_model"] == {
+        "run_id": run_id, "source": "run_export", "matches_run": True, "differing_diagrams": []}
+
+
 def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     """Only buml/domain_model.py, gui_model.py and agent_model_*.py are written; the repo did not say which
     diagram each came from, or which diagrams have none."""

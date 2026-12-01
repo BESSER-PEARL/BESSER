@@ -217,17 +217,17 @@ async def push_run_to_github(
         # instruction added domain entities stores it on the registry
         # entry) so the pushed buml/ matches the code. Fall back to the
         # request's projectExport for every other run.
-        run_export = getattr(entry, "updated_project_export", None)
+        synced_export = getattr(entry, "updated_project_export", None)
         # The run's export is the bare generation payload: put it in the editor's envelope
         # (trace, versions, assistant chat and usage; BESSER#853).
-        if run_export:
-            run_export = repo_model.in_editor_envelope(run_export, req.projectExport)
+        run_export = repo_model.in_editor_envelope(synced_export, req.projectExport) if synced_export else None
         effective_export = run_export or req.projectExport
         repo_model.write_model_files(workdir, effective_export)
         # The editor's model can be newer than the one the run built from: say whether they match.
+        # Model sync changed what the run read, so a synced run is compared with its own output.
         run_model = repo_model.run_model_record(
             effective_export, (read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}).get("run"),
-            "run_export" if run_export else "editor_export")
+            "run_export" if run_export else "editor_export", run_output=synced_export)
 
         # ---- 5. Resolve the repo + target branch ----
         is_first_push = not deploy_config.use_existing

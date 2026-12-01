@@ -235,14 +235,18 @@ def project_diagrams(export: dict) -> list[dict]:
     return entries[:_MAX_LINKED_DIAGRAMS]
 
 
-def run_model_record(export: Optional[dict], run: Optional[dict], source: str) -> dict:
-    """Whether the model pushed with a run is the one the run read: ``source`` says where the pushed
+def run_model_record(export: Optional[dict], run: Optional[dict], source: str,
+                     run_output: Optional[dict] = None) -> dict:
+    """Whether the model pushed with a run is the one the run built: ``source`` says where the pushed
     model came from (``run_export`` or ``editor_export``); ``matches_run`` is None when the run
-    recorded no diagrams; ``differing_diagrams`` lists the ids whose hash differs."""
+    recorded no diagrams; ``differing_diagrams`` lists the ids whose hash differs. ``run_output``: the
+    run's model-synced export, whose diagrams replace the ones the run read before the sync."""
     run = run if isinstance(run, dict) else {}
     read = [d for d in run.get("input_diagrams") or () if isinstance(d, dict) and d.get("diagram_id")]
+    built = {entry["id"]: entry["sha256"] for entry in project_diagrams(run_output or {})}
     pushed = {entry["id"]: entry["sha256"] for entry in project_diagrams(export or {})}
-    differing = [d["diagram_id"] for d in read if pushed.get(d["diagram_id"]) != d.get("sha256")]
+    differing = [d["diagram_id"] for d in read
+                 if pushed.get(d["diagram_id"]) != built.get(d["diagram_id"], d.get("sha256"))]
     return {"run_id": run.get("run_id"), "source": source,
             "matches_run": (not differing) if read else None, "differing_diagrams": differing}
 

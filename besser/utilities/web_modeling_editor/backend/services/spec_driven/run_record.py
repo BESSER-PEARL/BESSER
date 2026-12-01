@@ -417,3 +417,34 @@ def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:
             f"checks_off={','.join(kind for kind, _, off in facts.not_verified if off) or '-'} "
             f"estimated_cost_usd={facts.estimated_cost_usd:.4f} {tokens} {lines} "
             f"archive_written={str(facts.archive_written).lower()}")
+
+
+# The commit message of a run's push, and of the one its download suggests.
+RUN_COMMIT_MESSAGE = "Spec-driven app + model — BESSER"
+_AI_TOKEN_COUNTS = (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens"),
+                    ("cache_write", "cache_creation_tokens"), ("api_calls", "api_calls"))
+
+
+def ai_tokens(usage) -> Optional[str]:
+    """The ``AI-Tokens`` value (``input=…, cached=…, output=…, cache_write=…, api_calls=…``) of a run's usage,
+    or None when it recorded none."""
+    if not isinstance(usage, dict):
+        return None
+    counts = [(name, usage.get(key)) for name, key in _AI_TOKEN_COUNTS]
+    counts = [(name, n) for name, n in counts if isinstance(n, int) and not isinstance(n, bool) and n > 0]
+    return ", ".join(f"{name}={n}" for name, n in counts) or None
+
+
+def commit_trailers(recipe: dict, run_id: Optional[str]) -> list[tuple[str, Optional[str]]]:
+    """The trailers of a commit carrying the run ``recipe`` describes (``run_id`` when it names none)."""
+    history = recipe.get("history")
+    modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
+    run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+    return [
+        ("AI-Tool", f"besser-spec-driven-agent/{get_besser_version()}"),
+        ("AI-Model", recipe.get("llm_model")),
+        ("AI-Role", "code-transformation" if modified else "code-generation"),
+        ("AI-Tokens", ai_tokens(recipe.get("usage"))),
+        ("BESSER-Run", run.get("run_id") or run_id),
+        ("BESSER-Base-Run", run.get("base_run_id")),
+    ]

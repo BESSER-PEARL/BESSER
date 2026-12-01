@@ -36,7 +36,6 @@ from besser.utilities.provenance import (
     PROVENANCE_FILENAME,
     add_agents_block,
     add_readme_block,
-    get_besser_version,
     readme_about,
     readme_besser_block,
 )
@@ -70,9 +69,12 @@ from besser.utilities.web_modeling_editor.backend.services.reverse_engineering i
     propose_model_with_ai,
     should_read_with_ai,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     _EXCLUDED_OUTPUT_DIRS,
     CARRIED_RUN_FILES,
+    COMMIT_MESSAGE_FILE,
+    DELIVERY_FILE,
     GITHUB_SOURCE_FILENAME,
     SmartRunEntry,
     SmartRunRegistry,
@@ -94,6 +96,8 @@ def _scrub_secret_env_files(workdir: str) -> list[str]:
     return list(scrub_secret_files(workdir).removed_files)
 
 
+# Files a download carries that describe the download itself.
+_DOWNLOAD_ONLY_FILES = frozenset({DELIVERY_FILE, COMMIT_MESSAGE_FILE})
 # The run's own files the push never sends; the import and the seed skip build
 # output too, so a repo path under one of these was never in the run.
 _RUN_INTERNAL_FILES = ".besser_*"
@@ -318,20 +322,13 @@ async def push_run_to_github(
         # moved on (a pull after the run started), and pushing over the
         # link's newer base would revert what was pulled.
         run_recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}
-        history = run_recipe.get("history")
-        modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
         run = run_recipe.get("run") if isinstance(run_recipe.get("run"), dict) else {}
         added_runs = _added_runs(workdir, held_files, is_first_push)
         commit_message = repo_model.with_origin(
-            deploy_config.commit_message or "Spec-driven app + model — BESSER",
+            deploy_config.commit_message or run_record.RUN_COMMIT_MESSAGE,
             repo_model.ORIGIN_AGENT,
             [
-                ("AI-Tool", f"besser-spec-driven-agent/{get_besser_version()}"),
-                ("AI-Model", run_recipe.get("llm_model")),
-                ("AI-Role", "code-transformation" if modified else "code-generation"),
-                ("AI-Tokens", _ai_tokens(run_recipe.get("usage"))),
-                ("BESSER-Run", run.get("run_id") or req.run_id),
-                ("BESSER-Base-Run", run.get("base_run_id")),
+                *run_record.commit_trailers(run_recipe, req.run_id),
                 # A push that carries several stored runs names each, oldest first.
                 *(("BESSER-Runs", run_id) for run_id in (added_runs if len(added_runs) > 1 else ())),
             ],
@@ -465,20 +462,6 @@ async def _hold_repo_agents_md(
 
 # The recipe's usage counters, under the names of the AI-Tokens trailer (github.com/dspinellis/ai-commit-headers).
 # ``input`` excludes ``cached`` (cache reads) and ``cache_write`` (cache writes); see ``usage.token_basis``.
-_AI_TOKEN_COUNTS = (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens"),
-                    ("cache_write", "cache_creation_tokens"), ("api_calls", "api_calls"))
-
-
-def _ai_tokens(usage) -> Optional[str]:
-    """The ``AI-Tokens`` value (``input=…, cached=…, output=…, cache_write=…, api_calls=…``) of a run's usage,
-    or None when it recorded none."""
-    if not isinstance(usage, dict):
-        return None
-    counts = [(name, usage.get(key)) for name, key in _AI_TOKEN_COUNTS]
-    counts = [(name, n) for name, n in counts if isinstance(n, int) and not isinstance(n, bool) and n > 0]
-    return ", ".join(f"{name}={n}" for name, n in counts) or None
-
-
 def _added_runs(workdir: str, held_files: Optional[dict], is_first_push: bool) -> list[str]:
     """The runs whose Agent Trace records the push adds to the repo, oldest first (the folder's
     index order); empty when the repo's own records are unknown (a run that did not start from it)."""
@@ -715,6 +698,8 @@ def _extract_generated_zip(archive: zipfile.ZipFile, dest_dir: str, keep: frozen
             continue
         if info.filename not in keep and any(
                 fnmatch.fnmatch(part, _RUN_INTERNAL_FILES) for part in info.filename.replace("\\", "/").split("/")):
+            continue
+        if info.filename in _DOWNLOAD_ONLY_FILES:  # about that download, not part of the app
             continue
         target = os.path.abspath(os.path.join(dest_abs, info.filename))
         if not target.startswith(dest_abs + os.sep):

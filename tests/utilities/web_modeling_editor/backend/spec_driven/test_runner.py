@@ -543,6 +543,32 @@ class TestMultiFileZip:
         with zipfile.ZipFile(entry.file_path) as archive:
             assert not any(".ruff_cache" in name for name in archive.namelist())
 
+    def test_the_download_carries_the_runs_model_and_what_a_hand_push_needs(self, tmp_path):
+        """quizapplication@989fde5 (a hand push "after downloading") holds a buml/diagrams.json unchanged since
+        57f1cea, and @8a840f4 lost the run trailers: the zip had no model, marker or commit message."""
+        result_path = tmp_path / "result"
+        (result_path / "buml").mkdir(parents=True)
+        (result_path / "buml" / "diagrams.json").write_text('{"stale": true}', encoding="utf-8")
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        _done, entry = runner._package_result(str(result_path))
+
+        import zipfile
+        with zipfile.ZipFile(entry.file_path) as archive:
+            names = archive.namelist()
+            model = json.loads(archive.read("buml/diagrams.json"))
+            delivery = json.loads(archive.read(".besser/delivery.json"))
+            message = archive.read(".besser/COMMIT_MSG").decode("utf-8")
+            link = json.loads(archive.read(".besser/project.json"))
+        assert names.count("buml/diagrams.json") == 1
+        assert model["project"]["diagrams"]["ClassDiagram"][0]["id"] == "cd1"
+        assert "buml/domain_model.py" in names
+        assert link["diagrams"][0]["buml_source"] == "buml/domain_model.py"
+        assert delivery["run_id"] == runner.run_id and delivery["delivered_as"] == "zip"
+        assert f"BESSER-Run: {runner.run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
+
     def test_the_recipe_names_files_relative_to_the_workspace_not_by_the_servers_path(self, tmp_path):
         """The quiz recipe (quizapplication@b72825e) carried absolute server paths; a recipe names the run's
         files relative to its workspace."""

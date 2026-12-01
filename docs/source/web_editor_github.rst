@@ -96,6 +96,12 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
 - Commits BESSER makes end with ``BESSER-Origin: editor`` or
   ``BESSER-Origin: spec-driven-agent``; the history uses it to tell them from a
   person's commits.
+- A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
+  the model the run built from (``buml/`` and ``.besser/project.json``, as a
+  push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",
+  "packaged_at", "besser_version"}``) and ``.besser/COMMIT_MSG``, a commit
+  message with the run's trailers. A run seeded from the download leaves the
+  last two out.
 - A Spec-Driven Agent push also records how AI took part, as the
   `AI commit headers <https://github.com/dspinellis/ai-commit-headers>`_
   trailers just before ``BESSER-Origin``: ``AI-Tool``

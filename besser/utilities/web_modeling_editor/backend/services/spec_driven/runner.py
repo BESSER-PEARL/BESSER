@@ -32,6 +32,7 @@ import zipfile
 import zlib
 from collections import Counter
 from dataclasses import dataclass, replace as dataclass_replace
+from datetime import datetime, timezone
 from itertools import chain, zip_longest
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable, Optional
 
@@ -136,6 +137,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace
     MAX_RUN_RECORD_BYTES,
     read_run_json,
 )
+from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
@@ -192,6 +194,9 @@ GITHUB_SOURCE_FILENAME = ".besser_github_source.json"
 # GitHub push: the recipe (generator, history), the line attribution, the
 # generator's stored output (the base a model change is merged against), and
 # the API workflows a later modify run replays.
+# In a download zip: which run it is, and the commit message that keeps the run's trailers on a hand push.
+DELIVERY_FILE = ".besser/delivery.json"
+COMMIT_MESSAGE_FILE = ".besser/COMMIT_MSG"
 CARRIED_RUN_FILES = (RECIPE_FILENAME, agent_trace.ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME,
                      WORKFLOWS_FILENAME)
 _MAX_DOWNLOAD_MANIFEST_BYTES = 16 * 1024
@@ -2994,10 +2999,15 @@ class SmartGenerationRunner:
             download_dir = run_download_dir(self.temp_dir)
             os.makedirs(download_dir, exist_ok=True)
             zip_path = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
+            delivery = self._delivery_files(recipe)
             with open_plain_write(zip_path, "wb", root=download_dir) as handle, \
                     zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as zf:
                 for path in user_files:
-                    _zip_plain_file(zf, path, os.path.relpath(path, result_path), result_path)
+                    arcname = os.path.relpath(path, result_path)
+                    if arcname.replace(os.sep, "/") not in delivery:  # a seed's model files are stale
+                        _zip_plain_file(zf, path, arcname, result_path)
+                for arcname, content in delivery.items():
+                    zf.writestr(arcname, content)
                 _zip_plain_file(zf, provenance_path, PROVENANCE_FILENAME, result_path)
                 trace_model_path = os.path.join(result_path, TRACE_MODEL_FILENAME)
                 if trace is not None and is_plain_entry(trace_model_path):
@@ -3050,6 +3060,26 @@ class SmartGenerationRunner:
             **run_changes(recipe),
         )
         return event, entry
+
+    def _delivery_files(self, recipe: dict) -> dict[str, bytes]:
+        """What a hand push of the download needs to keep the run's record, by zip path: the model the
+        run built from, as a push writes it, a delivery marker and a commit message with the run's trailers."""
+        files: dict[str, bytes] = {}
+        try:
+            updated = getattr(self._t_orchestrator, "_updated_project_export", None)
+            project = updated if isinstance(updated, dict) else self.request.project.model_dump(mode="json")
+            files.update(repo_model.model_files({"project": project}))
+        except Exception:
+            logger.warning("Run %s: the download carries no model files", self.run_id, exc_info=True)
+        files[DELIVERY_FILE] = json.dumps({
+            "run_id": self.run_id, "delivered_as": "zip",
+            "packaged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "besser_version": get_besser_version(),
+        }, indent=2).encode("utf-8")
+        files[COMMIT_MESSAGE_FILE] = repo_model.with_origin(
+            run_record.RUN_COMMIT_MESSAGE, repo_model.ORIGIN_AGENT, run_record.commit_trailers(recipe, self.run_id),
+        ).encode("utf-8")
+        return files
 
     def _write_trace_model(self, result_path: str) -> Optional[dict]:
         """Build the run's trace, write it as ``TRACE_MODEL_FILENAME`` and return its JSON; None

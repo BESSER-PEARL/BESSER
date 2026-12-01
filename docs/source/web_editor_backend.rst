@@ -402,7 +402,9 @@ and layout. Agent nodes carry one role token, including ``none`` for an
 unassigned role. An ordinary UML dependency can carry its own free-form
 stereotypes, such as ``«use»``. On a typed dependency, the JSON importer drops
 a ``{permission: ...}`` suffix left by the retired permission API and logs a
-warning, as the editor does.
+warning, as the editor does. It also reads the retired ``has`` from an agent to
+a skill as ``knows``, and ``revises`` from a solution to a supervision agent as
+``submits``, with a warning; other retired kinds stay ordinary dependencies.
 The importer interprets these five tokens as typed relationships, including
 when the JSON came from a Python ``ComponentDependency`` with that stereotype.
 A Python ``AgenticEdge`` declares the kind explicitly and supports

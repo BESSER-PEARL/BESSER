@@ -490,6 +490,34 @@ class TestRoundTrip:
         assert type(dependency) is ComponentDependency
         assert dependency.stereotypes == [kind]
 
+    def test_legacy_has_and_revises_load_as_their_successor_kinds(self, agentic_component_diagram):
+        # The released bug_fixing template linked agents to skills with «has» and coder to reviewer with «revises».
+        wire = agentic_component_diagram["model"]
+        wire["elements"]["elem-skill"] = {"id": "elem-skill", "name": "Search", "type": "Component", "stereotype": "skill"}
+        wire["relationships"]["rel-submits"]["stereotype"] = "revises"
+        wire["relationships"]["rel-has"] = {
+            "id": "rel-has", "type": "ComponentDependency", "stereotype": "«has»",
+            "source": {"element": "elem-orchestrator-agent"}, "target": {"element": "elem-skill"},
+        }
+
+        model = process_component_diagram(agentic_component_diagram)
+        kinds = {edge.layout["id"]: edge.kind for edge in model.agentic_edges()}
+        assert kinds == {"rel-submits": AgenticEdgeKind.SUBMITS, "rel-has": AgenticEdgeKind.KNOWS}
+        assert model.validate()["success"]
+        relationships = component_object_to_json(model)["relationships"]
+        assert relationships["rel-submits"]["stereotype"] == "submits"
+        assert relationships["rel-has"]["stereotype"] == "knows"
+
+    def test_legacy_revises_outside_its_successor_roles_stays_plain(self, agentic_component_diagram):
+        wire = agentic_component_diagram["model"]
+        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
+        wire["relationships"]["rel-submits"]["stereotype"] = "revises"
+
+        model = process_component_diagram(agentic_component_diagram)
+        dependency, = model.relationships
+        assert type(dependency) is ComponentDependency
+        assert dependency.stereotypes == ["revises"]
+
     @pytest.mark.parametrize(("stereotype", "source_role", "target_role"), [
         ("submits", "solution", "supervision"),
         ("supervises", "supervision", "solution"),

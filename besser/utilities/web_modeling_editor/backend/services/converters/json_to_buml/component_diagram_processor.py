@@ -13,6 +13,7 @@ import logging
 from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
+    AgentCategory,
     AgenticComponent,
     AgenticComponentModel,
     AgenticEdge,
@@ -33,6 +34,7 @@ from besser.BUML.metamodel.uml_component import (
     Subsystem,
     Tool,
 )
+from besser.BUML.metamodel.uml_component._stereotypes import tokenise_component_stereotype
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     _PERMISSION_SUFFIX,
@@ -57,6 +59,9 @@ _COMPONENT_SUBTYPE_CLASSES = {
     "Database": Database,
     "RAG": RAG,
 }
+
+# Retired agentic kinds with a successor (kept when the endpoints fit it).
+_LEGACY_EDGE_KINDS = {"has": AgenticEdgeKind.KNOWS, "revises": AgenticEdgeKind.SUBMITS}
 
 
 def process_component_diagram(json_data: dict) -> ComponentModel:
@@ -300,6 +305,8 @@ def _build_component_relationship(rel_id: str, rel: dict, nodes_by_id: dict) -> 
     stereotype = rel.get("stereotype") or ""
     if not isinstance(stereotype, str):
         raise TypeError("stereotype must be a string.")
+    if rel_type == "ComponentDependency":
+        stereotype = _migrate_legacy_edge_kind(rel_id, stereotype, rel, nodes_by_id)
     free_form = stereotype.split()
     kind = parse_agentic_edge_kind(stereotype) if rel_type == "ComponentDependency" else None
     if kind is not None and _PERMISSION_SUFFIX.search(stereotype):
@@ -356,6 +363,36 @@ def _build_component_relationship(rel_id: str, rel: dict, nodes_by_id: dict) -> 
         rel_id, rel_type,
     )
     return None
+
+
+def _migrate_legacy_edge_kind(rel_id: str, stereotype: str, rel: dict, nodes_by_id: dict) -> str:
+    """Rename a retired «has» / «revises» token whose endpoints fit its successor kind.
+
+    «has» (agent -> skill) became «knows»; «revises» became «submits», which
+    only goes from a solution to a supervision agent. Other retired tokens stay
+    plain dependencies.
+    """
+    tokens = tokenise_component_stereotype(stereotype)
+    legacy = next((token for token in tokens if token in _LEGACY_EDGE_KINDS), None)
+    source_ref, target_ref = rel.get("source"), rel.get("target")
+    if legacy is None or parse_agentic_edge_kind(stereotype) is not None or not (
+        isinstance(source_ref, dict) and isinstance(target_ref, dict)
+    ):
+        return stereotype
+    source, target = nodes_by_id.get(source_ref.get("element")), nodes_by_id.get(target_ref.get("element"))
+    successor = _LEGACY_EDGE_KINDS[legacy]
+    if not isinstance(source, AgenticComponent):
+        return stereotype
+    if successor is AgenticEdgeKind.KNOWS and not isinstance(target, Skill):
+        return stereotype
+    if successor is AgenticEdgeKind.SUBMITS and not (
+        isinstance(target, AgenticComponent)
+        and (source.agent_category, target.agent_category) == (AgentCategory.SOLUTION, AgentCategory.SUPERVISION)
+    ):
+        return stereotype
+    logger.warning("Component relationship %s: reading the retired kind %r as %r.",
+                   rel_id, legacy, successor.value)
+    return " ".join(successor.value if token == legacy else token for token in tokens)
 
 
 def _resolve_interface_binding(binding, nodes_by_id: dict) -> tuple[Interface, Interface]:

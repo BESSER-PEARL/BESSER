@@ -799,7 +799,7 @@ holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows
 its mode, end and model in the *This run* section.
 
-A repository can hold two usage records whose input tokens are counted on
+A repository can hold three usage records whose input tokens are counted on
 different bases, so they cannot be added or compared as they are:
 
 - A run's ``usage`` (the recipe, and the copy in its Agent Trace record):
@@ -810,9 +810,14 @@ different bases, so they cannot be added or compared as they are:
   the project, summed from each turn's ``llmUsage``): ``inputTokens`` includes
   the cache reads, and ``cachedTokens`` is the part of ``inputTokens`` read from
   a prompt cache. It has no ``token_basis`` field.
+- The run trace (``.besser_trace_model.json``, only with traceability on): an
+  LLM ``ToolCall``'s ``input_tokens`` is every token the call read, fresh input
+  plus cache reads and cache writes.
 
 To put them on one basis, use ``input_tokens + cache_read_tokens`` for a run, or
-``inputTokens - cachedTokens`` for the assistant.
+``inputTokens - cachedTokens`` for the assistant; a run trace call's
+``input_tokens`` matches a run's ``input_tokens + cache_read_tokens +
+cache_creation_tokens``.
 
 The worker logs one line when a run starts and one when it ends, with the same
 names: ``spec-driven run start run_id=... mode=... base_run_id=... key_tier=...

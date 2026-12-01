@@ -99,6 +99,48 @@ def test_element_id_rules_stay_per_element():
     assert elements["plain"].css_classes == ["ds-btn"]
 
 
+def _hero_gui(styles):
+    return process_gui_diagram(_gui_json(styles), {}, None)
+
+
+def test_compound_id_rule_does_not_restyle_the_element_permanently():
+    styles = [
+        {"selectors": ["#hero"], "style": {"color": "#123456"}},
+        {"selectors": ["#hero", "active"], "style": {"color": "#ff0000"}},
+    ]
+    gui_model = _hero_gui(styles)
+    assert _elements(gui_model)["hero"].styling.color.text_color == "#123456"
+    assert "#hero.active{color:#ff0000}" in gui_model.stylesheet
+
+
+def test_selectors_add_overlay_stays_in_the_stylesheet_only():
+    styles = [
+        {"selectors": ["#hero"], "style": {"color": "#123456"}},
+        {"selectors": [], "selectorsAdd": "#hero", "style": {"color": "#00ff00 !important"}},
+    ]
+    gui_model = _hero_gui(styles)
+    assert _elements(gui_model)["hero"].styling.color.text_color == "#123456"
+    assert "#hero{color:#00ff00 !important}" in gui_model.stylesheet
+
+
+def test_two_plain_id_rules_merge_per_property():
+    styles = [
+        {"selectors": ["#hero"], "style": {"color": "#111111", "background-color": "#abcdef"}},
+        {"selectors": ["#hero"], "style": {"color": "#222222"}},
+    ]
+    hero = _elements(_hero_gui(styles))["hero"]
+    assert hero.styling.color.text_color == "#222222"
+    assert hero.styling.color.background_color == "#abcdef"
+
+
+def test_selectors_add_overlay_round_trips_unchanged():
+    styles = [{"selectors": [], "selectorsAdd": "#hero", "style": {"color": "#00ff00 !important"}}]
+    gui_model = _hero_gui(styles)
+    again = process_gui_diagram(_serialize_gui_model(gui_model), {}, None)
+    assert again.stylesheet == gui_model.stylesheet
+    assert "#00ff00 !important" in again.stylesheet
+
+
 def test_personalization_overlays_preserve_element_styles_and_media_rules():
     styles = [
         {"selectors": ["#hero"], "style": {"color": "#123456", "font-size": "18px"}},

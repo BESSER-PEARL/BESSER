@@ -3,6 +3,7 @@ Utility functions for GUI diagram processing.
 """
 
 import logging
+from html.parser import HTMLParser
 import re
 from typing import Any, Dict, List, Optional
 
@@ -164,6 +165,35 @@ def html_attributes(attributes: Any) -> Dict[str, Any]:
     if not isinstance(attributes, dict):
         return {}
     return {key: value for key, value in attributes.items() if key != "class"}
+
+class _PlainTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "br":
+            self.parts.append("\n")
+
+    handle_startendtag = handle_starttag
+
+
+def html_to_plain_text(content: str) -> str:
+    """The text an editor's HTML ``content`` shows: tags dropped, ``<br>`` as a newline, entities decoded.
+
+    GrapesJS keeps text as HTML (``Fish &amp; chips``, ``<strong>Hi</strong><br/>``); the generated app
+    renders ``content`` as a plain string, so markup and entities would be shown literally.
+    """
+    if "<" not in content and "&" not in content:
+        return content
+    parser = _PlainTextParser()
+    parser.feed(content)
+    parser.close()
+    return "".join(parser.parts)
+
 
 def extract_text_content(component: Dict[str, Any]) -> str:
     """

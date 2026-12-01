@@ -418,36 +418,22 @@ def build_style_map(styles_list) -> Dict[str, Styling]:
     Returns:
         Dictionary mapping id selectors to Styling objects
     """
-    # Several rules can target the same selector (for example the original rule
-    # of an element plus a personalization rule). Merge them like the CSS
-    # cascade instead of letting the last rule replace the others: later rules
-    # override earlier ones, but "!important" declarations always win.
-    merged_styles: Dict[str, Dict[str, Any]] = {}
-
-    def _is_important(value: Any) -> bool:
-        return isinstance(value, str) and "!important" in value
+    style_map: Dict[str, Styling] = {}
 
     for style_entry in styles_list or []:
-        if style_entry.get("state") or style_entry.get("mediaText") or style_entry.get("atRuleType"):
-            continue
-        selectors = list(style_entry.get("selectors", []) or [])
-        # Rules created by personalization list their targets in "selectorsAdd".
-        selectors_add = style_entry.get("selectorsAdd")
-        if isinstance(selectors_add, str):
-            selectors.extend(part.strip() for part in selectors_add.split(",") if part.strip())
-        style = style_entry.get("style", {}) or {}
+        if _is_element_rule(style_entry):
+            key = _selector_name(style_entry["selectors"][0])
+            # Plain ``#id`` rules only. Compound (``#hero.active``), state, media and
+            # ``selectorsAdd`` rules (personalization overlays) stay in the stylesheet,
+            # where the browser's cascade orders them and honours ``!important``.
+            # Two plain rules on one element merge, the later one winning per property.
+            style = style_entry.get("style", {}) or {}
+            if key in style_map:
+                merge_styling_with_overrides(style_map[key], style)
+            else:
+                style_map[key] = styling_from_css(style)
 
-        for selector in selectors:
-            key = _selector_name(selector)
-            if not re.fullmatch(r"#[\w-]+", key):
-                continue
-            target = merged_styles.setdefault(key, {})
-            for prop, value in style.items():
-                if prop in target and _is_important(target[prop]) and not _is_important(value):
-                    continue
-                target[prop] = value
-
-    return {key: styling_from_css(merged) for key, merged in merged_styles.items()}
+    return style_map
 
 
 def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]]) -> str:

@@ -86,7 +86,12 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   (``besser-spec-driven-agent/<version>``), ``AI-Model`` (the model's public
   label), ``AI-Role`` (``code-generation`` for a new app,
   ``code-transformation`` for a run that modified one) and ``AI-Tokens``
-  (``input=…, cached=…, output=…``). A trailer the run has no value for is
+  (``input=…, cached=…, output=…``, the pushed run's), then ``BESSER-Run`` (the
+  pushed run's id) and ``BESSER-Base-Run`` (the run it edited). A push that adds
+  the Agent Trace records of several runs (runs made one after the other and
+  pushed once) has one ``BESSER-Runs: <run id>`` line per added run, oldest
+  first; each run's tokens and cost are in its record (see
+  :ref:`spec-driven-agent-trace`). A trailer the run has no value for is
   left out. The request's text is not written, since the repository may be
   public.
 
@@ -176,7 +181,8 @@ compares the run's files with GitHub's recursive tree of the base commit:
   ``.besser_attribution.json``, ``.besser_generator_output.json``,
   ``.besser_api_workflows.json``) are the run's own: a seeded run deletes one it
   no longer has;
-- the push marks those records ``linguist-generated`` in
+- the push marks those records, ``BESSER_GENERATION.md`` and the
+  ``.agent-trace/`` folder ``linguist-generated`` in
   ``.gitattributes``, so GitHub folds their diffs. The repository's own lines are
   kept, and a record a line already sets ``linguist-generated`` for keeps that
   setting;

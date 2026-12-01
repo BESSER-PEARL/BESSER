@@ -29,6 +29,7 @@ import httpx
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
 from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
+from besser.spec_driven_agent.state import agent_trace
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     PROVENANCE_FILENAME,
@@ -95,6 +96,10 @@ def _scrub_secret_env_files(workdir: str) -> list[str]:
 # The run's own files the push never sends; the import and the seed skip build
 # output too, so a repo path under one of these was never in the run.
 _RUN_INTERNAL_FILES = ".besser_*"
+# What a push marks ``linguist-generated``: the run records, not the app's code.
+_GENERATED_RUN_RECORDS = (*CARRIED_RUN_FILES, PROVENANCE_FILENAME, f"{agent_trace.TRACE_DIRNAME}/**")
+# An Agent Trace record of one run: ``<run id>.json``.
+_RUN_RECORD_NAME = re.compile(r"[0-9a-f]{32}\.json")
 
 
 def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
@@ -283,7 +288,7 @@ async def push_run_to_github(
                 owner, repo_name, repo_model.GITATTRIBUTES_FILE, ref=target_branch,
             )
             repo_gitattributes = current.get("content") if current else None
-        repo_model.mark_generated(workdir, CARRIED_RUN_FILES, repo_gitattributes)
+        repo_model.mark_generated(workdir, _GENERATED_RUN_RECORDS, repo_gitattributes)
 
         # ---- 6. Push what the run changed ----
         # The tree is compared with the commit the run started from;
@@ -294,15 +299,21 @@ async def push_run_to_github(
         run_recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}
         history = run_recipe.get("history")
         modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
+        run = run_recipe.get("run") if isinstance(run_recipe.get("run"), dict) else {}
+        added_runs = _added_runs(workdir, held_files, is_first_push)
         commit_message = repo_model.with_origin(
             deploy_config.commit_message or "Spec-driven app + model — BESSER",
             repo_model.ORIGIN_AGENT,
-            {
-                "AI-Tool": f"besser-spec-driven-agent/{get_besser_version()}",
-                "AI-Model": run_recipe.get("llm_model"),
-                "AI-Role": "code-transformation" if modified else "code-generation",
-                "AI-Tokens": _ai_tokens(run_recipe.get("usage")),
-            },
+            [
+                ("AI-Tool", f"besser-spec-driven-agent/{get_besser_version()}"),
+                ("AI-Model", run_recipe.get("llm_model")),
+                ("AI-Role", "code-transformation" if modified else "code-generation"),
+                ("AI-Tokens", _ai_tokens(run_recipe.get("usage"))),
+                ("BESSER-Run", run.get("run_id") or req.run_id),
+                ("BESSER-Base-Run", run.get("base_run_id")),
+                # A push that carries several stored runs names each, oldest first.
+                *(("BESSER-Runs", run_id) for run_id in (added_runs if len(added_runs) > 1 else ())),
+            ],
         )
         pull_request_url = None
         if deploy_config.push_mode == "pull_request" and not is_first_push:
@@ -440,6 +451,23 @@ def _ai_tokens(usage) -> Optional[str]:
     counts = [(name, usage.get(key)) for name, key in _AI_TOKEN_COUNTS]
     counts = [(name, n) for name, n in counts if isinstance(n, int) and not isinstance(n, bool) and n > 0]
     return ", ".join(f"{name}={n}" for name, n in counts) or None
+
+
+def _added_runs(workdir: str, held_files: Optional[dict], is_first_push: bool) -> list[str]:
+    """The runs whose Agent Trace records the push adds to the repo, oldest first (the folder's
+    index order); empty when the repo's own records are unknown (a run that did not start from it)."""
+    if held_files is None and not is_first_push:
+        return []
+    trace_dir = os.path.join(workdir, agent_trace.TRACE_DIRNAME)
+    try:
+        names = os.listdir(trace_dir) if is_plain_entry(trace_dir) else []
+    except OSError:
+        return []
+    added = {name[:-len(".json")] for name in names
+             if _RUN_RECORD_NAME.fullmatch(name) and f"{agent_trace.TRACE_DIRNAME}/{name}" not in (held_files or {})}
+    index = read_run_json(os.path.join(trace_dir, agent_trace.TRACE_INDEX_FILENAME))
+    order = [entry.get("run_id") for entry in index if isinstance(entry, dict)] if isinstance(index, list) else []
+    return sorted(added, key=lambda run_id: (order.index(run_id) if run_id in order else len(order), run_id))
 
 
 def _model_changes(entry) -> list[str]:

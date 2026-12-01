@@ -49,7 +49,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_ass
 )
 from besser.utilities.secret_redaction import redact_credentials
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
-from besser.utilities.workspace_fs import is_plain_file, read_plain_text, walk_plain, write_atomic_plain
+from besser.utilities.workspace_fs import is_plain_entry, is_plain_file, read_plain_text, walk_plain, write_atomic_plain
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +98,12 @@ def _trailer_value(value: object) -> str:
     return "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(value)).strip()[:_TRAILER_VALUE_LIMIT]
 
 
-def with_origin(message: str, origin: str, ai_headers: Optional[Mapping[str, str]] = None) -> str:
-    """``message`` with its trailers: the ``ai_headers`` (``AI-Model`` etc.), then ``BESSER-Origin`` last,
-    which marks a BESSER commit."""
-    trailers = [f"{name}: {_trailer_value(value)}" for name, value in (ai_headers or {}).items() if value]
+def with_origin(message: str, origin: str,
+                ai_headers: "Optional[Mapping[str, str] | Iterable[tuple[str, str]]]" = None) -> str:
+    """``message`` with its trailers: the ``ai_headers`` (``AI-Model`` etc.; pairs when a name repeats),
+    then ``BESSER-Origin`` last, which marks a BESSER commit."""
+    pairs = ai_headers.items() if isinstance(ai_headers, Mapping) else ai_headers or ()
+    trailers = [f"{name}: {_trailer_value(value)}" for name, value in pairs if value]
     trailers.append(f"{ORIGIN_TRAILER}: {_trailer_value(origin)}")
     return f"{message.rstrip()}\n\n" + "\n".join(trailers)
 
@@ -267,7 +269,7 @@ def write_model_files(workdir: str, project_export: Optional[dict]) -> None:
 def mark_generated(workdir: str, repo_paths: Iterable[str], repo_text: Optional[str] = None) -> None:
     """Mark ``repo_paths`` ``linguist-generated`` in ``workdir``'s ``.gitattributes``, so GitHub folds their diffs.
 
-    ``repo_paths`` are root-level files. Only paths present in ``workdir`` are
+    ``repo_paths`` are root-level files, or root-level folders as ``<folder>/**``. Only paths present in ``workdir`` are
     marked, and a path a line already gives a ``linguist-generated`` setting is
     left as it is. Every existing line is kept: the run's own file, or ``repo_text`` (the
     repo's file) when the run holds none. The repo's file is written even when
@@ -285,8 +287,7 @@ def mark_generated(workdir: str, repo_paths: Iterable[str], repo_text: Optional[
     patterns = [fields[0] for fields in map(str.split, text.splitlines())
                 if fields and not fields[0].startswith("#") and any(_sets_generated(a) for a in fields[1:])]
     missing = [path for path in repo_paths
-               if not any(_matches_root_file(pattern, path) for pattern in patterns)
-               and is_plain_file(os.path.join(workdir, path), root=workdir)]
+               if not any(_matches_root_path(pattern, path) for pattern in patterns) and _present(workdir, path)]
     if not missing:
         if from_repo:
             write_atomic_plain(target, text, root=workdir, newline="")
@@ -300,6 +301,21 @@ def mark_generated(workdir: str, repo_paths: Iterable[str], repo_text: Optional[
 def _sets_generated(attribute: str) -> bool:
     """Whether a ``.gitattributes`` attribute sets, unsets or clears ``linguist-generated``."""
     return attribute.lstrip("-!").split("=", 1)[0] == "linguist-generated"
+
+
+def _present(workdir: str, path: str) -> bool:
+    """Whether a root-level file, or a ``<folder>/**`` folder, is in ``workdir`` (never through a link)."""
+    if path.endswith("/**"):
+        folder = os.path.join(workdir, path[:-len("/**")])
+        return is_plain_entry(folder) and os.path.isdir(folder)
+    return is_plain_file(os.path.join(workdir, path), root=workdir)
+
+
+def _matches_root_path(pattern: str, path: str) -> bool:
+    """Whether a ``.gitattributes`` pattern applies to a root-level file, or is a ``<folder>/**`` path itself."""
+    if path.endswith("/**"):
+        return pattern.lstrip("/") == path
+    return _matches_root_file(pattern, path)
 
 
 def _matches_root_file(pattern: str, name: str) -> bool:

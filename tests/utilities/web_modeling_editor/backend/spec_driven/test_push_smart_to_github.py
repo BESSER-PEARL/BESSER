@@ -506,10 +506,12 @@ class TestPushSmartToGitHub:
         r = _post(body, headers={"X-GitHub-Session": "sess"})
         assert r.status_code == 200, r.text
         assert ".gitattributes" in fake.push["files"]
+        # quizapplication@53f029a: 12 Agent Trace records showed as diffs and in the language statistics.
         assert fake.push["gitattributes"] == (
             "/.besser_recipe.json linguist-generated=true\n"
             "/.besser_attribution.json linguist-generated=true\n"
             "/.besser_generator_output.json linguist-generated=true\n"
+            "/.agent-trace/** linguist-generated=true\n"
         )
 
     def test_a_push_to_an_existing_repo_keeps_the_repos_own_gitattributes(self, monkeypatch):
@@ -532,6 +534,7 @@ class TestPushSmartToGitHub:
             "/.besser_attribution.json -diff\n"
             "/.besser_attribution.json linguist-generated=true\n"
             "/.besser_generator_output.json linguist-generated=true\n"
+            "/.agent-trace/** linguist-generated=true\n"
         )
 
 
@@ -568,6 +571,18 @@ class TestMarkGenerated:
             "/.besser_generator_output.json linguist-generated=true\n"
             "/.besser_api_workflows.json linguist-generated=true\n"
         )
+
+    def test_the_trace_folder_and_the_generation_note_are_marked(self, tmp_path):
+        """quizapplication@53f029a marks only the recipe and the attribution; its 12 trace records
+        and BESSER_GENERATION.md showed as diffs."""
+        workdir = self._workdir(tmp_path, "BESSER_GENERATION.md")
+        (tmp_path / ".agent-trace").mkdir()
+        (tmp_path / ".agent-trace" / "index.json").write_text("[]", encoding="utf-8")
+        paths = ("BESSER_GENERATION.md", ".agent-trace/**")
+        repo_model.mark_generated(workdir, paths)
+        repo_model.mark_generated(workdir, paths)
+        assert self._gitattributes(tmp_path) == (
+            "/BESSER_GENERATION.md linguist-generated=true\n/.agent-trace/** linguist-generated=true\n")
 
     def test_without_records_or_a_repo_file_no_file_is_written(self, tmp_path):
         repo_model.mark_generated(str(tmp_path), CARRIED_RUN_FILES)

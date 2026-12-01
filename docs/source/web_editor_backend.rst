@@ -837,7 +837,7 @@ records, a scrubbed secret ``.env``) is not taken as a deletion. The records a
 run carries (``.besser_recipe.json``, ``.besser_attribution.json``,
 ``.besser_generator_output.json`` and ``.besser_api_workflows.json``) are its own: a push from a run seeded from
 the repository deletes them when the run no longer has them. The push marks
-them ``linguist-generated`` in ``.gitattributes``, keeping the repository's own
+them, ``BESSER_GENERATION.md`` and ``.agent-trace/**`` ``linguist-generated`` in ``.gitattributes``, keeping the repository's own
 lines (and a ``linguist-generated`` setting a line already gives one of them),
 so GitHub folds their diffs. Only a run seeded from
 the repository (``.besser_github_source.json`` names it) can delete files at

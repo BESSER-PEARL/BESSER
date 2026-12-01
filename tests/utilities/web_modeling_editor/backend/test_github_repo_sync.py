@@ -606,17 +606,63 @@ def test_the_agent_push_commit_carries_ai_headers_with_the_public_model_label(mo
     assert lines[0].startswith("AI-Tool: besser-spec-driven-agent/")
     # AI-Role takes a value from the spec's fixed list: a modify run is a code-transformation.
     assert lines[1:] == ["AI-Model: gateway", "AI-Role: code-transformation",
-                         "AI-Tokens: input=1200, output=340", "BESSER-Origin: spec-driven-agent"]
+                         "AI-Tokens: input=1200, output=340", f"BESSER-Run: {run_id}",
+                         "BESSER-Origin: spec-driven-agent"]
 
 
 def test_a_push_without_a_recorded_model_omits_ai_model(monkeypatch, tmp_path):
     fake = _PushGitHub()
-    r = _push(monkeypatch, fake, _seed_run(tmp_path))
+    run_id = _seed_run(tmp_path)
+    r = _push(monkeypatch, fake, run_id)
 
     assert r.status_code == 200, r.text
     lines = _trailers(fake.push["message"])
     assert not any(line.startswith(("AI-Model", "AI-Tokens")) for line in lines)
-    assert lines[-2:] == ["AI-Role: code-generation", "BESSER-Origin: spec-driven-agent"]
+    assert lines[-3:] == ["AI-Role: code-generation", f"BESSER-Run: {run_id}", "BESSER-Origin: spec-driven-agent"]
+
+
+def _trace_records(run_dir, *run_ids):
+    """Agent Trace records of ``run_ids``, oldest first, and the folder's index."""
+    trace_dir = os.path.join(run_dir, ".agent-trace")
+    os.makedirs(trace_dir, exist_ok=True)
+    for run_id in run_ids:
+        with open(os.path.join(trace_dir, f"{run_id}.json"), "w", encoding="utf-8") as fh:
+            json.dump({"metadata": {}}, fh)
+    with open(os.path.join(trace_dir, "index.json"), "w", encoding="utf-8") as fh:
+        json.dump([{"run_id": run_id, "timestamp": f"2026-11-20T1{i}:00:00+00:00",
+                    "file": f".agent-trace/{run_id}.json"} for i, run_id in enumerate(run_ids)], fh)
+
+
+def test_the_push_commit_names_the_run_it_carries_and_its_base(monkeypatch, tmp_path):
+    """rectracker@4f22b98's trailers are AI-Tool, AI-Model, AI-Role and BESSER-Origin: no run id."""
+    fake = _PushGitHub()
+    run_id = _seed_run(tmp_path)
+    (tmp_path / "run" / ".besser_recipe.json").write_text(json.dumps(
+        {"history": [{"mode": "modify"}], "run": {"run_id": run_id, "base_run_id": "a" * 32}}), encoding="utf-8")
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    lines = _trailers(fake.push["message"])
+    assert lines[-3:] == [f"BESSER-Run: {run_id}", f"BESSER-Base-Run: {'a' * 32}", "BESSER-Origin: spec-driven-agent"]
+    assert not any(line.startswith("BESSER-Runs:") for line in lines)  # the repo's own records are unknown
+
+
+def test_a_push_that_folds_several_runs_names_each_run_it_adds(monkeypatch, tmp_path):
+    """pockindle@b0c111c adds the records of runs 7e59d087 and 9d88a2d5 in one commit, whose
+    trailers and usage named neither."""
+    run_id, earlier, in_repo = _seed_run(tmp_path), "1" * 32, "0" * 32
+    run_dir = str(tmp_path / "run")
+    _trace_records(run_dir, in_repo, earlier, run_id)
+    with open(os.path.join(run_dir, runner_module.GITHUB_SOURCE_FILENAME), "w", encoding="utf-8") as fh:
+        json.dump({"owner": "me", "repo": "app", "commitSha": BASE,
+                   "paths": {"main.py": "sha256:x", f".agent-trace/{in_repo}.json": "sha256:y"}}, fh)
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    lines = _trailers(fake.push["message"])
+    assert [line for line in lines if line.startswith("BESSER-Run")] == [
+        f"BESSER-Run: {run_id}", f"BESSER-Runs: {earlier}", f"BESSER-Runs: {run_id}"]
 
 
 def test_a_merge_commit_carries_only_the_origin():

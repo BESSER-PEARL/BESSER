@@ -85,7 +85,8 @@ Highlights
   or RAG), ``supervises`` (supervision agent to solution agent), ``submits``
   (solution agent to supervision agent) and ``collaborates`` (two agents with
   the same role, one collaboration per pair, ``directed`` or ``reciprocal``).
-  Validation checks these roles and directions. A ``knows`` or ``uses``
+  Validation checks these roles and directions, and an agent without a
+  capability dependency no longer gets a warning. A ``knows`` or ``uses``
   dependency on a component that provides several interfaces names the
   required and the provided interface (``interface_binding``;
   ``interfaceBinding`` in JSON); with one interface the dependency implies it.
@@ -93,7 +94,9 @@ Highlights
   a provider with several interfaces asks for the pair, a provider that gains
   a second interface keeps its dependencies bound to the first, and a role or
   interface edit lists the relationships it removes or rebinds before it
-  applies. A Component diagram derived from a BPMN diagram gets ``supervises``,
+  applies. The palette has an *Agent* element that starts as a solution
+  agent, and the multi-agent template uses ``knows`` and ``submits``. A
+  Component diagram derived from a BPMN diagram gets ``supervises``,
   ``submits`` or ``collaborates`` from the roles of the lanes a flow connects,
   in the flow's direction. The change is breaking for Python code: see
   `Upgrade notes`_ and :doc:`../../buml_language/model_types/uml_component`
@@ -319,7 +322,9 @@ Fixes
 * **Long names in a GUI diagram.** Cleaning attribute and method names and
   checking a data binding's endpoint now take linear time, so a very long
   value no longer holds a conversion for seconds; the cleaned names are the
-  same as before
+  same as before. An endpoint whose host holds a control or invisible format
+  character (a zero-width space, for example) is now refused, as the
+  documentation says; it was accepted before
   (`#840 <https://github.com/BESSER-PEARL/BESSER/pull/840>`_).
 * **Smaller fixes.** The SQL generator writes its DDL as UTF-8, so a class
   named "Bücher" no longer breaks on Windows; a CNOT converts back as the
@@ -354,10 +359,11 @@ Upgrade notes
   statuses: it keeps the event stream of a run stored as
   ``completed_with_blockers`` or ``completed_unverified`` open instead of
   ending it.
-* **Breaking: Component profile.** The agentic profile keeps five dependency
-  kinds: ``knows`` (agent to skill), ``uses`` (agent to a tool, LLM, database
-  or RAG, with an optional interface binding), ``supervises``, ``submits`` and
-  ``collaborates``. ``AgenticEdgeKind.HAS``, ``DELEGATES``, ``REVISES``,
+* **Breaking: Component profile.** The agentic profile now has five
+  dependency kinds: ``knows`` (agent to skill) and ``uses`` (agent to a tool,
+  LLM, database or RAG), both with an optional interface binding, and
+  ``supervises``, ``submits`` and ``collaborates``; ``knows`` and ``submits``
+  are new. ``AgenticEdgeKind.HAS``, ``DELEGATES``, ``REVISES``,
   ``GRANTED`` and ``IMPLEMENTS`` are removed, and so is the permission API:
   ``Permission``, ``AgenticComponentModel(permissions=...)``,
   ``add_permission``, ``AgenticEdge.permissions`` and the
@@ -368,10 +374,13 @@ Upgrade notes
   before 8.11 still load: the JSON and B-UML importers apply that mapping
   where the endpoints fit, keep any other use of a retired kind as a plain
   dependency with the kind as its stereotype, read two opposite collaborations
-  without a direction as one and drop permissions, including a
-  ``{permission: ...}`` suffix left on a stereotype. Each change is logged as a
-  warning, a B-UML import also lists it in its warnings, and a project file
-  whose Component diagram cannot be read still imports its other diagrams. When
+  without a direction as one and drop permissions. The JSON importer also
+  strips a ``{permission: ...}`` suffix from a dependency of one of the five
+  kinds; a plain dependency keeps its stereotype as written. The JSON importer
+  logs each rename, merge and stripped suffix as a warning. The B-UML importer
+  logs every change, a retired kind kept as a plain dependency included, and
+  lists it in the import's warnings. A project file whose Component diagram
+  cannot be read still imports its other diagrams. When
   the editor opens a saved project it renames ``has`` and ``revises`` the same
   way, merges a two-way collaboration and strips a permission suffix. It also
   maps the retired kinds a modeling agent older than v8.2.0 sends, and there

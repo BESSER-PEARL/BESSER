@@ -280,6 +280,25 @@ Upgrade notes
   statuses: it keeps the event stream of a run stored as
   ``completed_with_blockers`` or ``completed_unverified`` open instead of
   ending it.
+* **Breaking: Component profile.** The agentic profile keeps five dependency
+  kinds: ``knows`` (agent to skill), ``uses`` (agent to a tool, LLM, database
+  or RAG, with an optional interface binding), ``supervises``, ``submits`` and
+  ``collaborates``. ``AgenticEdgeKind.HAS``, ``DELEGATES``, ``REVISES``,
+  ``GRANTED`` and ``IMPLEMENTS`` are removed, and so is the permission API:
+  ``Permission``, ``AgenticComponentModel(permissions=...)``,
+  ``add_permission``, ``AgenticEdge.permissions`` and the
+  ``{permission: ...}`` stereotype suffix, with no replacement. ``HAS`` from an
+  agent to a skill becomes ``KNOWS``; ``REVISES`` from a solution to a
+  supervision agent becomes ``SUBMITS``. Python code that uses the removed
+  names fails and must be updated by hand. Diagrams and B-UML files saved
+  before 8.11 still load: the JSON and B-UML importers apply that mapping
+  where the endpoints fit, keep any other use of a retired kind as a plain
+  dependency with the kind as its stereotype, read two opposite collaborations
+  without a direction as one and drop permissions. A B-UML import lists each
+  change in its warnings, and a project file whose Component diagram cannot be
+  read still imports its other diagrams
+  (`#850 <https://github.com/BESSER-PEARL/BESSER/pull/850>`_,
+  `WME #315 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/315>`_).
 * **Deploy order.** Deploy the backend and the generation worker together,
   then the editor, then the modeling agent. Rebuild the worker image for the
   screen check.

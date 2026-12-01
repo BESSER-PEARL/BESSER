@@ -387,11 +387,58 @@ whole-swarm structural and runtime-allocation views backing the
 They are standalone diagrams for normal import/export, and they also
 participate in project-level multi-agent system generation.
 
-**Agentic profile.** The Component diagram's agentic vocabulary is carried in
-the WME ``stereotype`` string. The converter promotes a component to
-``AgenticComponent`` / ``Skill`` / ``Tool`` (and a dependency to
-``AgenticEdge``) by matching stereotype tokens; permission scopes ride in a
-``{permission: ...}`` suffix on agentic-edge stereotypes.
+**Component dependency JSON.** A ``ComponentDependency`` carries its agentic
+kind in the ``stereotype`` string. The five tokens are ``knows``, ``uses``,
+``supervises``, ``submits`` and ``collaborates``. Use one kind per relationship.
+For a collaboration, store one relationship per unordered pair of distinct
+agents with the same effective role. The optional ``collaborationDirection``
+field is exclusive to ``collaborates`` dependencies. Use ``"directed"`` for
+source-to-target traversal or ``"reciprocal"`` for traversal in either direction.
+An omitted field denotes a legacy reciprocal collaboration; two such
+relationships between the same agents in opposite directions, as older editors
+derived from BPMN lanes, load as one, with a warning. JSON and B-UML
+round trips preserve the explicit direction, relationship ID, endpoint order
+and layout. Agent nodes carry one role token, including ``none`` for an
+unassigned role. An ordinary UML dependency can carry its own free-form
+stereotypes, such as ``«use»``. On a typed dependency, the JSON importer drops
+a ``{permission: ...}`` suffix left by the retired permission API and logs a
+warning, as the editor does. It also reads the retired ``has`` from an agent to
+a skill as ``knows``, and ``revises`` from a solution to a supervision agent as
+``submits``, with a warning; other retired kinds stay ordinary dependencies.
+The importer interprets these five tokens as typed relationships, including
+when the JSON came from a Python ``ComponentDependency`` with that stereotype.
+A Python ``AgenticEdge`` declares the kind explicitly and supports
+``interface_binding``.
+The B-UML importer reads a file saved with the older profile the same way
+(``AgenticEdgeKind.HAS`` and the other retired kinds, a two-way collaboration),
+drops ``Permission(...)``, ``permissions=`` and a ``GRANTED`` edge to a
+permission, and lists each change in the import's ``warnings``.
+
+A dependency with an explicit capability binding has the following semantic
+fields in the model's ``relationships`` map. Endpoint and interface references
+are element IDs in the same diagram.
+
+.. code-block:: json
+
+    {
+      "id": "search-dependency",
+      "type": "ComponentDependency",
+      "stereotype": "knows",
+      "source": {"element": "agent"},
+      "target": {"element": "search-skill"},
+      "interfaceBinding": {"required": "agent-query", "provided": "skill-search"}
+    }
+
+Both binding IDs must name ``ComponentInterface`` elements. Model ownership
+with ``ComponentInterfaceRequired`` from ``agent`` to ``agent-query`` and
+``ComponentInterfaceProvided`` from ``search-skill`` to ``skill-search``.
+Omit ``interfaceBinding`` for a capability with zero modeled interfaces or
+to use the single-interface shorthand. A provider exposing several interfaces
+requires an explicit pair. A missing component endpoint or a dangling
+interface reference on a participating required or provided relationship
+is a conversion error. The backend checks the agentic relationship rules
+before emitting JSON or Python. See the :doc:`UML Component model
+<buml_language/model_types/uml_component>` for the endpoint and role rules.
 
 **JSON ↔ BUML.** ``/export-buml`` converts a Component, Deployment, or BPMN
 diagram JSON into a BUML Python file; ``/get-json-model`` reads it back,
@@ -622,6 +669,8 @@ Conversion
   allowlist as the models, restricted to the traceability metamodel, with the size caps of a whole project
   file (2 MB). The trace is best effort: a section that fails to load, or a file exported without its trace,
   gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project imports
+  A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning that names
+  it; the project's other diagrams import.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key)
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
 - ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)

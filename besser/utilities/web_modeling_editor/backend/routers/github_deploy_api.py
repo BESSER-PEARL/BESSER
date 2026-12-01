@@ -315,6 +315,8 @@ async def deploy_webapp_to_github(
                         deployment_type="chatbot",
                         description=body.get("description", ""),
                     ))
+                if reused_repo:
+                    await repo_model.fetch_attribution_records(github, username, repo_name, default_branch, temp_dir)
                 generation_id = repo_model.write_generation_record(
                     temp_dir, "agent", {"target": deploy_target}, push_written=("README.md",))
 
@@ -501,6 +503,8 @@ async def deploy_webapp_to_github(
                     deployment_type="webapp",
                     description=body.get("description", ""),
                 ))
+            if reused_repo:
+                await repo_model.fetch_attribution_records(github, username, repo_name, default_branch, temp_dir)
             generation_id = repo_model.write_generation_record(
                 temp_dir, "web_app", {"target": deploy_target}, push_written=("README.md",))
 

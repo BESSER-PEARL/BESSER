@@ -102,7 +102,11 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   generated lines to the generator (``web_app`` or ``agent``) and the README to
   ``besser_push``, and the record's run section is ``{"kind": "generate",
   "run_id", "generator", "options", "besser_version", "at"}``. Its commit ends
-  with ``BESSER-Run: <id>`` and ``BESSER-Origin: editor``.
+  with ``BESSER-Run: <id>`` and ``BESSER-Origin: editor``. A deploy to an
+  existing repository, which keeps the repository's other files, builds on the
+  repository's attribution state and ``.agent-trace/`` folder: the state keeps
+  the authors of the files the deploy does not write, and ``index.json`` lists
+  every record.
 - A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
   the model the run built from (``buml/`` and ``.besser/project.json``, as a
   push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",

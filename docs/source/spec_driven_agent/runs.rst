@@ -640,7 +640,9 @@ keys, always in this order:
   whitespace and UTF-8, so it can be matched against ``buml/diagrams.json``.
   A GUI diagram that names no class diagram and binds its screens, by element
   id, only to another class diagram than the one the run reads is left out of
-  the run (and so of this list), with a warning in the server log. The
+  the run (and so of this list). The run card shows it as a warning, which
+  is also in ``warnings`` and a *Left out* line of ``BESSER_GENERATION.md``;
+  it does not make the run unverified. The
   project's agent diagram is then part of the app only when the run targets
   the agent, as next to a GUI whose screens use no agent.
 - ``app_name``: ``{"name", "source"}``, the name the generators gave the app.

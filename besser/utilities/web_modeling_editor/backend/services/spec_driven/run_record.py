@@ -124,6 +124,10 @@ FINISHED_UNCLEAN = ("completed_with_blockers", "completed_unverified")
 # The record's outcome of a run that finished with every file as it was seeded.
 NO_CHANGE = "no_change"
 NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run started."
+# What the run card says, and the run records, when the GUI was left out of the run.
+GUI_LEFT_OUT_MESSAGE = ("The GUI diagram was left out of this run: its screens are bound to another class diagram "
+                        "than the one the run builds from. Set the GUI diagram's class diagram to include it.")
+GUI_LEFT_OUT_WARNING = "The GUI was left out: its screens are bound to another class diagram than the run's."
 
 
 def as_gap(gap) -> tuple[str, str, bool]:
@@ -170,6 +174,7 @@ _WARNINGS = (
     ("The customization loop stopped because repeated edits", _STOP_MESSAGES[STUCK]),
     ("The customization loop handed off to validation", _STOP_MESSAGES[HANDED_OFF]),
     ("The run was cancelled before", _STOP_MESSAGES[CANCELLED]),
+    ("The GUI diagram was left out of this run", GUI_LEFT_OUT_WARNING),
 )
 _ASSEMBLY_WARNING = "project diagram(s) could not be converted"
 

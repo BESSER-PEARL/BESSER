@@ -665,3 +665,23 @@ def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(t
     with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
         summary = fh.read()
     assert "- Not verified:" in summary and "- Changed: nothing" in summary
+
+
+def test_a_gui_left_out_for_another_class_diagram_is_a_warning_of_the_run(monkeypatch, orchestrator):
+    """Review of 5688c2137: a GUI bound to another class diagram left the run with only a log line,
+    so the user's GUI vanished from the app with no word in the run card, the recipe or the summary."""
+    import dataclasses
+
+    assemble = runner_module.assemble_models_from_project
+    monkeypatch.setattr(runner_module, "assemble_models_from_project",
+                        lambda *args: dataclasses.replace(assemble(*args), gui_left_out="gui1"))
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    frames = [_parse(frame) for frame in asyncio.run(seed._collect_frames(runner))]
+    run = frames[-1]["recipe"]["run"]
+
+    assert any(frame["event"] == "error" and frame["code"] == "INCOMPLETE" and "GUI" in frame["message"]
+               for frame in frames)
+    assert run_record.GUI_LEFT_OUT_WARNING in run["warnings"]
+    assert run["outcome"] == "completed"  # a warning, not a blocker
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        assert run_record.GUI_LEFT_OUT_WARNING in fh.read()

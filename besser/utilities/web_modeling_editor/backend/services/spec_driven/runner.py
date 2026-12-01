@@ -593,6 +593,8 @@ def run_summary_markdown(
             lines.append(f"- Not verified: {one_line(why)}")
         if run.get("outcome") == run_record.NO_CHANGE:
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
+        if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
+            lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
         if run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
             lines.append(f"- Not checked: the app's runtime ({one_line(RUNTIME_NOT_CHECKABLE)})")
@@ -1860,6 +1862,8 @@ class SmartGenerationRunner:
             yield self._sse(PhaseEvent(phase="select", message="Loading your app"))
         else:
             yield self._sse(PhaseEvent(phase="select", message="Selecting generator"))
+        if getattr(assembled, "gui_left_out", None):
+            yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.GUI_LEFT_OUT_MESSAGE))
         if assembly_issues:
             yield self._sse(PhaseUpdateEvent(
                 phase="select", details=json.dumps(assembled.summary(), ensure_ascii=True),

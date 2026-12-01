@@ -120,9 +120,10 @@ def test_the_section_counts_the_delivered_lines_by_author(orchestrator):
     run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
 
     lines = run["lines"]
-    assert list(lines) == ["total", "generator", "ai", "human", "unknown", "ai_this_run"]
+    assert list(lines) == ["total", "generator", "ai", "human", "unknown", "package_manager", "ai_external",
+                           "ai_this_run"]
     assert lines["total"] > 0
-    assert lines["total"] == lines["generator"] + lines["ai"] + lines["human"] + lines["unknown"]
+    assert lines["total"] == sum(lines[kind] for kind in list(lines)[1:-1])
     assert 0 < lines["ai_this_run"] <= lines["ai"]
 
 
@@ -306,7 +307,7 @@ def test_the_log_says_when_a_run_starts_and_ends_without_its_request(orchestrato
     assert "estimated_cost_usd=0.0100" in end and "blockers=0" in end
     assert "input_tokens=1200 output_tokens=340 cache_creation_tokens=5000 cache_read_tokens=42000" in end
     assert re.search(r"lines_total=[1-9]\d* lines_generator=\d+ lines_ai=[1-9]\d* lines_human=0 lines_unknown=\d+ "
-                     r"lines_ai_this_run=[1-9]\d* ", end), end
+                     r"lines_package_manager=\d+ lines_ai_external=0 lines_ai_this_run=[1-9]\d* ", end), end
     for line in (start, end):
         assert REQUEST not in line and KEY not in line
 
@@ -490,3 +491,86 @@ def test_a_failed_run_says_its_recipe_was_written_by_the_base_run(tmp_path, monk
     recipe = _parse(asyncio.run(seed._collect_frames(runner))[-1])["recipe"]
 
     assert recipe["record_run_id"] == base_id and recipe["run"]["run_id"] == runner.run_id
+
+
+# ---- Authorship: status, anchor, churn and named authors ----
+
+def _modify_from(tmp_path, base_dir, base_id="a" * 32):
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                   runtime=current_runtime(), base_run_id=base_id, mode="modify")
+    return runner, _run(runner)
+
+
+def test_the_section_says_how_attribution_went(tmp_path, orchestrator, monkeypatch):
+    """runner._package_result discarded the state when attribution failed, and a seed with no or an
+    untrusted state reset every line to unknown: no field said so, or why."""
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["attribution"] == {"status": "ok", "reason": None, "previous_state_run_id": None}
+
+    _, run = _modify_from(tmp_path, _make_base_dir(tmp_path))       # a base with no state
+    assert run["attribution"]["status"] == "reset_unknown"
+    assert run["attribution"]["reason"] == "the seed has no attribution state"
+
+    failed_base = _make_base_dir(tmp_path / "failed")
+    recipe_path = os.path.join(failed_base, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["run"] = {"run_id": "b" * 32, "attribution": {"status": "failed", "reason": "x"}}
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    _, run = _modify_from(tmp_path, failed_base, "b" * 32)
+    assert run["attribution"] == {"status": "reset_unknown", "reason": "the base run's attribution failed",
+                                  "previous_state_run_id": "b" * 32}
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(agent_trace, "reconcile_workspace", boom)
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["attribution"]["status"] == "failed" and run["lines"] is None
+    assert run["attribution"]["reason"] == "attributing the run's lines failed"
+
+
+def test_the_delivered_state_names_its_run_and_file_hashes(orchestrator):
+    """rectracker@9fd6ba6: .besser_attribution.json held no run id and no file hash to tell which tree it described."""
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    _run(runner)
+    with open(os.path.join(runner.temp_dir, agent_trace.ATTRIBUTION_FILENAME), encoding="utf-8") as fh:
+        state = json.load(fh)
+    assert state["run_id"] == runner.run_id and state["base_commit_sha"] is None
+    with open(os.path.join(runner.temp_dir, "NEW.md"), "rb") as fh:
+        assert state["files_sha256"]["NEW.md"] == hashlib.sha256(fh.read()).hexdigest()
+
+
+def test_each_run_records_its_churn_and_bytes_by_author(tmp_path, orchestrator):
+    """A run's trace held only the surviving lines per author, so what it rewrote or deleted was lost."""
+    base_dir = _make_base_dir(tmp_path)
+    agent_trace.record_generated_files(base_dir, ["app/main.py"], "backend")
+    runner, _ = _modify_from(tmp_path, base_dir)
+    meta = _trace(runner.temp_dir, runner.run_id)
+    assert meta["churn"]["files_added"] == 1 and meta["churn"]["added"]["ai"] == 1
+    assert meta["churn"]["removed_from"]["generator"] == 0 and meta["churn"]["files_deleted"] == 0
+    assert meta["bytes"]["generator"] == len("print('base app')\n") and meta["files"]["generator"] == 1
+
+
+def test_lines_changed_in_a_named_commit_since_the_last_run_go_to_its_author(tmp_path, orchestrator):
+    """The import fetched commits_since_run (sha, author) for the recap only; the seed credited
+    every changed line to one anonymous {kind: human}."""
+    base_dir = _make_base_dir(tmp_path)
+    agent_trace.record_generated_files(base_dir, ["app/main.py"], "backend")
+    with open(os.path.join(base_dir, "app", "main.py"), "a", encoding="utf-8") as fh:
+        fh.write("print('by hand')\n")
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["commits_since_run"] = [{"sha": "1" * 40, "message": "tweak", "author": "Ana",
+                                    "committed_at": "2026-11-01T10:00:00Z",
+                                    "contributor": {"kind": "human", "login": "ana"}, "files": ["app/main.py"]}]
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    runner, _ = _modify_from(tmp_path, base_dir)
+    state = agent_trace.AttributionState.load(runner.temp_dir)
+    owners = [state.contributors[i] for i in state.files["app/main.py"][1]]
+    assert owners[1] == {"kind": "human", "login": "ana", "commit_sha": "1" * 40,
+                         "committed_at": "2026-11-01T10:00:00Z"}

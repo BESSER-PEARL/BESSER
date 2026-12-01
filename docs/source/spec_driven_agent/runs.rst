@@ -488,16 +488,41 @@ lists each text file of the delivered tree with line ranges and who wrote them:
        scaffold repair, secret redaction) are attributed the same way, under
        the name of the step that wrote them, and so is a package manager's lock
        file (``package-lock.json``, ``yarn.lock``, ``poetry.lock``, ...)
-       whoever ran the install (``package_manager``).
+       whoever ran the install (``package_manager``), and the lines a GitHub
+       push writes (the README title of a new repository, ``.gitattributes``
+       entries; ``besser_push``). The contributor also carries
+       ``"org.besser-pearl": {"kind": "generator", "generator", "besser_version"}``:
+       Agent Trace 0.1 has no generator type, so ``unknown`` with a generator
+       is deterministic generator output, not unknown code.
    * - ``human``
      - On a run that continues from a previous run or a GitHub import: lines a
-       person changed in between.
+       person changed in between. When the run continues from a GitHub import,
+       a file changed by the commits of one person since the last run names
+       them under ``org.besser-pearl`` (``login``, ``commit_sha`` of the latest
+       such commit, ``committed_at``); a file two people changed stays anonymous.
+   * - ``ai`` with ``org.besser-pearl`` kind ``ai_external``
+     - Lines a commit made with another AI coding tool changed, named by its
+       ``AI-Tool`` trailer or the ``Co-authored-by`` address of a known tool
+       (``tool``: ``claude``, ``cursor``, ``copilot``, ...).
    * - ``unknown`` (no generator)
      - Code carried over from a repository pushed before attribution existed.
 
+A contributor restored from an earlier record (below) also carries
+``matched_from_trace``, the run whose record it came from.
+
 Ranges refer to the files as delivered and carry a ``content_hash``
 (``sha256:``) so moved code can be found again. ``metadata["org.besser-pearl"]``
-holds the run id, the base generator, the model id, line counts per kind, and
+holds the run id, the base generator, the model id, and per author
+(``generator``, ``ai``, ``human``, ``unknown``, ``package_manager`` for lock
+files, which no other count includes, and ``ai_external``): ``lines``,
+``bytes`` (each line with its line ending) and ``files`` (plus ``mixed`` for a
+file with several authors). ``not_attributed`` lists the files that have no
+line ranges, ``{"path", "bytes", "reason": "binary"|"too_large", "creator"}``,
+the creator taken from the recipe's ``output_files`` (their bytes and files
+count under it). ``churn`` is what this run changed since it started (after its
+seed): lines ``added`` per new author, lines ``removed_from`` per old author,
+and ``files_added``, ``files_deleted`` and ``files_modified``. A file entry
+carries ``moved_from`` when its lines were carried over from another path. Then
 the run's ledger: ``run`` (a copy of the recipe's run section, see
 :ref:`spec-driven-run-record`) and ``usage`` (the recipe's ``usage``). The
 recipe describes the latest run only, so these records are where each earlier
@@ -518,7 +543,20 @@ file was edited, as long as the line itself is unchanged. The record holds
 hashes only, never content, and goes into the GitHub push and the download ZIP
 beside the recipe, so a continue-from-GitHub run can tell a person's edits from
 the AI's. Binary files
-and files over 2 MB are not attributed. In files longer than 5,000 lines only
+and files over 2 MB are not attributed by line (see ``not_attributed``).
+A file that reappears at another path with the same content (a move or rename,
+by the agent or by hand between runs) keeps its lines' contributors. On a seed,
+a changed line whose range in an earlier record of ``.agent-trace/`` still has
+the same ``content_hash`` at the same lines keeps that record's author, the
+newest record first: agent output that came back through a hand push stays the
+agent's even when the state lost the file.
+
+The state file, as delivered, is anchored to the tree it describes:
+``run_id`` (the run that wrote it), ``base_commit_sha`` (the commit a GitHub
+push parented it on; ``null`` in a download), ``files_sha256`` (``path ->``
+sha256 of the whole file) and ``line_hash`` (the scheme of the per-line hashes:
+sha256 of the UTF-8 line without its line ending, first 12 hex digits). A
+reader can tell which files changed after it without BESSER. In files longer than 5,000 lines only
 the unchanged lines at the start and the end keep their contributor: a change
 in the middle gives every line from the first change to the last one to the
 new contributor (a full line diff of such files is too slow).
@@ -527,7 +565,11 @@ When attribution cannot be trusted (the state file is unreadable, or a
 generator's update failed), the run ships without a record and without
 ``.besser_attribution.json``, rather than with a record that credits someone
 else's lines to the AI; the next run on that code then starts from
-``unknown``. The record carries no ``vcs`` revision:
+``unknown``. The run section's ``attribution`` says how it went:
+``{"status": "ok"|"reset_unknown"|"untrusted_state"|"failed", "reason",
+"previous_state_run_id"}``: ``reset_unknown`` for a seed with no state
+(``reason`` says when the base run's own attribution failed), ``untrusted_state``
+for one it could not trust. The record carries no ``vcs`` revision:
 it is part of the commit it would have to name. Older traces in the repository
 are kept, and their ranges refer to the revision they were written for.
 
@@ -648,9 +690,11 @@ keys, always in this order:
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
-  Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``, and
-  ``ai_this_run`` (the part of ``ai`` this run wrote). ``null`` when the run has
+  Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``,
+  ``package_manager``, ``ai_external``, and ``ai_this_run`` (the part of ``ai``
+  this run wrote). ``null`` when the run has
   no Agent Trace record.
+- ``attribution``: how line attribution went (see :ref:`spec-driven-agent-trace`).
 - ``besser_version``, ``besser_build``, ``request_chars`` and ``request_sha256``
   (``sha256:<hex>`` of the request; the request itself is ``instructions``).
 - ``run_id``; ``started_at`` and ``ended_at``, the run's wall-clock start and

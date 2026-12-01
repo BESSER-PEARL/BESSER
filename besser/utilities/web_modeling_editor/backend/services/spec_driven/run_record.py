@@ -232,6 +232,10 @@ class RunFacts:
     archive_written: bool = False
     #: Lines of the delivered files per author, from the Agent Trace record; None without one.
     lines: Optional[dict] = None
+    #: How line attribution went: ``{"status": "ok"|"reset_unknown"|"untrusted_state"|"failed", "reason",
+    #: "previous_state_run_id"}``.
+    attribution: dict = field(default_factory=lambda: {"status": "ok", "reason": None,
+                                                       "previous_state_run_id": None})
 
     def saw_phase(self, phase: str) -> None:
         self.phase_started.setdefault(phase, time.monotonic())
@@ -375,6 +379,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
                          for kind, reason, off in facts.not_verified],
         "lines": facts.lines,
+        "attribution": dict(facts.attribution),
         "besser_version": get_besser_version(),
         "besser_build": get_build_sha(),
         "request_chars": request_chars,
@@ -395,7 +400,7 @@ def start_line(run_id: str, facts: RunFacts, *, provider: str, model: Optional[s
 
 # The recipe's ``usage`` names.
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
-_LINE_FIELDS = ("total", "generator", "ai", "human", "unknown", "ai_this_run")
+_LINE_FIELDS = ("total", "generator", "ai", "human", "unknown", "package_manager", "ai_external", "ai_this_run")
 
 
 def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:

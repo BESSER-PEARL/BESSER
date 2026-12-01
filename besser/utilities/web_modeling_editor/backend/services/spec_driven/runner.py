@@ -76,7 +76,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
-from besser.spec_driven_agent.run_recap import NO_RULES_STATED
+from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
@@ -1637,11 +1637,9 @@ class SmartGenerationRunner:
                         self._facts.seed_source = self._seed_source(base_entry, base_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
-                        self._attribution_ok = await self._runtime.run_blocking(
-                            agent_trace.seed_attribution,
-                            self.temp_dir,
-                            _EXCLUDED_OUTPUT_DIRS,
-                        )
+                        status = await self._runtime.run_blocking(self._seed_attribution)
+                        self._attribution_ok = status["status"] != "failed"
+                        self._facts.attribution = status
                         logger.info(
                             "smart-modify run %s seeded from base %s",
                             self.run_id, self._base_run_id,
@@ -2833,6 +2831,8 @@ class SmartGenerationRunner:
         # files that ship; written once the run section exists, which it keeps.
         # Best-effort: never blocks the download.
         trace_record = self._build_agent_trace(result_path, recipe) if attribution_ok else None
+        if trace_record is None and self._facts.attribution["status"] != "failed":
+            self._attribution_failed("building the Agent Trace record failed")
         try:
             verification = build_verification_report(
                 recipe, self.run_id if self.request.traceabilityEnabled else None)
@@ -2863,6 +2863,11 @@ class SmartGenerationRunner:
             # that misses someone's lines. The next run starts as "unknown".
             agent_trace.discard_attribution(result_path)
             recipe["run"]["lines"] = self._facts.lines = None
+            if self._facts.attribution["status"] != "failed":
+                self._attribution_failed("writing the Agent Trace record failed")
+            recipe["run"]["attribution"] = dict(self._facts.attribution)
+        else:
+            agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
         recipe["besser_version"] = get_besser_version()
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
@@ -3060,7 +3065,12 @@ class SmartGenerationRunner:
             return True
         except Exception:
             logger.exception("Line attribution failed for run %s", self.run_id)
+            self._attribution_failed("attributing the run's lines failed")
             return False
+
+    def _attribution_failed(self, reason: str) -> None:
+        """Record that the run ships no Agent Trace record, and why; the next run's lines start as unknown."""
+        self._facts.attribution = {**self._facts.attribution, "status": "failed", "reason": reason}
 
     def _build_agent_trace(self, result_path: str, recipe: dict) -> Optional[tuple[dict, dict]]:
         """This run's Agent Trace record and its AI-written share, or None when attribution failed."""
@@ -3070,6 +3080,7 @@ class SmartGenerationRunner:
                 agent_trace.generator_contributor("secret_redaction", get_besser_version()),
                 _EXCLUDED_OUTPUT_DIRS,
             )
+            output_files = recipe.get("output_files") if isinstance(recipe.get("output_files"), list) else []
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
@@ -3077,6 +3088,10 @@ class SmartGenerationRunner:
                 besser_version=get_besser_version(),
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
+                excluded=_EXCLUDED_OUTPUT_DIRS,
+                creators={f["path"]: f.get("source") for f in output_files
+                          if isinstance(f, dict) and isinstance(f.get("path"), str)},
+                before=agent_trace.load_start_state(result_path),
             )
             share = agent_trace.ai_share(state, self.run_id)
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
@@ -3133,6 +3148,22 @@ class SmartGenerationRunner:
         return {"kind": "github" if imported else "workspace" if base_dir is not None else "download",
                 "run_id": self._base_run_id,
                 "commit_sha": sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None}
+
+    def _seed_attribution(self) -> dict:
+        """Seed the line attribution, crediting what the commits since the base run's push changed
+        to their authors (a GitHub import lists them in the recipe), and say how it went."""
+        recipe = read_run_json(os.path.join(self.temp_dir, RECIPE_FILENAME))
+        recipe = recipe if isinstance(recipe, dict) else {}
+        status = agent_trace.seed_attribution_status(
+            self.temp_dir, _EXCLUDED_OUTPUT_DIRS, agent_trace.authors_from_commits(recipe.get(COMMITS_SINCE_RUN)))
+        base_run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+        base_attribution = base_run.get("attribution") if isinstance(base_run.get("attribution"), dict) else {}
+        if status["status"] == "reset_unknown" and base_attribution.get("status") == "failed":
+            base_id = base_run.get("run_id")
+            if not (isinstance(base_id, str) and re.fullmatch(r"[0-9a-f]{32}", base_id)):
+                base_id = None
+            status.update(reason="the base run's attribution failed", previous_state_run_id=base_id)
+        return status
 
     def _reset_temp_dir_after_failed_seed(self) -> None:
         """Wipe a partially-seeded temp dir and re-allocate a clean one.

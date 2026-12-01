@@ -485,6 +485,26 @@ def test_a_readme_whose_begin_marker_was_removed_gets_one_block_back(tmp_path):
     assert "Notes." in text and text.count("<!-- besser:end -->") == 1 and text.count("Built_with-BESSER") == 1
 
 
+def test_a_badge_moved_to_the_top_keeps_the_readme_when_the_begin_marker_is_gone(tmp_path):
+    """Review of 6ec622918: with the begin marker and the block's badge gone and a badge at the top,
+    the span ran from that badge to the end marker and a push or seed deleted the user's docs."""
+    from besser.utilities.provenance import add_readme_block, remove_readme_block, strip_besser_block
+    block = _todowindows_block()
+    badge = block.splitlines()[3]
+    remnant = block.replace("<!-- besser:begin -->\n", "").replace(badge + "\n", "")
+    readme = f"{badge}\n\n# My App\n\nLots of my own docs.\n\n{remnant}\n"
+    assert "Lots of my own docs." in strip_besser_block(readme)
+
+    (tmp_path / "README.md").write_text(readme, encoding="utf-8")
+    add_readme_block(str(tmp_path), block)
+    text = (tmp_path / "README.md").read_text(encoding="utf-8")
+    assert "Lots of my own docs." in text and text.count("<!-- besser:end -->") == 1
+
+    (tmp_path / "README.md").write_text(readme, encoding="utf-8")
+    remove_readme_block(str(tmp_path))
+    assert "Lots of my own docs." in (tmp_path / "README.md").read_text(encoding="utf-8")
+
+
 def test_a_repo_without_agents_md_gets_one_holding_the_block(tmp_path):
     from besser.utilities.provenance import add_agents_block
     add_agents_block(str(tmp_path), AGENTS_BLOCK)

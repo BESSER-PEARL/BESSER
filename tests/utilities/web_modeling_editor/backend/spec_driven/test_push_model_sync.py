@@ -192,3 +192,27 @@ def test_push_falls_back_to_request_export_when_no_delta(monkeypatch):
     assert fake.pushed_diagrams_json is not None
     assert fake.pushed_diagrams_json["name"] == "REQUEST_PROJECT"
     assert r.json()["project_export"] is None  # the editor already holds this model
+
+
+def test_push_keeps_the_chat_when_writing_the_run_export(monkeypatch):
+    """BESSER#853: the run's export is built from the generation payload, which
+    leaves the assistant conversation out. Pushing it must keep the chat the
+    editor sent, or a project opened from the repo on another device has none."""
+    run_id = "c" * 32
+    _seed_run(run_id, updated_export=_export("UPDATED_PROJECT"))
+    fake = _CapturingGitHubService()
+    _install(monkeypatch, fake)
+
+    conversation = {"turns": [{"role": "user", "content": "Build a library app"}]}
+    request_project = {**_export("REQUEST_PROJECT"), "assistantConversation": conversation}
+    body = {
+        "run_id": run_id,
+        # The editor sends a V2 envelope.
+        "projectExport": {"project": request_project, "version": "2.0.0"},
+        "deploy_config": {"repo_name": "my-generated-app"},
+    }
+    r = _post(body, headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200
+    assert fake.pushed_diagrams_json["name"] == "UPDATED_PROJECT"
+    assert fake.pushed_diagrams_json["assistantConversation"] == conversation
+    assert r.json()["project_export"]["assistantConversation"] == conversation

@@ -35,6 +35,7 @@ from besser.BUML.metamodel.uml_component import (
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
+    _PERMISSION_SUFFIX,
     agentic_edge_extra_tokens,
     apply_component_stereotype_tokens,
     parse_agentic_edge_kind,
@@ -301,6 +302,11 @@ def _build_component_relationship(rel_id: str, rel: dict, nodes_by_id: dict) -> 
         raise TypeError("stereotype must be a string.")
     free_form = stereotype.split()
     kind = parse_agentic_edge_kind(stereotype) if rel_type == "ComponentDependency" else None
+    if kind is not None and _PERMISSION_SUFFIX.search(stereotype):
+        # Permissions were retired; the editor strips the suffix when it loads the edge.
+        logger.warning("Component relationship %s: dropping the retired permission suffix from %r.",
+                       rel_id, stereotype)
+        stereotype = _PERMISSION_SUFFIX.sub(" ", stereotype)
 
     if "interfaceBinding" in rel and kind is None:
         raise ValueError("interfaceBinding belongs on a KNOWS or USES dependency.")

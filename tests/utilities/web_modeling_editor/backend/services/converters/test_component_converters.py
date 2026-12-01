@@ -475,9 +475,10 @@ class TestRoundTrip:
         with pytest.raises(ValueError, match=diagnostic):
             component_model_to_code(model)
 
+    def test_json_rejects_an_ambiguous_agentic_edge_stereotype(self, agentic_component_diagram):
         rel = agentic_component_diagram["model"]["relationships"]["rel-submits"]
-        rel["stereotype"] = f"submits {extra}"
-        with pytest.raises(ConversionError, match=f"rel-submits.*{diagnostic}"):
+        rel["stereotype"] = "submits «SUPERVISES»,audited"
+        with pytest.raises(ConversionError, match="rel-submits.*kind"):
             process_component_diagram(agentic_component_diagram)
 
     @pytest.mark.parametrize("kind", ["has", "delegates", "revises", "granted", "implements"])
@@ -489,11 +490,26 @@ class TestRoundTrip:
         assert type(dependency) is ComponentDependency
         assert dependency.stereotypes == [kind]
 
-    def test_permission_suffix_is_rejected(self, agentic_component_diagram):
-        rel = agentic_component_diagram["model"]["relationships"]["rel-submits"]
-        rel["stereotype"] = "submits {permission: repo:read}"
-        with pytest.raises(ConversionError, match="rel-submits.*permission"):
-            process_component_diagram(agentic_component_diagram)
+    @pytest.mark.parametrize(("stereotype", "source_role", "target_role"), [
+        ("submits", "solution", "supervision"),
+        ("supervises", "supervision", "solution"),
+        ("collaborates", "solution", "solution"),
+    ])
+    def test_json_drops_a_legacy_permission_suffix_like_the_editor(
+        self, agentic_component_diagram, stereotype, source_role, target_role,
+    ):
+        # Stored diagrams from before the permission API still carry the suffix; the editor strips it.
+        wire = agentic_component_diagram["model"]
+        wire["elements"]["elem-orchestrator-agent"]["stereotype"] = source_role
+        wire["elements"]["elem-worker-agent"]["stereotype"] = target_role
+        wire["relationships"]["rel-submits"]["stereotype"] = f"{stereotype} {{permission: repo:merge}}"
+
+        model = process_component_diagram(agentic_component_diagram)
+        edge, = model.agentic_edges()
+        assert edge.kind is AgenticEdgeKind(stereotype)
+        assert edge.stereotypes == []
+        assert model.validate()["success"]
+        assert "permission" not in component_model_to_code(model).lower()
 
     @pytest.mark.parametrize("direction", ["directed", "reciprocal"])
     def test_explicit_collaboration_direction_round_trips_in_json(self, agentic_component_diagram, direction):

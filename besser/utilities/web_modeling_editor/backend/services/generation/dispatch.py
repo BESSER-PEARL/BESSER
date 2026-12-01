@@ -22,7 +22,11 @@ import tempfile
 import uuid
 from typing import Optional, Tuple
 
+from fastapi import HTTPException
+
 from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.generators.agents.agent_personalization import _resolve_openai_api_key
+from besser.generators.gui.gui_audio import ReadAloudAudioError
 from besser.utilities.secret_redaction import sanitize_config
 from besser.utilities.web_modeling_editor.backend.config import (
     SUPPORTED_GENERATORS,
@@ -100,6 +104,9 @@ from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_ut
 )
 
 logger = logging.getLogger(__name__)
+
+# HTTP status of "read-aloud audio could not be generated" (see ``_run_web_app_generator``).
+READ_ALOUD_AUDIO_STATUS = 409
 
 async def generate_from_project(input_data: ProjectInput) -> Generation:
     """Generate from a project: generators that need several diagrams (Web App,
@@ -295,6 +302,11 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
     # profile), each already resolved page-by-page. When absent, we generate a
     # single app from the GUI diagram's own model (unchanged behavior).
     web_app_versions = config.get("webAppVersions") if isinstance(config, dict) else None
+    # Read-aloud audio is synthesized while generating, on the key sent with the
+    # request (else the server's). ``readAloudAudio: false`` is the user's answer
+    # to "generate without audio?" after the first attempt could not produce it.
+    read_aloud_audio = not (isinstance(config, dict) and config.get("readAloudAudio") is False)
+    audio_api_key = _resolve_openai_api_key(config=config) if isinstance(config, dict) else None
     if web_app_versions:
         version_specs = [
             (str(v.get("slug") or f"version-{i + 1}"), v.get("guiModel"))
@@ -365,6 +377,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
                 buml_model, gui_model, generator_class, out_dir,
                 agent_models=agent_models, agent_configs=agent_configs,
                 agent_config_yamls=agent_config_yamls, app_name=input_data.name,
+                read_aloud_audio=read_aloud_audio, openai_api_key=audio_api_key,
             ))
 
         options = {"versions": ", ".join(slug for slug, _ in version_specs)} if multi else None
@@ -872,7 +885,7 @@ async def _generate_qiskit(json_data: dict, generator_class, config: dict, temp_
 
 async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir: str,
                                  agent_models=None, agent_configs=None, agent_config_yamls=None,
-                                 app_name=None):
+                                 app_name=None, read_aloud_audio=True, openai_api_key=None):
     """Run the web app generator into ``out_dir`` WITHOUT zipping, and return it (its traces).
 
     Each personalization version is generated into its own subdirectory
@@ -883,8 +896,14 @@ async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir
         buml_model, gui_model, output_dir=out_dir,
         agent_models=agent_models, agent_configs=agent_configs,
         agent_config_yamls=agent_config_yamls, app_name=app_name,
+        read_aloud_audio=read_aloud_audio, openai_api_key=openai_api_key,
     )
-    await asyncio.to_thread(generator_instance.generate)
+    try:
+        await asyncio.to_thread(generator_instance.generate)
+    except ReadAloudAudioError as error:
+        # 409: the request is fine but audio cannot be made; the editor asks whether
+        # to generate again without audio (``readAloudAudio: false``).
+        raise HTTPException(status_code=READ_ALOUD_AUDIO_STATUS, detail=str(error)) from error
     return generator_instance
 
 

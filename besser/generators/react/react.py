@@ -47,8 +47,17 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
 
     regenerable = True
 
-    def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None):
+    def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
+                 read_aloud_audio: bool = True, openai_api_key: str = None):
+        """
+        ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
+        step that calls an external service). When no TTS key is available this raises
+        ``ReadAloudAudioError``; pass ``False`` to generate the app without audio.
+        ``openai_api_key``: key for that call; falls back to ``OPENAI_API_KEY``.
+        """
         super().__init__(model, output_dir)
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
         self.gui_model = gui_model
         # The application's name as its users see it (browser tab, README)
         self.app_name = app_name

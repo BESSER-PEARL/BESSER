@@ -92,6 +92,42 @@ def test_generated_read_aloud_synthesizes_final_text_without_preview_cache(domai
     assert provider.text2speech.call_args.args[0] == text.content
 
 
+def _read_aloud_text(gui_model, content='Hello World everyone'):
+    text = next(iter(next(iter(next(iter(gui_model.modules)).screens)).view_elements))
+    text.content = content
+    text.custom_attributes = {'data-besser-read-aloud': 'true'}
+    return text
+
+
+def test_read_aloud_without_tts_key_raises_so_the_caller_can_ask(domain_model, gui_model, tmp_path, monkeypatch):
+    from besser.generators.gui.gui_audio import ReadAloudAudioError
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('BESSER_GUI_TTS_PROVIDER', raising=False)
+    _read_aloud_text(gui_model)
+    with pytest.raises(ReadAloudAudioError):
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+
+
+def test_read_aloud_audio_can_be_skipped_without_any_tts_call(domain_model, gui_model, tmp_path):
+    _read_aloud_text(gui_model)
+    with patch('besser.generators.gui.tts.create_text2speech') as create:
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                       read_aloud_audio=False).generate()
+    create.assert_not_called()
+    page = next((tmp_path / 'app' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
+    assert '<ReadAloud' not in page and 'Hello World everyone' in page
+
+
+def test_read_aloud_page_over_the_cap_is_refused_before_any_tts_call(domain_model, gui_model, tmp_path):
+    from besser.generators.gui.gui_audio import MAX_AUDIO_CHARS, ReadAloudAudioError
+    _read_aloud_text(gui_model, 'word ' * (MAX_AUDIO_CHARS // 5 + 10))
+    provider = SimpleNamespace(configuration={'provider': 'fake'}, text2speech=MagicMock())
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=provider):
+        with pytest.raises(ReadAloudAudioError, match='too much read-aloud text'):
+            ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+    provider.text2speech.assert_not_called()
+
+
 def test_react_generator_generate(domain_model, gui_model, tmpdir):
     """Test that generate() runs without errors and produces output files."""
     output_dir = tmpdir.mkdir("output")

@@ -39,6 +39,9 @@ class _PageRenderContext:
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
+        # Read-aloud audio requested on this page (capped like the design-time preview)
+        self.audio_blocks: int = 0
+        self.audio_chars: int = 0
 
 
 class PageBuilderMixin:
@@ -282,14 +285,31 @@ class PageBuilderMixin:
             attributes.pop("data-besser-audio", None)  # Ignore legacy backend cache references.
             props = self._build_element_props(component_id, class_list, style, attributes, None)
             text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
-            if attributes.get("data-besser-read-aloud") in (True, "true"):
-                from besser.generators.gui.gui_audio import reading_text, synthesize_audio_text, audio_signature
+            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", True):
+                from besser.generators.gui.gui_audio import (
+                    MAX_AUDIO_BLOCKS, MAX_AUDIO_CHARS, ReadAloudAudioError,
+                    reading_text, synthesize_audio_text, audio_signature,
+                )
                 from besser.generators.gui.tts import create_text2speech
                 spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
                 if spoken_content:
+                    context.audio_blocks += 1
+                    context.audio_chars += len(spoken_content)
+                    if context.audio_blocks > MAX_AUDIO_BLOCKS or context.audio_chars > MAX_AUDIO_CHARS:
+                        raise ReadAloudAudioError(
+                            "A page has too much read-aloud text for audio generation "
+                            f"(at most {MAX_AUDIO_BLOCKS} text blocks and {MAX_AUDIO_CHARS} characters per page). "
+                            "Split the page or turn read-aloud off for some texts."
+                        )
                     provider = getattr(self, "_gui_tts_provider", None)
                     if provider is None:
-                        provider = self._gui_tts_provider = create_text2speech()
+                        try:
+                            provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
+                        except ValueError as error:
+                            raise ReadAloudAudioError(
+                                "Read-aloud audio needs a text-to-speech service, but none is available "
+                                "(no OpenAI API key is configured)."
+                            ) from error
                     language = attributes.get("lang")
                     asset_id = audio_signature(spoken_content, language, provider.configuration)
                     audio_dir = self.build_generation_path("public/audio")

@@ -35,12 +35,13 @@ def log_text2speech_environment(logger) -> None:
                        "Check the selected provider's environment settings.")
 
 
-def create_text2speech() -> Text2Speech:
+def create_text2speech(api_key: str | None = None) -> Text2Speech:
+    """``api_key`` overrides ``OPENAI_API_KEY`` for the OpenAI provider (a key supplied with the request)."""
     provider = os.getenv("BESSER_GUI_TTS_PROVIDER", "").strip().lower() or "openai"
     if provider == "openai":
         from .openai import OpenAIText2Speech
         model = os.getenv("BESSER_GUI_TTS_MODEL", "gpt-4o-mini-tts")
-        return OpenAIText2Speech(api_key=os.getenv("OPENAI_API_KEY", ""),
+        return OpenAIText2Speech(api_key=(api_key or "").strip() or os.getenv("OPENAI_API_KEY", ""),
             model=model, voice=os.getenv("BESSER_GUI_TTS_VOICE", "coral" if model == "gpt-4o-mini-tts" else "alloy"),
             speed=float(os.getenv("BESSER_GUI_TTS_SPEED", "1")))
     if provider == "piper":

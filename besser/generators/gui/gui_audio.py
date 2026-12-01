@@ -9,6 +9,17 @@ from copy import deepcopy
 from .gui_personalization import _ReadingText, _PROTECTED
 from .tts import Text2Speech
 
+# Per-page ceiling shared by the design-time preview and the web-app generation.
+MAX_AUDIO_BLOCKS = 128
+MAX_AUDIO_CHARS = 80000
+
+
+class ReadAloudAudioError(RuntimeError):
+    """Read-aloud audio cannot be produced while generating (no TTS key, or the page is too large).
+
+    The caller may offer to generate the app without audio instead.
+    """
+
 def reading_text(component):
     if not isinstance(component, dict):
         return None
@@ -73,8 +84,8 @@ def _combine_wav(clips):
 
 
 def synthesize_audio_text(text, provider: Text2Speech, *, language=None):
-    if not isinstance(text, str) or not text.strip() or len(text) > 80000:
-        raise ValueError("Audio text must be nonempty and at most 80000 characters")
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_AUDIO_CHARS:
+        raise ValueError(f"Audio text must be nonempty and at most {MAX_AUDIO_CHARS} characters")
     return _combine_wav([provider.text2speech(chunk, language) for chunk in _chunks(text)])
 
 
@@ -109,7 +120,7 @@ def generate_gui_audio(gui_page, provider: Text2Speech, *, language=None):
 
     for index, component in enumerate(page["components"]):
         visit(component, f"components[{index}]")
-    if len(blocks) > 128 or sum(len(text) for _, _, text in blocks) > 80000:
+    if len(blocks) > MAX_AUDIO_BLOCKS or sum(len(text) for _, _, text in blocks) > MAX_AUDIO_CHARS:
         raise ValueError("This page is too large for one audio generation request; split it into smaller pages")
     clips = []
     clips_by_signature = {}

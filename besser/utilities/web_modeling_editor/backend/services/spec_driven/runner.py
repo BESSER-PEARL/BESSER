@@ -3266,7 +3266,8 @@ class SmartGenerationRunner:
         """Write this run's Agent Trace record with its run section and usage, which only this
         file keeps once a later run rewrites the recipe; returns the AI-written share."""
         record, share = built
-        record["metadata"][agent_trace.METADATA_KEY].update(run=recipe.get("run"), usage=recipe.get("usage"))
+        copied, _ = self._redacted_record({"run": recipe.get("run"), "usage": recipe.get("usage")}, result_path)
+        record["metadata"][agent_trace.METADATA_KEY].update(copied)
         try:
             path = agent_trace.write_trace_record(result_path, record, self.run_id)
         except Exception:

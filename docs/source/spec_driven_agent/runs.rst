@@ -526,7 +526,8 @@ seed): lines ``added`` per new author, lines ``removed_from`` per old author,
 and ``files_added``, ``files_deleted`` and ``files_modified``. A file entry
 carries ``moved_from`` when its lines were carried over from another path. Then
 the run's ledger: ``run`` (a copy of the recipe's run section, see
-:ref:`spec-driven-run-record`) and ``usage`` (the recipe's ``usage``). The
+:ref:`spec-driven-run-record`) and ``usage`` (the recipe's ``usage``), both
+redacted as the recipe is. The
 recipe describes the latest run only, so these records are where each earlier
 run's tokens, cost, models, mode, base run and outcome stay, also when several
 runs go out in one push or one download; no record is ever removed.

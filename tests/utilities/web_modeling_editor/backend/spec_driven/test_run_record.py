@@ -698,3 +698,20 @@ def test_the_recipe_keeps_ordinary_text_that_looks_like_an_env_line(monkeypatch,
     with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
         recipe = json.load(fh)
     assert recipe["instructions"] == request_text
+
+
+def test_the_trace_records_copy_of_the_run_is_redacted_like_the_recipe(orchestrator):
+    """Review: .agent-trace/<run>.json took the run section before the recipe's last redaction, so a
+    diagram titled with the user's own key (no known prefix) stayed in the pushed trace record."""
+    key = "plainkey0123456789abcdefNOPREFIX"
+    request = _build_request(api_key=key)
+    request.project.diagrams["ClassDiagram"][0].title = f"Library {key}"
+    runner = SmartGenerationRunner(request, runtime=current_runtime())
+    run = _run(runner)
+
+    assert key not in json.dumps(run)
+    with open(os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME, f"{runner.run_id}.json"),
+              encoding="utf-8") as fh:
+        record = fh.read()
+    assert "Library" in record and key not in record
+

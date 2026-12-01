@@ -318,7 +318,19 @@ logged as a warning and recorded as a code in the trace's ``run_start`` event
 (``model_sync_error``) and in the recipe (``model_sync_error_code``, with a fixed
 sentence in ``model_sync_error``): ``quota_exhausted``, ``rate_limited``,
 ``key_refused``, ``model_not_found``, ``request_rejected``, ``provider_error`` or
-``failed``. The provider's own error text goes only to the server log.
+``failed``. The provider's own error text goes only to the server log. An
+endpoint that refuses a forced tool (a 400 on ``tool_choice``, such as one that
+allows only ``"auto"``) is asked once more with ``tool_choice`` ``auto``.
+
+Every recipe says how model sync went, in ``model_sync``: ``status``
+(``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
+``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
+``no_new_classes``, ``no_answer``, ``llm_error`` or ``serialise_failed``;
+``null`` when synced), ``added_classes`` (the names of the classes it added),
+``not_covered`` (what model sync never changes: ``attributes_of_existing_classes``,
+``associations``, ``gui`` and ``other_diagrams``) and, on ``llm_error``, the
+``error_code`` above. A failure and the classes added are also a line of the
+*This run* section of ``BESSER_GENERATION.md``.
 
 Storage and lifecycle
 ---------------------

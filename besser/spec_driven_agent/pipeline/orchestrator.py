@@ -317,7 +317,7 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 
 
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
-from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin
+from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
 from besser.spec_driven_agent.settings import AgentSettings
@@ -812,6 +812,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._seed_llm_modified: set[str] = set()
         # Why the model-sync call failed, for the trace and the recipe.
         self._model_sync_error: str | None = None
+        # How model sync went (``ModifyRunMixin._derive_and_apply_model_deltas``), for the recipe.
+        self._model_sync: dict = model_sync_record("not_applicable", "from_scratch")
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
@@ -6386,6 +6388,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # recipe's flattened summaries.
             "trace_file": TRACE_FILENAME if self._trace.path else None,
         }
+        recipe["model_sync"] = self._model_sync
         if self._model_sync_error:
             code = self._model_sync_error if self._model_sync_error in MODEL_SYNC_ERRORS else "failed"
             recipe["model_sync_error"] = MODEL_SYNC_ERRORS[code]

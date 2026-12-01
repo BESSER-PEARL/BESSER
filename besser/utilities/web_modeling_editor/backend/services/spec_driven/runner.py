@@ -65,6 +65,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     INSTALLED_AND_BUILT_DIRS,
     is_excluded_output_file as _is_excluded_output_file,
 )
+from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.requirements_ledger import (
@@ -485,6 +486,9 @@ def run_changes(recipe: dict) -> dict:
 
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
+# ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
+_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the list of classes",
+                        "serialise_failed": "the updated class diagram could not be written"}
 
 
 # Paths ``excluded_from_delivery`` lists; ``count`` has them all.
@@ -593,6 +597,13 @@ def run_summary_markdown(
         if off:
             lines.append("- Checks off on this server: " + "; ".join(
                 f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") == "failed":
+        reason = MODEL_SYNC_ERRORS.get(sync.get("error_code")) or _MODEL_SYNC_FAILURES.get(sync.get("reason"))
+        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack classes this "
+                     "run's request implies")
+    elif sync.get("status") == "synced" and isinstance(sync.get("added_classes"), list):
+        lines.append(f"- Model sync: added {', '.join(map(one_line, sync['added_classes']))} to the class diagram")
     if readme:
         lines.append("- How to run it: see `README.md`")
     lines.append(

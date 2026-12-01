@@ -103,6 +103,23 @@ MODEL_SYNC_ERRORS = {
 }
 
 
+# What model sync never changes: it only adds classes the request implies.
+MODEL_SYNC_NOT_COVERED = ("attributes_of_existing_classes", "associations", "gui", "other_diagrams")
+
+
+def model_sync_record(status: str, reason: str | None, added: list[str] | None = None, **extra) -> dict:
+    """The recipe's ``model_sync``. ``status``: ``synced``, ``skipped``, ``empty``, ``failed`` or
+    ``not_applicable``; ``reason``: ``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
+    ``no_new_classes``, ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced)."""
+    return {"status": status, "reason": reason, "added_classes": list(added or []),
+            "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
+
+
+def _rejects_forced_tool(error: Exception) -> bool:
+    """A 400 that refuses ``tool_choice`` naming a tool (an endpoint that allows only "auto")."""
+    return status_code(error) == 400 and "tool_choice" in str(error).lower()
+
+
 def model_sync_error_code(error: Exception) -> str:
     """The ``MODEL_SYNC_ERRORS`` code of a failed model-sync call."""
     status = status_code(error)
@@ -842,6 +859,7 @@ class ModifyRunMixin:
             "model_sync_classes": self._model_sync_classes,
             "updated_project_export": self._updated_project_export,
             "model_sync_error": self._model_sync_error,
+            "model_sync": self._model_sync,
             "seed_source_hashes": self._seed_source_hashes,
             "regenerated_files": self._regenerated_files,
             "previous_verdicts": self._previous_verdicts,
@@ -884,6 +902,9 @@ class ModifyRunMixin:
         export = state.get("updated_project_export")
         self._updated_project_export = export if isinstance(export, dict) else None
         self._model_sync_error = state.get("model_sync_error")
+        sync = state.get("model_sync")
+        if isinstance(sync, dict):
+            self._model_sync = sync
         hashes = state.get("seed_source_hashes")
         self._seed_source_hashes = hashes if isinstance(hashes, dict) else None
         self._regenerated_files = [
@@ -1126,13 +1147,13 @@ class ModifyRunMixin:
         """
         # Class-diagram only: nothing to sync without a domain model.
         if self.domain_model is None:
+            self._model_sync = model_sync_record("not_applicable", "no_class_diagram")
             return
         # Skip mock/duck-typed clients that don't look like a real provider
         # (mirrors _select_generator_with_llm's gate). Keeps the full
         # modify() loop deterministic under a scripted test client.
-        if not hasattr(self.client, "_client"):
-            return
-        if not self._client_supports_structured_chat():
+        if not hasattr(self.client, "_client") or not self._client_supports_structured_chat():
+            self._model_sync = model_sync_record("skipped", "client_unsupported")
             return
 
         try:
@@ -1144,15 +1165,21 @@ class ModifyRunMixin:
                 "model sync: %s", exc, exc_info=True,
             )
             self._model_sync_error = model_sync_error_code(exc)
+            self._model_sync = model_sync_record("failed", "llm_error", error_code=self._model_sync_error)
             return
 
-        if not new_classes:
+        if new_classes is None:
+            logger.warning("modify: the model-sync answer called no tool; proceeding without model sync")
+            self._model_sync = model_sync_record("failed", "no_answer")
             return
-
-        added = self._apply_new_classes(new_classes)
+        before = {c.name for c in self.domain_model.get_classes()}
+        added = self._apply_new_classes(new_classes) if new_classes else 0
         if added == 0:
+            self._model_sync = model_sync_record("empty", "no_new_classes")
             return
         self._model_sync_classes = new_classes
+        added_names = sorted({c.name for c in self.domain_model.get_classes()} - before)
+        self._model_sync = model_sync_record("synced", None, added_names)
 
         logger.info("modify: model-sync added %d new class(es)", added)
 
@@ -1175,13 +1202,15 @@ class ModifyRunMixin:
                 "fall back to the request's projectExport", exc_info=True,
             )
             self._updated_project_export = None
+            self._model_sync = model_sync_record("failed", "serialise_failed", added_names)
 
     def _request_model_deltas(self, instructions: str) -> list[dict]:
         """Structured LLM call returning ``new_classes`` implied by the edit.
 
         Uses the same forced-tool structured-prediction infra as
         ``_select_generator_structured``. Returns a (possibly empty) list
-        of ``{"name": str, "attributes": [{"name": str, "type": str}]}``.
+        of ``{"name": str, "attributes": [{"name": str, "type": str}]}``,
+        or None when the answer called no tool.
         """
         existing = sorted(c.name for c in self.domain_model.get_classes())
         delta_tool = {
@@ -1237,16 +1266,7 @@ class ModifyRunMixin:
         # primary, as the generator selection does.
         for model_override in dict.fromkeys([planning_model, None]):
             try:
-                response = self.client.chat(
-                    system=(
-                        "You extract new domain-model entities implied by a code "
-                        "modification. Call derive_model_deltas with your answer."
-                    ),
-                    messages=[{"role": "user", "content": prompt}],
-                    tools=[delta_tool],
-                    force_tool="derive_model_deltas",
-                    model_override=model_override,
-                )
+                response = self._model_deltas_call(prompt, delta_tool, model_override)
                 break
             except Exception as exc:
                 if model_override is None:
@@ -1267,7 +1287,26 @@ class ModifyRunMixin:
             classes = (payload or {}).get("new_classes", [])
             if isinstance(classes, list):
                 return classes
-        return []
+        return None
+
+    def _model_deltas_call(self, prompt: str, tool: dict, model_override: str | None) -> dict:
+        """The model-sync call, forcing ``tool``; asked again with ``tool_choice`` auto when the
+        endpoint refuses a forced tool."""
+        call = dict(
+            system=("You extract new domain-model entities implied by a code "
+                    "modification. Call derive_model_deltas with your answer."),
+            messages=[{"role": "user", "content": prompt}],
+            tools=[tool],
+            model_override=model_override,
+        )
+        try:
+            return self.client.chat(**call, force_tool=tool["name"])
+        except Exception as exc:
+            if not _rejects_forced_tool(exc):
+                raise
+            logger.warning("modify: the model-sync call was refused a forced tool; asking again with "
+                           "tool_choice auto")
+            return self.client.chat(**call)
 
     def _apply_new_classes(self, new_classes: list[dict]) -> int:
         """Apply ``new_classes`` to ``self.domain_model`` in place.

@@ -6343,9 +6343,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The user's requirements with the last Phase 3 verdict on each:
             # what was NOT built is read here, not inferred from the code.
             # The file hashes stay out: only this run's kept-verdict check reads them.
-            "requirements": _requirements_ledger.with_verification_levels(
+            "requirements": _requirements_ledger.with_life_cycle(_requirements_ledger.with_verification_levels(
                 _requirements_ledger.without_fingerprints(self._recorded_verdicts()), self.output_dir,
-                **self._checks_that_ran()),
+                **self._checks_that_ran()), self._previous_verdicts, self.run_id or None, self._replaced_ids),
             # False: the request and the model state no business rule, so none was checked.
             "business_rules_stated": self._business_rules_stated(),
             # "editor" when the ledger is the modeling assistant's extraction

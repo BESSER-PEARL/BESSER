@@ -1155,6 +1155,22 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   ask to retry or finish earlier work, these requirements are this run's own
   instead: judged, and blockers while unmet. The incomplete-extraction gate and
   the requirements derived from the model or the agent are never carried this way.
+- a requirement the messages of an earlier run changed, restated or removed (it
+  has ``retired_in_run``) stays retired in every later run: unmet, it is a warning,
+  ``requirement changed by an earlier message:``, never open from the previous
+  run and never a blocker, also when the new messages ask to finish earlier work.
+
+Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
+``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
+``not_provable`` (see below) or ``out_of_scope``. ``open_since_previous_run`` and
+``changed_by_newer_message`` mark an unmet one as described above
+(``changed_by_earlier_message`` too for one retired earlier), and
+``verification`` says what checked an implemented one (below). Its life cycle,
+by run id: ``introduced_in_run`` (the run that first recorded it in this ledger;
+``null`` when that run's recipe predates the field), ``last_judged_in_run`` (the
+run whose judge gave the verdict: a verdict kept because its files did not change
+keeps its run) and ``retired_in_run`` (the run whose messages changed, restated or
+removed it; absent while it stands).
 
 Known limit: the files a verdict rests on are the files it cites, their local
 imports and the entry files that mount them. A frontend screen that reaches the

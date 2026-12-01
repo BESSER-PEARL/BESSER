@@ -562,8 +562,9 @@ Backend-side notes that do not belong in the contract:
   run has no README gets one titled with the repo name, followed by the
   project's description (left out when blank) and the date it was generated.
   Each push renders the block again in
-  place, and a run seeded from the repo starts without it, so its lines are never
-  attributed to a person.
+  place, also when an edit removed only its begin marker (the block then starts
+  at its rule and badge), and a run seeded from the repo starts without it, so
+  its lines are never attributed to a person.
 - ``/spec-driven/push-to-github``, ``/spec-driven/import-github-run`` and
   ``/spec-driven/import-generated-code`` require the ``X-GitHub-Session``
   header, like the other GitHub endpoints below.

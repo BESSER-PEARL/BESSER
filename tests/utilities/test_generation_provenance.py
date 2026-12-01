@@ -465,6 +465,26 @@ def test_a_stray_begin_marker_in_a_readme_loses_nothing_over_two_pushes(tmp_path
     assert "How to run it." in strip_besser_block(text)
 
 
+def test_a_readme_whose_begin_marker_was_removed_gets_one_block_back(tmp_path):
+    """rectracker@62f5cba: a README edit dropped only `<!-- besser:begin -->`; the badge, the links and
+    `<!-- besser:end -->` stayed, and the next push appended a second block below them."""
+    from besser.utilities.provenance import add_readme_block, remove_readme_block, with_besser_block
+    whole = with_besser_block(AGENT_README, _todowindows_block())
+    (tmp_path / "README.md").write_text(whole.replace("<!-- besser:begin -->\n", ""), encoding="utf-8")
+
+    add_readme_block(str(tmp_path), _todowindows_block())
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == whole
+
+    (tmp_path / "README.md").write_text(whole.replace("<!-- besser:begin -->\n", ""), encoding="utf-8")
+    remove_readme_block(str(tmp_path))
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == AGENT_README
+
+    (tmp_path / "README.md").write_text("# App\n\nNotes.\n<!-- besser:end -->\n", encoding="utf-8")
+    add_readme_block(str(tmp_path), _todowindows_block())
+    text = (tmp_path / "README.md").read_text(encoding="utf-8")
+    assert "Notes." in text and text.count("<!-- besser:end -->") == 1 and text.count("Built_with-BESSER") == 1
+
+
 def test_a_repo_without_agents_md_gets_one_holding_the_block(tmp_path):
     from besser.utilities.provenance import add_agents_block
     add_agents_block(str(tmp_path), AGENTS_BLOCK)

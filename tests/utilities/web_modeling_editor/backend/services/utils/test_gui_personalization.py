@@ -17,6 +17,8 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     GenerationError,
 )
 
+from besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils import GUI_CONTENT_SYSTEM_PROMPT, GUI_SUMMARY_SYSTEM_PROMPT
+
 MODULE = "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils"
 
 _PAGE = {"components": [{"type": "text", "content": "Hello"}], "css": []}
@@ -57,16 +59,17 @@ class TestPersonalizeGuiPageBehavior:
         from besser.utilities.web_modeling_editor.backend.routers.generation_router import personalize_gui_page as endpoint
         long_text = " ".join(["Keep your appointment details available before you travel."] * 20)
         page = {"components": [{"type": "text", "content": long_text}], "css": []}
-        with patch("besser.generators.gui.gui_personalization.call_openai_chat", return_value='{"summaries": [{"heading": "Summary", "text": "Keep your details ready."}]}'), patch(
-            f"{MODULE}.call_openai_chat"
-        ) as general, patch(f"{MODULE}.generate_user_profile_document") as profile:
+        with patch(f"{MODULE}.call_openai_chat", return_value='{"summaries": [{"heading": "Summary", "text": "Keep your details ready."}]}') as chat, patch(
+            f"{MODULE}.generate_user_profile_document"
+        ) as profile:
             result = asyncio.run(endpoint({
                 "guiPage": page, "userProfileModel": _PROFILE, "adaptFromProfile": False,
                 "guiPersonalization": {"content": {"summarizeLongContent": True}},
             }))
         assert result["guiPage"]["components"][1]["content"] == long_text
         assert "Keep your details ready." in result["guiPage"]["components"][0]["content"]
-        general.assert_not_called()
+        # Only the summary call: the general profile-driven adaptation is skipped.
+        assert [call.args[0] for call in chat.call_args_list] == [GUI_SUMMARY_SYSTEM_PROMPT]
         profile.assert_not_called()
 
     def test_summaries_receive_final_personalized_text(self):
@@ -82,8 +85,8 @@ class TestPersonalizeGuiPageBehavior:
         from besser.utilities.web_modeling_editor.backend.routers.generation_router import personalize_gui_page as endpoint
         profile_document = {"mobility": "limited"}
         with patch(f"{MODULE}.generate_user_profile_document", return_value=profile_document) as profile, patch(
-            "besser.generators.gui.gui_personalization.call_openai_chat", return_value='{"texts": ["Hi Alice"]}'
-        ) as content, patch(f"{MODULE}.call_openai_chat") as general:
+            f"{MODULE}.call_openai_chat", return_value='{"texts": ["Hi Alice"]}'
+        ) as content:
             result = asyncio.run(endpoint({
                 "guiPage": _PAGE, "userProfileModel": _PROFILE, "adaptFromProfile": False,
                 "guiPersonalization": {"content": {"adaptContentToUserProfile": True}},
@@ -91,12 +94,14 @@ class TestPersonalizeGuiPageBehavior:
         profile.assert_called_once_with(_PROFILE)
         assert '"mobility": "limited"' in content.call_args.args[1]
         assert result["guiPage"]["components"][0]["content"] == "Hi Alice"
-        general.assert_not_called()
+        # One call, the content adaptation: the general profile-driven adaptation is skipped.
+        content.assert_called_once()
+        assert content.call_args.args[0] == GUI_CONTENT_SYSTEM_PROMPT
 
     def test_router_applies_sentence_length_only_without_general_adaptation(self):
         from besser.utilities.web_modeling_editor.backend.routers.generation_router import personalize_gui_page as endpoint
-        with patch("besser.generators.gui.gui_personalization.sentence_length_batch", return_value=["Hi"]) as length, patch(
-            "besser.generators.gui.gui_personalization.complexity_text_batch"
+        with patch("besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.sentence_length_batch", return_value=["Hi"]) as length, patch(
+            "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.complexity_text_batch"
         ) as simplify, patch(f"{MODULE}.call_openai_chat") as general:
             result = asyncio.run(endpoint({
                 "guiPage": _PAGE, "userProfileModel": _PROFILE, "adaptFromProfile": False,
@@ -109,8 +114,8 @@ class TestPersonalizeGuiPageBehavior:
 
     def test_router_applies_language_only_without_general_adaptation(self):
         from besser.utilities.web_modeling_editor.backend.routers.generation_router import personalize_gui_page as endpoint
-        with patch("besser.generators.gui.gui_personalization.translate_text_batch", return_value=["Bonjour"]) as translate, patch(
-            "besser.generators.gui.gui_personalization.complexity_text_batch"
+        with patch("besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.translate_text_batch", return_value=["Bonjour"]) as translate, patch(
+            "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.complexity_text_batch"
         ) as simplify, patch(f"{MODULE}.call_openai_chat") as general:
             result = asyncio.run(endpoint({
                 "guiPage": _PAGE, "userProfileModel": _PROFILE, "adaptFromProfile": False,
@@ -123,7 +128,7 @@ class TestPersonalizeGuiPageBehavior:
 
     def test_router_applies_simple_rule_when_general_adaptation_is_disabled(self):
         from besser.utilities.web_modeling_editor.backend.routers.generation_router import personalize_gui_page as endpoint
-        with patch("besser.generators.gui.gui_personalization.complexity_text_batch", return_value=["Hi"]) as text:
+        with patch("besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.complexity_text_batch", return_value=["Hi"]) as text:
             result = asyncio.run(endpoint({
                 "guiPage": _PAGE, "userProfileModel": _PROFILE,
                 "adaptFromProfile": False,
@@ -134,7 +139,7 @@ class TestPersonalizeGuiPageBehavior:
 
     def test_simple_rule_uses_controlled_text_only_module(self):
         with patch(f"{MODULE}.generate_user_profile_document") as profile, patch(f"{MODULE}.call_openai_chat") as general_llm, patch(
-            "besser.generators.gui.gui_personalization.complexity_text_batch", return_value=["Hi"]
+            "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.complexity_text_batch", return_value=["Hi"]
         ) as text_llm:
             result = personalize_gui_page(
                 _PAGE, _PROFILE, gui_personalization={"presentation": {"languageComplexity": "simple"}},
@@ -156,7 +161,7 @@ class TestPersonalizeGuiPageBehavior:
 
     def test_combined_mode_simplifies_the_general_llm_result_last(self):
         chat, profile = _mock_llm(return_value='{"components": [{"content": "Complex adapted wording"}], "css": []}')
-        with chat, profile, patch("besser.generators.gui.gui_personalization.complexity_text_batch", return_value=["Easy wording"]) as text:
+        with chat, profile, patch("besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.complexity_text_batch", return_value=["Easy wording"]) as text:
             result = personalize_gui_page(_PAGE, _PROFILE, gui_personalization={"presentation": {"languageComplexity": "simple"}})
         assert text.call_args.args[0] == ["Complex adapted wording"]
         assert result["components"][0]["content"] == "Easy wording"
@@ -226,7 +231,7 @@ class TestPersonalizeGuiPageErrors:
         llm.assert_not_called()
 
     def test_mismatched_text_batch_is_a_generation_error(self):
-        with patch("besser.generators.gui.gui_personalization.complexity_text_batch", return_value=[]):
+        with patch("besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils.complexity_text_batch", return_value=[]):
             with pytest.raises(GenerationError):
                 personalize_gui_page(_PAGE, _PROFILE, adapt_from_profile=False,
                                      gui_personalization={"presentation": {"languageComplexity": "simple"}})

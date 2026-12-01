@@ -1,17 +1,29 @@
-"""On-demand speech for static prose. Preview audio is returned in memory, never cached."""
+"""On-demand speech for static prose. Preview audio is returned in memory, never cached.
+
+This module also owns :func:`reading_text`, the one definition of "prose a reader (or a
+text-to-speech voice) can take as is", used by the audio preview, the React generator and
+the GUI wording pipeline.
+"""
 import base64
 import hashlib
 import io
 import json
+import re
 import wave
 from copy import deepcopy
+from html.parser import HTMLParser
 
-from .gui_personalization import _ReadingText, _PROTECTED
 from .tts import Text2Speech
 
 # Per-page ceiling shared by the design-time preview and the web-app generation.
 MAX_AUDIO_BLOCKS = 128
 MAX_AUDIO_CHARS = 80000
+
+# Template placeholders and links: never read aloud or rewritten.
+PROTECTED_TEXT = re.compile(r"\{\{.*?\}\}|\$\{.*?\}|\{[\w.]+\}|https?://\S+", re.DOTALL)
+# Inline and block tags prose may contain.
+READING_TAGS = {"p", "div", "section", "article", "main", "aside", "span", "strong", "b", "em", "i", "u", "small", "br", "a", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
+_NON_PROSE_TAGS = {"button", "input", "textarea", "select", "table", "script", "style", "code", "pre", "svg", "iframe", "audio"}
 
 
 class ReadAloudAudioError(RuntimeError):
@@ -20,26 +32,60 @@ class ReadAloudAudioError(RuntimeError):
     The caller may offer to generate the app without audio instead.
     """
 
-def reading_text(component):
+
+class _ReadingText(HTMLParser):
+    """Extract prose while rejecting embedded interactive or technical content."""
+    def __init__(self, source):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.valid = True
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in READING_TAGS:
+            self.valid = False
+        self.parts.append(" ")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        self.parts.append(" ")
+
+
+def reading_text(component, *, allowed_tags=None, skip_summaries=False):
+    """The prose of a GrapesJS component and its children, or ``None`` if any part is not prose.
+
+    Not prose: interactive or technical elements, data bindings, and text holding template
+    placeholders or links. ``allowed_tags`` restricts the component tags further (the summary
+    pass reads only :data:`READING_TAGS`); ``skip_summaries`` treats a generated summary
+    component as not prose (a summary is never summarized again, but it is read aloud).
+    """
     if not isinstance(component, dict):
         return None
-    tag = str(component.get("tagName", "div")).lower()
-    if tag in {"button", "input", "textarea", "select", "table", "script", "style", "code", "pre", "svg", "iframe", "audio"}:
+    attrs = component.get("attributes") or {}
+    if skip_summaries and attrs.get("data-besser-gui-summary"):
+        return None
+    tag = str(component.get("tagName", "p" if component.get("type") in ("text", "textnode") else "div")).lower()
+    if tag in _NON_PROSE_TAGS or (allowed_tags is not None and tag not in allowed_tags):
         return None
     if component.get("type") not in (None, "default", "text", "textnode"):
         return None
-    attrs = component.get("attributes") or {}
     if any("binding" in key or key in ("data-source", "data-entity") for key in attrs):
         return None
     content = component.get("content", "")
-    if not isinstance(content, str) or _PROTECTED.search(content):
+    if not isinstance(content, str) or PROTECTED_TEXT.search(content):
         return None
     parsed = _ReadingText(content)
     if not parsed.valid:
         return None
     parts = ["".join(parsed.parts)]
-    for child in component.get("components", []) or []:
-        text = reading_text(child)
+    children = component.get("components", [])
+    if children is not None and not isinstance(children, list):
+        return None
+    for child in children or []:
+        text = reading_text(child, allowed_tags=allowed_tags, skip_summaries=skip_summaries)
         if text is None:
             return None
         parts.append(text)
@@ -103,7 +149,7 @@ def generate_gui_audio(gui_page, provider: Text2Speech, *, language=None):
         attrs = component.get("attributes") or {}
         if any("binding" in key or key in ("data-source", "data-entity") for key in attrs):
             return
-        if isinstance(component.get("content"), str) and _PROTECTED.search(component["content"]):
+        if isinstance(component.get("content"), str) and PROTECTED_TEXT.search(component["content"]):
             return
         tag = str(component.get("tagName", "")).lower()
         text = reading_text(component)

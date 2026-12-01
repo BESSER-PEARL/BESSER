@@ -7,11 +7,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from besser.llm import extract_json
+from besser.utilities.web_modeling_editor.backend.constants.personalization_languages import (
+    PERSONALIZATION_LANGUAGES,
+)
 
 logger = logging.getLogger(__name__)
 
 RECOMMENDATION_ALLOWED_VALUES = {
-    "agentLanguage": ["original", "english", "french", "german", "spanish", "luxembourgish", "portuguese", "italian"],
+    "agentLanguage": list(PERSONALIZATION_LANGUAGES),
     "conversationalTone": ["original", "formal", "informal", "friendly", "technical"],
     "explanationStyle": ["original", "direct", "step-by-step", "narrative"],
     "languageComplexity": ["original", "simple", "medium", "complex"],

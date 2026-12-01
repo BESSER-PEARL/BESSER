@@ -118,6 +118,8 @@ LANGUAGE_CODE_TO_NAME = {
     "por": "portuguese",
     "lb": "luxembourgish",
     "ltz": "luxembourgish",
+    "it": "italian",
+    "ita": "italian",
     "ar": "arabic",
     "ara": "arabic",
     "fa": "persian",

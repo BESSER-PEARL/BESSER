@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 import pytest
 
-from besser.generators.gui.gui_personalization import (
+from besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils import (
     GUI_SUMMARY_SYSTEM_PROMPT, summarize_gui_content,
 )
 
-MODULE = "besser.generators.gui.gui_personalization"
+MODULE = "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils"
 LONG_TEXT = " ".join(["Keep your appointment details available before you travel."] * 20)
 RESPONSE = json.dumps({"summaries": [{"heading": "Summary", "text": "Keep your appointment details ready before travelling."}]})
 
@@ -26,7 +26,7 @@ def test_summary_is_inserted_above_original_with_markup_and_css_unchanged():
     assert result["components"][1] == source
     summary = result["components"][0]
     assert summary["attributes"] == {"data-besser-gui-summary": "true"}
-    assert summary["style"] == {"font-size": "32px"}
+    assert summary["style"] == {"font-size": "32px", "white-space": "pre-line"}
     assert summary["content"] == '<strong>Summary</strong><br/>Keep your appointment details ready before travelling.'
     assert result["css"] == original["css"]
     assert page == original

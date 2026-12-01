@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from besser.generators.gui.gui_personalization import GUI_SIMPLE_TEXT_SYSTEM_PROMPT, GUI_CONTENT_SYSTEM_PROMPT, personalize_gui_text
+from besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils import GUI_SIMPLE_TEXT_SYSTEM_PROMPT, GUI_CONTENT_SYSTEM_PROMPT, personalize_gui_text
 from besser.generators.agents.agent_personalization import complexity_text_batch
 
-MODULE = "besser.generators.gui.gui_personalization"
+MODULE = "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils"
 
 
 def test_content_adaptation_reviews_components_with_page_and_profile_context():

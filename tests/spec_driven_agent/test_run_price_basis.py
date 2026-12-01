@@ -204,6 +204,26 @@ def test_the_usage_names_the_rates_it_was_priced_at_and_where_they_came_from():
     assert published["source"] == "published" and published["table_sha256"] == vendored_prices_sha256()
 
 
+def test_every_rate_names_the_version_of_the_table_it_came_from(monkeypatch, tmp_path):
+    """Only a published rate carried its table's hash; a catalog rate (mutable deploy config) and a
+    hand-typed one could not be told from the same rate a later version of their table gives."""
+    path = tmp_path / "catalog.json"
+
+    def gateway_rate(input_rate):
+        path.write_text(json.dumps({"providers": {}, "route_prices": {"gateway.example.invalid": {
+            "pia-coder": {"input": input_rate, "output": 2.0}}}}), encoding="utf-8")
+        monkeypatch.setenv("BESSER_MODEL_CATALOG", str(path))
+        load_model_catalog.cache_clear()
+        return UsageTracker("pia-coder", billed=True, route="https://gateway.example.invalid/v1").summary()["pricing"]
+
+    first, second = gateway_rate(1.0), gateway_rate(1.5)
+    assert first["source"] == second["source"] == "route_prices"
+    assert first["table_sha256"].startswith("sha256:") and first["table_sha256"] != second["table_sha256"]
+
+    builtin = UsageTracker("claude-fable-5-2", billed=True).summary()["pricing"]
+    assert builtin["source"] == "builtin_table" and builtin["table_sha256"].startswith("sha256:")
+
+
 def test_the_recorded_rates_rebuild_the_estimated_cost_across_a_switch_an_override_and_a_seed():
     """The override deltas, the reprice carry-over and the resume seed sat in a hidden correction,
     so tokens times any one rate did not give ``estimated_cost_usd``."""

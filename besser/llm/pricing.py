@@ -170,6 +170,24 @@ def vendored_prices_sha256() -> str | None:
         return None
 
 
+def _json_sha256(value) -> str:
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def price_table_sha256(source: str) -> str | None:
+    """``sha256:<hex>`` of the table a rate from ``source`` (:data:`PRICE_SOURCES`) was read from, which
+    names its version: the vendored table, the catalog's rates (deploy config) or :data:`MODEL_PRICING`."""
+    if source == "published":
+        return vendored_prices_sha256()
+    if source in ("route_prices", "catalog"):
+        catalog = load_model_catalog()
+        return _json_sha256({"route_prices": catalog.route_prices, "listed_prices": catalog.listed_prices})
+    if source in ("builtin_table", "default"):
+        return _json_sha256(MODEL_PRICING)
+    return None
+
+
 @lru_cache(maxsize=1)
 def vendored_prices() -> dict[str, dict[str, float]]:
     """Published per-model rates, keyed by exact model id.

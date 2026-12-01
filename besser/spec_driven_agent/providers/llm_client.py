@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 
 from besser.llm import anthropic_client, openai_client
 from besser.llm.catalog import load_model_catalog
-from besser.llm.pricing import is_free_local_model, price_basis, vendored_prices_sha256
+from besser.llm.pricing import is_free_local_model, price_basis, price_table_sha256
 from besser.llm.retry import (
     backoff_seconds as _backoff_seconds,
     is_quota_exhausted as _is_quota_exhausted,
@@ -123,12 +123,13 @@ _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cach
 
 
 def _price_record(rates: dict[str, float], source: str) -> dict[str, Any]:
-    """A rate as a usage summary records it: USD per 1M tokens, where it came from and, for the
-    vendored table, that table's hash."""
+    """A rate as a usage summary records it: USD per 1M tokens, where it came from and the hash of
+    the table it was read from (none for a free or local model)."""
     record = {**{key: rates[key] for key in ("input", "output", "cache_write", "cache_read")},
               "currency": "USD", "per_tokens": 1_000_000, "source": source}
-    if source == "published":
-        record["table_sha256"] = vendored_prices_sha256()
+    table = price_table_sha256(source)
+    if table:
+        record["table_sha256"] = table
     return record
 
 

@@ -780,8 +780,10 @@ rate of ``model``: ``input``, ``output``, ``cache_write`` and ``cache_read`` in
 ``currency`` (``USD``) per ``per_tokens`` (1,000,000) tokens, and ``source``:
 ``route_prices`` (the gateway's rate in the model catalog), ``free_local`` ($0),
 ``catalog`` (a rate the deployment's catalog sets), ``published`` (the vendored
-public price table, whose hash is ``table_sha256``), ``builtin_table`` or
-``default`` (the gpt-4o rate of a model nobody priced). Only when they apply:
+public price table), ``builtin_table`` or ``default`` (the gpt-4o rate of a
+model nobody priced). ``table_sha256`` names the version of the table the rate
+was read from: the vendored table, the catalog's rates, or the built-in table
+(for ``builtin_table`` and ``default``); a ``free_local`` rate has none. Only when they apply:
 ``by_model``, when another model was billed (a fallback or a per-call planning
 model), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's

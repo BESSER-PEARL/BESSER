@@ -499,7 +499,8 @@ def test_modify_model_sync_runs_on_an_openai_key(tmp_path, monkeypatch):
 def test_model_sync_failure_is_a_warning_in_the_trace_and_recipe(
         tmp_path, monkeypatch, caplog):
     """A failed model-sync call must not be silent: WARNING log, and the
-    reason in the run_start trace event and the saved recipe."""
+    reason in the run_start trace event and the saved recipe, as a code and a
+    fixed message: quizapplication@b72825e published the provider's raw 400 body."""
     import json
     import logging
 
@@ -507,7 +508,8 @@ def test_model_sync_failure_is_a_warning_in_the_trace_and_recipe(
 
     client, _ = _openai_client_like_the_api(monkeypatch, [])
     client._client.chat.completions.create.side_effect = Exception(
-        "Error code: 400 - invalid_request_error")
+        'Error code: 400 - {"error":{"message":"only `\\"auto\\"` is supported for `tool_choice`",'
+        '"type":"invalid_request_error"}}')
     orch = LLMOrchestrator(
         llm_client=client,
         domain_model=_make_domain(),
@@ -530,11 +532,13 @@ def test_model_sync_failure_is_a_warning_in_the_trace_and_recipe(
     with open(tmp_path / TRACE_FILENAME, encoding="utf-8") as f:
         events = [json.loads(line) for line in f if line.strip()]
     run_start = next(e for e in events if e["event"] == "run_start")
-    assert "invalid_request_error" in run_start["payload"]["model_sync_error"]
+    assert run_start["payload"]["model_sync_error"] == "request_rejected"
 
     with open(tmp_path / ".besser_recipe.json", encoding="utf-8") as f:
         recipe = json.load(f)
-    assert "invalid_request_error" in recipe["model_sync_error"]
+    assert recipe["model_sync_error_code"] == "request_rejected"
+    assert recipe["model_sync_error"] == "The provider rejected the call."
+    assert "tool_choice" not in json.dumps(recipe)
 
 
 def test_model_sync_falls_back_to_the_primary_when_the_key_cannot_reach_the_planning_model(

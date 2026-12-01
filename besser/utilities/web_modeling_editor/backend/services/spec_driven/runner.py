@@ -482,6 +482,41 @@ def run_changes(recipe: dict) -> dict:
 _SUMMARY_ITEMS_PER_STATE = 8
 
 
+# Paths ``excluded_from_delivery`` lists; ``count`` has them all.
+_MAX_EXCLUDED_PATHS = 50
+
+
+def _excluded_from_delivery(result_path: str) -> dict:
+    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files."""
+    paths: list[str] = []
+    for root, dirs, files in walk_plain(result_path):
+        rel = os.path.relpath(root, result_path).replace(os.sep, "/")
+        prefix = "" if rel == "." else rel + "/"
+        excluded = [d for d in dirs if not d.startswith(".besser_") and _is_excluded_output_file(d)]
+        dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d != agent_trace.TRACE_DIRNAME]
+        paths += [f"{prefix}{d}/" for d in sorted(excluded)]
+        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)]
+    return {"paths": paths[:_MAX_EXCLUDED_PATHS], "count": len(paths)}
+
+
+def _without_workspace_paths(value: Any, roots: tuple) -> Any:
+    """``value`` with the run workspace's absolute paths in its strings made relative to it."""
+    prefixes = sorted({p for root in roots if root for p in (root, os.path.realpath(root))}, key=len, reverse=True)
+
+    def strip(item: Any) -> Any:
+        if isinstance(item, str):
+            for prefix in prefixes:
+                item = item.replace(prefix + os.sep, "").replace(prefix, ".")
+            return item
+        if isinstance(item, list):
+            return [strip(entry) for entry in item]
+        if isinstance(item, dict):
+            return {key: strip(entry) for key, entry in item.items()}
+        return item
+
+    return strip(value)
+
+
 def redact_recipe_models(recipe: dict, provider: str) -> None:
     """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes.
 
@@ -2823,6 +2858,11 @@ class SmartGenerationRunner:
                 last = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
                 recipe.setdefault("record_run_id", last.get("run_id"))
         recipe["secret_findings"] = scrub.findings
+        # Where and what kind, never a value; the count above is kept for older readers.
+        recipe["secret_findings_detail"] = {
+            "count": scrub.findings, "removed_files": list(scrub.removed_files),
+            "redacted_files": list(scrub.redacted_files), "kinds": list(scrub.kinds),
+        }
         recipe.update(runtime_files)
 
         # Agent Trace record (.agent-trace/<run id>.json): who wrote each line
@@ -2855,6 +2895,7 @@ class SmartGenerationRunner:
             request_chars=len(self.request.instructions), request=self.request.instructions,
             diagrams=self._trace_diagrams,
         )
+        recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
         redact_recipe_models(recipe, self.request.provider)
         ai_share = self._write_agent_trace(result_path, trace_record, recipe) if trace_record else None
         if ai_share is None:
@@ -2870,6 +2911,11 @@ class SmartGenerationRunner:
             agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
         recipe["besser_version"] = get_besser_version()
+        # The in-memory recipe missed the scrub of the files above: redact it here, the
+        # last step before it is written, and keep the server's paths out of it.
+        recipe, recipe_redactions = redact_data(
+            _without_workspace_paths(recipe, (result_path, self.temp_dir)), self._secrets())
+        recipe["secret_findings_detail"]["recipe_redactions"] = recipe_redactions
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
         if rewritable and is_plain_file(recipe_path, root=result_path):
             try:

@@ -19,6 +19,7 @@ import os
 import time
 from collections import Counter
 
+from besser.llm.retry import is_quota_exhausted, is_rate_limit, status_code
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
@@ -88,6 +89,36 @@ from besser.spec_driven_agent.validation.user_wording import user_sentence
 from besser.utilities.workspace_fs import open_plain
 
 logger = logging.getLogger(__name__)
+
+# Why a model-sync call failed, as the recipe publishes it: a code and a fixed message,
+# never the provider's own error text.
+MODEL_SYNC_ERRORS = {
+    "quota_exhausted": "The provider's quota for this key is used up.",
+    "rate_limited": "The provider rate-limited the call.",
+    "key_refused": "The provider refused the key.",
+    "model_not_found": "The provider does not offer the model to this key.",
+    "request_rejected": "The provider rejected the call.",
+    "provider_error": "The provider failed to answer.",
+    "failed": "The model-sync call failed.",
+}
+
+
+def model_sync_error_code(error: Exception) -> str:
+    """The ``MODEL_SYNC_ERRORS`` code of a failed model-sync call."""
+    status = status_code(error)
+    if is_quota_exhausted(error):
+        return "quota_exhausted"
+    if is_rate_limit(error):
+        return "rate_limited"
+    if status in (401, 403):
+        return "key_refused"
+    if status == 404:
+        return "model_not_found"
+    if status is not None and 400 <= status < 500:
+        return "request_rejected"
+    if status is not None and status >= 500:
+        return "provider_error"
+    return "failed"
 
 
 # Never promoted to the reported failure on a fix run, and never held against it by the
@@ -1112,7 +1143,7 @@ class ModifyRunMixin:
                 "modify: model-sync LLM call failed; proceeding without "
                 "model sync: %s", exc, exc_info=True,
             )
-            self._model_sync_error = str(exc)[:500]
+            self._model_sync_error = model_sync_error_code(exc)
             return
 
         if not new_classes:

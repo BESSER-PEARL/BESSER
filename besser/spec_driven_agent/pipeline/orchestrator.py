@@ -317,7 +317,7 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 
 
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
-from besser.spec_driven_agent.pipeline.modify_run import ModifyRunMixin
+from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
 from besser.spec_driven_agent.settings import AgentSettings
@@ -6387,7 +6387,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "trace_file": TRACE_FILENAME if self._trace.path else None,
         }
         if self._model_sync_error:
-            recipe["model_sync_error"] = self._model_sync_error
+            code = self._model_sync_error if self._model_sync_error in MODEL_SYNC_ERRORS else "failed"
+            recipe["model_sync_error"] = MODEL_SYNC_ERRORS[code]
+            recipe["model_sync_error_code"] = code
         # Modify runs only: how the model differs from the one the base app was
         # built from, so the run card can say what changed in the model.
         model_change = getattr(self, "_model_change", None) if self._modify_mode else None

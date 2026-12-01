@@ -704,6 +704,12 @@ keys, always in this order:
   ``download`` (its download, once the workspace was gone) or ``github`` (a
   GitHub import, whose run id is minted at import and has no record of its own;
   ``commit_sha`` is the imported commit). ``null`` for a run not seeded.
+- ``excluded_from_delivery``: what the download and a GitHub push leave out by
+  name (dependency and build folders, caches such as ``.ruff_cache`` and
+  ``.mypy_cache``, ``.coverage``, databases, logs, archives), as
+  ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
+  ``count`` has them all. Files the app wrote while it was test-run are listed
+  apart, in the recipe's ``runtime_files_removed``.
 
 The section is built from the run's own counters, never from a recipe on disk: a
 modify run that fails before writing its recipe still has the seeded base's,
@@ -713,6 +719,16 @@ so packaging also replaces the recipe's ``usage`` with this run's. The recipe's
 the base run's when this run failed before writing its own. A resumed run's
 ``usage`` has ``seeded_cost_usd``: the cost of the attempts before the resume,
 which ``estimated_cost_usd`` includes and the token counts do not.
+
+The recipe's ``secret_findings`` is the number of secrets packaging redacted or
+removed; ``secret_findings_detail`` says where and what kind, never the values:
+``{"count", "removed_files", "redacted_files", "kinds", "recipe_redactions"}``.
+``kinds`` names each kind found (``env_file`` for a removed ``.env``,
+``own_api_key``, ``env_assignment``, ``provider_token``, ``private_key``,
+``database_password``, or a gitleaks rule id), and ``recipe_redactions`` counts
+what was redacted in the recipe itself, which is redacted as the last step
+before it is written. The run workspace's absolute path never appears in the
+recipe: paths under it are written relative to it.
 
 The recipe's ``usage`` also says how its cost was reached. ``token_basis``:
 ``input_tokens`` excludes cache reads (``cache_read_tokens``) and cache writes

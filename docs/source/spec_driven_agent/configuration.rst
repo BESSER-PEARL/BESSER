@@ -314,8 +314,11 @@ Both ceilings apply to the main model's turns. A planning-model call keeps to
 the planning model's own output ceiling (16384 by default), since a cheaper
 sibling such as ``gpt-4o-mini`` rejects a larger request. If a modify run's
 model-sync call still fails, the run goes on without it, and the reason is
-logged as a warning and recorded as ``model_sync_error`` in the trace's
-``run_start`` event and in the recipe.
+logged as a warning and recorded as a code in the trace's ``run_start`` event
+(``model_sync_error``) and in the recipe (``model_sync_error_code``, with a fixed
+sentence in ``model_sync_error``): ``quota_exhausted``, ``rate_limited``,
+``key_refused``, ``model_not_found``, ``request_rejected``, ``provider_error`` or
+``failed``. The provider's own error text goes only to the server log.
 
 Storage and lifecycle
 ---------------------

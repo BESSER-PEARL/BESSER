@@ -2,9 +2,9 @@
 
 import logging
 import re
-import uuid
 
 from besser.BUML.metamodel.structural import DomainModel, Enumeration
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def element_id_taker():
     """Return ``take(element)``: the id to write for ``element`` in the editor JSON.
 
     The element's own ``id`` while it is valid and unused, else the editor id a processor kept in
-    its ``layout`` (BPMN, deployment and component elements), else a fresh uuid. Reusing the id
+    its ``layout`` (BPMN, deployment and component elements), else a minted id (``new_id``). Reusing the id
     keeps it stable across a JSON -> B-UML -> JSON round trip, so a trace that refers to the
     element still finds it; the uniqueness check keeps two elements that share an id (a copied
     element, a merged model) from overwriting each other in the JSON maps. Each call returns a
@@ -72,7 +72,7 @@ def element_id_taker():
         if isinstance(stashed, str) and stashed and stashed not in used:
             used.add(stashed)
             return stashed
-        element_id = str(uuid.uuid4())
+        element_id = new_id()
         used.add(element_id)
         return element_id
 

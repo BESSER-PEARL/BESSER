@@ -76,7 +76,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
-from besser.spec_driven_agent.run_recap import NO_RULES_STATED
+from besser.spec_driven_agent.run_recap import NO_RULES_STATED, migrate_agents_recap
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
@@ -94,7 +94,6 @@ from besser.utilities.provenance import (
     PROVENANCE_FILENAME,
     get_besser_version,
     inline_code,
-    remove_agents_block,
     remove_readme_block,
     write_generation_provenance,
 )
@@ -1258,9 +1257,10 @@ def _strip_seed(dest_dir: str) -> None:
     with contextlib.suppress(OSError):
         os.remove(os.path.join(dest_dir, PROVENANCE_FILENAME))
     # Nor are the BESSER blocks of the README and AGENTS.md: the push renders them again.
+    # A recap section an earlier push left in AGENTS.md moves to .besser/ first.
     try:
         remove_readme_block(dest_dir)
-        remove_agents_block(dest_dir)
+        migrate_agents_recap(dest_dir)
     except OSError:
         logger.warning("Could not strip the BESSER blocks from the seed in %s", dest_dir, exc_info=True)
 

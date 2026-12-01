@@ -532,6 +532,37 @@ class TestRoundTrip:
         with pytest.raises(ConversionError, match="rel-submits.*collaborationDirection.*COLLABORATES"):
             process_component_diagram(agentic_component_diagram)
 
+    def test_legacy_reverse_collaboration_pair_loads_as_one_collaboration(self, agentic_component_diagram):
+        # The pre-direction editor derived a two-way BPMN hand-off as two direction-less edges.
+        wire = agentic_component_diagram["model"]
+        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
+        edge = wire["relationships"]["rel-submits"]
+        edge["stereotype"] = "collaborates"
+        wire["relationships"]["rel-reverse"] = {
+            **edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
+        }
+
+        model = process_component_diagram(agentic_component_diagram)
+        collaboration, = model.agentic_edges()
+        assert collaboration.layout["id"] == "rel-submits"
+        assert collaboration.collaboration_direction is None
+        assert model.validate()["success"]
+        assert "AgenticEdgeKind.COLLABORATES" in component_model_to_code(model)
+
+    def test_directed_reverse_collaboration_pair_is_still_a_duplicate(self, agentic_component_diagram):
+        wire = agentic_component_diagram["model"]
+        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
+        edge = wire["relationships"]["rel-submits"]
+        edge.update(stereotype="collaborates", collaborationDirection="directed")
+        wire["relationships"]["rel-reverse"] = {
+            **edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
+        }
+
+        model = process_component_diagram(agentic_component_diagram)
+        assert len(model.agentic_edges()) == 2
+        with pytest.raises(ValueError, match="Duplicate COLLABORATES"):
+            component_model_to_code(model)
+
     @pytest.mark.parametrize("binding", [
         {"required": "i1", "provided": "missing"}, {"required": "i1", "provided": "c2"},
         {"provided": "i1"}, {"required": "i1"}, [], None,

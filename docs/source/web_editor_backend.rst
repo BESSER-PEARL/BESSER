@@ -394,7 +394,9 @@ For a collaboration, store one relationship per unordered pair of distinct
 agents with the same effective role. The optional ``collaborationDirection``
 field is exclusive to ``collaborates`` dependencies. Use ``"directed"`` for
 source-to-target traversal or ``"reciprocal"`` for traversal in either direction.
-An omitted field denotes a legacy reciprocal collaboration. JSON and B-UML
+An omitted field denotes a legacy reciprocal collaboration; two such
+relationships between the same agents in opposite directions, as older editors
+derived from BPMN lanes, load as one, with a warning. JSON and B-UML
 round trips preserve the explicit direction, relationship ID, endpoint order
 and layout. Agent nodes carry one role token, including ``none`` for an
 unassigned role. An ordinary UML dependency can carry its own free-form

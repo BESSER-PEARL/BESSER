@@ -261,7 +261,29 @@ def _build_relationships(relationships: dict, nodes_by_id: dict, editor_ids: Edi
                 target_id = (rel.get("target") or {}).get("element")
                 raise ConversionError(f"Component relationship '{rel_id}' on '{owner.name}' "
                                       f"references missing capability interface '{target_id}'.")
-    return out
+    return _drop_legacy_reverse_collaborations(out)
+
+
+def _drop_legacy_reverse_collaborations(relationships: list) -> list:
+    """Keep one edge of a legacy two-way collaboration.
+
+    Editors without a collaboration direction derived a two-way BPMN hand-off as
+    two direction-less COLLABORATES edges; one direction-less edge is reciprocal.
+    """
+    kept, pairs = [], set()
+    for rel in relationships:
+        if (isinstance(rel, AgenticEdge) and rel.kind is AgenticEdgeKind.COLLABORATES
+                and rel.collaboration_direction is None):
+            if (rel.target, rel.source) in pairs:
+                logger.warning(
+                    "Component relationship %s repeats the legacy collaboration between %r and %r "
+                    "in reverse; keeping one reciprocal collaboration.",
+                    rel.layout.get("id"), rel.source.name, rel.target.name,
+                )
+                continue
+            pairs.add((rel.source, rel.target))
+        kept.append(rel)
+    return kept
 
 
 def _build_component_relationship(rel_id: str, rel: dict, nodes_by_id: dict) -> Optional[ComponentRelationship]:

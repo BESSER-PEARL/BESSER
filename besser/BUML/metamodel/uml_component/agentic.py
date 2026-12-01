@@ -324,7 +324,7 @@ class AgenticEdge(ComponentDependency):
         """Check relationship direction and collaboration between peers."""
         source_role = self.source.agent_category
         target_role = self.target.agent_category
-        label = f"AgenticEdge[{self.kind.name}] '{self.name}'"
+        label = f"AgenticEdge[{self.kind.name}] '{self.name}' ('{self.source.name}' -> '{self.target.name}')"
         expected_roles = _DIRECTED_EDGE_ROLES.get(self.kind)
         if expected_roles is not None and (source_role, target_role) != expected_roles:
             source, target = expected_roles
@@ -336,7 +336,7 @@ class AgenticEdge(ComponentDependency):
 
     def _resolve_binding(self, interfaces: set, required_interfaces: set,
                          provided_interfaces: set) -> tuple[Interface, Interface] | None:
-        label = f"AgenticEdge[{self.kind.name}] '{self.name}'"
+        label = f"AgenticEdge[{self.kind.name}] '{self.name}' ('{self.source.name}' -> '{self.target.name}')"
         if self.interface_binding is None:
             if len(provided_interfaces) > 1:
                 raise ValueError(f"{label} needs an explicit interface binding because "

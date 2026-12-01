@@ -438,3 +438,14 @@ class TestExportProjectAllThree:
         assert component_model["elements"]
         assert component_model["relationships"]["use-group"]["interfaceBinding"] == binding
         assert deployment_model["elements"]
+
+    def test_role_violation_names_its_agents_in_the_project_export_error(self):
+        # Diagrams drawn before the role rules can hold «supervises» between two solution agents.
+        project = _project_payload()
+        component = project["diagrams"]["ComponentDiagram"][0]["model"]
+        component["elements"]["worker"]["stereotype"] = "solution"
+        component["relationships"]["rel"]["stereotype"] = "supervises"
+
+        resp = _post(f"{API}/export-project-as-buml", json=project)
+        assert resp.status_code == 400, resp.text
+        assert "'OrchestratorAgent' -> 'WorkerAgent'" in resp.json()["detail"]

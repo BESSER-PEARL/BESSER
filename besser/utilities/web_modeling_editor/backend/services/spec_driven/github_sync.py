@@ -625,8 +625,9 @@ def _external_ai_tool(message: str) -> Optional[str]:
     for line in paragraphs[-1].splitlines():
         key, _, value = line.partition(":")
         key, value = key.strip().lower(), value.strip()
-        if key == "ai-tool" and value:
-            return value.split("/", 1)[0].split()[0].lower()
+        name = value.split("/", 1)[0].split()
+        if key == "ai-tool" and name:
+            return name[0].lower()
         if key == "co-authored-by":
             email = value.rpartition("<")[2].rstrip(">").lower()
             for suffix, tool in _AI_CO_AUTHORS.items():

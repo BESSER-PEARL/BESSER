@@ -1490,6 +1490,19 @@ def test_the_import_names_who_changed_which_files_since_the_last_run(github):
     assert helper["committed_at"] and "@" not in json.dumps([helper, refactor])
 
 
+@pytest.mark.parametrize("trailer", ["AI-Tool: /x", "AI-Tool:   /"])
+def test_an_ai_tool_trailer_without_a_name_still_imports_the_repo(github, trailer):
+    """Review of b2dc50c8c: `AI-Tool: /x` raised IndexError in _external_ai_tool, outside any except,
+    so the repo could not be continued from at all."""
+    repo, _ = _repo_with_a_pushed_run(github)
+    github.commit_files(repo, {"src/app.py": "print('v2')\n"}, f"Fix\n\n{trailer}", author="bob")
+    imported = _import("ana", "library")
+    base = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    with open(os.path.join(base.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        [fix] = json.load(fh)["commits_since_run"]
+    assert fix["contributor"] == {"kind": "human", "login": "bob"}
+
+
 def test_a_push_whose_model_changed_only_its_export_date_makes_no_commit(github, tmp_path):
     """pockindle@944d46f is a commit whose one change is buml/diagrams.json's exportedAt line: an
     iteration with no work in it."""

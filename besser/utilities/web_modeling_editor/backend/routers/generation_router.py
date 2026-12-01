@@ -23,7 +23,7 @@ from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
 )
 
 # BESSER utilities
-from besser.generators.agents.agent_personalization import call_openai_chat
+from besser.generators.agents.agent_personalization import DEFAULT_OPENAI_MODEL, call_openai_chat
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
@@ -114,7 +114,7 @@ async def recommend_agent_config_llm(
     llm_model = (
         requested_model
         if isinstance(requested_model, str) and requested_model.strip()
-        else "gpt-5.5"
+        else DEFAULT_OPENAI_MODEL
     )
 
     profile_document = _generate_user_profile_document(user_profile_model)

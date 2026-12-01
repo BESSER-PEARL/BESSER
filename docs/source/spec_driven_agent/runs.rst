@@ -641,6 +641,10 @@ keys, always in this order:
   the run (and so of this list), with a warning in the server log. The
   project's agent diagram is then part of the app only when the run targets
   the agent, as next to a GUI whose screens use no agent.
+- ``app_name``: ``{"name", "source"}``, the name the generators gave the app.
+  ``source`` is ``project`` (the project's name), ``model`` (the domain model's,
+  when the project keeps the editor's default ``New_Project``) or ``default``
+  (``Generated app``, when both are editor defaults such as ``Class_Diagram_3``).
 - ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
   ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
   ``org`` for the keyless tiers, ``none`` when the estimate is 0) and

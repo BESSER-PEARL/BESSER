@@ -48,11 +48,14 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
 
     regenerable = True
 
-    def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None):
+    def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
+                 built_with_besser: bool = True):
         super().__init__(model, output_dir)
         self.gui_model = gui_model
         # The application's name as its users see it (browser tab, README)
         self.app_name = app_name
+        # A small "Built with BESSER" link at the foot of the app
+        self.built_with_besser = built_with_besser
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(
             templates_path,

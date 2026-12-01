@@ -539,3 +539,19 @@ def test_rest_api_inherited_constructor_args(tmpdir):
     assert "class B(" in sqlalchemy_code
     assert "class C(" in sqlalchemy_code
     assert "class C(B):" in sqlalchemy_code
+
+
+def test_a_model_named_after_an_editor_default_names_no_api_or_database(tmp_path):
+    """quizapplication@57f1cea: the class diagram's tab title "Class Diagram 3" became 'Class_Diagram_3 API'
+    and the SQLite file Class_Diagram_3.db."""
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    BackendGenerator(model=DomainModel(name="Class_Diagram_3", types={book}), output_dir=str(tmp_path)).generate()
+
+    def read(name):
+        with open(os.path.join(tmp_path, name), encoding="utf-8") as handle:
+            return handle.read()
+
+    assert "title='Generated app API'," in read("main_api.py")
+    assert "sqlite:///./data/app.db" in read("database.py")
+    assert "sqlite:///./data/app.db" in read("sql_alchemy.py")
+    assert "Class_Diagram" not in read("main_api.py") + read("database.py")

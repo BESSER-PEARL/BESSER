@@ -76,8 +76,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   Always written from ``diagrams.json``, never read. Only these names are
   BESSER's: another file under ``buml/`` (a ``seed_data.py``) is the
   repository's own and is merged like any code.
-- ``.besser/project.json``: which BESSER project the repository belongs to,
-  and each of its diagrams as ``{"type", "id", "title", "sha256",
+- ``.besser/project.json``: which BESSER project the repository belongs to
+  (``name_is_default`` is ``true`` while the project keeps the editor's
+  default name, ``New_Project``), and each of its diagrams as ``{"type", "id", "title", "sha256",
   "buml_source"}``: ``sha256`` is the hash a run records in
   ``input_diagrams``, and ``buml_source`` the ``buml/`` file written from that
   diagram, or ``null``. ``buml_sources_built`` says whether the B-UML sources

@@ -289,7 +289,10 @@ Or standalone:
 
 Both generators take an optional ``app_name``: the application's name as its
 users see it, shown in the browser tab and the README headings (the web editor
-passes the project's name).
+passes the project's name). An editor default (``New_Project``) gives way to the
+domain model's name, and a default model name to ``Generated app``. Both also
+take ``built_with_besser`` (default ``True``): a small "Built with BESSER" link
+at the foot of the app.
 
 Generated Structure
 -------------------

@@ -29,6 +29,7 @@ from besser.generators.web_app.web_app_generator import agent_slug
 from besser.spec_driven_agent.pipeline.constants import EXCLUDED_OUTPUT_NAMES
 from besser.spec_driven_agent.planning.model_change import describe_model_change, model_summary
 from besser.spec_driven_agent.state import agent_trace
+from besser.utilities.app_name import is_default_name
 from besser.utilities.buml_code_builder import (
     agent_model_to_code,
     domain_model_to_code,
@@ -198,6 +199,8 @@ def link_record(export: dict, sources: Optional[Mapping[str, str]] = None) -> di
         "schemaVersion": LINK_SCHEMA_VERSION,
         "projectId": project.get("id"),
         "projectName": project.get("name"),
+        # The editor fills in "New_Project"; a name nobody changed names no app.
+        "name_is_default": is_default_name(project.get("name")),
         "model": MODEL_FILE,
         "diagrams": [{**entry, "buml_source": (sources or {}).get(entry["id"])} for entry in project_diagrams(export)],
     }

@@ -24,6 +24,7 @@ from typing import Any, Optional
 from besser.generators.registry import GENERATORS
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE
+from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.secret_redaction import redact_text
 
@@ -332,6 +333,13 @@ def _input_diagrams(diagrams) -> list[dict]:
             for read in list(diagrams or ())[:_MAX_INPUT_DIAGRAMS]]
 
 
+def _app_name(orchestrator: Any) -> dict:
+    """The name the generators gave the app, and its source: ``project``, ``model`` or ``default``."""
+    name, source = resolve_app_name(getattr(getattr(orchestrator, "executor", None), "app_name", None),
+                                    getattr(getattr(orchestrator, "domain_model", None), "name", None))
+    return {"name": redact_text(name)[0][:_MAX_TITLE_CHARS], "source": source}
+
+
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
                 request: Optional[str] = None, diagrams=()) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
@@ -370,6 +378,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "generator_id": _GENERATOR_IDS.get(getattr(orchestrator, "_generator_used", None)),
         "generators": _generator_calls(tool_calls),
         "input_diagrams": _input_diagrams(diagrams),
+        "app_name": _app_name(orchestrator),
         "key_tier": key_tier(provider),
         "payer": payer(provider, facts.estimated_cost_usd),
         "models": labels,

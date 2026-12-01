@@ -734,6 +734,17 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     ]
 
 
+def test_the_link_file_says_whether_the_project_kept_the_editors_default_name():
+    """quizapplication@53f029a: the project is still "New_Project", a value the editor fills in, and nothing
+    in the repo said that it is a placeholder."""
+    envelope = _envelope()
+    envelope["project"]["name"] = "New_Project"
+    assert json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])["name_is_default"] is True
+
+    envelope["project"]["name"] = "Quiz_App"
+    assert json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])["name_is_default"] is False
+
+
 def test_the_link_file_records_a_failed_buml_export(monkeypatch):
     """A failed B-UML export only logged a warning; the repo kept no note of it."""
     def broken(_export):

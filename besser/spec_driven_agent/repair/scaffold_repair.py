@@ -22,6 +22,7 @@ import re as _re
 import yaml
 
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
+from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name, readable_name
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 from besser.spec_driven_agent.repair.dependency_pins import pin_known_incompatible
 from besser.spec_driven_agent.validation.frontend_resolution import import_specifiers
@@ -462,10 +463,6 @@ _RUN_DIR_PREFIX = "besser_llm_"
 _API_TITLE_RE = _re.compile(
     r"""FastAPI\(\s*title\s*=\s*('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")""")
 
-# The editor's names for a class diagram tab ("Class Diagram", "Class Diagram
-# 2", which is also the model's name then) and for a project ("New_Project")
-# that nobody renamed: they name no app.
-_DEFAULT_NAME_RE = _re.compile(r"class diagram(?: \d+)?|new project", _re.IGNORECASE)
 # A longer name is cut: it is a heading.
 _MAX_TITLE_CHARS = 80
 
@@ -489,10 +486,10 @@ def _app_title(output_dir: str, backend_entry: str, app_name: str = "") -> str:
     candidates = (app_name, _api_title(backend_entry),
                   "" if folder.startswith(_RUN_DIR_PREFIX) else folder)
     for candidate in candidates:
-        title = " ".join((candidate or "").replace("_", " ").split())
-        if title and not _DEFAULT_NAME_RE.fullmatch(title):
+        title = readable_name(candidate)
+        if title and not is_default_name(title):
             return title[:_MAX_TITLE_CHARS].rstrip()
-    return "Generated app"
+    return NEUTRAL_APP_NAME
 
 
 def _write_text(path: str, content: str) -> bool:

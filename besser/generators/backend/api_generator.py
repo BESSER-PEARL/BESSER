@@ -54,6 +54,7 @@ from besser.generators.structural_utils import (
     is_shadowed_by_association_end,
     normalize_method_code,
 )
+from besser.utilities.app_name import NEUTRAL_APP_NAME, database_name, is_default_name
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -305,7 +306,7 @@ def generate_modular_api(
 
     # database.py: engine/session setup shared by main_api.py and every router.
     database_template = env.get_template("database.py.j2")
-    write("database.py", database_template.render(name=model.name))
+    write("database.py", database_template.render(name=database_name(model.name)))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
@@ -366,7 +367,7 @@ def generate_modular_api(
         port=port,
         fkeys=fkeys,
         # User-supplied strings: emit Python literals (repr), never raw text.
-        api_title=repr(api_title or f"{model.name} API"),
+        api_title=repr(api_title or f"{NEUTRAL_APP_NAME if is_default_name(model.name) else model.name} API"),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
     )

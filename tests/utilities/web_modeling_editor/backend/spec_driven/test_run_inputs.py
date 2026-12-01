@@ -84,3 +84,18 @@ def test_the_section_lists_each_generator_call_with_its_options():
         {"tool": "generate_fastapi_backend", "generator_id": "backend", "options": {}, "turn": 0},
         {"tool": "generate_sql", "generator_id": "sql", "options": {"dbms": "postgresql"}, "turn": 5},
     ]
+
+
+def test_the_section_names_the_app_and_where_its_name_came_from():
+    """quizapplication@57f1cea, rectracker@5a070bc: nothing said whether the app was named after the project,
+    the class diagram or nothing (New_Project, Class_Diagram_3, Hotel)."""
+    def section(project_name, model_name):
+        orchestrator_ = type("O", (), {"executor": type("E", (), {"app_name": project_name})(),
+                                       "domain_model": type("D", (), {"name": model_name})()})()
+        return run_record.run_section(run_record.RunFacts(), orchestrator_, provider="openai", models=[],
+                                      request_chars=1)["app_name"]
+
+    assert section("Rec_Tracker", "Hotel") == {"name": "Rec Tracker", "source": "project"}
+    assert section("New_Project", "Hotel") == {"name": "Hotel", "source": "model"}
+    assert section("New_Project", "Class_Diagram_3") == {"name": "Generated app", "source": "default"}
+    assert section(None, None) == {"name": "Generated app", "source": "default"}

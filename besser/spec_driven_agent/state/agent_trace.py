@@ -139,23 +139,30 @@ def unknown_contributor() -> dict:
 
 
 # Providers whose model ids are public vendor names. Any other route (free, sponsored,
-# pia, gateway, local) publishes its route name, never its provider-side model id.
+# pia, gateway, local) publishes only a model the server already shows for it.
 _PUBLIC_MODEL_PROVIDERS = frozenset({"anthropic", "openai", "mistral", "nebius"})
 _SAFE_MODEL_ID = re.compile(r"^[A-Za-z0-9._:/@-]{1,100}$")
 
 
 def normalize_model_id(provider: Optional[str], model: Optional[str]) -> Optional[str]:
     """The model label a pushed file may carry: ``provider/model-name`` (models.dev
-    convention) for a public provider, else the bare route name.
+    convention) for a public provider; for any other route ``route/model-name`` when the
+    server already shows that model for the route (``public_model_id``), else the bare route name.
 
-    The label lands in the user's repo, so a non-public route and a value that is
-    not a plain id (free text could hold a pasted key) never publish the model id.
+    The label lands in the user's repo, so a model the route does not show and a value that
+    is not a plain id (free text could hold a pasted key) never publish the model id.
     """
     model = (model or "").strip()
     if not model:
         return None
     provider = (provider or "").strip().lower()
     if provider not in _PUBLIC_MODEL_PROVIDERS:
+        # Deferred: the provider module imports this one's importers.
+        from besser.spec_driven_agent.providers.llm_client import public_model_id
+        shown = public_model_id(provider, model) if provider else None
+        label = f"{provider}/{shown}" if shown else ""
+        if label and _SAFE_MODEL_ID.match(label) and redact_text(label)[0] == label:
+            return label
         return provider or None
     if not _SAFE_MODEL_ID.match(model) or redact_text(model)[0] != model:
         return provider

@@ -441,11 +441,14 @@ async def _hold_repo_agents_md(
 
 
 # The recipe's usage counters, under the names of the AI-Tokens trailer (github.com/dspinellis/ai-commit-headers).
-_AI_TOKEN_COUNTS = (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens"))
+# ``input`` excludes ``cached`` (cache reads) and ``cache_write`` (cache writes); see ``usage.token_basis``.
+_AI_TOKEN_COUNTS = (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens"),
+                    ("cache_write", "cache_creation_tokens"), ("api_calls", "api_calls"))
 
 
 def _ai_tokens(usage) -> Optional[str]:
-    """The ``AI-Tokens`` value (``input=…, cached=…, output=…``) of a run's usage, or None when it recorded none."""
+    """The ``AI-Tokens`` value (``input=…, cached=…, output=…, cache_write=…, api_calls=…``) of a run's usage,
+    or None when it recorded none."""
     if not isinstance(usage, dict):
         return None
     counts = [(name, usage.get(key)) for name, key in _AI_TOKEN_COUNTS]

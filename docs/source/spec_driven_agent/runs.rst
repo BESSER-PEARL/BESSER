@@ -582,10 +582,17 @@ keys, always in this order:
   decided``), ``frontend_requested`` (whether the run had to ship a web
   frontend, from the target or, without one, from the request's wording) and
   ``generator``.
-- ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key) and
-  ``models``: the public model labels of the models that ran, by the rule the
-  recipe's ``llm_model`` follows (the route name for the keyless tiers and the
-  gateways).
+- ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
+  ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
+  ``org`` for the keyless tiers, ``none`` when the estimate is 0) and
+  ``models``: the public model labels of the models that served a call, in the
+  order they first did, by the rule the recipe's ``llm_model`` follows:
+  ``vendor/model`` for anthropic, openai, mistral and nebius; ``<route>/<model>``
+  for any other route (``free``, ``sponsored``, ``pia``, a gateway, ``local``)
+  when the server already shows that model for it (the key dialog's model list
+  in the model catalog, or a free-tier choice of ``/spec-driven/config``; an
+  aggregator's spelling such as ``vendor/m:free`` maps to the listed one), else
+  the bare route name.
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
@@ -649,7 +656,27 @@ so packaging also replaces the recipe's ``usage`` with this run's. The recipe's
 (``instructions``, ``history``, ``tool_calls``, ``llm_model``): this run's id, or
 the base run's when this run failed before writing its own. A resumed run's
 ``usage`` has ``seeded_cost_usd``: the cost of the attempts before the resume,
-which ``estimated_cost_usd`` includes and the token counts do not. The section
+which ``estimated_cost_usd`` includes and the token counts do not.
+
+The recipe's ``usage`` also says how its cost was reached. ``token_basis``:
+``input_tokens`` excludes cache reads (``cache_read_tokens``) and cache writes
+(``cache_creation_tokens``), and ``total_tokens`` is the sum of the four.
+``cost_kind`` is ``estimate`` (tokens times the rates below). ``pricing`` is the
+rate of ``model``: ``input``, ``output``, ``cache_write`` and ``cache_read`` in
+``currency`` (``USD``) per ``per_tokens`` (1,000,000) tokens, and ``source``:
+``route_prices`` (the gateway's rate in the model catalog), ``free_local`` ($0),
+``catalog`` (a rate the deployment's catalog sets), ``published`` (the vendored
+public price table, whose hash is ``table_sha256``), ``builtin_table`` or
+``default`` (the gpt-4o rate of a model nobody priced). Only when they apply:
+``by_model``, when another model was billed (a fallback or a per-call planning
+model), with each model's ``api_calls``, token counts, ``pricing`` and
+``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
+``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
+"reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
+``key_rejected`` or ``unavailable``; and ``provider_reported_cost_usd`` with
+``provider_reported_api_calls``, the sum of the costs the provider's responses
+carried (an aggregator's ``usage.cost``). Model names in ``usage`` follow the
+``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows
 its mode, end and model in the *This run* section.

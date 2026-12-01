@@ -483,11 +483,36 @@ _SUMMARY_ITEMS_PER_STATE = 8
 
 
 def redact_recipe_models(recipe: dict, provider: str) -> None:
-    """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes."""
+    """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes.
+
+    ``usage.by_model`` entries whose models share a label are summed; a rate they disagree on is dropped.
+    """
     usage = recipe.get("usage")
-    for holder, key in ((recipe, "llm_model"), (usage if isinstance(usage, dict) else {}, "model")):
+    usage = usage if isinstance(usage, dict) else {}
+    for holder, key in ((recipe, "llm_model"), (usage, "model")):
         if key in holder:
             holder[key] = agent_trace.normalize_model_id(provider, holder[key])
+    for hop in usage.get("model_hops") or ():
+        if isinstance(hop, dict):
+            hop["model"] = agent_trace.normalize_model_id(provider, hop.get("model"))
+    by_model = usage.get("by_model")
+    if isinstance(by_model, dict):
+        merged: dict = {}
+        for model, entry in by_model.items():
+            if not isinstance(entry, dict):
+                continue
+            label = agent_trace.normalize_model_id(provider, model) or provider
+            if label not in merged:
+                merged[label] = dict(entry)
+                continue
+            into = merged[label]
+            for key, value in entry.items():
+                if key == "pricing":
+                    if into.get("pricing") != value:
+                        into["pricing"] = None
+                elif isinstance(value, (int, float)) and isinstance(into.get(key), (int, float)):
+                    into[key] = round(into[key] + value, 4) if isinstance(value, float) else into[key] + value
+        usage["by_model"] = merged
 
 
 def run_summary_markdown(
@@ -2825,7 +2850,8 @@ class SmartGenerationRunner:
             recipe["usage"] = usage.summary()
         recipe["run"] = run_record.run_section(
             self._facts, self._t_orchestrator, provider=self.request.provider,
-            models=[getattr(self._t_client, "model", None), getattr(usage, "served_model", None)],
+            models=[*(getattr(usage, "models", None) or [getattr(self._t_client, "model", None)]),
+                    getattr(usage, "served_model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
         )
         redact_recipe_models(recipe, self.request.provider)

@@ -185,6 +185,13 @@ def key_tier(provider: str) -> str:
     return provider if provider in ("free", "sponsored") else "own key"
 
 
+def payer(provider: str, cost_usd: float) -> str:
+    """Who the run's estimated cost falls on: ``user`` (their key), ``org`` (the server's keyless tiers) or ``none``."""
+    if not cost_usd or cost_usd <= 0:
+        return "none"
+    return "org" if key_tier(provider) != "own key" else "user"
+
+
 def _fixed_warning(message: str) -> Optional[str]:
     if _ASSEMBLY_WARNING in message:
         return "A diagram of the project could not be converted, so the result is not verified complete."
@@ -291,6 +298,9 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
+    # The bare route says nothing a named model on it does not (a served spelling the route does not show).
+    if any(label.startswith(f"{provider}/") for label in labels):
+        labels = [label for label in labels if label != provider]
     target = getattr(orchestrator, "target", None)
     if getattr(orchestrator, "target_generator_bound", False):
         decided_by = "approved plan"
@@ -314,6 +324,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "frontend_requested": bool(asks_for_frontend()) if callable(asks_for_frontend) else None,
         "generator": getattr(orchestrator, "_generator_used", None),
         "key_tier": key_tier(provider),
+        "payer": payer(provider, facts.estimated_cost_usd),
         "models": labels,
         "limits": {
             "time_seconds": getattr(orchestrator, "max_runtime_seconds", None),

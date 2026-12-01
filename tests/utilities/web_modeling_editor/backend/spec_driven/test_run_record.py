@@ -278,6 +278,20 @@ def test_a_free_run_publishes_its_route_not_the_served_model(monkeypatch, orches
     assert section["key_tier"] == "free" and section["models"] == ["free"]
 
 
+def test_the_section_says_who_pays_for_the_estimate(orchestrator):
+    """teachvideo@664bc14 (free tier, $2.1872 on org credits) and rectracker@2f30c28 (own key, $0.1276)
+    told the payer apart only through billed_to_user, which a sponsored run also leaves true."""
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["payer"] == "user" and list(run).index("payer") == list(run).index("key_tier") + 1
+
+    def section(provider, cost):
+        facts = run_record.RunFacts()
+        facts.estimated_cost_usd = cost
+        return run_record.run_section(facts, None, provider=provider, models=[], request_chars=1)["payer"]
+
+    assert (section("free", 2.1872), section("sponsored", 0.5), section("local", 0.0)) == ("org", "org", "none")
+
+
 def test_the_log_says_when_a_run_starts_and_ends_without_its_request(orchestrator, caplog):
     caplog.set_level(logging.INFO, logger=run_record.run_log.name)
     runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())

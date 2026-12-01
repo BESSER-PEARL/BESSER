@@ -86,7 +86,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   (``besser-spec-driven-agent/<version>``), ``AI-Model`` (the model's public
   label), ``AI-Role`` (``code-generation`` for a new app,
   ``code-transformation`` for a run that modified one) and ``AI-Tokens``
-  (``input=…, cached=…, output=…``, the pushed run's), then ``BESSER-Run`` (the
+  (``input=…, cached=…, output=…, cache_write=…, api_calls=…``, the pushed run's;
+  ``input`` excludes the cache reads in ``cached`` and the cache writes in
+  ``cache_write``), then ``BESSER-Run`` (the
   pushed run's id) and ``BESSER-Base-Run`` (the run it edited). A push that adds
   the Agent Trace records of several runs (runs made one after the other and
   pushed once) has one ``BESSER-Runs: <run id>`` line per added run, oldest

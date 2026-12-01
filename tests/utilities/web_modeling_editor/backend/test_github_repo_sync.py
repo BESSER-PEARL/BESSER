@@ -610,6 +610,20 @@ def test_the_agent_push_commit_carries_ai_headers_with_the_public_model_label(mo
                          "BESSER-Origin: spec-driven-agent"]
 
 
+def test_the_ai_tokens_trailer_carries_cache_writes_and_api_calls(monkeypatch, tmp_path):
+    """Cache writes bill at a premium on Anthropic, and the trailer had input, cached and output only."""
+    fake = _PushGitHub()
+    run_id = _seed_run(tmp_path)
+    (tmp_path / "run" / ".besser_recipe.json").write_text(json.dumps(
+        {"usage": {"input_tokens": 1200, "cache_read_tokens": 42000, "output_tokens": 340,
+                   "cache_creation_tokens": 5000, "api_calls": 12}}), encoding="utf-8")
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert "AI-Tokens: input=1200, cached=42000, output=340, cache_write=5000, api_calls=12" in _trailers(
+        fake.push["message"])
+
+
 def test_a_push_without_a_recorded_model_omits_ai_model(monkeypatch, tmp_path):
     fake = _PushGitHub()
     run_id = _seed_run(tmp_path)

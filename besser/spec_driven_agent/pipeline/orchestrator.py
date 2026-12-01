@@ -405,6 +405,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         stated_requirements: list[dict] | None = None,
         followup_states_nothing_new: bool = False,
         assembly_issues: list[dict] | None = None,
+        gui_left_out: bool = False,
     ):
         self.client = llm_client
         self.domain_model = domain_model
@@ -415,6 +416,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         except Exception:
             self._user_model = None
         self.gui_model = gui_model
+        # The project's GUI was left out as another class diagram's.
+        self._gui_left_out = gui_left_out
         self._assembly_issues = [
             {key: str(issue.get(key, ""))[:limit] for key, limit in (
                 ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160),
@@ -4214,11 +4217,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _app_agent(self):
         """The agent model when it is part of the app: without a GUI, when a screen
         uses it, or when the run targets the agent (as its primary kind or through
-        the BAF generator); else None."""
+        the BAF generator); else None. A GUI left out as another class diagram's
+        still counts as a GUI that does not use the agent."""
         targets_agent = (self.primary_kind == "agent"
                          or "generate_baf" in (self._generator_used, self.target_generator))
-        if self.agent_model is None or self.gui_model is None or targets_agent:
+        if self.agent_model is None or targets_agent:
             return self.agent_model
+        if self.gui_model is None:
+            return None if self._gui_left_out else self.agent_model
         return self.agent_model if gui_uses_agent(self.gui_model) else None
 
     def _deterministic_gap_tasks(self) -> list[str]:

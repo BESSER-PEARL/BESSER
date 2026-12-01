@@ -2145,6 +2145,7 @@ class SmartGenerationRunner:
             bpmn_model=assembled.bpmn_model,
             nn_model=assembled.nn_model,
             assembly_issues=assembly_issues,
+            gui_left_out=bool(getattr(assembled, "gui_left_out", None)),
             output_dir=self.temp_dir,
             max_cost_usd=self.request.max_cost_usd,
             max_runtime_seconds=self.request.max_runtime_seconds,

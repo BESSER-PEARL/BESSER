@@ -636,6 +636,11 @@ keys, always in this order:
   ``{"diagram_type", "diagram_id", "title", "sha256"}``; ``sha256`` is
   ``sha256:<hex>`` of the diagram's ``model`` JSON with sorted keys, no
   whitespace and UTF-8, so it can be matched against ``buml/diagrams.json``.
+  A GUI diagram that names no class diagram and binds its screens, by element
+  id, only to another class diagram than the one the run reads is left out of
+  the run (and so of this list), with a warning in the server log. The
+  project's agent diagram is then part of the app only when the run targets
+  the agent, as next to a GUI whose screens use no agent.
 - ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
   ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
   ``org`` for the keyless tiers, ``none`` when the estimate is 0) and

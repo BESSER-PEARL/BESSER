@@ -552,6 +552,14 @@ def test_a_model_named_after_an_editor_default_names_no_api_or_database(tmp_path
             return handle.read()
 
     assert "title='Generated app API'," in read("main_api.py")
-    assert "sqlite:///./data/app.db" in read("database.py")
-    assert "sqlite:///./data/app.db" in read("sql_alchemy.py")
-    assert "Class_Diagram" not in read("main_api.py") + read("database.py")
+    assert "Class_Diagram" not in read("main_api.py")
+
+
+def test_the_database_file_keeps_the_models_name_whatever_it_is(tmp_path):
+    """Review of 18cf3dfc2: './data/Class_Diagram.db' became './data/app.db', so regenerating an existing
+    app moved its SQLite file and a deployed app started on an empty database."""
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    BackendGenerator(model=DomainModel(name="Class_Diagram", types={book}), output_dir=str(tmp_path)).generate()
+    for name in ("database.py", "sql_alchemy.py"):
+        with open(os.path.join(tmp_path, name), encoding="utf-8") as handle:
+            assert "sqlite:///./data/Class_Diagram.db" in handle.read(), name

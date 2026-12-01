@@ -5,7 +5,6 @@ from besser.BUML.metamodel.structural import DomainModel, AssociationClass
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints
-from besser.utilities.app_name import database_name
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 from besser.generators.structural_utils import (
@@ -303,7 +302,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             types=self.TYPES,
             associations=self.model.associations,
             enumerations=self.model.get_enumerations(),
-            model_name=database_name(self.model.name),
+            model_name=self.model.name,
             dbms=dbms,
             ids=self.get_ids(),
             pk_types=self.get_pk_py_types(),

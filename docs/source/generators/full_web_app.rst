@@ -147,8 +147,8 @@ deprecated back-compat shims but map to a one-element list under the hood.
 ``app_name=`` is the application's name as its users see it: the browser tab title, the
 README headings and the API title. The web editor passes the project's name. Without it, or
 when it is the editor's default (``New_Project``), the app is named after the domain model,
-and when that is an editor default too (``Class_Diagram_2``) it is ``Generated app``. Such a
-model's SQLite file is ``app.db`` instead of ``<model name>.db``.
+and when that is an editor default too (``Class_Diagram_2``) it is ``Generated app``. The
+SQLite file keeps the model's name (``<model name>.db``), so regenerating an app never moves its data.
 
 The app shows a small "Built with BESSER" link at its foot; ``built_with_besser=False``
 leaves it out. ``frontend/index.html`` names the BESSER version in

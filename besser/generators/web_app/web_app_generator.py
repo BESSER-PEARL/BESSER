@@ -6,7 +6,7 @@ from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.agents.baf_version import BAF_VERSION
-from besser.utilities.app_name import database_name, is_default_name, resolve_app_name
+from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 
 
@@ -20,7 +20,7 @@ their own ``/app/data`` volume, so the shared one is mounted next to it.
 
 def webapp_database_file(model_name: str) -> str:
     """Path of the web app's SQLite database inside an agent container."""
-    return f"{WEBAPP_DB_MOUNT}/{database_name(model_name)}.db"
+    return f"{WEBAPP_DB_MOUNT}/{model_name}.db"
 
 
 def agent_slug(name) -> str:
@@ -266,7 +266,7 @@ class WebAppGenerator(GeneratorInterface):
                 # Back-compat: keep the scalar variable populated so any out-of-tree
                 # template fork that still reads ``agent_model`` keeps working.
                 agent_model=self.agent_models[0] if self.agent_models else None,
-                name=database_name(self.model.name),
+                name=self.model.name,
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
             ))

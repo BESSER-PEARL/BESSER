@@ -6,8 +6,6 @@ import re
 # the model's name then) and for a project ("New_Project") that nobody renamed: they name no app.
 DEFAULT_NAME_RE = re.compile(r"class diagram(?: \d+)?|new project", re.IGNORECASE)
 NEUTRAL_APP_NAME = "Generated app"
-# The SQLite file of a model whose name is an editor default.
-NEUTRAL_DATABASE_NAME = "app"
 
 
 def readable_name(name) -> str:
@@ -28,7 +26,3 @@ def resolve_app_name(project_name, model_name) -> tuple[str, str]:
             return name, source
     return NEUTRAL_APP_NAME, "default"
 
-
-def database_name(model_name) -> str:
-    """The SQLite file name (without ``.db``) for a model: its name, unless that is an editor default."""
-    return NEUTRAL_DATABASE_NAME if not model_name or is_default_name(model_name) else model_name

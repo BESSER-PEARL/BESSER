@@ -82,10 +82,10 @@ def test_an_editor_default_never_names_the_app(tmp_path):
     assert _read(tmp_path, "README.md").startswith("# Generated app\n")
     assert "title='Generated app API'," in _read(tmp_path, "backend", "main_api.py")
     assert "<title>Generated app</title>" in _read(tmp_path, "frontend", "index.html")
+    # The SQLite file keeps the model's name: renaming it would move an existing app's data.
     for path in (("backend", "database.py"), ("backend", "sql_alchemy.py"), ("docker-compose.yml",)):
-        assert "sqlite:///./data/app.db" in _read(tmp_path, *path), path
-    named = [("README.md",), ("backend", "main_api.py"), ("backend", "database.py"), ("backend", "sql_alchemy.py"),
-             ("docker-compose.yml",), ("frontend", "index.html"), ("frontend", "README.md")]
+        assert "sqlite:///./data/Class_Diagram_3.db" in _read(tmp_path, *path), path
+    named = [("README.md",), ("backend", "main_api.py"), ("frontend", "index.html"), ("frontend", "README.md")]
     for path in named:
         text = _read(tmp_path, *path)
         for default in ("Class_Diagram", "Class Diagram", "New_Project", "New Project", "BESSER App"):

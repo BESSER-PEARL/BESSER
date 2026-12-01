@@ -223,6 +223,10 @@ async def push_run_to_github(
             )
         effective_export = run_export or req.projectExport
         repo_model.write_model_files(workdir, effective_export)
+        # The editor's model can be newer than the one the run built from: say whether they match.
+        run_model = repo_model.run_model_record(
+            effective_export, (read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}).get("run"),
+            "run_export" if run_export else "editor_export")
 
         # ---- 5. Resolve the repo + target branch ----
         is_first_push = not deploy_config.use_existing
@@ -349,6 +353,7 @@ async def push_run_to_github(
         )
         if effective_export:
             repo_model.write_model_files(workdir, effective_export)
+        repo_model.write_run_model_record(workdir, run_model)
         agent_trace.anchor_attribution(workdir, run.get("run_id") or req.run_id, base_sha)
         push_results = await github.push_directory_to_repo(
             owner=owner,

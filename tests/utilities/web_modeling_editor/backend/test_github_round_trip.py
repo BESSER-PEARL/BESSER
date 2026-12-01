@@ -1474,3 +1474,22 @@ def test_the_import_names_who_changed_which_files_since_the_last_run(github):
     assert helper["files"] == ["src/extra.py"] and helper["contributor"] == {"kind": "human", "login": "ben"}
     assert refactor["contributor"] == {"kind": "ai_external", "tool": "claude", "login": "ben"}
     assert helper["committed_at"] and "@" not in json.dumps([helper, refactor])
+
+
+def test_a_push_whose_model_changed_only_its_export_date_makes_no_commit(github, tmp_path):
+    """pockindle@944d46f is a commit whose one change is buml/diagrams.json's exportedAt line: an
+    iteration with no work in it."""
+    repo, base = _model_repo(github)
+    workdir = tmp_path / "push"
+    workdir.mkdir()
+    for path, content in repo_model.model_files({**_envelope(), "exportedAt": "2026-11-26T14:04:47.803Z"}).items():
+        target = workdir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(workdir), commit_message="re-push",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert result["uploaded_files"] == []
+    assert github.ref(repo, "main") == base

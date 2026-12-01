@@ -76,7 +76,21 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   Always written from ``diagrams.json``, never read. Only these names are
   BESSER's: another file under ``buml/`` (a ``seed_data.py``) is the
   repository's own and is merged like any code.
-- ``.besser/project.json``: which BESSER project the repository belongs to.
+- ``.besser/project.json``: which BESSER project the repository belongs to,
+  and each of its diagrams as ``{"type", "id", "title", "sha256",
+  "buml_source"}``: ``sha256`` is the hash a run records in
+  ``input_diagrams``, and ``buml_source`` the ``buml/`` file written from that
+  diagram, or ``null``. ``buml_sources_built`` says whether the B-UML sources
+  could be written; when they could not, ``buml_export_error`` names the
+  error's type. A Spec-Driven Agent push adds ``run_model``: ``{"run_id",
+  "source", "matches_run", "differing_diagrams"}``, where ``source`` is
+  ``run_export`` (the run's own model, after a modify run changed it) or
+  ``editor_export`` (the editor's model at push time), and ``matches_run`` says
+  whether that model is the one the run built from (``null`` when the run
+  recorded no diagrams).
+- A push whose ``buml/diagrams.json`` differs from the repository's only in
+  ``exportedAt``, ``besserVersion`` or ``besserBuild`` leaves that file as it
+  is, so a push with no other change makes no commit.
 - The ``besser`` topic on the repository, which is how the repo browser lists
   BESSER projects first.
 - Commits BESSER makes end with ``BESSER-Origin: editor`` or

@@ -45,6 +45,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.model_merg
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
     assemble_models_from_project,
     class_diagram_model,
+    diagram_sha256,
     generation_class_diagram,
 )
 from besser.utilities.provenance import get_besser_version, get_build_sha
@@ -59,6 +60,8 @@ MODEL_FILE = f"{MODEL_DIR}/diagrams.json"
 LEGACY_PROJECT_FILE = "besser-project.json"
 LINK_FILE = ".besser/project.json"
 GITATTRIBUTES_FILE = ".gitattributes"
+# Diagrams the link file lists; ``diagrams.json`` holds them all.
+_MAX_LINKED_DIAGRAMS = 100
 # The old editor sidebar saved the project as ``<dir>/<project-name>.json``.
 # Each candidate costs a read, so a repo full of JSON files is capped.
 _MAX_SAVED_PROJECT_CANDIDATES = 10
@@ -184,15 +187,53 @@ async def attribute_new_elements(
     return _with_project(export, attribute_project(project, project_of(base) if is_besser_project(base) else None, login))
 
 
-def link_record(export: dict) -> dict:
-    """The ``.besser/project.json`` content for ``export``."""
+def link_record(export: dict, sources: Optional[Mapping[str, str]] = None) -> dict:
+    """The ``.besser/project.json`` content for ``export``: the project, and each of its diagrams
+    with the B-UML source written from it (``sources``: diagram id -> repo path)."""
     project = project_of(export)
     return {
         "schemaVersion": LINK_SCHEMA_VERSION,
         "projectId": project.get("id"),
         "projectName": project.get("name"),
         "model": MODEL_FILE,
+        "diagrams": [{**entry, "buml_source": (sources or {}).get(entry["id"])} for entry in project_diagrams(export)],
     }
+
+
+def project_diagrams(export: dict) -> list[dict]:
+    """Each diagram of ``export`` as ``{type, id, title, sha256}``; the hash is the one a run records."""
+    diagrams = project_of(export).get("diagrams")
+    entries = []
+    for diagram_type, value in (diagrams.items() if isinstance(diagrams, dict) else ()):
+        for diagram in (value if isinstance(value, list) else [value]):
+            if isinstance(diagram, dict):
+                entries.append({"type": diagram_type, "id": diagram.get("id"), "title": diagram.get("title"),
+                                "sha256": diagram_sha256(diagram.get("model"))})
+    return entries[:_MAX_LINKED_DIAGRAMS]
+
+
+def run_model_record(export: Optional[dict], run: Optional[dict], source: str) -> dict:
+    """Whether the model pushed with a run is the one the run read: ``source`` says where the pushed
+    model came from (``run_export`` or ``editor_export``); ``matches_run`` is None when the run
+    recorded no diagrams; ``differing_diagrams`` lists the ids whose hash differs."""
+    run = run if isinstance(run, dict) else {}
+    read = [d for d in run.get("input_diagrams") or () if isinstance(d, dict) and d.get("diagram_id")]
+    pushed = {entry["id"]: entry["sha256"] for entry in project_diagrams(export or {})}
+    differing = [d["diagram_id"] for d in read if pushed.get(d["diagram_id"]) != d.get("sha256")]
+    return {"run_id": run.get("run_id"), "source": source,
+            "matches_run": (not differing) if read else None, "differing_diagrams": differing}
+
+
+def write_run_model_record(workdir: str, record: dict) -> None:
+    """Add ``record`` (:func:`run_model_record`) to the link file in ``workdir`` as ``run_model``."""
+    path = os.path.join(workdir, *LINK_FILE.split("/"))
+    text = read_plain_text(path, root=workdir)
+    try:
+        link = json.loads(text) if text else None
+    except ValueError:
+        link = None
+    if isinstance(link, dict):
+        write_atomic_plain(path, json.dumps({**link, "run_model": record}, indent=2), root=workdir)
 
 
 # What an envelope says about the backend that wrote it; each write sets it again.
@@ -204,6 +245,22 @@ def _without_writer_stamp(document):
     if not isinstance(document, dict):
         return document
     return {key: value for key, value in document.items() if key not in _WRITER_STAMP_KEYS}
+
+
+# Top-level envelope keys that change on every export, not with the model.
+_EXPORT_STAMP_KEYS = ("exportedAt", *_WRITER_STAMP_KEYS)
+
+
+def same_model_file(old_text: Optional[str], new_content: bytes) -> bool:
+    """Whether two ``diagrams.json`` contents differ only in when and by what they were exported."""
+    try:
+        old, new = json.loads(old_text or ""), json.loads(new_content)
+    except (ValueError, RecursionError):
+        return False
+    if not (isinstance(old, dict) and isinstance(new, dict)):
+        return False
+    return ({k: v for k, v in old.items() if k not in _EXPORT_STAMP_KEYS}
+            == {k: v for k, v in new.items() if k not in _EXPORT_STAMP_KEYS})
 
 
 class ModelFiles(NamedTuple):
@@ -239,39 +296,48 @@ def build_model_files(project_export: Optional[dict]) -> ModelFiles:
             project_export["besserBuild"] = get_build_sha()
     files: dict[str, bytes] = {
         MODEL_FILE: json.dumps(project_export, indent=2, default=str).encode("utf-8"),
-        LINK_FILE: json.dumps(link_record(project_export), indent=2).encode("utf-8"),
     }
+    link = link_record(project_export)
     try:
-        files.update(_buml_sources(project_export))
-    except Exception:
+        sources, from_diagrams = _buml_sources(project_export)
+        files.update(sources)
+        link = {**link_record(project_export, from_diagrams), "buml_sources_built": True}
+    except Exception as exc:
         logger.warning("Could not export the B-UML model files; continuing without them", exc_info=True)
-        return ModelFiles(files, False)
-    return ModelFiles(files, True)
+        # The exception's type only: its message can hold the model's own text.
+        link = {**link, "buml_sources_built": False, "buml_export_error": type(exc).__name__}
+    files[LINK_FILE] = json.dumps(link, indent=2).encode("utf-8")
+    return ModelFiles(files, link["buml_sources_built"])
 
 
-def _buml_sources(project_export: dict) -> dict[str, bytes]:
+def _buml_sources(project_export: dict) -> tuple[dict[str, bytes], dict[str, str]]:
+    """The B-UML sources, and the repo path written from each diagram (by diagram id)."""
     import tempfile
 
     assembled = assemble_models_from_project(ProjectInput.model_validate(project_of(project_export)))
     writers = []
     if assembled.domain_model is not None:
-        writers.append((DOMAIN_SOURCE, lambda path: domain_model_to_code(
+        writers.append((DOMAIN_SOURCE, assembled.domain_model, lambda path: domain_model_to_code(
             model=assembled.domain_model, file_path=path, emit_ids=get_settings().buml_emit_ids)))
     if assembled.gui_model is not None:
-        writers.append((GUI_SOURCE, lambda path: gui_model_to_code(
+        writers.append((GUI_SOURCE, assembled.gui_model, lambda path: gui_model_to_code(
             model=assembled.gui_model, file_path=path, domain_model=assembled.domain_model)))
     if assembled.agent_model is not None:
-        writers.append((f"{AGENT_SOURCE_PREFIX}{agent_slug(assembled.agent_model.name)}.py",
+        writers.append((f"{AGENT_SOURCE_PREFIX}{agent_slug(assembled.agent_model.name)}.py", assembled.agent_model,
                         lambda path: agent_model_to_code(assembled.agent_model, path)))
 
     sources: dict[str, bytes] = {}
+    from_diagrams: dict[str, str] = {}
     with tempfile.TemporaryDirectory(prefix="besser_") as scratch:
-        for name, write in writers:
+        for name, model, write in writers:
             path = os.path.join(scratch, name)
             write(path)
             with open(path, "rb") as fh:
                 sources[f"{MODEL_DIR}/{name}"] = fh.read()
-    return sources
+            for read in assembled.diagrams:
+                if read.model is model and read.diagram_id:
+                    from_diagrams[read.diagram_id] = f"{MODEL_DIR}/{name}"
+    return sources, from_diagrams
 
 
 def write_model_files(workdir: str, project_export: Optional[dict]) -> None:

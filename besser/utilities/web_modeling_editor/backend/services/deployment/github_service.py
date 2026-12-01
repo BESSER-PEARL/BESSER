@@ -22,7 +22,12 @@ from besser.generators.agents.baf_version import BAF_VERSION
 
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import RENDER_DEPLOY_URL
-from besser.utilities.web_modeling_editor.backend.services.deployment.repo_model import commit_origin, with_origin
+from besser.utilities.web_modeling_editor.backend.services.deployment.repo_model import (
+    MODEL_FILE,
+    commit_origin,
+    same_model_file,
+    with_origin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -434,6 +439,10 @@ class GitHubService:
             kept_mode = old["mode"] if old and old["mode"] in _FILE_MODES else None
             mode = kept_mode or (_EXECUTABLE_MODE if executable else _FILE_MODE)
             unchanged = old and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))
+            if not unchanged and old and path == MODEL_FILE:
+                # A new export stamp alone is no change: it would make a commit with no work in it.
+                current = await self.get_file_content(owner, repo_name, path, ref=parent_sha)
+                unchanged = same_model_file(current and current.get("content"), content)
             if unchanged and old["mode"] == mode:
                 continue
             blob_sha = await self.create_blob(owner=owner, repo_name=repo_name, content=content)

@@ -248,8 +248,10 @@ class _PushGitHub(_ImportGitHub):
             os.path.relpath(os.path.join(root, name), directory_path).replace("\\", "/")
             for root, _dirs, names in os.walk(directory_path) for name in names
         )
+        link_path = os.path.join(directory_path, ".besser", "project.json")
+        link = json.load(open(link_path, encoding="utf-8")) if os.path.isfile(link_path) else None
         self.push = dict(branch=branch, base_commit_sha=base_commit_sha, files=files,
-                         message=commit_message)
+                         message=commit_message, link=link)
         sha = MERGED if self.status == "merged" else OURS
         return {"commit_sha": sha, "total_files": len(files), "status": self.status, "conflict_branch": None,
                 "own_commit_sha": OURS, "uploaded_files": files, "deleted_files": []}
@@ -680,6 +682,69 @@ def test_a_push_that_folds_several_runs_names_each_run_it_adds(monkeypatch, tmp_
     lines = _trailers(fake.push["message"])
     assert [line for line in lines if line.startswith("BESSER-Run")] == [
         f"BESSER-Run: {run_id}", f"BESSER-Runs: {earlier}", f"BESSER-Runs: {run_id}"]
+
+
+def _run_read(tmp_path, run_id, class_model):
+    """A recipe whose run read ``class_model`` as diagram cd1."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
+    (tmp_path / "run" / ".besser_recipe.json").write_text(json.dumps({"run": {"run_id": run_id, "input_diagrams": [
+        {"diagram_type": "ClassDiagram", "diagram_id": "cd1", "sha256": diagram_sha256(class_model)}]}}),
+        encoding="utf-8")
+
+
+def test_the_link_file_says_the_pushed_model_is_not_the_one_the_run_built_from(monkeypatch, tmp_path):
+    """rectracker@5a070bc pushed the editor's newer model (10 RecommendationCategory literals) beside code
+    and a recipe built from 7, and nothing in the repo said they differ."""
+    run_id = _seed_run(tmp_path)
+    _run_read(tmp_path, run_id, {**CLASS_DIAGRAM_MODEL, "elements": {}})
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert fake.push["link"]["run_model"] == {
+        "run_id": run_id, "source": "editor_export", "matches_run": False, "differing_diagrams": ["cd1"]}
+
+
+def test_the_link_file_says_the_pushed_model_is_the_runs(monkeypatch, tmp_path):
+    """The same check on a push whose model is the one the run read."""
+    run_id = _seed_run(tmp_path)
+    _run_read(tmp_path, run_id, CLASS_DIAGRAM_MODEL)
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert fake.push["link"]["run_model"]["matches_run"] is True
+
+
+def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
+    """Only buml/domain_model.py, gui_model.py and agent_model_*.py are written; the repo did not say which
+    diagram each came from, or which diagrams have none."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
+    envelope = _envelope()
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": {"elements": {}}}]
+
+    link = json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])
+
+    assert link["buml_sources_built"] is True
+    assert link["diagrams"] == [
+        {"type": "ClassDiagram", "id": "cd1", "title": "Library", "sha256": diagram_sha256(CLASS_DIAGRAM_MODEL),
+         "buml_source": "buml/domain_model.py"},
+        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256({"elements": {}}),
+         "buml_source": None},
+    ]
+
+
+def test_the_link_file_records_a_failed_buml_export(monkeypatch):
+    """A failed B-UML export only logged a warning; the repo kept no note of it."""
+    def broken(_export):
+        raise RuntimeError("export failed at /srv/secret/path")
+    monkeypatch.setattr(repo_model, "_buml_sources", broken)
+
+    link = json.loads(repo_model.model_files(_envelope())[repo_model.LINK_FILE])
+
+    assert link["buml_sources_built"] is False
+    assert link["buml_export_error"] == "RuntimeError"
+    assert [d["buml_source"] for d in link["diagrams"]] == [None]
 
 
 def test_a_merge_commit_carries_only_the_origin():

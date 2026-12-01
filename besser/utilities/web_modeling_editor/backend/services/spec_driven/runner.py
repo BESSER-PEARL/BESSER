@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -685,7 +686,18 @@ def _summary_finding(item: VerificationItem, findings: dict) -> Finding:
 
 
 def build_verification_report(recipe: dict, run_id: Optional[str] = None) -> VerificationReport:
-    """Split the recipe's own evidence into the four states a count hides.
+    """The verification report of ``recipe`` (:func:`verification_states`)."""
+    return _verification_report(verification_states(recipe, run_id))
+
+
+def _verification_report(states: dict[str, list[VerificationItem]]) -> VerificationReport:
+    """The report of ``states``: lists capped, counts true."""
+    return VerificationReport(**{state: _capped(items) for state, items in states.items()},
+                              counts=VerificationCounts(**{state: len(items) for state, items in states.items()}))
+
+
+def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str, list[VerificationItem]]:
+    """Split the recipe's own evidence into the four states a count hides, uncapped, by report field.
 
     "we ran it and it works", "we found it in the code but did not run it",
     "we could not check" and "we checked and it is missing" are different results. A run that scored 11/11 and passed its
@@ -904,22 +916,61 @@ def build_verification_report(recipe: dict, run_id: Optional[str] = None) -> Ver
                 ))
                 break
 
-    return VerificationReport(
-        verified=_capped(verified),
-        foundInCode=_capped(found_in_code),
-        notVerified=_capped(not_verified),
-        shippedUnenforced=_capped(unenforced),
-        failed=_capped(failed),
-        advisory=_capped(advisory),
-        counts=VerificationCounts(
-            verified=len(verified),
-            foundInCode=len(found_in_code),
-            notVerified=len(not_verified),
-            shippedUnenforced=len(unenforced),
-            failed=len(failed),
-            advisory=len(advisory),
-        ),
-    )
+    return {"verified": verified, "foundInCode": found_in_code, "notVerified": not_verified,
+            "shippedUnenforced": unenforced, "failed": failed, "advisory": advisory}
+
+
+# The ``open_items`` state of each open verification state, and of a blocker the report does not list.
+_OPEN_STATES = {"shippedUnenforced": "not_met", "failed": "failed", "notVerified": "not_confirmed",
+                "blockers": "blocker"}
+# Entries ``open_items`` keeps (open ones first, then the most recently closed) and characters per ``what``.
+_MAX_OPEN_ITEMS_KEPT = 100
+_MAX_OPEN_ITEM_CHARS = 200
+_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run")
+
+
+def _recipe_open_items(workspace: str) -> Any:
+    recipe = read_run_json(os.path.join(workspace, RECIPE_FILENAME))
+    return recipe.get("open_items") if isinstance(recipe, dict) else None
+
+
+def _unlisted_blockers(recipe: dict) -> list[VerificationItem]:
+    """The recipe's blockers the verification report has no item for."""
+    listed = ("requirement", "api scenario:", *_UNENFORCED_PREFIXES)
+    return [_item("check", "", user_sentence(str(issue.get("message") or "")))
+            for issue in recipe.get("validation_issues") or [] if isinstance(issue, dict)
+            and issue.get("severity") == "blocker" and not str(issue.get("message") or "").startswith(listed)]
+
+
+def _open_item_id(kind: str, what: str) -> str:
+    return "oi-" + hashlib.sha256(f"{kind}\0{what}".encode("utf-8")).hexdigest()[:12]
+
+
+def open_items_ledger(states: dict, previous: Any, run_id: Optional[str]) -> list[dict]:
+    """The recipe's ``open_items``: each open item of this run (``states``, by report field, plus
+    ``blockers``) under an id from its kind and text, with the run it was first and last seen in,
+    then the items of ``previous`` (the seed's ledger) this run no longer has, ``closed`` in this
+    run unless they already were."""
+    # The seed's ledger can come from a repository anyone edited: its known string fields only, bounded.
+    before = {entry["id"]: {key: entry[key][:_MAX_OPEN_ITEM_CHARS] for key in _OPEN_ITEM_FIELDS
+                            if isinstance(entry.get(key), str)}
+              for entry in previous[:_MAX_OPEN_ITEMS_KEPT] if isinstance(entry, dict)
+              and isinstance(entry.get("id"), str)} if isinstance(previous, list) else {}
+    current: dict[str, dict] = {}
+    for field_name, state in _OPEN_STATES.items():
+        for item in states.get(field_name) or ():
+            what = _clip(item.what, _MAX_OPEN_ITEM_CHARS)
+            ident = _open_item_id(item.kind, what)
+            if ident in current:
+                continue
+            earlier = before.get(ident, {})
+            current[ident] = {"id": ident, "kind": item.kind, "state": state, "what": what,
+                              "first_seen_run": earlier.get("first_seen_run") or run_id, "last_seen_run": run_id}
+    gone = [entry for ident, entry in before.items() if ident not in current]
+    closed_now = [{**entry, "state": "closed", "closed_in_run": run_id} for entry in gone
+                  if entry.get("state") != "closed"]
+    closed_before = [entry for entry in gone if entry.get("state") == "closed"]
+    return [*current.values(), *closed_now, *closed_before][:_MAX_OPEN_ITEMS_KEPT]
 
 
 class _EmptyGenerationError(Exception):
@@ -1406,6 +1457,8 @@ class SmartGenerationRunner:
         # False once seeding the line attribution failed: the run then ships
         # no Agent Trace record (a person's edits would read as the AI's).
         self._attribution_ok = True
+        # The seed recipe's ``open_items``, which this run's recipe carries on.
+        self._seed_open_items: Any = None
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
@@ -1688,6 +1741,7 @@ class SmartGenerationRunner:
                         self._seeded = True
                         self._facts.mode_reason = run_record.EDIT
                         self._facts.seed_source = self._seed_source(base_entry, base_dir)
+                        self._seed_open_items = await self._runtime.run_blocking(_recipe_open_items, self.temp_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
                         status = await self._runtime.run_blocking(self._seed_attribution)
@@ -2891,9 +2945,10 @@ class SmartGenerationRunner:
         trace_record = self._build_agent_trace(result_path, recipe) if attribution_ok else None
         if trace_record is None and self._facts.attribution["status"] != "failed":
             self._attribution_failed("building the Agent Trace record failed")
+        states: Optional[dict] = None
         try:
-            verification = build_verification_report(
-                recipe, self.run_id if self.request.traceabilityEnabled else None)
+            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None)
+            verification = _verification_report(states)
         except Exception:
             # Never block the download on the report. An empty report would
             # read as "nothing to verify", so say the report itself failed.
@@ -2928,6 +2983,10 @@ class SmartGenerationRunner:
         else:
             agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
+        # Without the report's states nothing is known closed: the seed's ledger stays as it was.
+        recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
+                                                  self._seed_open_items, self.run_id)
+                                if states is not None else self._seed_open_items)
         recipe["besser_version"] = get_besser_version()
         # The in-memory recipe missed the scrub of the files above: redact it here, the
         # last step before it is written, and keep the server's paths out of it.

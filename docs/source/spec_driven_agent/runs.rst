@@ -728,6 +728,19 @@ the base run's when this run failed before writing its own. A resumed run's
 ``usage`` has ``seeded_cost_usd``: the cost of the attempts before the resume,
 which ``estimated_cost_usd`` includes and the token counts do not.
 
+The recipe's ``open_items`` follows what each run left open across runs. Each
+entry is ``{"id", "kind", "state", "what", "first_seen_run", "last_seen_run"}``:
+``id`` is ``oi-`` and 12 hex digits of the sha256 of its kind and text, so the same
+item keeps its id from run to run; ``kind`` is the verification report's
+(``requirement``, ``check``, ``api_workflow``); ``state`` is ``not_met``,
+``failed`` or ``not_confirmed`` (the report's checked-and-not-met, ran-and-failed
+and not-confirmed items, uncapped), ``blocker`` (a blocker the report lists no item
+for) or ``closed``. A modify run carries its seed's entries on: one it no longer
+has is ``closed`` with ``closed_in_run``, and one that comes back is open again
+and keeps its ``first_seen_run``. Open entries come first, then the ones closed
+by this run, then older closed ones, at most 100 in all, each ``what`` at most 200
+characters. ``BESSER_GENERATION.md`` and ``AGENTS.md`` still list each run's own.
+
 The recipe's ``secret_findings`` is the number of secrets packaging redacted or
 removed; ``secret_findings_detail`` says where and what kind, never the values:
 ``{"count", "removed_files", "redacted_files", "kinds", "recipe_redactions"}``.

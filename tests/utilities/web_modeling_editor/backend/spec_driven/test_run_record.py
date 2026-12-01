@@ -601,3 +601,52 @@ def test_a_run_that_changed_a_file_counts_it_from_the_attribution(tmp_path, orch
 
     assert run["changed_files"] == 1
     assert run["outcome"] == "completed"
+
+
+# ---- Open items across runs ----
+
+def test_open_items_keep_their_id_and_record_when_they_opened_and_closed():
+    """runner._capped and _SUMMARY_ITEMS_PER_STATE rebuilt every run's lists from its own recipe:
+    whether a blocker was fixed, carried over or dropped could not be told from the repo."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import VerificationItem
+
+    def item(kind, what):
+        return VerificationItem(kind=kind, what=what)
+
+    r1, r2 = "1" * 32, "2" * 32
+    first = runner_module.open_items_ledger(
+        {"shippedUnenforced": [item("requirement", "Six cards"), item("requirement", "Pie chart")],
+         "notVerified": [item("check", "runtime behaviour of the delivered app")]}, [], r1)
+    assert [(i["state"], i["first_seen_run"], i["last_seen_run"]) for i in first] == [("not_met", r1, r1)] * 2 + [
+        ("not_confirmed", r1, r1)]
+    assert len({i["id"] for i in first}) == 3
+
+    second = runner_module.open_items_ledger(
+        {"shippedUnenforced": [item("requirement", "Six cards")],
+         "failed": [item("api_workflow", "Test workflow 'orders'")]}, first, r2)
+    by_what = {i["what"]: i for i in second}
+    assert by_what["Six cards"]["id"] == first[0]["id"]
+    assert (by_what["Six cards"]["first_seen_run"], by_what["Six cards"]["last_seen_run"]) == (r1, r2)
+    assert by_what["Test workflow 'orders'"]["state"] == "failed"
+    assert (by_what["Pie chart"]["state"], by_what["Pie chart"]["closed_in_run"]) == ("closed", r2)
+    assert by_what["Pie chart"]["last_seen_run"] == r1
+
+    third = runner_module.open_items_ledger({"shippedUnenforced": [item("requirement", "Pie chart")]}, second, "3" * 32)
+    reopened = next(i for i in third if i["what"] == "Pie chart")
+    assert reopened["state"] == "not_met" and "closed_in_run" not in reopened and reopened["first_seen_run"] == r1
+
+
+def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator):
+    base_dir = _make_base_dir(tmp_path)
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["open_items"] = [{"id": "oi-0123456789ab", "kind": "requirement", "state": "not_met",
+                             "what": "Six cards", "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    runner, _ = _modify_from(tmp_path, base_dir)
+
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        [carried] = json.load(fh)["open_items"]
+    assert carried["id"] == "oi-0123456789ab"
+    assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.run_id)

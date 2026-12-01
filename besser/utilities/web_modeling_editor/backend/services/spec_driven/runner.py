@@ -584,6 +584,8 @@ def run_summary_markdown(
             lines.append(f"- Model: {', '.join(map(one_line, run['models']))} ({run.get('key_tier')})")
         if run.get("outcome") == "completed_unverified" and run.get("stop_message"):
             lines.append(f"- Not verified: {one_line(run['stop_message'])}")
+        if run.get("outcome") == run_record.NO_CHANGE:
+            lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
         if run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
             lines.append(f"- Not checked: the app's runtime ({one_line(RUNTIME_NOT_CHECKABLE)})")
@@ -3172,6 +3174,8 @@ class SmartGenerationRunner:
             share = agent_trace.ai_share(state, self.run_id)
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
+            churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]
+            self._facts.changed_files = churn["files_added"] + churn["files_deleted"] + churn["files_modified"]
             return record, share
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)

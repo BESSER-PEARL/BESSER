@@ -120,6 +120,9 @@ _GAP_CLAUSES = {
 # The outcomes of a run that finished without being cut short, other than ``completed``: the run
 # store's status and the telemetry outcome carry them as they are.
 FINISHED_UNCLEAN = ("completed_with_blockers", "completed_unverified")
+# The record's outcome of a run that finished with every file as it was seeded.
+NO_CHANGE = "no_change"
+_NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run started."
 
 
 def as_gap(gap) -> tuple[str, str, bool]:
@@ -236,6 +239,20 @@ class RunFacts:
     #: "previous_state_run_id"}``.
     attribution: dict = field(default_factory=lambda: {"status": "ok", "reason": None,
                                                        "previous_state_run_id": None})
+    #: Files whose content differs from the seed (added, deleted or modified, from the Agent Trace
+    #: record's churn); None without a record.
+    changed_files: Optional[int] = None
+
+    def recorded_outcome(self) -> Optional[str]:
+        """``outcome``, or ``no_change`` for a run that finished cleanly and changed no file."""
+        if self.changed_files == 0 and self.outcome in ("completed", "completed_unverified"):
+            return NO_CHANGE
+        return self.outcome
+
+    def recorded_stop_message(self) -> Optional[str]:
+        if self.recorded_outcome() != NO_CHANGE:
+            return self.stop_message
+        return " ".join(filter(None, (_NO_CHANGE_MESSAGE, self.stop_message)))
 
     def saw_phase(self, phase: str) -> None:
         self.phase_started.setdefault(phase, time.monotonic())
@@ -362,8 +379,8 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "turns": getattr(orchestrator, "max_turns", None),
         },
         "stopped_by": facts.stopped_by,
-        "stop_message": facts.stop_message,
-        "outcome": facts.outcome,
+        "stop_message": facts.recorded_stop_message(),
+        "outcome": facts.recorded_outcome(),
         "warnings": list(facts.warnings),
         "duration_seconds": round(time.monotonic() - facts.started, 1),
         "phase_seconds": facts.phase_seconds(time.monotonic()),
@@ -376,6 +393,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "blockers": facts.blocker_count,
             "not_confirmed": facts.not_confirmed,
         },
+        "changed_files": facts.changed_files,
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
                          for kind, reason, off in facts.not_verified],
         "lines": facts.lines,
@@ -410,7 +428,7 @@ def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:
 
     tokens = " ".join(f"{name}={count(getattr(usage, name, None))}" for name in _TOKEN_FIELDS)
     lines = " ".join(f"lines_{name}={(facts.lines or {}).get(name, '-')}" for name in _LINE_FIELDS)
-    return (f"spec-driven run end run_id={run_id} outcome={facts.outcome or 'failed'} "
+    return (f"spec-driven run end run_id={run_id} outcome={facts.recorded_outcome() or 'failed'} "
             f"duration_seconds={time.monotonic() - facts.started:.1f} blockers={facts.blocker_count} "
             f"not_confirmed={facts.not_confirmed} "
             f"not_verified={','.join(kind for kind, _, off in facts.not_verified if not off) or '-'} "

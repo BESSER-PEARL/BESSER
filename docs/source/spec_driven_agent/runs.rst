@@ -674,6 +674,14 @@ keys, always in this order:
   agent left undone counts here, not in ``blockers``). A finished run whose only
   findings are not confirmed ends ``completed``, and its ``stop_message`` says how
   many could not be confirmed.
+- ``changed_files``: the files whose content differs from what the run started
+  from (added, deleted or modified), from the Agent Trace record's ``churn``, not
+  from the tool calls; ``null`` when the run has no record. A run that would end
+  ``completed`` or ``completed_unverified`` with 0 changed files ends
+  ``no_change`` instead: its ``stop_message`` starts ``The run changed no file``,
+  and ``BESSER_GENERATION.md`` says the verification is of the app as it was when
+  the run started. Files attribution leaves out (binary or too large) are not
+  counted.
 - ``not_verified``: each class of checks that left no evidence on the delivered
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never
@@ -764,9 +772,10 @@ lines_generator=... lines_ai=... lines_human=... lines_unknown=...
 lines_ai_this_run=... archive_written=...``: the token counts under the recipe's
 ``usage`` names, the line counts as in ``lines``, and ``-`` for a value the run
 does not have (``not_verified`` and ``checks_off`` list classes, comma-separated).
-``outcome`` is ``completed``, ``completed_unverified``, ``completed_with_blockers``, ``cancelled``,
-``budget_stop`` or ``failed``. The ``done`` event carries the same ``outcome``; the run's stored
-status and its telemetry ``run_summary`` derive from it. Neither line carries the request or the key.
+``outcome`` is ``completed``, ``completed_unverified``, ``completed_with_blockers``, ``no_change``,
+``cancelled``, ``budget_stop`` or ``failed``. The ``done`` event carries the same ``outcome``, except
+that a ``no_change`` run's is the outcome it would otherwise have (its ``changedFileCount`` is 0);
+the run's stored status and its telemetry ``run_summary`` derive from it. Neither line carries the request or the key.
 They are written by the ``besser.spec_driven.runs`` logger, which the backend
 gives a handler of its own at startup: its other ``INFO`` records have none.
 

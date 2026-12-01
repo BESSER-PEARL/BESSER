@@ -574,3 +574,30 @@ def test_lines_changed_in_a_named_commit_since_the_last_run_go_to_its_author(tmp
     owners = [state.contributors[i] for i in state.files["app/main.py"][1]]
     assert owners[1] == {"kind": "human", "login": "ana", "commit_sha": "1" * 40,
                          "committed_at": "2026-11-01T10:00:00Z"}
+
+
+# ---- A run that changed nothing ----
+
+def test_a_run_that_left_every_file_as_seeded_is_recorded_as_no_change(tmp_path, orchestrator):
+    """rectracker@2f30c28 and @4695c47: counts files_written 0 and files_edited 0, outcome "completed",
+    and BESSER_GENERATION.md "Verification: 3 checked and working" for a run that changed nothing."""
+    base_dir = _make_base_dir(tmp_path)
+    with open(os.path.join(base_dir, "NEW.md"), "w", encoding="utf-8") as fh:
+        fh.write("# added by stub\n")  # what the stub writes: the run leaves it as it was
+    runner, run = _modify_from(tmp_path, base_dir)
+
+    assert run["changed_files"] == 0
+    assert run["outcome"] == "no_change"
+    assert run["stop_message"].startswith("The run changed no file")
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        summary = fh.read()
+    assert "- Changed: nothing" in summary
+
+
+def test_a_run_that_changed_a_file_counts_it_from_the_attribution(tmp_path, orchestrator):
+    """The tool log counted 1 written and 1 edited file here, of which only NEW.md exists: the count of
+    changed files comes from the seed's state and the delivered tree, not from tool calls."""
+    _, run = _modify_from(tmp_path, _make_base_dir(tmp_path))
+
+    assert run["changed_files"] == 1
+    assert run["outcome"] == "completed"

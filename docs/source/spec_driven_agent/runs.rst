@@ -792,6 +792,21 @@ holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows
 its mode, end and model in the *This run* section.
 
+A repository can hold two usage records whose input tokens are counted on
+different bases, so they cannot be added or compared as they are:
+
+- A run's ``usage`` (the recipe, and the copy in its Agent Trace record):
+  ``input_tokens`` excludes cache reads and cache writes, which are
+  ``cache_read_tokens`` and ``cache_creation_tokens``, as ``token_basis`` says.
+- The modeling assistant's usage, which the editor keeps in
+  ``buml/diagrams.json`` as ``project.assistantUsage`` (one total per copy of
+  the project, summed from each turn's ``llmUsage``): ``inputTokens`` includes
+  the cache reads, and ``cachedTokens`` is the part of ``inputTokens`` read from
+  a prompt cache. It has no ``token_basis`` field.
+
+To put them on one basis, use ``input_tokens + cache_read_tokens`` for a run, or
+``inputTokens - cachedTokens`` for the assistant.
+
 The worker logs one line when a run starts and one when it ends, with the same
 names: ``spec-driven run start run_id=... mode=... base_run_id=... key_tier=...
 model=... generator=...`` (``generator=auto`` unless the request bound one; the

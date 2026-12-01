@@ -587,8 +587,10 @@ def run_summary_markdown(
         lines.append(f"- Run: {run.get('mode')}, {run.get('mode_reason')}; ended: {run.get('stopped_by')}")
         if run.get("models"):
             lines.append(f"- Model: {', '.join(map(one_line, run['models']))} ({run.get('key_tier')})")
-        if run.get("outcome") == "completed_unverified" and run.get("stop_message"):
-            lines.append(f"- Not verified: {one_line(run['stop_message'])}")
+        unverified = "completed_unverified" in (run.get("outcome"), run.get("outcome_before_no_change"))
+        why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
+        if unverified and why:
+            lines.append(f"- Not verified: {one_line(why)}")
         if run.get("outcome") == run_record.NO_CHANGE:
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]

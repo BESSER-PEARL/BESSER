@@ -662,7 +662,8 @@ keys, always in this order:
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
   ``output limit`` or ``handed off to validation``), ``stop_message`` (the run
-  card's sentence for that ending, without its variable parts) and ``outcome``.
+  card's sentence for that ending, without its variable parts), ``outcome`` and
+  ``outcome_before_no_change`` (see ``changed_files``).
   ``turn limit`` means the customization loop made every tool call of the
   budget (auto-fix off, so no share was kept) or reached the runaway guard on
   turns; ``time limit`` and ``cost limit`` mean the cap itself, never only
@@ -690,9 +691,10 @@ keys, always in this order:
   from the tool calls; ``null`` when the run has no record. A run that would end
   ``completed`` or ``completed_unverified`` with 0 changed files ends
   ``no_change`` instead: its ``stop_message`` starts ``The run changed no file``,
-  and ``BESSER_GENERATION.md`` says the verification is of the app as it was when
-  the run started. Files attribution leaves out (binary or too large) are not
-  counted.
+  ``outcome_before_no_change`` keeps the outcome it would otherwise have (``null``
+  for any other outcome), and ``BESSER_GENERATION.md`` says the verification is of
+  the app as it was when the run started, and still says what was not verified.
+  Files attribution leaves out (binary or too large) are not counted.
 - ``not_verified``: each class of checks that left no evidence on the delivered
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never

@@ -650,3 +650,18 @@ def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator)
         [carried] = json.load(fh)["open_items"]
     assert carried["id"] == "oi-0123456789ab"
     assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.run_id)
+
+
+def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(tmp_path, orchestrator):
+    """Review of 66d22b100: completed_unverified with 0 changed files became no_change, and
+    BESSER_GENERATION.md lost its '- Not verified:' line."""
+    _Orchestrator.stop_reason = "validation_required"
+    base_dir = _make_base_dir(tmp_path)
+    with open(os.path.join(base_dir, "NEW.md"), "w", encoding="utf-8") as fh:
+        fh.write("# added by stub\n")
+    runner, run = _modify_from(tmp_path, base_dir)
+
+    assert run["outcome"] == "no_change" and run["outcome_before_no_change"] == "completed_unverified"
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        summary = fh.read()
+    assert "- Not verified:" in summary and "- Changed: nothing" in summary

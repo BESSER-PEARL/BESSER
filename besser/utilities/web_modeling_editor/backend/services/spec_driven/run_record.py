@@ -123,7 +123,7 @@ _GAP_CLAUSES = {
 FINISHED_UNCLEAN = ("completed_with_blockers", "completed_unverified")
 # The record's outcome of a run that finished with every file as it was seeded.
 NO_CHANGE = "no_change"
-_NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run started."
+NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run started."
 
 
 def as_gap(gap) -> tuple[str, str, bool]:
@@ -253,7 +253,7 @@ class RunFacts:
     def recorded_stop_message(self) -> Optional[str]:
         if self.recorded_outcome() != NO_CHANGE:
             return self.stop_message
-        return " ".join(filter(None, (_NO_CHANGE_MESSAGE, self.stop_message)))
+        return " ".join(filter(None, (NO_CHANGE_MESSAGE, self.stop_message)))
 
     def saw_phase(self, phase: str) -> None:
         self.phase_started.setdefault(phase, time.monotonic())
@@ -390,6 +390,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "stopped_by": facts.stopped_by,
         "stop_message": facts.recorded_stop_message(),
         "outcome": facts.recorded_outcome(),
+        "outcome_before_no_change": facts.outcome if facts.recorded_outcome() == NO_CHANGE else None,
         "warnings": list(facts.warnings),
         "duration_seconds": round(time.monotonic() - facts.started, 1),
         "phase_seconds": facts.phase_seconds(time.monotonic()),

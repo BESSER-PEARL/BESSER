@@ -65,6 +65,10 @@ def _is_transport_error(error: Exception) -> bool:
     return isinstance(error, APIConnectionError)
 
 
+class MissingOpenAIKeyError(RuntimeError):
+    """No OpenAI API key is configured (a server set-up problem, not bad input)."""
+
+
 def _resolve_openai_api_key(config: dict = None, openai_api_key: str = None) -> str | None:
     if isinstance(openai_api_key, str) and openai_api_key.strip():
         return openai_api_key.strip()
@@ -156,7 +160,7 @@ def call_openai_chat(system_prompt, user_prompt, model=DEFAULT_OPENAI_MODEL, ope
     """
     resolved_api_key = _resolve_openai_api_key(config=config, openai_api_key=openai_api_key)
     if not resolved_api_key:
-        raise RuntimeError(
+        raise MissingOpenAIKeyError(
             f"OpenAI API key not found. Set '{OPENAI_API_KEY_ENV_VAR}' or pass it via generator config."
         )
 

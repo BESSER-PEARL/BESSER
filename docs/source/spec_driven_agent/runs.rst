@@ -497,7 +497,15 @@ lists each text file of the delivered tree with line ranges and who wrote them:
 
 Ranges refer to the files as delivered and carry a ``content_hash``
 (``sha256:``) so moved code can be found again. ``metadata["org.besser-pearl"]``
-holds the run id, the base generator, the model id and line counts per kind.
+holds the run id, the base generator, the model id, line counts per kind, and
+the run's ledger: ``run`` (a copy of the recipe's run section, see
+:ref:`spec-driven-run-record`) and ``usage`` (the recipe's ``usage``). The
+recipe describes the latest run only, so these records are where each earlier
+run's tokens, cost, models, mode, base run and outcome stay, also when several
+runs go out in one push or one download; no record is ever removed.
+``.agent-trace/index.json`` lists the folder's records as ``{"run_id",
+"timestamp", "file"}``, oldest first, so a reader finds every run without
+opening each record.
 The ``done`` event carries the AI-written share (``aiShare``): AI lines overall
 and for this run, and per file.
 
@@ -624,12 +632,24 @@ keys, always in this order:
   Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``, and
   ``ai_this_run`` (the part of ``ai`` this run wrote). ``null`` when the run has
   no Agent Trace record.
-- ``besser_version``, ``besser_build`` and ``request_chars`` (the request itself
-  is ``instructions``).
+- ``besser_version``, ``besser_build``, ``request_chars`` and ``request_sha256``
+  (``sha256:<hex>`` of the request; the request itself is ``instructions``).
+- ``run_id``; ``started_at`` and ``ended_at``, the run's wall-clock start and
+  packaging time in UTC (ISO 8601; a commit's date is when it was pushed); and
+  ``seed_source``, what a modify run was seeded from: ``{"kind", "run_id",
+  "commit_sha"}`` with ``kind`` ``workspace`` (the base run's kept workspace),
+  ``download`` (its download, once the workspace was gone) or ``github`` (a
+  GitHub import, whose run id is minted at import and has no record of its own;
+  ``commit_sha`` is the imported commit). ``null`` for a run not seeded.
 
 The section is built from the run's own counters, never from a recipe on disk: a
 modify run that fails before writing its recipe still has the seeded base's,
-so packaging also replaces the recipe's ``usage`` with this run's. The section
+so packaging also replaces the recipe's ``usage`` with this run's. The recipe's
+``record_run_id`` names the run that wrote its other top-level fields
+(``instructions``, ``history``, ``tool_calls``, ``llm_model``): this run's id, or
+the base run's when this run failed before writing its own. A resumed run's
+``usage`` has ``seeded_cost_usd``: the cost of the attempts before the resume,
+which ``estimated_cost_usd`` includes and the token counts do not. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows
 its mode, end and model in the *This run* section.

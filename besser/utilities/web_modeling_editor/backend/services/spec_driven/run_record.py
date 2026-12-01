@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from besser.spec_driven_agent.state import agent_trace
@@ -173,6 +175,11 @@ _WRITE_TOOLS = frozenset({"write_file"})
 _EDIT_TOOLS = frozenset({"modify_file", "replace_file_lines"})
 
 
+def utc_now() -> str:
+    """The wall-clock time in UTC, ISO 8601 to the second."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def key_tier(provider: str) -> str:
     """Who pays for the model: the server's keyless tiers, or the user's own key."""
     return provider if provider in ("free", "sponsored") else "own key"
@@ -191,7 +198,11 @@ class RunFacts:
     mode: str = "generate"
     mode_reason: str = FRESH
     base_run_id: Optional[str] = None
+    run_id: Optional[str] = None
+    #: What the run was seeded from: ``{"kind": "workspace"|"download"|"github", "run_id", "commit_sha"}``.
+    seed_source: Optional[dict] = None
     started: float = field(default_factory=time.monotonic)
+    started_at: str = field(default_factory=utc_now)
     phase_started: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
     #: ``PROVIDER_ERROR`` or ``INTERNAL_ERROR`` when the worker failed after writing files.
@@ -271,11 +282,12 @@ def _files(tool_calls: list) -> tuple[int, int]:
     return len(written), len(edited - written)
 
 
-def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int) -> dict:
+def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
+                request: Optional[str] = None) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
     which is the base run's when this one failed before writing its own.
 
-    ``models`` are the ids that ran; only their public labels are kept.
+    ``models`` are the ids that ran; only their public labels are kept. ``request`` is kept as its hash.
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
@@ -329,6 +341,11 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "besser_version": get_besser_version(),
         "besser_build": get_build_sha(),
         "request_chars": request_chars,
+        "request_sha256": "sha256:" + hashlib.sha256(request.encode("utf-8")).hexdigest() if request else None,
+        "run_id": facts.run_id,
+        "started_at": facts.started_at,
+        "ended_at": utc_now(),
+        "seed_source": facts.seed_source,
     }
 
 

@@ -6314,6 +6314,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         recipe = {
             "instructions": instructions,
             "history": history,
+            # The run that wrote these fields; a run that fails before writing its own ships this file.
+            "record_run_id": self.run_id,
             "model": recipe_model,
             "llm_model": self.client.model,
             "generator_used": self._generator_used,

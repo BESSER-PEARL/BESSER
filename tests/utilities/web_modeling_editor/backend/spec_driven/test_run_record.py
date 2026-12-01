@@ -6,15 +6,18 @@ it, or what stopped it; and the worker logged no line when a run started or
 ended, so a user's runs could only be found from their download URLs.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.validation.issues import ValidationIssue
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
@@ -389,3 +392,87 @@ def test_the_backend_enables_the_run_log_at_startup():
     from besser.utilities.web_modeling_editor.backend import backend
 
     assert "enable_run_log()" in inspect.getsource(backend.lifespan)
+
+
+# ---- Each run's own record: identity, wall-clock times and the per-run ledger ----
+
+def _trace(workspace, run_id):
+    path = os.path.join(workspace, agent_trace.TRACE_DIRNAME, f"{run_id}.json")
+    return json.load(open(path, encoding="utf-8"))["metadata"][agent_trace.METADATA_KEY]
+
+
+def test_the_section_names_its_run_and_when_it_ran(orchestrator):
+    """rectracker 5a070bc..4f22b98: 8 commits pushed at 14:44-14:47 UTC for runs that ended
+    12:37-14:32 UTC; the section had a duration but no start, no end and no run id."""
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    run = _run(runner)
+
+    started, ended = (datetime.fromisoformat(run[key]) for key in ("started_at", "ended_at"))
+    assert run["run_id"] == runner.run_id and run["seed_source"] is None
+    assert started.utcoffset() == ended.utcoffset() == timedelta(0) and started <= ended
+    assert run["request_sha256"] == "sha256:" + hashlib.sha256(REQUEST.encode("utf-8")).hexdigest()
+
+
+def test_each_run_keeps_its_cost_tokens_and_models_in_its_own_trace_record(orchestrator):
+    """quizapplication@8a840f4 folds runs d227c631, a9fcc47f and 553d63f2 into one push, and its
+    recipe holds one cost (0.1993): the other runs' spend was overwritten."""
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    frames = asyncio.run(seed._collect_frames(runner))
+    recipe = _parse(frames[-1])["recipe"]
+
+    ledger = _trace(runner.temp_dir, runner.run_id)
+    assert ledger["run"] == recipe["run"] and ledger["usage"] == recipe["usage"]
+    assert ledger["run"]["estimated_cost_usd"] == 0.01 and ledger["run"]["models"] == ["anthropic/claude-sonnet-4-5"]
+
+
+def test_a_modify_run_records_its_seed_and_leaves_the_base_runs_record_as_it_was(tmp_path, orchestrator):
+    """quizapplication@989fde5 names base run 4660bea2, which no history entry or trace explains."""
+    base_dir, base_id = _make_base_dir(tmp_path), "a" * 32
+    base_record = {"timestamp": "2026-11-20T12:00:00+00:00",
+                   "metadata": {agent_trace.METADATA_KEY: {"run_id": base_id, "run": {"estimated_cost_usd": 0.2}}}}
+    os.makedirs(os.path.join(base_dir, agent_trace.TRACE_DIRNAME))
+    with open(os.path.join(base_dir, agent_trace.TRACE_DIRNAME, f"{base_id}.json"), "w", encoding="utf-8") as fh:
+        json.dump(base_record, fh)
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                   runtime=current_runtime(), base_run_id=base_id, mode="modify")
+    run = _run(runner)
+
+    assert run["seed_source"] == {"kind": "workspace", "run_id": base_id, "commit_sha": None}
+    trace_dir = os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME)
+    assert json.load(open(os.path.join(trace_dir, f"{base_id}.json"), encoding="utf-8")) == base_record
+    index = json.load(open(os.path.join(trace_dir, agent_trace.TRACE_INDEX_FILENAME), encoding="utf-8"))
+    assert [entry["run_id"] for entry in index] == [base_id, runner.run_id]
+
+
+def test_a_run_seeded_from_a_github_import_names_the_commit(tmp_path, orchestrator):
+    """A GitHub import mints a run id that has no trace and no spend (github_sync._import_repo_as_run)."""
+    base_dir, base_id, sha = _make_base_dir(tmp_path), "c" * 32, "d" * 40
+    with open(os.path.join(base_dir, runner_module.GITHUB_SOURCE_FILENAME), "w", encoding="utf-8") as fh:
+        json.dump({"owner": "me", "repo": "app", "commitSha": sha, "paths": {}}, fh)
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, runner_module.GITHUB_SOURCE_FILENAME),
+        file_name=runner_module.GITHUB_SOURCE_FILENAME, is_zip=False, temp_dir=base_dir, created_at=time.time())))
+    run = _run(SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                     runtime=current_runtime(), base_run_id=base_id, mode="modify"))
+
+    assert run["seed_source"] == {"kind": "github", "run_id": base_id, "commit_sha": sha}
+
+
+def test_a_failed_run_says_its_recipe_was_written_by_the_base_run(tmp_path, monkeypatch, orchestrator):
+    """runner._package_result ships the base's recipe when this run failed before writing its own:
+    instructions and history are the base's, the run section is this run's."""
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _FailingModify)
+    base_id = _base_with_recipe(tmp_path)
+    base_dir = asyncio.run(current_runtime().registry.get(base_id)).temp_dir
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["history"] = [{"instructions": "build it", "mode": "create", "run_id": base_id}]
+    json.dump(recipe, open(recipe_path, "w", encoding="utf-8"))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id), runtime=current_runtime(),
+                                   base_run_id=base_id, mode="modify")
+    recipe = _parse(asyncio.run(seed._collect_frames(runner))[-1])["recipe"]
+
+    assert recipe["record_run_id"] == base_id and recipe["run"]["run_id"] == runner.run_id

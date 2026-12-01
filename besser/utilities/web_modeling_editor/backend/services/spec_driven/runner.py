@@ -1337,7 +1337,7 @@ class SmartGenerationRunner:
         self._packaged_workspace: Optional[str] = None
         # What the run's recipe section and log lines report; see run_record.
         self._facts = run_record.RunFacts(
-            mode=mode, base_run_id=base_run_id,
+            mode=mode, base_run_id=base_run_id, run_id=self.run_id,
             mode_reason=run_record.RESUMED if resume_run_id else run_record.FRESH,
         )
 
@@ -1609,6 +1609,7 @@ class SmartGenerationRunner:
                                 _seed_workspace_from_archive, base_archive, self.temp_dir, base_entry.packaged)
                         self._seeded = True
                         self._facts.mode_reason = run_record.EDIT
+                        self._facts.seed_source = self._seed_source(base_entry, base_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
                         self._attribution_ok = await self._runtime.run_blocking(
@@ -2793,21 +2794,20 @@ class SmartGenerationRunner:
             recipe, rewritable = copy.deepcopy(saved), True
         else:
             recipe, rewritable = self._read_recipe(result_path)
+            if rewritable:
+                # Its top-level fields are those of the run that wrote it, the last in its history.
+                history = recipe.get("history")
+                last = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
+                recipe.setdefault("record_run_id", last.get("run_id"))
         recipe["secret_findings"] = scrub.findings
         recipe.update(runtime_files)
 
         # Agent Trace record (.agent-trace/<run id>.json): who wrote each line
         # of the delivered files. Built after the scrub, so a redacted line
         # is attributed to the redaction and the line numbers match the
-        # files that ship. Best-effort: never blocks the download.
-        ai_share = None
-        if attribution_ok:
-            ai_share = self._write_agent_trace(result_path, recipe)
-        if ai_share is None:
-            # No record: drop the state too, so a GitHub push or a modify
-            # seed never carries hashes taken before the scrub, or a state
-            # that misses someone's lines. The next run starts as "unknown".
-            agent_trace.discard_attribution(result_path)
+        # files that ship; written once the run section exists, which it keeps.
+        # Best-effort: never blocks the download.
+        trace_record = self._build_agent_trace(result_path, recipe) if attribution_ok else None
         try:
             verification = build_verification_report(
                 recipe, self.run_id if self.request.traceabilityEnabled else None)
@@ -2826,9 +2826,16 @@ class SmartGenerationRunner:
         recipe["run"] = run_record.run_section(
             self._facts, self._t_orchestrator, provider=self.request.provider,
             models=[getattr(self._t_client, "model", None), getattr(usage, "served_model", None)],
-            request_chars=len(self.request.instructions),
+            request_chars=len(self.request.instructions), request=self.request.instructions,
         )
         redact_recipe_models(recipe, self.request.provider)
+        ai_share = self._write_agent_trace(result_path, trace_record, recipe) if trace_record else None
+        if ai_share is None:
+            # No record: drop the state too, so a GitHub push or a modify
+            # seed never carries hashes taken before the scrub, or a state
+            # that misses someone's lines. The next run starts as "unknown".
+            agent_trace.discard_attribution(result_path)
+            recipe["run"]["lines"] = self._facts.lines = None
         recipe["verification"] = verification.model_dump(mode="json")
         recipe["besser_version"] = get_besser_version()
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
@@ -3024,8 +3031,8 @@ class SmartGenerationRunner:
             logger.exception("Line attribution failed for run %s", self.run_id)
             return False
 
-    def _write_agent_trace(self, result_path: str, recipe: dict) -> Optional[dict]:
-        """Write this run's Agent Trace record; returns the AI-written share."""
+    def _build_agent_trace(self, result_path: str, recipe: dict) -> Optional[tuple[dict, dict]]:
+        """This run's Agent Trace record and its AI-written share, or None when attribution failed."""
         try:
             state = agent_trace.reconcile_workspace(
                 result_path,
@@ -3040,15 +3047,26 @@ class SmartGenerationRunner:
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
             )
-            path = agent_trace.write_trace_record(result_path, record, self.run_id)
             share = agent_trace.ai_share(state, self.run_id)
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
-            share["tracePath"] = os.path.relpath(path, result_path).replace(os.sep, "/")
-            return share
+            return record, share
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)
             return None
+
+    def _write_agent_trace(self, result_path: str, built: tuple[dict, dict], recipe: dict) -> Optional[dict]:
+        """Write this run's Agent Trace record with its run section and usage, which only this
+        file keeps once a later run rewrites the recipe; returns the AI-written share."""
+        record, share = built
+        record["metadata"][agent_trace.METADATA_KEY].update(run=recipe.get("run"), usage=recipe.get("usage"))
+        try:
+            path = agent_trace.write_trace_record(result_path, record, self.run_id)
+        except Exception:
+            logger.exception("Agent Trace record failed for run %s", self.run_id)
+            return None
+        share["tracePath"] = os.path.relpath(path, result_path).replace(os.sep, "/")
+        return share
 
     def _read_recipe(self, result_path: str) -> tuple[dict, bool]:
         """The recipe on disk, and whether packaging may rewrite it.
@@ -3075,6 +3093,15 @@ class SmartGenerationRunner:
             return data, True
         logger.warning("Ignoring unreadable .besser_recipe.json for run %s; the file is kept unchanged", self.run_id)
         return {"warning": "it is not a JSON object"}, False
+
+    def _seed_source(self, base_entry: SmartRunEntry, base_dir: Optional[str]) -> dict:
+        """What the run was seeded from, for its run section; a GitHub import names its commit."""
+        imported = base_entry.file_name == GITHUB_SOURCE_FILENAME
+        source = read_run_json(os.path.join(self.temp_dir, GITHUB_SOURCE_FILENAME)) if imported else None
+        sha = source.get("commitSha") if isinstance(source, dict) else None
+        return {"kind": "github" if imported else "workspace" if base_dir is not None else "download",
+                "run_id": self._base_run_id,
+                "commit_sha": sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None}
 
     def _reset_temp_dir_after_failed_seed(self) -> None:
         """Wipe a partially-seeded temp dir and re-allocate a clean one.

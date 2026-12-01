@@ -139,6 +139,8 @@ class UsageTracker:
         # and cost seeded from a checkpoint on resume. ``estimated_cost``
         # adds this on top of the token-derived amount.
         self._extra_cost_usd = 0.0
+        # The part of it seeded from a checkpoint: spend the token counters do not cover.
+        self.seeded_cost_usd = 0.0
         # The actual model name OpenAI / Anthropic returned in the
         # response. May differ from ``self.model`` (the requested name)
         # if the provider aliases server-side. Captured once and held;
@@ -213,6 +215,7 @@ class UsageTracker:
         """
         if usd and usd > 0:
             self._extra_cost_usd += float(usd)
+            self.seeded_cost_usd += float(usd)
 
     def reprice(self, model: str, billed: bool, route: "str | None" = None) -> None:
         """Bill tokens recorded from now on at ``model``'s rate.
@@ -243,8 +246,8 @@ class UsageTracker:
         )
 
     def summary(self) -> dict[str, Any]:
-        """Return a summary dict for the recipe."""
-        return {
+        """Return a summary dict for the recipe; ``seeded_cost_usd`` only on a resumed run."""
+        summary = {
             "api_calls": self.api_calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
@@ -255,6 +258,9 @@ class UsageTracker:
             "billed_to_user": self.billed_to_user,
             "model": self.model,
         }
+        if self.seeded_cost_usd:
+            summary["seeded_cost_usd"] = round(self.seeded_cost_usd, 4)
+        return summary
 
     def __str__(self) -> str:
         return (

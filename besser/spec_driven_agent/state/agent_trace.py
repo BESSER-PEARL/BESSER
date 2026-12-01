@@ -60,6 +60,10 @@ from besser.utilities.secret_redaction import redact_text
 logger = logging.getLogger(__name__)
 
 TRACE_DIRNAME = ".agent-trace"
+# Lists the folder's records, so a reader finds every run without opening each one.
+TRACE_INDEX_FILENAME = "index.json"
+# A record or index larger than this is not read for the index.
+_MAX_RECORD_BYTES = 16 * 1024 * 1024
 AGENT_TRACE_VERSION = "0.1"
 AGENT_TRACE_MIME_TYPE = "application/vnd.agent-trace.record+json"
 TOOL_NAME = "BESSER Spec-Driven Agent"
@@ -725,7 +729,46 @@ def write_trace_record(workspace: str, record: dict, run_id: str) -> str:
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{run_id}.json")
     write_atomic_plain(path, json.dumps(record, indent=2) + "\n", root=workspace)
+    _write_trace_index(workspace, directory, f"{run_id}.json", record.get("timestamp"))
     return path
+
+
+def _read_json(path: str, root: str) -> Any:
+    """A JSON file of the trace folder, or None when it is not a plain file, too large or not JSON."""
+    try:
+        with open_plain(path, "rb", root=root) as handle:
+            if os.fstat(handle.fileno()).st_size > _MAX_RECORD_BYTES:
+                return None
+            return json.loads(handle.read())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_trace_index(workspace: str, directory: str, written: str, timestamp: Any) -> None:
+    """``.agent-trace/index.json``: every record in the folder as ``{run_id, timestamp, file}``, oldest first.
+
+    ``written`` is the record just written, with its ``timestamp``. Entries of the
+    existing index are kept for the other records still there, so only records it
+    does not list yet are read.
+    """
+    names = sorted(name for name in os.listdir(directory)
+                   if name.endswith(".json") and name != TRACE_INDEX_FILENAME
+                   and is_plain_entry(os.path.join(directory, name)))
+    index_path = os.path.join(directory, TRACE_INDEX_FILENAME)
+    index = _read_json(index_path, workspace)
+    listed = {entry["file"]: entry for entry in (index if isinstance(index, list) else [])
+              if isinstance(entry, dict) and isinstance(entry.get("file"), str)}
+    listed[f"{TRACE_DIRNAME}/{written}"] = {"timestamp": timestamp}
+    entries = []
+    for name in names:
+        file = f"{TRACE_DIRNAME}/{name}"
+        record = listed.get(file) or _read_json(os.path.join(directory, name), workspace)
+        timestamp = record.get("timestamp") if isinstance(record, dict) else None
+        if not (isinstance(timestamp, str) and len(timestamp) <= 64):
+            timestamp = None
+        entries.append({"run_id": name[:-len(".json")], "timestamp": timestamp, "file": file})
+    entries.sort(key=lambda entry: (entry["timestamp"] or "", entry["file"]))
+    write_atomic_plain(index_path, json.dumps(entries, indent=2) + "\n", root=workspace)
 
 
 def ai_share(state: AttributionState, run_id: Optional[str] = None, max_files: int = 200) -> dict:

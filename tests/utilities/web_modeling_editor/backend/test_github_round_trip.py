@@ -1490,6 +1490,38 @@ def test_the_import_names_who_changed_which_files_since_the_last_run(github):
     assert helper["committed_at"] and "@" not in json.dumps([helper, refactor])
 
 
+def _repo_with_a_run_record(github, tmp_path):
+    """A repo a run was pushed to: its src/app.py, attribution state and Agent Trace record."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    run_dir = str(tmp_path / "run")
+    _write(run_dir, "src/app.py", "print('v1')\n")
+    state = agent_trace.reconcile_workspace(run_dir, agent_trace.ai_contributor("openai/gpt-4o", "r" * 32))
+    agent_trace.write_trace_record(run_dir, agent_trace.build_trace_record(run_dir, state, run_id="r" * 32), "r" * 32)
+    pushed = {}
+    for root, _dirs, names in os.walk(run_dir):
+        for name in names:
+            with open(os.path.join(root, name), encoding="utf-8") as fh:
+                pushed[os.path.relpath(os.path.join(root, name), run_dir).replace(os.sep, "/")] = fh.read()
+    return github.create_repo("library", files={"README.md": "# Library\n", **pushed})
+
+
+def _assert_the_repos_records_were_kept(github, repo, tmp_path, generated: str):
+    """Both records listed, and the state crediting the run's file to ai and the deploy's to the generator."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    files = github.files(repo)
+    records = sorted(path for path in files if path.startswith(".agent-trace/") and path != ".agent-trace/index.json")
+    assert len(records) == 2
+    index = json.loads(files[".agent-trace/index.json"][1])
+    assert sorted(entry["file"] for entry in index) == records
+    (tmp_path / "check").mkdir()
+    (tmp_path / "check" / ".besser_attribution.json").write_bytes(files[".besser_attribution.json"][1])
+    state = agent_trace.AttributionState.load(str(tmp_path / "check"))
+    assert {state.contributors[i]["kind"] for i in state.files["src/app.py"][1]} == {"ai"}
+    assert {state.contributors[i]["kind"] for i in state.files[generated][1]} == {"generator"}
+
+
 def test_a_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, monkeypatch, tmp_path):
     """Review of 57034ea9e: a deploy to a reused repo wrote a state and an index built from its own files
     only; the push kept the run's src/app.py and its record, but the state lost the file and the index
@@ -1505,18 +1537,7 @@ def test_a_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, 
 
     monkeypatch.setattr(github_deploy_api, "get_generator_info",
                         lambda _name: SimpleNamespace(generator_class=_Generator))
-    from besser.spec_driven_agent.state import agent_trace
-
-    run_dir = str(tmp_path / "run")
-    _write(run_dir, "src/app.py", "print('v1')\n")
-    state = agent_trace.reconcile_workspace(run_dir, agent_trace.ai_contributor("openai/gpt-4o", "r" * 32))
-    agent_trace.write_trace_record(run_dir, agent_trace.build_trace_record(run_dir, state, run_id="r" * 32), "r" * 32)
-    pushed = {}
-    for root, _dirs, names in os.walk(run_dir):
-        for name in names:
-            with open(os.path.join(root, name), encoding="utf-8") as fh:
-                pushed[os.path.relpath(os.path.join(root, name), run_dir).replace(os.sep, "/")] = fh.read()
-    repo = github.create_repo("library", files={"README.md": "# Library\n", **pushed})
+    repo = _repo_with_a_run_record(github, tmp_path)
     agent = {"id": "ag1", "title": "Helper", "model": {
         "type": "AgentDiagram",
         "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
@@ -1529,17 +1550,75 @@ def test_a_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, 
         "deploy_config": {"target": "agent", "repo_name": "library", "use_existing": True},
     })
     assert r.status_code == 200, r.text
+    _assert_the_repos_records_were_kept(github, repo, tmp_path, "agent.py")
 
-    files = github.files(repo)
-    records = sorted(path for path in files if path.startswith(".agent-trace/") and path != ".agent-trace/index.json")
-    assert len(records) == 2
-    index = json.loads(files[".agent-trace/index.json"][1])
-    assert sorted(entry["file"] for entry in index) == records
-    (tmp_path / "check").mkdir()
-    (tmp_path / "check" / ".besser_attribution.json").write_bytes(files[".besser_attribution.json"][1])
-    state = agent_trace.AttributionState.load(str(tmp_path / "check"))
-    assert {state.contributors[i]["kind"] for i in state.files["src/app.py"][1]} == {"ai"}
-    assert {state.contributors[i]["kind"] for i in state.files["agent.py"][1]} == {"generator"}
+
+def test_a_web_app_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, monkeypatch, tmp_path):
+    """The same review, on the web app path of /deploy-webapp, which has its own copy of the code."""
+    from types import SimpleNamespace
+
+    class _Generator:
+        def __init__(self, model, gui_model, output_dir, **_kwargs):
+            self.output_dir = output_dir
+
+        def generate(self):
+            _write(self.output_dir, "backend/main.py", "# backend\n")
+            _write(self.output_dir, "frontend/package.json", "{}\n")
+
+    monkeypatch.setattr(github_deploy_api, "get_generator_info",
+                        lambda _name: SimpleNamespace(generator_class=_Generator))
+    monkeypatch.setattr(github_deploy_api, "process_gui_diagram", lambda *_args: SimpleNamespace(modules=[]))
+    monkeypatch.setattr(github_deploy_api, "has_agent_components", lambda _gui: False)
+    repo = _repo_with_a_run_record(github, tmp_path)
+    r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+        "name": "Library",
+        "diagrams": {"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
+                     "GUINoCodeDiagram": [{"id": "gui1", "title": "GUI", "model": {"pages": []}}]},
+        "currentDiagramIndices": {"ClassDiagram": 0, "GUINoCodeDiagram": 0},
+        "deploy_config": {"repo_name": "library", "use_existing": True},
+    })
+    assert r.status_code == 200, r.text
+    _assert_the_repos_records_were_kept(github, repo, tmp_path, "backend/main.py")
+
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.github.com/repos/ana/library/contents/.agent-trace")
+    return httpx.HTTPStatusError("GitHub error", request=request, response=httpx.Response(code, request=request))
+
+
+@pytest.mark.parametrize("failure", ["listing_500", "listing_unreachable", "record_unreadable"])
+def test_a_deploy_that_cannot_read_the_repos_records_records_its_own_generation(failure, tmp_path, caplog):
+    """The fallback of fetch_attribution_records: when GitHub cannot be read, nothing of the repo's
+    is copied (not half a folder), a warning is logged, and the deploy records its generation alone."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    class _UnreadableGitHub:
+        async def get_repository_contents(self, owner, repo, path, branch="main"):
+            if failure == "listing_500":
+                raise _status_error(500)
+            if failure == "listing_unreachable":
+                raise httpx.ConnectError("GitHub is unreachable")
+            return [{"type": "file", "name": "r" * 32 + ".json"}]
+
+        async def get_file_content(self, owner, repo, path, branch="main"):
+            if path.startswith(agent_trace.TRACE_DIRNAME):
+                raise httpx.ReadTimeout("GitHub did not answer")
+            return {"content": "{}"}
+
+    workdir = str(tmp_path / "deploy")
+    _write(workdir, "backend/main.py", "# backend\n")
+    with caplog.at_level("WARNING"):
+        asyncio.run(repo_model.fetch_attribution_records(_UnreadableGitHub(), "ana", "library", "main", workdir))
+    assert not os.path.exists(os.path.join(workdir, agent_trace.ATTRIBUTION_FILENAME))
+    assert not os.path.exists(os.path.join(workdir, agent_trace.TRACE_DIRNAME))
+    assert "library" in caplog.text
+
+    generation_id = repo_model.write_generation_record(workdir, "web_app", {"target": "webapp"})
+    assert generation_id
+    assert sorted(os.listdir(os.path.join(workdir, agent_trace.TRACE_DIRNAME))) == [
+        f"{generation_id}.json", agent_trace.TRACE_INDEX_FILENAME]
+    state = agent_trace.AttributionState.load(workdir)
+    assert {state.contributors[i]["kind"] for i in state.files["backend/main.py"][1]} == {"generator"}
 
 
 @pytest.mark.parametrize("trailer", ["AI-Tool: /x", "AI-Tool:   /"])

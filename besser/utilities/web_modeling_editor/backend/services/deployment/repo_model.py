@@ -47,6 +47,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_ass
     class_diagram_model,
     generation_class_diagram,
 )
+from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.secret_redaction import redact_credentials
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 from besser.utilities.workspace_fs import is_plain_entry, is_plain_file, read_plain_text, walk_plain, write_atomic_plain
@@ -194,6 +195,17 @@ def link_record(export: dict) -> dict:
     }
 
 
+# What an envelope says about the backend that wrote it; each write sets it again.
+_WRITER_STAMP_KEYS = ("besserVersion", "besserBuild")
+
+
+def _without_writer_stamp(document):
+    """``document`` without the writer's stamp, which is no model change to merge."""
+    if not isinstance(document, dict):
+        return document
+    return {key: value for key, value in document.items() if key not in _WRITER_STAMP_KEYS}
+
+
 class ModelFiles(NamedTuple):
     """The model files of an export and whether its B-UML sources could be written."""
     files: dict[str, bytes]
@@ -220,6 +232,11 @@ def build_model_files(project_export: Optional[dict]) -> ModelFiles:
     if findings:
         logger.warning("Redacted %d credential(s) from the model before writing it to the repo", findings)
 
+    if isinstance(project_export.get("project"), dict):
+        # The writer's own version, not the browser's cached one (often missing).
+        project_export = {**_without_writer_stamp(project_export), "besserVersion": get_besser_version()}
+        if get_build_sha():
+            project_export["besserBuild"] = get_build_sha()
     files: dict[str, bytes] = {
         MODEL_FILE: json.dumps(project_export, indent=2, default=str).encode("utf-8"),
         LINK_FILE: json.dumps(link_record(project_export), indent=2).encode("utf-8"),
@@ -499,9 +516,10 @@ class ModelMerge:
     def merge(self, base_text: Optional[str], theirs_text: Optional[str]) -> Optional[ModelFiles]:
         """The model files of the merged model, or None when the two versions conflict."""
         try:
-            base = json.loads(base_text) if base_text else None
-            theirs = json.loads(theirs_text) if theirs_text else None
-            merged = merge_documents(base, _keeping_records(self.ours, base), _keeping_records(theirs, base))
+            base = _without_writer_stamp(json.loads(base_text)) if base_text else None
+            theirs = _without_writer_stamp(json.loads(theirs_text)) if theirs_text else None
+            ours = _without_writer_stamp(self.ours)
+            merged = merge_documents(base, _keeping_records(ours, base), _keeping_records(theirs, base))
             merged = _keeping_active_diagrams(merged, self.ours)
         except ValueError:
             logger.warning("The repo's %s is not valid JSON; the model is not merged", MODEL_FILE)

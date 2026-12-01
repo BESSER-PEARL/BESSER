@@ -324,6 +324,19 @@ def _merged_indices(base: dict, ours: dict, theirs: dict) -> tuple[list[str], in
     return [d["id"] for d in project["diagrams"]["ClassDiagram"]], project["currentDiagramIndices"]["ClassDiagram"]
 
 
+def test_the_writer_stamp_never_makes_a_merge_conflict(monkeypatch):
+    """The model file names the BESSER version that wrote it: two writers' versions are no model change."""
+    monkeypatch.setenv("BESSER_BUILD_SHA", "9deaedacf")
+    base = {**_class_diagrams("a"), "besserVersion": "8.10.1", "besserBuild": "555203a09"}
+    theirs = {**_class_diagrams("a", "b"), "besserVersion": "8.11.0", "besserBuild": "8404dcd27"}
+
+    files = repo_model.ModelMerge(_class_diagrams("a", "c")).merge(json.dumps(base), json.dumps(theirs))
+
+    saved = json.loads(files.files[repo_model.MODEL_FILE])
+    assert {d["id"] for d in saved["project"]["diagrams"]["ClassDiagram"]} == {"a", "b", "c"}
+    assert saved["besserBuild"] == "9deaedacf"
+
+
 def test_the_open_diagram_survives_a_merge_that_removes_one_before_it():
     # Found in review: index 2 of three diagrams stayed 2 after the other side deleted the first.
     ids, index = _merged_indices(_class_diagrams("a", "b", "c"), _class_diagrams("a", "b", "c", index=2),

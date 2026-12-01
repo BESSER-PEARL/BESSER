@@ -62,7 +62,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
 ``repo_model.py``:
 
 - ``buml/diagrams.json``: the model, a V2 project export, and the file the
-  editor reads back. A repository an older editor saved has no
+  editor reads back. The backend that writes it sets ``besserVersion`` and,
+  on a stamped image, ``besserBuild`` (the commit it was built from); the
+  model merge ignores both. A repository an older editor saved has no
   ``buml/diagrams.json``: its ``besser-project.json`` or the old sidebar's
   ``<dir>/<project>.json`` is read instead, found by looking for a ``.json``
   file that holds a BESSER project. When a repository holds several, the

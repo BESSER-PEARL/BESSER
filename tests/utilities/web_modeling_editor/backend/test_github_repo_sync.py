@@ -25,6 +25,7 @@ import pytest
 import yaml
 from httpx._transports.asgi import ASGITransport
 
+from besser.utilities.provenance import get_besser_version
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api, spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
@@ -715,6 +716,23 @@ def test_agent_credentials_never_reach_the_repo_model_file():
     assert saved["agentConfigForm"]["db"]["sqlDatabases"][0]["username"] == "admin"
     # The class diagram is untouched.
     assert json.loads(text)["project"]["diagrams"]["ClassDiagram"] == envelope["project"]["diagrams"]["ClassDiagram"]
+
+
+def test_the_model_file_names_the_besser_version_and_build_that_wrote_it(monkeypatch):
+    """quizapplication@caedc43, rectracker 62f5cba, pockindle a87ed4f and TeachUsingAIVideo 101545f: no
+    besserVersion in buml/diagrams.json, since the push paths never load the editor's cached version."""
+    monkeypatch.setenv("BESSER_BUILD_SHA", "9deaedacf")
+    envelope = {**_envelope(), "besserVersion": "0.0.1-from-a-browser-cache", "editorVersion": "8.9.4"}
+
+    saved = json.loads(repo_model.model_files(envelope)[repo_model.MODEL_FILE])
+    assert (saved["besserVersion"], saved["besserBuild"]) == (get_besser_version(), "9deaedacf")
+    assert saved["editorVersion"] == "8.9.4" and envelope["besserVersion"] == "0.0.1-from-a-browser-cache"
+
+    monkeypatch.delenv("BESSER_BUILD_SHA")
+    unstamped = json.loads(repo_model.model_files(_envelope())[repo_model.MODEL_FILE])
+    assert "besserBuild" not in unstamped and unstamped["besserVersion"] == get_besser_version()
+    bare = json.loads(repo_model.model_files(_project(CLASS_DIAGRAM_MODEL))[repo_model.MODEL_FILE])
+    assert "besserVersion" not in bare  # a bare project has no envelope to carry it
 
 
 def test_agent_credentials_in_any_yaml_shape_never_reach_the_repo_model_file():

@@ -173,16 +173,21 @@ class UsageTracker:
         # if the provider aliases server-side. Captured once and held;
         # logged a warning if it changes mid-run.
         self.served_model: Optional[str] = None
+        # Per billed model, each distinct name the provider served its calls under.
+        self._served: dict[str, list[str]] = {}
 
     def set_served_model(self, name: str | None) -> None:
         """Record the model name the provider actually served.
 
-        Idempotent: silently keeps the first non-empty value. Logs a
+        ``served_model`` holds the latest name, ``served_models`` every one. Logs a
         warning if the served model changes mid-run (rare, but would
         indicate a routing change we want to know about).
         """
         if not name:
             return
+        served = self._served.setdefault(self._billing_model, [])
+        if all(_normalize_model_id(seen) != _normalize_model_id(name) for seen in served):
+            served.append(name)
         if self.served_model is None:
             self.served_model = name
             logger.info("UsageTracker: served model = %s (requested %s)", name, self.model)
@@ -277,6 +282,11 @@ class UsageTracker:
     def models(self) -> list[str]:
         """The models that were billed for a call, in the order they first served."""
         return list(self._by_model)
+
+    @property
+    def served_models(self) -> list[str]:
+        """The models that served the calls, in order: each name the provider reported, else the billed one."""
+        return list(dict.fromkeys(name for model in self._by_model for name in self._served.get(model) or [model]))
 
     @property
     def total_tokens(self) -> int:

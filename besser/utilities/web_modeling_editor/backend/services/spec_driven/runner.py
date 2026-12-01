@@ -2970,8 +2970,7 @@ class SmartGenerationRunner:
             recipe["usage"] = usage.summary()
         recipe["run"] = run_record.run_section(
             self._facts, self._t_orchestrator, provider=self.request.provider,
-            models=[*(getattr(usage, "models", None) or [getattr(self._t_client, "model", None)]),
-                    getattr(usage, "served_model", None)],
+            models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
             diagrams=self._trace_diagrams,
         )

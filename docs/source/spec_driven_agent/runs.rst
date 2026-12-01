@@ -653,14 +653,16 @@ keys, always in this order:
 - ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
   ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
   ``org`` for the keyless tiers, ``none`` when the estimate is 0) and
-  ``models``: the public model labels of the models that served a call, in the
+  ``models``: the public model labels of the models that served a call (the
+  name the provider reported for it, else the model billed), in the
   order they first did, by the rule the recipe's ``llm_model`` follows:
   ``vendor/model`` for anthropic, openai, mistral and nebius; ``<route>/<model>``
   for any other route (``free``, ``sponsored``, ``pia``, a gateway, ``local``)
   when the server already shows that model for it (the key dialog's model list
   in the model catalog, or a free-tier choice of ``/spec-driven/config``; an
   aggregator's spelling such as ``vendor/m:free`` maps to the listed one), else
-  the bare route name.
+  the bare route name. The bare route name stays beside a named model: it stands
+  for a model the route does not show.
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,

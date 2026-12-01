@@ -79,6 +79,41 @@ def test_a_free_run_records_the_public_name_of_the_model_that_served_it(free_lin
     assert section["models"] == [f"free/{KIMI_K3}"]
 
 
+def _run_models(tracker, provider):
+    return run_record.run_section(run_record.RunFacts(), None, provider=provider,
+                                  models=tracker.served_models, request_chars=3)["models"]
+
+
+def test_a_model_the_route_does_not_show_is_never_dropped_from_the_runs_models(free_lineup):
+    """A shown model's label hid the bare route label: the model that really served vanished."""
+    # Requested Kimi-K3, every call served by a model the route does not show.
+    tracker = UsageTracker(KIMI_K3, billed=False, billed_to_user=False, route=FREE_URL)
+    for _ in range(3):
+        tracker.record(CALL)
+        tracker.set_served_model("z-ai/glm-5")
+    assert _run_models(tracker, "free") == ["free"]
+
+    # The default (not shown) served 3 calls, then the free fallback 1.
+    tracker = UsageTracker("anthropic/claude-sonnet-5.5", billed=False, billed_to_user=False,
+                           route="https://sponsored.example/v1")
+    for _ in range(3):
+        tracker.record(CALL)
+    tracker.reprice(LOCAL, billed=False, route="https://ollama.example.invalid/v1", reason="quota_exhausted")
+    tracker.record(CALL)
+    assert _run_models(tracker, "sponsored") == ["sponsored", f"sponsored/{LOCAL}"]
+
+
+def test_every_model_the_provider_served_is_kept_not_only_the_latest(free_lineup):
+    tracker = UsageTracker(KIMI_K3, billed=False, billed_to_user=False, route=FREE_URL)
+    tracker.record(CALL)
+    tracker.set_served_model(f"{KIMI_K3}:free")
+    tracker.record(CALL)
+    tracker.set_served_model(LOCAL)
+    tracker.set_served_model(KIMI_K3)  # another spelling of the first, not a third model
+    assert tracker.served_models == [f"{KIMI_K3}:free", LOCAL]
+    assert _run_models(tracker, "free") == [f"free/{KIMI_K3}", f"free/{LOCAL}"]
+
+
 def test_a_gateway_publishes_the_model_its_key_dialog_lists_and_nothing_else(gateway_catalog, free_lineup):
     assert normalize_model_id("pia", "pia-coder") == "pia/pia-coder"
     # A model the route does not show, or a value that is not a plain id, publishes the route only.

@@ -355,9 +355,6 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
-    # The bare route says nothing a named model on it does not (a served spelling the route does not show).
-    if any(label.startswith(f"{provider}/") for label in labels):
-        labels = [label for label in labels if label != provider]
     target = getattr(orchestrator, "target", None)
     if getattr(orchestrator, "target_generator_bound", False):
         decided_by = "approved plan"

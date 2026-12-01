@@ -141,6 +141,21 @@ def _with_project(export: dict, project: dict) -> dict:
     return {**export, "project": project} if isinstance(export.get("project"), dict) else project
 
 
+# Project sidecars generation never sees, kept only as the editor sent them.
+_EDITOR_PROJECT_SIDECARS = ("assistantConversation", "assistantUsage")
+
+
+def in_editor_envelope(run_export: dict, editor_export: Optional[dict]) -> dict:
+    """A run's model-synced project inside the envelope the editor sent (trace, versions), with the
+    editor's assistant conversation and usage. These come from ``editor_export`` alone, so what the
+    user left out stays out; the run's own ``trace`` (a generation-request field) is dropped."""
+    editor = editor_export if isinstance(editor_export, dict) else {}
+    editor_project = project_of(editor)
+    project = {k: v for k, v in project_of(run_export).items() if k not in ("trace", *_EDITOR_PROJECT_SIDECARS)}
+    project.update({k: editor_project[k] for k in _EDITOR_PROJECT_SIDECARS if k in editor_project})
+    return _with_project(editor, project) if isinstance(editor.get("project"), dict) else project
+
+
 async def read_project_file(github, owner: str, repo: str, path: str, ref: str) -> Optional[dict]:
     """``path`` at ``ref`` when it holds a BESSER project, else None."""
     try:

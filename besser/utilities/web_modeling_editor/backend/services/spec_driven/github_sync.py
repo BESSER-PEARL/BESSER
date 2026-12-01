@@ -218,13 +218,10 @@ async def push_run_to_github(
         # entry) so the pushed buml/ matches the code. Fall back to the
         # request's projectExport for every other run.
         run_export = getattr(entry, "updated_project_export", None)
-        # The run's export comes from the generation payload, which has no
-        # assistant conversation: keep the one the editor sent (BESSER#853).
-        conversation = repo_model.project_of(req.projectExport or {}).get("assistantConversation")
-        if run_export and conversation:
-            run_export = repo_model._with_project(
-                run_export, {**repo_model.project_of(run_export), "assistantConversation": conversation},
-            )
+        # The run's export is the bare generation payload: put it in the editor's envelope
+        # (trace, versions, assistant chat and usage; BESSER#853).
+        if run_export:
+            run_export = repo_model.in_editor_envelope(run_export, req.projectExport)
         effective_export = run_export or req.projectExport
         repo_model.write_model_files(workdir, effective_export)
         # The editor's model can be newer than the one the run built from: say whether they match.

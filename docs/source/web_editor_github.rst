@@ -85,7 +85,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   could be written; when they could not, ``buml_export_error`` names the
   error's type. A Spec-Driven Agent push adds ``run_model``: ``{"run_id",
   "source", "matches_run", "differing_diagrams"}``, where ``source`` is
-  ``run_export`` (the run's own model, after a modify run changed it) or
+  ``run_export`` (the run's own model, after a modify run changed it, written
+  in the envelope the editor sent, with its trace, versions, assistant chat and
+  usage only when the editor sent them) or
   ``editor_export`` (the editor's model at push time), and ``matches_run`` says
   whether that model is the one the run built from (``null`` when the run
   recorded no diagrams).

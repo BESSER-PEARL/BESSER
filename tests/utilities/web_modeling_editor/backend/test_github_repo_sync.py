@@ -17,6 +17,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 
@@ -25,6 +26,7 @@ import pytest
 import yaml
 from httpx._transports.asgi import ASGITransport
 
+from besser.spec_driven_agent.state import agent_trace
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api, spec_driven_router
@@ -936,3 +938,37 @@ def test_file_exists_still_reads_404_as_missing(monkeypatch):
     _github_answers(monkeypatch, 404)
 
     assert asyncio.run(GitHubService("token").file_exists("me", "app", "a.json")) is False
+
+
+class _StateCapturingGitHub(_PushGitHub):
+    """Keeps a copy of the tree it was asked to push."""
+
+    def __init__(self, pushed_dir, **kwargs):
+        super().__init__(**kwargs)
+        self.pushed_dir = pushed_dir
+
+    async def push_directory_to_repo(self, owner, repo_name, directory_path, **kwargs):
+        shutil.copytree(directory_path, self.pushed_dir)
+        return await super().push_directory_to_repo(owner, repo_name, directory_path, **kwargs)
+
+
+def test_lines_the_push_writes_are_not_a_persons_at_the_next_seed_and_the_state_is_anchored(monkeypatch, tmp_path):
+    """quiz@d4e537d traces 899d5992, c76bb2a7: human = .besser/project.json (6 lines) and .gitattributes
+    (2 lines), written by the push after the run's state was saved; the state named no run or commit."""
+    run_id = _seed_run(tmp_path)
+    run_dir = str(tmp_path / "run")
+    agent_trace.reconcile_workspace(run_dir, agent_trace.ai_contributor("openai/gpt-4o", run_id))
+    fake = _StateCapturingGitHub(str(tmp_path / "pushed"))
+    r = _push(monkeypatch, fake, run_id, base_commit_sha=BASE)
+    assert r.status_code == 200, r.text
+
+    pushed = str(tmp_path / "pushed")
+    with open(os.path.join(pushed, agent_trace.ATTRIBUTION_FILENAME), encoding="utf-8") as fh:
+        anchored = json.load(fh)
+    assert anchored["run_id"] == run_id and anchored["base_commit_sha"] == BASE
+    assert ".gitattributes" in anchored["files_sha256"]
+    agent_trace.seed_attribution(pushed)                 # continue from the pushed repo
+    state = agent_trace.AttributionState.load(pushed)
+    kinds = {state.contributors[i]["kind"] for _, owners in state.files.values() for i in owners}
+    assert agent_trace.KIND_HUMAN not in kinds
+    assert ".besser/project.json" not in state.files

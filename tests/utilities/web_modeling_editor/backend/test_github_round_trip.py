@@ -1458,3 +1458,19 @@ def test_a_spec_driven_push_credits_what_it_adds_to_whoever_pushes(github):
     elements = project["diagrams"]["ClassDiagram"][0]["model"]["elements"]
     assert [elements[element]["name"] for element in records] == ["Loan"]
     assert [record["addedBy"] for record in records.values()] == ["ben"]
+
+
+def test_the_import_names_who_changed_which_files_since_the_last_run(github):
+    """commits_since_run kept sha, first message line and git name for the recap only; the seed
+    could not credit a hand edit to its author, or a commit made with another AI tool to that tool."""
+    repo, _ = _repo_with_a_pushed_run(github)
+    github.commit_files(repo, {"src/extra.py": "EXTRA = 1\n"}, "Teammate adds a helper", author="ben")
+    github.commit_files(repo, {"src/app.py": "print('v2')\n"},
+                        "Refactor\n\nCo-Authored-By: Claude <noreply@anthropic.com>", author="ben")
+    imported = _import("ana", "library")
+    base = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    with open(os.path.join(base.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        helper, refactor = json.load(fh)["commits_since_run"]
+    assert helper["files"] == ["src/extra.py"] and helper["contributor"] == {"kind": "human", "login": "ben"}
+    assert refactor["contributor"] == {"kind": "ai_external", "tool": "claude", "login": "ben"}
+    assert helper["committed_at"] and "@" not in json.dumps([helper, refactor])

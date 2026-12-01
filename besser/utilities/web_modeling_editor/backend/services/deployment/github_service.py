@@ -823,6 +823,19 @@ class GitHubService:
             "commits": [self._simplify_commit(c) for c in data.get("commits", [])],
         }
 
+    async def get_commit_files(self, owner: str, repo_name: str, sha: str) -> List[str]:
+        """The paths commit ``sha`` changed (a rename lists both names); GitHub's first page, up to 300."""
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{self.base_url}/repos/{owner}/{repo_name}/commits/{sha}",
+                headers=self.headers,
+                timeout=15
+            )
+            response.raise_for_status()
+            files = response.json().get("files") or []
+        return [name for f in files for name in (f.get("filename"), f.get("previous_filename"))
+                if isinstance(name, str)]
+
     async def add_topic(self, owner: str, repo_name: str, topic: str) -> None:
         """Add ``topic`` to the repository's topics, keeping the existing ones.
 

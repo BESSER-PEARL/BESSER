@@ -454,6 +454,12 @@ class FakeGitHub:
                 args += ["--", request.query_params["path"]]
             return [fake.commit_json(repo, c) for c in fake.out(repo, *args).split()]
 
+        @app.get("/repos/{owner}/{name}/commits/{sha}")
+        async def commit_with_files(owner: str, name: str, sha: str):
+            repo = find(owner, name)
+            changed = fake.out(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).split()
+            return {**fake.commit_json(repo, sha), "files": [{"filename": path} for path in changed]}
+
         @app.get("/repos/{owner}/{name}/contents/{path:path}")
         async def contents(owner: str, name: str, path: str, request: Request):
             repo = find(owner, name)

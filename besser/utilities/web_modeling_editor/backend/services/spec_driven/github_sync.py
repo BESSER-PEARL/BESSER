@@ -22,6 +22,7 @@ import time
 import uuid
 import zipfile
 import zlib
+from itertools import zip_longest
 from typing import Optional
 
 import httpx
@@ -100,6 +101,11 @@ _RUN_INTERNAL_FILES = ".besser_*"
 _GENERATED_RUN_RECORDS = (*CARRIED_RUN_FILES, PROVENANCE_FILENAME, f"{agent_trace.TRACE_DIRNAME}/**")
 # An Agent Trace record of one run: ``<run id>.json``.
 _RUN_RECORD_NAME = re.compile(r"[0-9a-f]{32}\.json")
+# The commits since a repo's last run whose changed files an import reads (one GitHub call each).
+_MAX_COMMITS_WITH_FILES = 30
+# ``Co-authored-by`` addresses of AI coding tools, by the end of the address.
+_AI_CO_AUTHORS = {"@anthropic.com": "claude", "@cursor.com": "cursor", "@aider.chat": "aider",
+                  "@openai.com": "codex", "+copilot@users.noreply.github.com": "copilot"}
 
 
 def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
@@ -118,6 +124,11 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
         for part in path.split("/")
         for pattern in (*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES)
     )
+
+
+def _push_writes(workdir: str):
+    """Credit the lines the enclosed push step writes to ``besser_push``; a tree without a state keeps none."""
+    return agent_trace.harness_writes(workdir, agent_trace.PUSH_CONTRIBUTOR, _EXCLUDED_OUTPUT_DIRS, create=False)
 
 
 def _resolve_target_branch(
@@ -245,10 +256,12 @@ async def push_run_to_github(
             )
 
         # ---- 5b. Keep the app's deploy files current ----
-        deploy_warnings = (
-            [] if is_first_push
-            else await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
-        )
+        # Lines the push writes are BESSER's, not a person's at the next seed.
+        with _push_writes(workdir):
+            deploy_warnings = (
+                [] if is_first_push
+                else await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
+            )
 
         # ---- 5c. Link the README back to BESSER and the model ----
         # Only a new repo gets a README the run lacks; an existing one keeps its own.
@@ -257,14 +270,15 @@ async def push_run_to_github(
         project = repo_model.project_of(effective_export) if isinstance(effective_export, dict) else {}
         # The editor's ?buml= link reads the file without a token, so it fails for a private repo. Only a
         # new repo's visibility is known here; an existing repo keeps the link.
-        add_readme_block(workdir, readme_besser_block(
-            owner, repo_name, target_branch,
-            model_source=model_source if os.path.isfile(os.path.join(workdir, *model_source.split("/"))) else None,
-            has_provenance=os.path.isfile(os.path.join(workdir, PROVENANCE_FILENAME)),
-            is_private=is_first_push and bool(deploy_config.is_private),
-            has_trace=bool(project.get("trace")),
-        ), title=repo_name if is_first_push else None,
-            about=readme_about(project.get("description"), "Generated"))
+        with _push_writes(workdir):
+            add_readme_block(workdir, readme_besser_block(
+                owner, repo_name, target_branch,
+                model_source=model_source if os.path.isfile(os.path.join(workdir, *model_source.split("/"))) else None,
+                has_provenance=os.path.isfile(os.path.join(workdir, PROVENANCE_FILENAME)),
+                is_private=is_first_push and bool(deploy_config.is_private),
+                has_trace=bool(project.get("trace")),
+            ), title=repo_name if is_first_push else None,
+                about=readme_about(project.get("description"), "Generated"))
 
         # Whoever comes back to this repo, here or in another coding tool, reads what the run left.
         seed_sha, held_files = _run_seed(entry.temp_dir, owner, repo_name)
@@ -288,7 +302,10 @@ async def push_run_to_github(
                 owner, repo_name, repo_model.GITATTRIBUTES_FILE, ref=target_branch,
             )
             repo_gitattributes = current.get("content") if current else None
-        repo_model.mark_generated(workdir, _GENERATED_RUN_RECORDS, repo_gitattributes)
+        if repo_gitattributes is not None:
+            repo_model.mark_generated(workdir, (), repo_gitattributes)  # the repo's own lines are not the push's
+        with _push_writes(workdir):
+            repo_model.mark_generated(workdir, _GENERATED_RUN_RECORDS)
 
         # ---- 6. Push what the run changed ----
         # The tree is compared with the commit the run started from;
@@ -332,6 +349,7 @@ async def push_run_to_github(
         )
         if effective_export:
             repo_model.write_model_files(workdir, effective_export)
+        agent_trace.anchor_attribution(workdir, run.get("run_id") or req.run_id, base_sha)
         push_results = await github.push_directory_to_repo(
             owner=owner,
             repo_name=repo_name,
@@ -581,11 +599,52 @@ async def _note_commits_since_run(github, owner: str, repo: str, commit_sha: str
     except httpx.HTTPError:
         logger.warning("Could not read the commits of %s/%s since its last run", owner, repo, exc_info=True)
         return
-    recipe[COMMITS_SINCE_RUN] = [
-        {"sha": commit["sha"], "message": commit["message"].partition("\n")[0], "author": commit["author"]}
-        for commit in compared["commits"] if len(commit["parents"]) < 2  # a merge adds nothing to read
-    ]
+    commits = [commit for commit in compared["commits"] if len(commit["parents"]) < 2]  # a merge adds nothing
+    # The paths each commit changed, so the seed credits a changed line to its commit's author.
+    files = await asyncio.gather(*(github.get_commit_files(owner, repo, commit["sha"])
+                                   for commit in commits[:_MAX_COMMITS_WITH_FILES]), return_exceptions=True)
+    recipe[COMMITS_SINCE_RUN] = []
+    for commit, changed in zip_longest(commits, files):
+        entry = {"sha": commit["sha"], "message": commit["message"].partition("\n")[0], "author": commit["author"],
+                 "committed_at": commit.get("date") or None, "contributor": _commit_contributor(commit)}
+        if isinstance(changed, list):
+            entry["files"] = changed
+        elif changed is not None:
+            logger.warning("Could not read the files of commit %s in %s/%s", commit["sha"], owner, repo)
+        recipe[COMMITS_SINCE_RUN].append(entry)
     write_run_json(path, recipe)
+
+
+def _commit_contributor(commit: dict) -> dict:
+    """Who made a commit: BESSER (its origin trailer), another AI tool (its trailers) or a person,
+    by GitHub login only (never a git name or email)."""
+    message = commit.get("message") or ""
+    if repo_model.commit_origin(message):
+        return {"kind": "besser"}
+    login = commit.get("author_login")
+    tool = _external_ai_tool(message)
+    contributor = {"kind": "ai_external", "tool": tool} if tool else {"kind": "human"}
+    if isinstance(login, str) and login:
+        contributor["login"] = login
+    return contributor
+
+
+def _external_ai_tool(message: str) -> Optional[str]:
+    """The AI coding tool a commit's trailer block names (``AI-Tool``, or a ``Co-authored-by`` of a known tool)."""
+    paragraphs = message.replace("\r\n", "\n").rstrip().split("\n\n")
+    if len(paragraphs) < 2:
+        return None
+    for line in paragraphs[-1].splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key == "ai-tool" and value:
+            return value.split("/", 1)[0].split()[0].lower()
+        if key == "co-authored-by":
+            email = value.rpartition("<")[2].rstrip(">").lower()
+            for suffix, tool in _AI_CO_AUTHORS.items():
+                if email.endswith(suffix):
+                    return tool
+    return None
 
 
 async def _import_repo_as_run(

@@ -519,7 +519,9 @@ files, which no other count includes, and ``ai_external``): ``lines``,
 file with several authors). ``not_attributed`` lists the files that have no
 line ranges, ``{"path", "bytes", "reason": "binary"|"too_large", "creator"}``,
 the creator taken from the recipe's ``output_files`` (their bytes and files
-count under it). ``churn`` is what this run changed since it started (after its
+count under it): ``package_manager`` for a lock file, ``unknown`` for a file
+the run found in its workspace and did not write (``seeded`` in
+``output_files``). ``churn`` is what this run changed since it started (after its
 seed): lines ``added`` per new author, lines ``removed_from`` per old author,
 and ``files_added``, ``files_deleted`` and ``files_modified``. A file entry
 carries ``moved_from`` when its lines were carried over from another path. Then

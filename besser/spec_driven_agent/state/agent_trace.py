@@ -993,6 +993,15 @@ def _trace_related(contributor: dict) -> list[dict]:
     return related
 
 
+def creators_from_output_files(output_files: Any) -> dict[str, Optional[str]]:
+    """The ``creators`` of :func:`build_trace_record` from the recipe's ``output_files``. A file the run
+    found and did not write (``seeded``) has no known creator: ``source`` says ``llm`` for any non-generator file."""
+    if not isinstance(output_files, list):
+        return {}
+    return {f["path"]: None if f.get("seeded") else f.get("source")
+            for f in output_files if isinstance(f, dict) and isinstance(f.get("path"), str)}
+
+
 def build_trace_record(
     workspace: str,
     state: AttributionState,
@@ -1066,7 +1075,10 @@ def build_trace_record(
         found = None if rel in state.files else _not_attributed(workspace, rel)
         if found is None:
             continue
-        creator = {"generator": KIND_GENERATOR, "llm": KIND_AI}.get((creators or {}).get(rel), KIND_UNKNOWN)
+        if rel.rsplit("/", 1)[-1] in _LOCK_FILES:
+            creator = KIND_PACKAGE_MANAGER
+        else:
+            creator = {"generator": KIND_GENERATOR, "llm": KIND_AI}.get((creators or {}).get(rel), KIND_UNKNOWN)
         byte_totals[creator] += found[0]
         file_totals[creator] += 1
         not_attributed.append({"path": rel, "bytes": found[0], "reason": found[1], "creator": creator})

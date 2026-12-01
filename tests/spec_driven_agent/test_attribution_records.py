@@ -198,6 +198,37 @@ def test_binary_and_oversized_files_are_listed_with_their_creator_and_bytes(tmp_
     assert meta["files"]["ai"] == 2 and meta["files"]["generator"] == 1
 
 
+def test_an_oversized_lock_file_counts_for_the_package_manager_not_the_llm(tmp_path, monkeypatch):
+    """Review of 00ba6fe70: a 3,028,903-byte frontend/package-lock.json, 'llm' in output_files, put all its
+    bytes and its file under ai, the G18 skew back in bytes."""
+    monkeypatch.setattr(at, "_MAX_FILE_BYTES", 64)
+    root = str(tmp_path)
+    _write(root, "frontend/package-lock.json", '{\n  "a": 1\n}\n' * 20)
+    _, record = _record(root, creators={"frontend/package-lock.json": "llm"})
+    meta = _meta(record)
+    assert meta["not_attributed"][0]["creator"] == at.KIND_PACKAGE_MANAGER
+    assert meta["bytes"]["ai"] == 0 and meta["files"]["ai"] == 0
+    assert meta["files"]["package_manager"] == 1
+
+
+def test_a_seeded_binary_the_run_did_not_write_is_not_the_llms(tmp_path):
+    """Review of 00ba6fe70: a modify run seeded from GitHub lists a person's image as 'llm' in output_files,
+    and it was credited to ai in bytes, files and not_attributed."""
+    root = str(tmp_path)
+    _write(root, "main.py", "x\n")
+    for name in ("logo.png", "chart.png"):
+        with open(os.path.join(root, name), "wb") as handle:
+            handle.write(b"\x89PNG\x00\x01")
+    creators = at.creators_from_output_files([
+        {"path": "logo.png", "source": "llm", "seeded": True},
+        {"path": "chart.png", "source": "llm"},
+        "not an entry",
+    ])
+    _, record = _record(root, creators=creators)
+    by_path = {f["path"]: f["creator"] for f in _meta(record)["not_attributed"]}
+    assert by_path == {"logo.png": at.KIND_UNKNOWN, "chart.png": at.KIND_AI}
+
+
 # -- G27 moves ----------------------------------------------------------------
 
 

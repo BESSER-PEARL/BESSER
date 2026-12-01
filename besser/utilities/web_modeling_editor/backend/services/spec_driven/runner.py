@@ -3229,7 +3229,6 @@ class SmartGenerationRunner:
                 agent_trace.generator_contributor("secret_redaction", get_besser_version()),
                 _EXCLUDED_OUTPUT_DIRS,
             )
-            output_files = recipe.get("output_files") if isinstance(recipe.get("output_files"), list) else []
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
@@ -3238,8 +3237,7 @@ class SmartGenerationRunner:
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
                 excluded=_EXCLUDED_OUTPUT_DIRS,
-                creators={f["path"]: f.get("source") for f in output_files
-                          if isinstance(f, dict) and isinstance(f.get("path"), str)},
+                creators=agent_trace.creators_from_output_files(recipe.get("output_files")),
                 before=agent_trace.load_start_state(result_path),
             )
             share = agent_trace.ai_share(state, self.run_id)

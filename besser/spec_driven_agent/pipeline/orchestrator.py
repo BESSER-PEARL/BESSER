@@ -6228,6 +6228,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # generator files. That is the number that says which work
         # regeneration would overwrite, so record it separately.
         llm_edited = self._llm_edited_paths()
+        # In the workspace at the start (seed, imported repo) and not written by this run.
+        seeded = self._files_at_start - self._written_paths()
         try:
             for root, dirs, fnames in walk_plain(self.output_dir):
                 dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
@@ -6243,6 +6245,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     }
                     if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
                         entry["llm_modified"] = True
+                    if rel in seeded:
+                        entry["seeded"] = True
                     output_files.append(entry)
         except Exception:
             pass

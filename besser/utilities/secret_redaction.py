@@ -402,26 +402,26 @@ def _redact_credential_headers(text: str) -> tuple[str, int]:
     return text, findings
 
 
-def redact_data(value: Any, secrets: Iterable[str] = ()) -> tuple[Any, int]:
-    """Recursively redact strings in JSON-like event or recipe data."""
+def redact_data(value: Any, secrets: Iterable[str] = (), *, env_style: bool = True) -> tuple[Any, int]:
+    """Recursively redact strings in JSON-like event or recipe data (``env_style``: see :func:`redact_text`)."""
     if isinstance(value, str):
-        return redact_text(value, secrets=secrets)
+        return redact_text(value, env_style=env_style, secrets=secrets)
     if isinstance(value, list):
         output = []
         findings = 0
         for item in value:
-            safe_item, item_findings = redact_data(item, secrets)
+            safe_item, item_findings = redact_data(item, secrets, env_style=env_style)
             output.append(safe_item)
             findings += item_findings
         return output, findings
     if isinstance(value, tuple):
-        safe_list, findings = redact_data(list(value), secrets)
+        safe_list, findings = redact_data(list(value), secrets, env_style=env_style)
         return tuple(safe_list), findings
     if isinstance(value, dict):
         output = {}
         findings = 0
         for key, item in value.items():
-            safe_item, item_findings = redact_data(item, secrets)
+            safe_item, item_findings = redact_data(item, secrets, env_style=env_style)
             output[key] = safe_item
             findings += item_findings
         return output, findings

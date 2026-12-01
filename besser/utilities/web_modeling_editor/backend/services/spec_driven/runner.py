@@ -2997,8 +2997,7 @@ class SmartGenerationRunner:
         recipe["besser_version"] = get_besser_version()
         # The in-memory recipe missed the scrub of the files above: redact it here, the
         # last step before it is written, and keep the server's paths out of it.
-        recipe, recipe_redactions = redact_data(
-            _without_workspace_paths(recipe, (result_path, self.temp_dir)), self._secrets())
+        recipe, recipe_redactions = self._redacted_record(recipe, result_path)
         recipe["secret_findings_detail"]["recipe_redactions"] = recipe_redactions
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
         if rewritable and is_plain_file(recipe_path, root=result_path):
@@ -3255,6 +3254,13 @@ class SmartGenerationRunner:
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)
             return None
+
+    def _redacted_record(self, value: Any, result_path: str) -> tuple[Any, int]:
+        """``value`` as the run's records keep it: workspace paths relative, the user's key, the
+        server's tokens and token-shaped values redacted. Not the .env name heuristic, which would
+        rewrite request text such as ``PASSWORD_MIN_LENGTH=8``."""
+        return redact_data(_without_workspace_paths(value, (result_path, self.temp_dir)), self._secrets(),
+                           env_style=False)
 
     def _write_agent_trace(self, result_path: str, built: tuple[dict, dict], recipe: dict) -> Optional[dict]:
         """Write this run's Agent Trace record with its run section and usage, which only this

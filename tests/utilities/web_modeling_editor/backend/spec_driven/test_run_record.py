@@ -685,3 +685,16 @@ def test_a_gui_left_out_for_another_class_diagram_is_a_warning_of_the_run(monkey
     assert run["outcome"] == "completed"  # a warning, not a blocker
     with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
         assert run_record.GUI_LEFT_OUT_WARNING in fh.read()
+
+
+def test_the_recipe_keeps_ordinary_text_that_looks_like_an_env_line(monkeypatch, orchestrator):
+    """Review of G43: the recipe went through the .env name heuristic, which rewrote a request line
+    such as PASSWORD_MIN_LENGTH=8 that the next modify run matches requirements against."""
+    request_text = "Add a signup form.\nPASSWORD_MIN_LENGTH=8\nTOKEN_BUDGET=50000"
+    monkeypatch.setitem(globals(), "REQUEST", request_text)  # what the stub orchestrator records
+    runner = SmartGenerationRunner(_build_request(instructions=request_text), runtime=current_runtime())
+    _run(runner)
+
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        recipe = json.load(fh)
+    assert recipe["instructions"] == request_text

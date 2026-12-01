@@ -763,8 +763,10 @@ removed; ``secret_findings_detail`` says where and what kind, never the values:
 ``own_api_key``, ``env_assignment``, ``provider_token``, ``private_key``,
 ``database_password``, or a gitleaks rule id), and ``recipe_redactions`` counts
 what was redacted in the recipe itself, which is redacted as the last step
-before it is written. The run workspace's absolute path never appears in the
-recipe: paths under it are written relative to it.
+before it is written: the user's key, the server's tokens and token-shaped
+values, but not the ``.env`` name rule, so a request line such as
+``PASSWORD_MIN_LENGTH=8`` stays as it was. The run workspace's absolute path
+never appears in the recipe: paths under it are written relative to it.
 
 The recipe's ``usage`` also says how its cost was reached. ``token_basis``:
 ``input_tokens`` excludes cache reads (``cache_read_tokens``) and cache writes

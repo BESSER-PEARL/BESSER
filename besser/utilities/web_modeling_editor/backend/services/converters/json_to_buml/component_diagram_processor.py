@@ -13,7 +13,6 @@ import logging
 from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
-    AgentCategory,
     AgenticComponent,
     AgenticComponentModel,
     AgenticEdge,
@@ -35,6 +34,11 @@ from besser.BUML.metamodel.uml_component import (
     Tool,
 )
 from besser.BUML.metamodel.uml_component._stereotypes import tokenise_component_stereotype
+from besser.utilities.web_modeling_editor.backend.services.converters.component_legacy import (
+    LEGACY_EDGE_KINDS,
+    drop_legacy_reverse_collaborations,
+    legacy_edge_successor,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     _PERMISSION_SUFFIX,
@@ -59,9 +63,6 @@ _COMPONENT_SUBTYPE_CLASSES = {
     "Database": Database,
     "RAG": RAG,
 }
-
-# Retired agentic kinds with a successor (kept when the endpoints fit it).
-_LEGACY_EDGE_KINDS = {"has": AgenticEdgeKind.KNOWS, "revises": AgenticEdgeKind.SUBMITS}
 
 
 def process_component_diagram(json_data: dict) -> ComponentModel:
@@ -267,29 +268,7 @@ def _build_relationships(relationships: dict, nodes_by_id: dict, editor_ids: Edi
                 target_id = (rel.get("target") or {}).get("element")
                 raise ConversionError(f"Component relationship '{rel_id}' on '{owner.name}' "
                                       f"references missing capability interface '{target_id}'.")
-    return _drop_legacy_reverse_collaborations(out)
-
-
-def _drop_legacy_reverse_collaborations(relationships: list) -> list:
-    """Keep one edge of a legacy two-way collaboration.
-
-    Editors without a collaboration direction derived a two-way BPMN hand-off as
-    two direction-less COLLABORATES edges; one direction-less edge is reciprocal.
-    """
-    kept, pairs = [], set()
-    for rel in relationships:
-        if (isinstance(rel, AgenticEdge) and rel.kind is AgenticEdgeKind.COLLABORATES
-                and rel.collaboration_direction is None):
-            if (rel.target, rel.source) in pairs:
-                logger.warning(
-                    "Component relationship %s repeats the legacy collaboration between %r and %r "
-                    "in reverse; keeping one reciprocal collaboration.",
-                    rel.layout.get("id"), rel.source.name, rel.target.name,
-                )
-                continue
-            pairs.add((rel.source, rel.target))
-        kept.append(rel)
-    return kept
+    return drop_legacy_reverse_collaborations(out)
 
 
 def _build_component_relationship(rel_id: str, rel: dict, nodes_by_id: dict) -> Optional[ComponentRelationship]:
@@ -373,22 +352,15 @@ def _migrate_legacy_edge_kind(rel_id: str, stereotype: str, rel: dict, nodes_by_
     plain dependencies.
     """
     tokens = tokenise_component_stereotype(stereotype)
-    legacy = next((token for token in tokens if token in _LEGACY_EDGE_KINDS), None)
+    legacy = next((token for token in tokens if token in LEGACY_EDGE_KINDS), None)
     source_ref, target_ref = rel.get("source"), rel.get("target")
     if legacy is None or parse_agentic_edge_kind(stereotype) is not None or not (
         isinstance(source_ref, dict) and isinstance(target_ref, dict)
     ):
         return stereotype
     source, target = nodes_by_id.get(source_ref.get("element")), nodes_by_id.get(target_ref.get("element"))
-    successor = _LEGACY_EDGE_KINDS[legacy]
-    if not isinstance(source, AgenticComponent):
-        return stereotype
-    if successor is AgenticEdgeKind.KNOWS and not isinstance(target, Skill):
-        return stereotype
-    if successor is AgenticEdgeKind.SUBMITS and not (
-        isinstance(target, AgenticComponent)
-        and (source.agent_category, target.agent_category) == (AgentCategory.SOLUTION, AgentCategory.SUPERVISION)
-    ):
+    successor = legacy_edge_successor(legacy, source, target)
+    if successor is None:
         return stereotype
     logger.warning("Component relationship %s: reading the retired kind %r as %r.",
                    rel_id, legacy, successor.value)

@@ -253,7 +253,9 @@ def _convert_section(
         warnings: Receives a message for every repair made to load the section
 
     Returns:
-        Dictionary with 'id', 'title', 'model', and 'lastUpdate' keys
+        Dictionary with 'id', 'title', 'model', and 'lastUpdate' keys, or
+        ``None`` for a section that is skipped (a Component section that does
+        not load is reported in ``warnings``)
     """
     diagram_id = str(uuid.uuid4())
     last_update = datetime.now(timezone.utc).isoformat()
@@ -307,7 +309,19 @@ def _convert_section(
             model = state_machine_to_json(section_code)
 
         elif model_name == "component_model":
-            model = component_buml_to_json(section_code)
+            # A skipped diagram reports only the skip, not what its partial load read.
+            section_warnings: List[str] = []
+            try:
+                model = component_buml_to_json(section_code, section_warnings)
+            except ConversionError as exc:
+                # One Component diagram that does not load must not lose the project's other diagrams.
+                section_warnings = [f"Skipped the Component diagram {title!r}, which could not be loaded: {exc}"]
+                logger.warning("Project import: %s", section_warnings[0])
+                model = None
+            if warnings is not None:
+                warnings.extend(section_warnings)
+            if model is None:
+                return None
 
         elif model_name == "deployment_model":
             model = deployment_buml_to_json(section_code)
@@ -469,7 +483,7 @@ def _build_project_from_single_diagram(
         elif diagram_type == 'BPMNDiagram':
             model = bpmn_buml_to_json(content)
         elif diagram_type == 'ComponentDiagram':
-            model = component_buml_to_json(content)
+            model = component_buml_to_json(content, warnings)
         elif diagram_type == 'DeploymentDiagram':
             model = deployment_buml_to_json(content)
         else:

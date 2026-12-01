@@ -10,6 +10,8 @@ Covers:
   * Multiplicity is exercised in the Deployment tests.
 """
 
+import pathlib
+
 import pytest
 
 from besser.BUML.metamodel.uml_component import (
@@ -38,6 +40,9 @@ from besser.utilities.buml_code_builder.component_model_builder import (
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.component_diagram_converter import (
     component_buml_to_json,
     component_object_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.project_converter import (
+    project_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.component_diagram_processor import (
     process_component_diagram,
@@ -742,6 +747,46 @@ class TestStereotypeHelpers:
 # component_buml_to_json exec wrapper
 # ---------------------------------------------------------------------------
 
+# B-UML written by the 8.10 exporter with the retired profile: «has», «revises»,
+# «delegates», «implements», a permission and a two-way collaboration.
+DATA = pathlib.Path(__file__).parent / "data"
+LEGACY_COMPONENT_FILE = (DATA / "legacy_component_profile.py").read_text(encoding="utf-8")
+LEGACY_PROJECT_FILE = (DATA / "legacy_component_project.py").read_text(encoding="utf-8")
+LEGACY_READ_AS = {
+    "has": "knows", "revises": "submits", "revises-peer": "revises", "delegates": "delegates",
+    "implements": "implements", "collab": "collaborates", "uses": "uses", "supervises": "supervises",
+}
+
+
+def _legacy_component_wire() -> dict:
+    """The JSON diagram the legacy fixtures were exported from."""
+    def element(name, stereotype):
+        return {"id": name.lower(), "name": name, "type": "Component", "owner": None, "stereotype": stereotype,
+                "bounds": {"x": 0, "y": 0, "width": 100, "height": 80}}
+
+    def dependency(rel_id, source, target, stereotype):
+        return {"id": rel_id, "name": "", "type": "ComponentDependency", "owner": None, "stereotype": stereotype,
+                "source": {"element": source}, "target": {"element": target}}
+
+    elements = [element("Coder", "solution"), element("Tester", "solution"), element("Lead", "supervision"),
+                element("Search", "skill"), element("Git", "tool")]
+    relationships = [
+        dependency("has", "coder", "search", "has"), dependency("revises", "coder", "lead", "revises"),
+        dependency("revises-peer", "coder", "tester", "revises"), dependency("delegates", "lead", "coder", "delegates"),
+        dependency("implements", "git", "search", "implements"),
+        dependency("collab", "coder", "tester", "collaborates"),
+        dependency("collab-back", "tester", "coder", "collaborates"),
+        dependency("uses", "coder", "git", "uses {permission: repo:write}"),
+        dependency("supervises", "lead", "coder", "supervises"),
+    ]
+    return {"title": "Legacy", "model": {"type": "ComponentDiagram", "elements": {e["id"]: e for e in elements},
+                                         "relationships": {r["id"]: r for r in relationships}}}
+
+
+def _stereotypes_by_id(diagram: dict) -> dict:
+    return {rel_id: rel.get("stereotype") for rel_id, rel in diagram["relationships"].items()}
+
+
 class TestComponentBumlToJson:
     def test_round_trips_via_builder(self, real_component_diagram):
         """Full pipeline: JSON -> ComponentModel -> .py source -> JSON."""
@@ -759,9 +804,86 @@ class TestComponentBumlToJson:
         with pytest.raises(ConversionError):
             component_buml_to_json("raise NameError('boom')")
 
-    def test_removed_kind_in_python_is_a_conversion_error(self):
-        with pytest.raises(ConversionError, match="HAS"):
-            component_buml_to_json("edge_kind = AgenticEdgeKind.HAS")
+    def test_removed_kind_in_python_is_read_like_the_json_importer(self):
+        # HAS becomes KNOWS only towards a Skill; elsewhere it stays a plain «has» dependency.
+        source = (
+            "coder = AgenticComponent(name='Coder', agent_category=AgentCategory.SOLUTION)\n"
+            "search = Skill(name='Search')\n"
+            "git = Tool(name='Git')\n"
+            "component_model = AgenticComponentModel(name='M')\n"
+            "component_model.add_component(coder)\n"
+            "component_model.add_component(search)\n"
+            "component_model.add_component(git)\n"
+            "component_model.add_relationship(AgenticEdge("
+            "source=coder, target=search, kind=AgenticEdgeKind.HAS, name='to_skill'))\n"
+            "component_model.add_relationship(AgenticEdge("
+            "source=coder, target=git, kind=AgenticEdgeKind.HAS, name='to_tool'))\n"
+        )
+        warnings = []
+        relationships = component_buml_to_json(source, warnings)["relationships"].values()
+        assert {rel["name"]: rel["stereotype"] for rel in relationships} == {"to_skill": "knows", "to_tool": "has"}
+        assert len(warnings) == 2
+
+    def test_legacy_file_reads_like_the_json_importer(self):
+        # Every construct the 8.10 exporter writes for the retired profile, read by both importers.
+        warnings = []
+        result = component_buml_to_json(LEGACY_COMPONENT_FILE, warnings)
+        assert _stereotypes_by_id(result) == LEGACY_READ_AS
+        json_result = component_object_to_json(process_component_diagram(_legacy_component_wire()))
+        assert _stereotypes_by_id(json_result) == LEGACY_READ_AS
+        assert "permission" not in str(result).lower()
+        assert len(warnings) == 8
+        assert all(w.endswith("(saved with an older Component profile)") for w in warnings)
+        assert any("HAS of 'Coder' -> 'Search' as KNOWS" in w for w in warnings)
+        assert any("REVISES of 'Coder' -> 'Tester' as a plain dependency" in w for w in warnings)
+        assert any("collaborations between 'Coder' and 'Tester'" in w for w in warnings)
+
+    def test_legacy_granted_permission_and_model_permissions_are_dropped(self):
+        source = (
+            "lead = AgenticComponent(name='Lead', agent_category=AgentCategory.SUPERVISION)\n"
+            "merge = Permission(name='merge', scope='repo:merge')\n"
+            "component_model = AgenticComponentModel(name='M', permissions=[merge])\n"
+            "component_model.add_component(lead)\n"
+            "component_model.add_permission(merge)\n"
+            "grant = AgenticEdge(source=lead, target=merge, kind=AgenticEdgeKind.GRANTED)\n"
+            "grant.layout = {'id': 'grant'}\n"
+            "component_model.add_relationship(grant)\n"
+        )
+        warnings = []
+        result = component_buml_to_json(source, warnings)
+        assert list(result["elements"]) and result["relationships"] == {}
+        assert ["merge" in w for w in warnings] == [True, True]
+        assert "GRANTED dependency 'Lead' -> 'merge'" in warnings[1]
+
+    def test_legacy_project_imports_every_diagram(self):
+        warnings = []
+        project = project_to_json(LEGACY_PROJECT_FILE, warnings)
+        component, = project["diagrams"]["ComponentDiagram"]
+        assert _stereotypes_by_id(component["model"]) == LEGACY_READ_AS
+        classes = project["diagrams"]["ClassDiagram"][0]["model"]["elements"].values()
+        assert "Book" in {element["name"] for element in classes}
+        assert len(warnings) == 8
+
+    def test_a_component_section_that_does_not_load_is_skipped(self):
+        broken = LEGACY_PROJECT_FILE.replace("AgenticEdgeKind.SUPERVISES", "AgenticEdgeKind.OVERSEES")
+        warnings = []
+        project = project_to_json(broken, warnings)
+        classes = project["diagrams"]["ClassDiagram"][0]["model"]["elements"].values()
+        assert "Book" in {element["name"] for element in classes}
+        component, = project["diagrams"]["ComponentDiagram"]
+        assert component["model"]["elements"] == {}
+        skipped, = warnings  # not what the section read before it failed
+        assert skipped.startswith("Skipped the Component diagram")
+        assert "'AgenticEdgeKind' has no attribute 'OVERSEES'" in skipped
+
+    def test_legacy_file_warnings_reach_the_import_response(self, client):
+        response = client.post("/besser_api/get-json-model", files={
+            "buml_file": ("legacy.py", LEGACY_COMPONENT_FILE.encode(), "text/plain"),
+        })
+        assert response.status_code == 200, response.text
+        warnings = response.json()["warnings"]
+        assert len(warnings) == 8
+        assert {w["code"] for w in warnings} == {"buml-import-repaired"}
 
     def test_missing_model_raises_conversion_error(self):
         with pytest.raises(ConversionError) as exc_info:

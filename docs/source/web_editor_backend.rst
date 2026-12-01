@@ -409,6 +409,10 @@ The importer interprets these five tokens as typed relationships, including
 when the JSON came from a Python ``ComponentDependency`` with that stereotype.
 A Python ``AgenticEdge`` declares the kind explicitly and supports
 ``interface_binding``.
+The B-UML importer reads a file saved with the older profile the same way
+(``AgenticEdgeKind.HAS`` and the other retired kinds, a two-way collaboration),
+drops ``Permission(...)``, ``permissions=`` and a ``GRANTED`` edge to a
+permission, and lists each change in the import's ``warnings``.
 
 A dependency with an explicit capability binding has the following semantic
 fields in the model's ``relationships`` map. Endpoint and interface references
@@ -665,6 +669,8 @@ Conversion
   allowlist as the models, restricted to the traceability metamodel, with the size caps of a whole project
   file (2 MB). The trace is best effort: a section that fails to load, or a file exported without its trace,
   gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project imports
+  A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning that names
+  it; the project's other diagrams import.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key)
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
 - ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)

@@ -503,7 +503,15 @@ Backend-side notes that do not belong in the contract:
 - The pushed ``README.md`` keeps the agent's text and ends with a block between
   ``<!-- besser:begin -->`` and ``<!-- besser:end -->``: a "Built with BESSER"
   badge, a link that opens ``buml/domain_model.py`` in the editor (``?buml=``),
-  the Built with BESSER catalog and ``BESSER_GENERATION.md``. A new repo whose
+  ``BESSER_GENERATION.md``, a "Continue from GitHub" line and a list that says
+  what ``.besser_recipe.json``, ``.besser_attribution.json``,
+  ``.agent-trace/<run id>.json``, the AI commit headers (``AI-Tool``,
+  ``AI-Model``, ``AI-Role``, ``AI-Tokens``, ``BESSER-Origin``) and
+  ``buml/diagrams.json`` are; when the project has a trace, it says the trace is
+  in ``buml/diagrams.json`` under ``trace``. The editor reads the ``?buml=`` file
+  without a token, so a new private repo gets no such link, and its block says
+  to use "Continue from GitHub". The backend does not look up the visibility
+  of an existing repo, so that block keeps the link. A new repo whose
   run has no README gets one titled with the repo name, followed by the
   project's description (left out when blank) and the date it was generated.
   Each push renders the block again in
@@ -548,7 +556,10 @@ What is recorded, per tab session id and participant label:
 - ``prompt`` (from the modeling agent) -- the message text (at most 2000
   characters), what the assistant did with it, and the diagram type.
 - ``run_summary`` (recorded in-process by the Spec-Driven runner, never
-  accepted over HTTP) -- outcome, duration, turns, tokens, cost, model,
+  accepted over HTTP) -- outcome (``success`` for a completed run,
+  ``completed_with_blockers`` or ``completed_unverified`` for a finished run the
+  run record calls so, ``incomplete``, ``cancelled`` for a run cancelled after it wrote
+  files, or ``failed:<code>``), duration, turns, tokens, cost, model,
   validation blockers, and how many output files the generator wrote versus
   the LLM. For these runs the run trace (which includes the first 500
   characters of the instructions) is also copied to
@@ -819,8 +830,8 @@ untouched file can differ from its blob), a changed file keeps its mode,
 links and submodules are never touched, and a repository path the run could
 not hold (build and dependency output, ``*.db``, BESSER's other ``.besser_*``
 records, a scrubbed secret ``.env``) is not taken as a deletion. The records a
-run carries (``.besser_recipe.json``, ``.besser_attribution.json`` and
-``.besser_generator_output.json``) are its own: a push from a run seeded from
+run carries (``.besser_recipe.json``, ``.besser_attribution.json``,
+``.besser_generator_output.json`` and ``.besser_api_workflows.json``) are its own: a push from a run seeded from
 the repository deletes them when the run no longer has them. The push marks
 them ``linguist-generated`` in ``.gitattributes``, keeping the repository's own
 lines (and a ``linguist-generated`` setting a line already gives one of them),
@@ -957,6 +968,40 @@ let through. The check reads the prolog with the same XML parser rdflib uses, so
 ``<!DOCTYPE`` text inside a comment, a CDATA section or a literal is not
 mistaken for a declaration. Turtle, N-Triples and N3 have no DTD and are not
 scanned.
+
+.. _web-editor-buml-import:
+
+What a B-UML Python import runs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An uploaded ``.py`` model is never run as Python. ``safe_load_buml`` checks it
+against an allowlist and runs only what builds the model: assignments and calls
+of B-UML constructors and of the file's own variables. Imports are dropped.
+Loops, ``if`` statements, function and class definitions are refused, with the
+line.
+
+A class diagram is often a script written by hand or by an LLM, so the class
+diagram reader (``parse_buml_content``: a class-diagram file, a project's class
+sections, ``/get-svg``) also accepts what such a script adds around the model:
+
+- plain top-level helper functions (``def build_model(): ... return model``),
+  their bodies checked the same way, with at most 10,000 calls per file (no
+  decorators, type parameters, ``*args`` or nested functions);
+- the body of ``if __name__ == "__main__":`` is loaded like top-level code;
+- a statement that runs the script rather than building the model, because it
+  uses a name that is not B-UML (``print``, a generator, ``os``) or a variable
+  only such a statement set, is skipped, never run, and listed in the import's
+  ``warnings`` (the first 20, then a count);
+- the diagram is read from the ``DomainModel`` the file builds as well as from
+  its top-level variables, so a model built inside a function imports too. A
+  file that builds several reads the last one, with a warning.
+
+A model statement that uses an unknown name (a typo such as
+``Proprety(...)``) is still an error that names its line. No name starting with
+an underscore, and not ``NameError``, may be bound anywhere in the file. The
+other B-UML readers (BPMN, quantum, component, deployment, knowledge graph, a
+project's trace) read files BESSER writes: there helper functions and script
+statements are refused, and the main block is ignored.
 
 
 .. _web-editor-backend-env:

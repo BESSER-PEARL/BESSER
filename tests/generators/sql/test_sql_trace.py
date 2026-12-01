@@ -9,7 +9,7 @@ import re
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, IntegerType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, Generalization, IntegerType,
     Multiplicity, Property, StringType,
 )
 from besser.generators.sql import SQLGenerator
@@ -99,3 +99,30 @@ def test_a_non_ascii_name_is_written_as_utf8_and_traced(tmp_path):
     assert 'CREATE TABLE "bücher"' in content.decode("utf-8") and b"\r\n" not in content
     (region,) = generator.traced_files[name].regions
     assert region.element_id == "class-buecher"
+
+
+def test_an_abstract_class_is_traced_to_the_tables_that_hold_its_columns(tmp_path):
+    # Issue #851: an abstract root has no table of its own; its columns are generated into each direct subclass's
+    # table, yet it had no link there, so Coverage showed "Not in this generation" and never "out of date".
+    person = Class("Person", {Property("email", StringType)}, is_abstract=True, id="class-person")
+    doctor = Class("Doctor", {Property("specialty", StringType)}, id="class-doctor")
+    nurse = Class("Nurse", {Property("ward", StringType)}, id="class-nurse")
+    head = Class("HeadNurse", {Property("budget", StringType)}, id="class-head")
+    model = DomainModel("Clinic", types={person, doctor, nurse, head}, generalizations={
+        Generalization(general=person, specific=doctor), Generalization(general=person, specific=nurse),
+        Generalization(general=nurse, specific=head)})
+    generator, name, content = _generate(model, tmp_path, "abstract", "sqlite")
+    lines = content.decode("utf-8").split("\n")
+    regions = generator.traced_files[name].regions
+
+    person_tables = {}
+    for region in regions:
+        if region.element_id == "class-person":
+            assert region.rule == "sql_generator.py#inherited_columns"
+            statement = lines[region.start_line - 1:region.end_line]
+            assert "\temail TEXT NOT NULL," in statement
+            person_tables[statement[0]] = region
+    # Doctor and Nurse hold Person's columns; HeadNurse joins Nurse's table and holds none of them.
+    assert set(person_tables) == {"CREATE TABLE doctor (", "CREATE TABLE nurse ("}
+    tables = {r.element_id: (r.start_line, r.end_line) for r in regions if r.rule.endswith("#create_table")}
+    assert {(r.start_line, r.end_line) for r in person_tables.values()} == {tables["class-doctor"], tables["class-nurse"]}

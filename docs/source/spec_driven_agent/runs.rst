@@ -791,7 +791,9 @@ model), with each model's ``api_calls``, token counts, ``pricing`` and
 "reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
 ``key_rejected`` or ``unavailable``; and ``provider_reported_cost_usd`` with
 ``provider_reported_api_calls``, the sum of the costs the provider's responses
-carried (an aggregator's ``usage.cost``). Model names in ``usage`` follow the
+carried (an aggregator's ``usage.cost``); and ``estimated_token_api_calls``,
+the calls the endpoint reported no usage for, whose tokens were guessed from
+the characters sent and received. Model names in ``usage`` follow the
 ``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows

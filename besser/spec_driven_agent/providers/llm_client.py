@@ -157,6 +157,8 @@ class UsageTracker:
         # A cost the provider's response itself reported (an aggregator's ``usage.cost``).
         self.provider_reported_cost_usd = 0.0
         self.provider_reported_calls = 0
+        # Calls the endpoint sent no usage for: their tokens are guessed from a character count.
+        self.estimated_token_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.cache_creation_tokens = 0
@@ -230,6 +232,8 @@ class UsageTracker:
         if isinstance(reported, (int, float)) and not isinstance(reported, bool) and reported >= 0:
             self.provider_reported_cost_usd += float(reported)
             self.provider_reported_calls += 1
+        if isinstance(usage, _EstimatedUsage):
+            self.estimated_token_calls += 1
         billed_as, price = self._billing_model, self._price
         if model and model != self.model:
             override, source = price_basis(model, self.billed, self.route)
@@ -309,8 +313,9 @@ class UsageTracker:
         """Return a summary dict for the recipe.
 
         ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
-        ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch) and
-        ``provider_reported_cost_usd`` (responses that carried a cost).
+        ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
+        ``provider_reported_cost_usd`` (responses that carried a cost) and ``estimated_token_api_calls``
+        (calls whose tokens were guessed: the endpoint reported none).
         """
         summary = {
             "api_calls": self.api_calls,
@@ -339,6 +344,8 @@ class UsageTracker:
         if self.provider_reported_calls:
             summary["provider_reported_cost_usd"] = round(self.provider_reported_cost_usd, 6)
             summary["provider_reported_api_calls"] = self.provider_reported_calls
+        if self.estimated_token_calls:
+            summary["estimated_token_api_calls"] = self.estimated_token_calls
         return summary
 
     def __str__(self) -> str:

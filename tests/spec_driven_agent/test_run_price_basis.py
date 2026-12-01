@@ -254,6 +254,19 @@ def test_a_cost_the_provider_reports_is_kept_beside_the_estimate():
     assert summary["provider_reported_api_calls"] == 2 and summary["api_calls"] == 3
 
 
+def test_calls_whose_tokens_were_guessed_are_counted_apart(monkeypatch):
+    """A call the endpoint sent no usage for is billed from a character count, and the usage read
+    as if every token had been reported."""
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: object())
+    provider = OpenAIProvider(api_key="sk-test", model=KIMI_K3)
+    assert "estimated_token_api_calls" not in provider.usage.summary()
+    provider._record_usage(CompletionUsage(prompt_tokens=100, completion_tokens=10, total_tokens=110), [], "", "")
+    provider._record_usage(None, [{"role": "user", "content": "x" * 400}], "y" * 40, "")
+
+    summary = provider.usage.summary()
+    assert summary["api_calls"] == 2 and summary["estimated_token_api_calls"] == 1
+
+
 # ---- G12: the token basis ---------------------------------------------------------------------
 
 def test_the_usage_says_input_tokens_exclude_the_cache():

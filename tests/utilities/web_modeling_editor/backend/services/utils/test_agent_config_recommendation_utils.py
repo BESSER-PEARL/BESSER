@@ -291,3 +291,8 @@ def test_new_providers_in_recommendation_allowed_values(provider, _model):
 def test_extract_json_object_ignores_braces_in_trailing_prose():
     raw = '{"agentStyle": "formal"}\nKeys you can set: {agentLanguage, font}.'
     assert extract_json_object(raw) == {"agentStyle": "formal"}
+
+
+def test_normalize_preserves_italian_agent_language():
+    result = normalize_recommended_agent_config({"presentation": {"agentLanguage": "italian"}}, None)
+    assert result["presentation"]["agentLanguage"] == "italian"

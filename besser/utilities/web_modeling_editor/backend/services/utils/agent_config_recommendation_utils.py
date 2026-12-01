@@ -11,7 +11,7 @@ from besser.llm import extract_json
 logger = logging.getLogger(__name__)
 
 RECOMMENDATION_ALLOWED_VALUES = {
-    "agentLanguage": ["original", "english", "french", "german", "spanish", "luxembourgish", "portuguese"],
+    "agentLanguage": ["original", "english", "french", "german", "spanish", "luxembourgish", "portuguese", "italian"],
     "conversationalTone": ["original", "formal", "informal", "friendly", "technical"],
     "explanationStyle": ["original", "direct", "step-by-step", "narrative"],
     "languageComplexity": ["original", "simple", "medium", "complex"],

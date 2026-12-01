@@ -5,6 +5,7 @@ Handles all diagram validation endpoints for the BESSER web modeling editor back
 """
 
 import logging
+import re
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -97,6 +98,28 @@ def _user_name_attribute_errors(model: dict) -> list:
     return errors
 
 
+def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
+    """Return unnamed User ids and those needing a name attribute row."""
+    elements = model.get("elements") or {}
+    unnamed, missing = [], []
+    for element_id, user in elements.items():
+        if not isinstance(user, dict) or user.get("type") != "UserModelName" or user.get("className") != "User":
+            continue
+        name_rows = []
+        for attr_id in user.get("attributes") or []:
+            attr = elements.get(attr_id)
+            if not isinstance(attr, dict) or attr.get("type") != "UserModelAttribute":
+                continue
+            parts = re.split(r"<=|>=|==|=|<|>", str(attr.get("name") or ""), maxsplit=1)
+            if parts[0].strip() == "name":
+                name_rows.append(parts[1].strip() if len(parts) > 1 else "")
+        if not name_rows or not any(name_rows):
+            unnamed.append(element_id)
+            if not name_rows:
+                missing.append(element_id)
+    return unnamed, missing
+
+
 @router.post("/validate-diagram", response_model=ValidationResponse)
 @handle_endpoint_errors("validate_diagram")
 async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlotsDep, settings: SettingsDep):
@@ -110,6 +133,15 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     4. Returns unified validation results with errors, warnings, and OCL results
     """
     diagram_type = input_data.model.get("type") if input_data.model else None
+    if diagram_type == "UserDiagram":
+        unnamed, missing_fields = _unnamed_users(input_data.model)
+        if unnamed:
+            return {
+                "isValid": False,
+                "errors": ["One or more User profiles have no name. Enter a name for each User profile."],
+                "message": "Validation failed: User profiles need names.",
+                "missing_user_name_fields": missing_fields,
+            }
     validation_errors = []
     validation_warnings = []
     buml_model = None

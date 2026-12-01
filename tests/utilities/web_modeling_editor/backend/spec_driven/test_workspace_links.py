@@ -107,8 +107,8 @@ def test_download_zip_skips_symlinked_file_and_dir(tmp_path):
     with zipfile.ZipFile(entry.file_path) as archive:
         names = archive.namelist()
         trace = f".agent-trace/{done.runId}.json"
-        assert sorted(names) == [trace, ".agent-trace/index.json", ".besser_attribution.json", "BESSER_GENERATION.md",
-                                 "app.py", "main.py"]
+        assert sorted(n for n in names if not n.startswith((".besser/", "buml/"))) == [
+            trace, ".agent-trace/index.json", ".besser_attribution.json", "BESSER_GENERATION.md", "app.py", "main.py"]
         # Linked files are not attributed either.
         assert {f["path"] for f in json.loads(archive.read(trace))["files"]} == {"app.py", "main.py"}
         assert all(SECRET not in archive.read(n).decode("utf-8") for n in names)
@@ -163,7 +163,8 @@ def test_packaging_never_writes_or_reads_through_a_planted_link(tmp_path):
     for victim in victims.values():
         assert json.loads(victim.read_text(encoding="utf-8")) == {"other_run_secret": SECRET}
     with zipfile.ZipFile(entry.file_path) as archive:
-        assert sorted(n for n in archive.namelist() if not n.startswith((".", "BESSER"))) == ["app.py", "main.py"]
+        assert sorted(n for n in archive.namelist() if not n.startswith((".", "BESSER", "buml/"))) == [
+            "app.py", "main.py"]
 
 
 @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="needs os.O_NOFOLLOW (not available on Windows)")

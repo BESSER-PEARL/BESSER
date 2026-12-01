@@ -749,6 +749,22 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     ]
 
 
+def test_a_diagram_holding_a_key_has_the_same_hash_in_the_run_and_in_the_repo():
+    """The run hashed the diagram as it read it, the link file the copy the repo got with its key redacted,
+    so the hash the docs say to match against the repo never matched for such a diagram."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
+    keyed = {"elements": {"o1": {"name": "config", "value": "sk-or-v1-0123456789abcdef0123456789abcdef"}}}
+    envelope = _envelope()
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Config", "model": keyed}]
+
+    files = repo_model.model_files(envelope)
+    in_repo = json.loads(files[repo_model.MODEL_FILE])["project"]["diagrams"]["ObjectDiagram"][0]["model"]
+    linked = json.loads(files[repo_model.LINK_FILE])["diagrams"][1]
+
+    assert "sk-or-v1" not in json.dumps(in_repo)
+    assert linked["sha256"] == diagram_sha256(keyed) == diagram_sha256(in_repo)
+
+
 def test_the_link_file_says_whether_the_project_kept_the_editors_default_name():
     """quizapplication@53f029a: the project is still "New_Project", a value the editor fills in, and nothing
     in the repo said that it is a placeholder."""

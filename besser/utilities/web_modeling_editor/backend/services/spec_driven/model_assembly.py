@@ -18,6 +18,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
+from besser.utilities.secret_redaction import redact_credentials
 from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
@@ -90,7 +91,11 @@ class AssembledDiagram:
 
 
 def diagram_sha256(diagram_json: Any) -> str:
-    """``sha256:<hex>`` of a diagram's ``model`` JSON: keys sorted, no whitespace, UTF-8."""
+    """``sha256:<hex>`` of a diagram's ``model`` JSON: keys sorted, no whitespace, UTF-8.
+
+    Hashed with its credentials redacted, as the repo stores it, so a run's hash matches the repo's copy.
+    """
+    diagram_json, _ = redact_credentials(diagram_json)
     text = json.dumps(diagram_json, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 

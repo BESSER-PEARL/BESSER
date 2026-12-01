@@ -637,8 +637,9 @@ keys, always in this order:
   ``BESSER_GENERATION.md`` lists the same calls under ``generator_calls``.
 - ``input_diagrams``: the diagrams the run read its models from, as
   ``{"diagram_type", "diagram_id", "title", "sha256"}``; ``sha256`` is
-  ``sha256:<hex>`` of the diagram's ``model`` JSON with sorted keys, no
-  whitespace and UTF-8, so it can be matched against ``buml/diagrams.json``.
+  ``sha256:<hex>`` of the diagram's ``model`` JSON with its credentials
+  redacted, sorted keys, no whitespace and UTF-8, so it can be matched against
+  ``buml/diagrams.json``, which stores the diagram redacted.
   A GUI diagram that names no class diagram and binds its screens, by element
   id, only to another class diagram than the one the run reads is left out of
   the run (and so of this list). The run card shows it as a warning, which

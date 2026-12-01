@@ -47,13 +47,28 @@ logger = logging.getLogger(__name__)
 # reinject_hidden_containers first so process_object_diagram finds valid
 # associations — both the validation and generation routers need this.
 
-_HIDDEN_CONTAINER_PARENT: dict[str, str] = {
-    "Disability": "Accessibility",
-    "Skill":      "Competence",
-    "Language":   "Competence",
-    "Education":  "Competence",
-    "Experience": "Competence",
-}
+# Grouping classes the editor hides from the canvas (it draws User -> Disability, not
+# User -> Accessibility -> Disability). Which classes nest under them is read from the
+# reference metamodel, as the editor's ``getContainerRoutes`` does, so the two cannot drift.
+_HIDDEN_USER_CONTAINERS = ("Accessibility", "Competence")
+
+
+def _container_parent_by_child() -> dict[str, str]:
+    """Map each class that sits under a hidden container to that container's class name."""
+    parents: dict[str, str] = {}
+    for association in user_reference_domain_model.associations:
+        end_names = [end.type.name for end in association.ends]
+        if len(end_names) != 2:
+            continue
+        for container in _HIDDEN_USER_CONTAINERS:
+            if container in end_names:
+                other = end_names[1] if end_names[0] == container else end_names[0]
+                if other != "User" and other not in _HIDDEN_USER_CONTAINERS:
+                    parents[other] = container
+    return parents
+
+
+_HIDDEN_CONTAINER_PARENT: dict[str, str] = _container_parent_by_child()
 
 
 def reinject_hidden_containers(payload: dict) -> dict:
@@ -106,6 +121,18 @@ def reinject_hidden_containers(payload: dict) -> dict:
     new_relationships: dict = {}
     container_box_for: dict[tuple, str] = {}
     _seq = [0]
+    # Object names must be unique across the diagram. Every profile gets its own container,
+    # so take the first free ``<class>_<n>``: accessibility_1, accessibility_2, ...
+    used_names = {el.get("name") for el in elements.values() if isinstance(el, dict) and el.get("name")}
+
+    def _unique_container_name(container_class: str) -> str:
+        base = f"{container_class[0].lower()}{container_class[1:]}"
+        n = 1
+        while f"{base}_{n}" in used_names:
+            n += 1
+        name = f"{base}_{n}"
+        used_names.add(name)
+        return name
 
     def _ensure_container(user_box_id: str, container_class: str) -> str:
         key = (user_box_id, container_class)
@@ -116,7 +143,7 @@ def reinject_hidden_containers(payload: dict) -> dict:
         new_elements[box_id] = {
             "type": "UserModelName",
             "id": box_id,
-            "name": f"{container_class[0].lower()}{container_class[1:]}_1",
+            "name": _unique_container_name(container_class),
             "owner": None,
             "bounds": {"x": 0, "y": 0, "width": 200, "height": 50},
             "attributes": [],

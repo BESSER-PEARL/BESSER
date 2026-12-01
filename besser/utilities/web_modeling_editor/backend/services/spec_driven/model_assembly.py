@@ -78,12 +78,21 @@ _DIAGRAM_KINDS = {
 
 @dataclass(frozen=True)
 class AssembledDiagram:
-    """A diagram a run reads: the kind of model, the diagram's editor id and title, and the model."""
+    """A diagram a run reads: the kind of model, the diagram's editor id and title, and the model;
+    its editor type and ``sha256:<hex>`` of its JSON (see :func:`diagram_sha256`)."""
 
     kind: str
     diagram_id: Optional[str]
     title: str
     model: Any
+    diagram_type: Optional[str] = None
+    sha256: Optional[str] = None
+
+
+def diagram_sha256(diagram_json: Any) -> str:
+    """``sha256:<hex>`` of a diagram's ``model`` JSON: keys sorted, no whitespace, UTF-8."""
+    text = json.dumps(diagram_json, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -205,7 +214,8 @@ def _convert_diagram(diagram, diagram_type, issues, reads, convert):
                        issue["diagram_id"], diagnostic)
     elif reads is not None:
         reads.append(AssembledDiagram(_DIAGRAM_KINDS[diagram_type], getattr(diagram, "id", None),
-                                      (getattr(diagram, "title", None) or "").strip(), result))
+                                      (getattr(diagram, "title", None) or "").strip(), result,
+                                      diagram_type, diagram_sha256(getattr(diagram, "model", None))))
     return result
 
 

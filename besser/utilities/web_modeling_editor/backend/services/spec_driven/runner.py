@@ -2853,6 +2853,7 @@ class SmartGenerationRunner:
             models=[*(getattr(usage, "models", None) or [getattr(self._t_client, "model", None)]),
                     getattr(usage, "served_model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
+            diagrams=self._trace_diagrams,
         )
         redact_recipe_models(recipe, self.request.provider)
         ai_share = self._write_agent_trace(result_path, trace_record, recipe) if trace_record else None
@@ -2875,6 +2876,10 @@ class SmartGenerationRunner:
         # file, so a single-file run still downloads as that one file.
         provenance_path = write_generation_provenance(result_path, "spec_driven_agent", {
             "base_generator": recipe.get("generator_used"),
+            "base_generator_id": recipe["run"].get("generator_id"),
+            "generator_calls": "; ".join(
+                f"{call['generator_id']} {json.dumps(call['options'], sort_keys=True)}"
+                for call in recipe["run"].get("generators") or ()),
             "llm_model": recipe.get("llm_model"),
         }, run_summary_markdown(recipe, verification, (self.request.resolved_api_key(),),
                                 readme=os.path.isfile(os.path.join(result_path, "README.md"))))

@@ -21,9 +21,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from besser.generators.registry import GENERATORS
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE
 from besser.utilities.provenance import get_besser_version, get_build_sha
+from besser.utilities.secret_redaction import redact_text
 
 # The two lines per run. A logger of its own: the backend installs no handler for
 # the package's loggers, so an INFO record on them is written nowhere.
@@ -171,6 +173,10 @@ _ASSEMBLY_WARNING = "project diagram(s) could not be converted"
 _MAX_WARNINGS = 8
 _PHASES = (("select", "select"), ("generate", "generate"), ("gap", "plan"), ("customize", "customise"),
            ("validate", "validate"))
+# A generator tool's registry id: the one name a generator has across files.
+_GENERATOR_IDS = {spec.agent_tool.name: spec.id for spec in GENERATORS if spec.agent_tool is not None}
+_MAX_INPUT_DIAGRAMS = 16
+_MAX_TITLE_CHARS = 120
 _WRITE_TOOLS = frozenset({"write_file"})
 _EDIT_TOOLS = frozenset({"modify_file", "replace_file_lines"})
 
@@ -289,12 +295,29 @@ def _files(tool_calls: list) -> tuple[int, int]:
     return len(written), len(edited - written)
 
 
+def _generator_calls(tool_calls: list) -> list[dict]:
+    """Each generator call that succeeded, with the options it was called with (the tool log's redacted input)."""
+    return [{"tool": call["tool"], "generator_id": _GENERATOR_IDS[call["tool"]],
+             "options": call.get("input") if isinstance(call.get("input"), dict) else {}, "turn": call.get("turn")}
+            for call in tool_calls
+            if isinstance(call, dict) and call.get("tool") in _GENERATOR_IDS and call.get("success")]
+
+
+def _input_diagrams(diagrams) -> list[dict]:
+    """The diagrams the run read: editor type, id, title and content hash."""
+    return [{"diagram_type": getattr(read, "diagram_type", None), "diagram_id": getattr(read, "diagram_id", None),
+             "title": redact_text(str(getattr(read, "title", "") or ""))[0][:_MAX_TITLE_CHARS],
+             "sha256": getattr(read, "sha256", None)}
+            for read in list(diagrams or ())[:_MAX_INPUT_DIAGRAMS]]
+
+
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
-                request: Optional[str] = None) -> dict:
+                request: Optional[str] = None, diagrams=()) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
     which is the base run's when this one failed before writing its own.
 
     ``models`` are the ids that ran; only their public labels are kept. ``request`` is kept as its hash.
+    ``diagrams`` are the run's ``AssembledDiagram`` reads.
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
@@ -323,6 +346,9 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "target_decided_by": decided_by,
         "frontend_requested": bool(asks_for_frontend()) if callable(asks_for_frontend) else None,
         "generator": getattr(orchestrator, "_generator_used", None),
+        "generator_id": _GENERATOR_IDS.get(getattr(orchestrator, "_generator_used", None)),
+        "generators": _generator_calls(tool_calls),
+        "input_diagrams": _input_diagrams(diagrams),
         "key_tier": key_tier(provider),
         "payer": payer(provider, facts.estimated_cost_usd),
         "models": labels,

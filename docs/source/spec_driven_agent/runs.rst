@@ -580,8 +580,20 @@ keys, always in this order:
 - ``target`` (the selector's kind: ``web_app``, ``backend`` or ``other``, or
   ``null``), ``target_decided_by`` (``selector``, ``approved plan`` or ``not
   decided``), ``frontend_requested`` (whether the run had to ship a web
-  frontend, from the target or, without one, from the request's wording) and
-  ``generator``.
+  frontend, from the target or, without one, from the request's wording),
+  ``generator`` (the Phase 1 scaffold's tool, ``generate_fastapi_backend``) and
+  ``generator_id`` (its id in ``besser/generators/registry.py``, ``backend``).
+  ``target`` is the kind of app requested, not the scaffold's: a ``web_app``
+  target can start from a backend scaffold whose frontend the LLM then writes.
+- ``generators``: each generator call that succeeded, as ``{"tool",
+  "generator_id", "options", "turn"}``; ``options`` are the arguments it was
+  called with, as the tool log records them (redacted, each value at most 500
+  characters), and turn 0 is the Phase 1 scaffold, run with its defaults.
+  ``BESSER_GENERATION.md`` lists the same calls under ``generator_calls``.
+- ``input_diagrams``: the diagrams the run read its models from, as
+  ``{"diagram_type", "diagram_id", "title", "sha256"}``; ``sha256`` is
+  ``sha256:<hex>`` of the diagram's ``model`` JSON with sorted keys, no
+  whitespace and UTF-8, so it can be matched against ``buml/diagrams.json``.
 - ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
   ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
   ``org`` for the keyless tiers, ``none`` when the estimate is 0) and

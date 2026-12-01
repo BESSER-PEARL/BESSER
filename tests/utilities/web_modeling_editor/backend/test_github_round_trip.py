@@ -802,6 +802,20 @@ def test_deploying_an_agent_commits_no_agent_credentials(github, monkeypatch):
     assert key not in model
     assert json.loads(model)["project"]["diagrams"]["AgentDiagram"][0]["title"] == "Helper"
 
+    # A deploy push records its generator as a run push does (G32): a later run seeded from this repo
+    # found no attribution, so every line read "unknown", and the commit carried no BESSER-Origin.
+    traces = [path for path in files if path.startswith(".agent-trace/") and path != ".agent-trace/index.json"]
+    assert len(traces) == 1 and ".besser_attribution.json" in files
+    record = json.loads(files[traces[0]][1])
+    run = record["metadata"]["org.besser-pearl"]["run"]
+    assert (run["kind"], run["generator"], run["options"]) == ("generate", "agent", {"target": "agent"})
+    lines = record["metadata"]["org.besser-pearl"]["lines"]
+    assert lines["generator"] > 0 and lines["unknown"] == lines["human"] == lines["ai"] == 0
+    head = github.commit_json(github.repos["ana/helper"], github.ref(github.repos["ana/helper"], "main"))
+    message = head["commit"]["message"]
+    assert repo_model.commit_origin(message) == repo_model.ORIGIN_EDITOR
+    assert f"BESSER-Run: {run['run_id']}" in message
+
 
 def test_an_import_takes_a_run_slot_and_gives_it_back(github, monkeypatch):
     """An import downloads up to 100 MB, unpacks up to 500 MB and may call an LLM, with no cap at all."""

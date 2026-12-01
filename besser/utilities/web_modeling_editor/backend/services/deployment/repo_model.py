@@ -20,12 +20,15 @@ import fnmatch
 import json
 import logging
 import os
+import uuid
 from typing import Iterable, Mapping, NamedTuple, Optional
 
 import httpx
 
 from besser.generators.web_app.web_app_generator import agent_slug
+from besser.spec_driven_agent.pipeline.constants import EXCLUDED_OUTPUT_NAMES
 from besser.spec_driven_agent.planning.model_change import describe_model_change, model_summary
+from besser.spec_driven_agent.state import agent_trace
 from besser.utilities.buml_code_builder import (
     agent_model_to_code,
     domain_model_to_code,
@@ -347,6 +350,41 @@ def write_model_files(workdir: str, project_export: Optional[dict]) -> None:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "wb") as fh:
             fh.write(content)
+
+
+# The tool an editor generation's Agent Trace record names.
+EDITOR_TOOL_NAME = "BESSER Web Modeling Editor"
+
+
+def write_generation_record(workdir: str, generator: str, options: Mapping[str, object],
+                            push_written: Iterable[str] = ()) -> Optional[str]:
+    """Credit the files in ``workdir`` to ``generator`` (``push_written``: to ``besser_push``) and write
+    the attribution state and ``.agent-trace/<id>.json``, whose run section is the generation's ledger
+    entry; returns the generation id, or None (and no record) when attribution failed."""
+    generation_id = uuid.uuid4().hex
+    version = get_besser_version()
+    pushed = set(push_written)
+    files = list(agent_trace.iter_attributable_files(workdir, EXCLUDED_OUTPUT_NAMES))
+    try:
+        agent_trace.reconcile_workspace(workdir, agent_trace.generator_contributor(generator, version),
+                                        EXCLUDED_OUTPUT_NAMES, [rel for rel in files if rel not in pushed])
+        state = agent_trace.reconcile_workspace(
+            workdir, agent_trace.generator_contributor(agent_trace.PUSH_CONTRIBUTOR, version),
+            EXCLUDED_OUTPUT_NAMES, [rel for rel in files if rel in pushed])
+        record = agent_trace.build_trace_record(workdir, state, run_id=generation_id, besser_version=version,
+                                                base_generator=generator, excluded=EXCLUDED_OUTPUT_NAMES)
+        record["tool"]["name"] = EDITOR_TOOL_NAME
+        record["metadata"][agent_trace.METADATA_KEY]["run"] = {
+            "kind": "generate", "run_id": generation_id, "generator": generator, "options": dict(options),
+            "besser_version": version, "at": record["timestamp"],
+        }
+        agent_trace.write_trace_record(workdir, record, generation_id)
+        agent_trace.anchor_attribution(workdir, generation_id)
+    except Exception:
+        logger.warning("The %s generation in %s got no attribution record", generator, workdir, exc_info=True)
+        agent_trace.discard_attribution(workdir)
+        return None
+    return generation_id
 
 
 def mark_generated(workdir: str, repo_paths: Iterable[str], repo_text: Optional[str] = None) -> None:

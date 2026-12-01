@@ -96,6 +96,12 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
 - Commits BESSER makes end with ``BESSER-Origin: editor`` or
   ``BESSER-Origin: spec-driven-agent``; the history uses it to tell them from a
   person's commits.
+- A deploy push (``/deploy-webapp``) records its generator as a run push
+  does: ``.besser_attribution.json`` and ``.agent-trace/<id>.json`` credit the
+  generated lines to the generator (``web_app`` or ``agent``) and the README to
+  ``besser_push``, and the record's run section is ``{"kind": "generate",
+  "run_id", "generator", "options", "besser_version", "at"}``. Its commit ends
+  with ``BESSER-Run: <id>`` and ``BESSER-Origin: editor``.
 - A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
   the model the run built from (``buml/`` and ``.besser/project.json``, as a
   push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",

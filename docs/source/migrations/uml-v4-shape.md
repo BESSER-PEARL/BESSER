@@ -886,17 +886,23 @@ same fallthrough order:
 
 type UserModelNameData = {
   name: string;                  // user identifier (e.g. "Alice: Customer")
+  className?: string;            // the user-metamodel class, e.g. "User", "Disability"
   attributes: UserModelAttribute[];
   description?: string;
   fillColor?: string; strokeColor?: string; textColor?: string;
   icon?: string;
+  personalization?: object;      // box-level personalization rules
+  profilePersonalizationRules?: object[];  // User box: rules the editor captured for the whole profile
 };
 
 type UserModelAttribute = {
   id: string;
-  name: string;
+  name: string;                  // bare name, or legacy "name = value"
   attributeType?: string;
+  attributeOperator?: string;    // "==", "<", "<=", ">", ">="
+  value?: unknown;
   defaultValue?: unknown;
+  personalization?: object;      // attribute-level personalization rules
 };
 ```
 
@@ -920,6 +926,12 @@ type UserModelAttribute = {
   editor resolves classes from its own copy of the user metamodel), rows
   with `value` and `attributeOperator: '=='` (B-UML stores a slot value, not
   a comparison), `UserModelLink` edges, and no `referenceDiagramData`.
+- The canvas links `User` straight to classes that sit under a hidden
+  grouping class (`Accessibility`, `Competence`); the backend inserts the
+  grouping `UserModelName` node and `UserModelLink` edges before conversion
+  (`reinject_hidden_containers`). A `User` box's profile name is its `name`
+  row; its personalization rules are read from `profilePersonalizationRules`,
+  else from the boxes and rows reachable from it without crossing another `User`.
 - Comments linked to user objects are kept on the request's object model,
   never on the module-level user reference model, which is shared by every
   request.
@@ -1275,7 +1287,7 @@ converters `json_to_buml/component_diagram_processor.py` and
 
 | v3 `type` | v4 `edge.type` | B-UML |
 |-----------|----------------|-------|
-| `ComponentDependency` | `ComponentDependency` | `ComponentDependency`, or `AgenticEdge` when `data.stereotype` carries an agentic-edge kind (`delegates`, `supervises`, `revises`, `collaborates`, `has`, `uses`, `granted`, `implements`) |
+| `ComponentDependency` | `ComponentDependency` | `ComponentDependency`, or `AgenticEdge` when `data.stereotype` carries an agentic-edge kind (`knows`, `uses`, `supervises`, `submits`, `collaborates`) |
 | `ComponentInterfaceProvided` | `ComponentProvidedInterface` | `InterfaceProvided` |
 | `ComponentInterfaceRequired` (+ `Quarter` / `ThreeQuarter`) | `ComponentRequiredInterface` (+ `ComponentRequiredQuarterInterface` / `ComponentRequiredThreeQuarterInterface`) | `InterfaceRequired`; the drawn variant is kept in the layout and re-emitted |
 
@@ -1284,14 +1296,25 @@ converters `json_to_buml/component_diagram_processor.py` and
 {
   name?: string;               // backend reads name, falls back to label; emits both
   label?: string;
-  stereotype?: string;         // v3 relationship `stereotype`, verbatim; e.g. "delegates {permission: repo:write}"
+  stereotype?: string;         // v3 relationship `stereotype`, verbatim; e.g. "knows" or "«use»"
+  interfaceBinding?: {         // KNOWS / USES only: componentInterface node ids
+    required: string;
+    provided: string;
+  };
+  collaborationDirection?: "directed" | "reciprocal";  // COLLABORATES only
   isManuallyLayouted?: boolean;
   points: IPoint[];
 }
 ```
 
-An agentic-edge stereotype may end with a `{permission: scope1, scope2}`
-suffix; the backend re-emits the scopes sorted.
+`interfaceBinding` and `collaborationDirection` are the v3 relationship fields of
+the same name, moved into `data`. The importer reads the retired kinds of the
+profile before 8.11: `has` from an agent to a skill as `knows`, `revises` from a
+solution to a supervision agent as `submits` (other uses stay plain
+dependencies), drops a `{permission: ...}` suffix on a typed dependency, and
+reads two direction-less `collaborates` edges between the same agents in
+opposite directions as one. An agentic dependency with a missing endpoint, or a
+missing capability interface on its provider or requester, is a conversion error.
 
 ## DeploymentDiagram
 

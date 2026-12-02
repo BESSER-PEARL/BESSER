@@ -164,6 +164,26 @@ def test_only_ranges_whose_content_still_matches_are_restored(tmp_path):
     assert second == {"kind": "unknown"}
 
 
+def test_a_range_credited_to_another_ai_tool_or_a_named_person_keeps_that_author(tmp_path):
+    """Review of #858: a range an earlier record credits to another AI tool came back as BESSER's own
+    ai with no model, and a named person's range lost the login."""
+    root = str(tmp_path)
+    _write(root, "claude.py", "c\n")
+    _write(root, "ben.py", "b\n")
+    claude = {"kind": "ai_external", "tool": "claude", "login": "ben"}
+    at.reconcile_workspace(root, claude, paths=["claude.py"])
+    state = at.reconcile_workspace(root, {"kind": "human", "login": "ben"}, paths=["ben.py"])
+    at.write_trace_record(root, at.build_trace_record(root, state, run_id="r1"), "r1")
+    at.discard_attribution(root)
+
+    at.seed_attribution(root)
+    state = at.AttributionState.load(root)
+    (tool,) = [state.contributors[i] for i in state.files["claude.py"][1]]
+    (person,) = [state.contributors[i] for i in state.files["ben.py"][1]]
+    assert tool == {**claude, "matched_from_trace": "r1"}
+    assert person == {"kind": "human", "login": "ben", "matched_from_trace": "r1"}
+
+
 # -- G25 / G26 bytes, files and what is not attributed ----------------------------
 
 

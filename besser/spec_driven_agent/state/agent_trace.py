@@ -776,13 +776,19 @@ def _contributor_from_trace(conversation: Any, run_id: str) -> Optional[dict]:
     related = conversation.get("related") if isinstance(conversation.get("related"), list) else []
     urls = [r.get("url") for r in related if isinstance(r, dict) and isinstance(r.get("url"), str)]
     kind = contributor.get("type")
-    if kind == "ai":
+    # Another AI tool and a named author are told apart only under BESSER's namespace.
+    meta = contributor.get(METADATA_KEY) if isinstance(contributor.get(METADATA_KEY), dict) else {}
+    named = {key: meta[key] for key, pattern in (("tool", _SAFE_NAME), ("login", _SAFE_LOGIN))
+             if isinstance(meta.get(key), str) and pattern.match(meta[key])}
+    if kind == "ai" and meta.get("kind") == KIND_AI_EXTERNAL and "tool" in named:
+        found = {"kind": KIND_AI_EXTERNAL, **named}
+    elif kind == "ai":
         model_id = contributor.get("model_id")
         sessions = [u[len("urn:besser:run:"):] for u in urls if u.startswith("urn:besser:run:")]
         found = ai_contributor(model_id if isinstance(model_id, str) and _SAFE_MODEL_ID.match(model_id) else None,
                                sessions[0] if sessions and _SAFE_RUN_ID.match(sessions[0]) else None)
     elif kind == "human":
-        found = human_contributor()
+        found = {**human_contributor(), **{k: v for k, v in named.items() if k == "login"}}
     else:
         refs = [u[len("urn:besser:generator:"):] for u in urls if u.startswith("urn:besser:generator:")]
         name, _, version = refs[0].partition("@") if refs else ("", "", "")

@@ -391,7 +391,7 @@ This is the one step of the generator that calls an external service:
 
 The web editor's backend turns the error into an HTTP 409 and offers to generate
 without audio (see :doc:`../web_editor_backend`). ``WebAppGenerator`` takes the
-same two arguments and passes them on.
+same arguments and passes them on.
 
 Trace Links
 -----------

@@ -1535,6 +1535,7 @@ def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: C
     return False
 
 
+_GAP_NOT_SHOWN_REASON = "a partial verdict needs a counterexample naming a route the app declares or a file it has"
 # A file path or name in a counterexample: segments, a dot and an extension.
 _FILE_TOKEN_RE = re.compile(r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z]{1,5})(?![\w/\\])")
 
@@ -2495,8 +2496,10 @@ def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex 
             checked.append(item)
             continue
         if item.get("status") == "partial" and not _shows_gap(item.get(COUNTEREXAMPLE), output_dir, files, routes):
-            # Only an observed gap blocks: a partial that names none is not confirmed.
-            item.update(status="unverified", **{GAP_NOT_SHOWN: True})
+            # Only an observed gap blocks: a partial that names none is not confirmed. The reason
+            # reaches the re-judge, whose partial with a counterexample settles it.
+            item.update(status="unverified", note=" ".join(f"{item.get('note', '')} [{_GAP_NOT_SHOWN_REASON}]".split()),
+                        **{GAP_NOT_SHOWN: True})
             checked.append(item)
             continue
         if item.get("status") != "implemented":
@@ -3199,8 +3202,7 @@ def ledger_issues(verdicts: list[dict]) -> list[str]:
         elif status == "partial":
             issues.append(f"requirement partial: {label}{shown}{note}; inspect and complete the missing behaviour")
         elif status == "unverified" and v.get(GAP_NOT_SHOWN):
-            issues.append(f"requirement unverified: {label} — judged partial, but no counterexample names a route "
-                          f"or file of the app that shows the gap{note}")
+            issues.append(f"requirement unverified: {label} — judged partial, but the gap is not shown{note}")
         elif status == "unverified" and v.get(EVIDENCE_REFUTED):
             what = ("names a file the app does not have" if v[EVIDENCE_REFUTED] == REFUTED_MISSING_FILE
                     else "is not an implementation of it")

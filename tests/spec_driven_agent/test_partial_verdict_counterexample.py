@@ -214,3 +214,20 @@ def test_a_rejudge_partial_with_a_counterexample_restores_the_blocker(orch, monk
     assert len(calls) == 2
     assert orch._requirement_verdicts[0]["status"] == "partial"
     assert any(issue.startswith("requirement partial: R1") and "stores quantity 0" in issue for issue in issues)
+
+
+def test_the_rejudge_is_told_why_a_partial_was_not_confirmed(orch, monkeypatch):
+    sent = []
+    script = [{"status": "partial", "evidence": "", "note": "the update path looks unchecked"},
+              {"status": "partial", "evidence": "", "note": "still unchecked",
+               ledger.COUNTEREXAMPLE: {"operation": "PUT /order/{id}/", "outcome": "stores quantity 0"}}]
+
+    def judge(requirements, digest, client, previous_verdicts=None, **kwargs):
+        sent.append(previous_verdicts)
+        return [dict(REQUIREMENT, **script.pop(0))]
+
+    monkeypatch.setattr(ledger, "judge_coverage", judge)
+    orch._collect_requirement_issues()
+    [feedback] = sent[1]
+    assert "needs a counterexample naming a route" in feedback["note"]
+    assert orch._requirement_verdicts[0]["status"] == "partial"

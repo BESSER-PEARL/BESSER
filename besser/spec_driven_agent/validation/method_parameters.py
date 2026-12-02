@@ -38,6 +38,9 @@ _PRIMITIVE_TYPES = frozenset({
 _CONTAINER_TYPES = frozenset({"dict", "Dict", "Mapping", "MutableMapping", "list", "List"})
 _TYPE_TESTS = frozenset({"isinstance", "type", "hasattr"})
 _MAPPING_METHODS = frozenset({"get", "items", "keys", "values"})
+# What a mapping read raises on a scalar: a try catching one of these handles the scalar.
+_SCALAR_READ_ERRORS = frozenset({"TypeError", "AttributeError", "KeyError", "LookupError", "Exception",
+                                 "BaseException"})
 # What the generated MethodButton passes to handleParamChange, one per input kind: a raw input value.
 _RAW_INPUT_VALUES = frozenset({
     "e.target.value", "e.target.checked", "parseInt(e.target.value) || 0", "parseFloat(e.target.value) || 0",
@@ -119,10 +122,18 @@ def _unconditional(statements):
     """Statements that run on every call that gets that far: not inside a branch or loop."""
     for statement in statements:
         yield statement
-        if isinstance(statement, ast.Try):
+        if isinstance(statement, ast.Try) and not any(map(_catches_scalar_read, statement.handlers)):
             yield from _unconditional(statement.body)
         elif isinstance(statement, (ast.With, ast.AsyncWith)):
             yield from _unconditional(statement.body)
+
+
+def _catches_scalar_read(handler) -> bool:
+    """A bare ``except`` or one naming an error a mapping read raises on a scalar."""
+    caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return handler.type is None or any(
+        (item.id if isinstance(item, ast.Name) else getattr(item, "attr", "")) in _SCALAR_READ_ERRORS
+        for item in caught)
 
 
 def _key_read(node, aliases: set[str]) -> str | None:

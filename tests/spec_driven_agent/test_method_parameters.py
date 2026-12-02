@@ -9,6 +9,8 @@ while every check passed.
 
 from pathlib import Path
 
+import pytest
+
 from besser.spec_driven_agent.validation.issues import _classify_issue
 from besser.spec_driven_agent.validation.method_parameters import collect_method_parameter_issues
 
@@ -151,6 +153,39 @@ def test_a_none_check_does_not_handle_the_id(tmp_path):
     if entry is None:
         raise HTTPException(422)
     date = entry["date"]
+'''
+    [issue] = collect_method_parameter_issues(_app(tmp_path, body))
+    assert "reads params['entry'] as a mapping (entry['date'])" in issue
+
+
+@pytest.mark.parametrize("body", [
+    '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except (TypeError, KeyError):
+        entry_id = entry
+''',
+    '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry.get("id")
+    except AttributeError:
+        entry_id = entry
+''',
+])
+def test_a_mapping_read_whose_error_the_handler_catches_is_left_alone(tmp_path, body):
+    """The id the button sends raises TypeError or AttributeError there, and the handler catches it."""
+    assert collect_method_parameter_issues(_app(tmp_path, body)) == []
+
+
+def test_a_mapping_read_in_a_try_that_catches_another_error_is_reported(tmp_path):
+    body = '''\
+    entry = body.get("entry")
+    try:
+        date = entry["date"]
+    except ValueError:
+        date = None
 '''
     [issue] = collect_method_parameter_issues(_app(tmp_path, body))
     assert "reads params['entry'] as a mapping (entry['date'])" in issue

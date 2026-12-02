@@ -287,7 +287,7 @@ class PageBuilderMixin:
             attributes.pop("data-besser-audio", None)  # Ignore legacy backend cache references.
             props = self._build_element_props(component_id, class_list, style, attributes, None)
             text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
-            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", True):
+            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", False):
                 from besser.generators.gui.gui_audio import (
                     MAX_AUDIO_BLOCKS, MAX_AUDIO_CHARS, ReadAloudAudioError,
                     reading_text, synthesize_audio_text, audio_signature,

@@ -652,7 +652,8 @@ accepts:
 When the audio cannot be produced (no key for the TTS provider, or a page over
 the limits), the export answers **409** with the reason in ``detail`` instead of
 failing the whole generation; the web editor then asks whether to generate again
-with ``readAloudAudio: false``.
+with ``readAloudAudio: false``. The GitHub deploy and Spec-Driven runs generate
+the web app without audio.
 
 Conversion
 ^^^^^^^^^^

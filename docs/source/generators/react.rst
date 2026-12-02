@@ -383,8 +383,9 @@ This is the one step of the generator that calls an external service:
 - A page may hold at most 128 read-aloud text blocks and 80000 characters, as in
   the editor's audio preview. Above that, or when no key is available, the
   generator raises ``ReadAloudAudioError`` (a ``RuntimeError``) and stops.
-- ``ReactGenerator(..., read_aloud_audio=False)`` skips the audio: the texts are
-  rendered as plain text, with no ``ReadAloud`` wrapper and no speech call.
+- The audio is made only with ``ReactGenerator(..., read_aloud_audio=True)``. By
+  default it is skipped: the texts are rendered as plain text, with no
+  ``ReadAloud`` wrapper and no speech call.
 
 The web editor's backend turns the error into an HTTP 409 and offers to generate
 without audio (see :doc:`../web_editor_backend`). ``WebAppGenerator`` takes the

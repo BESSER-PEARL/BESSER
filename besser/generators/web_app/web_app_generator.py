@@ -102,7 +102,7 @@ class WebAppGenerator(GeneratorInterface):
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
-                 read_aloud_audio: bool = True, openai_api_key: str = None):
+                 read_aloud_audio: bool = False, openai_api_key: str = None):
         super().__init__(model, output_dir)
         self.read_aloud_audio = read_aloud_audio
         self.openai_api_key = openai_api_key

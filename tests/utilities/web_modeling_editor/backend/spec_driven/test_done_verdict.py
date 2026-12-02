@@ -346,6 +346,9 @@ def test_a_dependency_install_left_open_by_a_late_error_is_settled(monkeypatch):
     class RaisesInPhase3(_StubOrchestrator):
         _settle_open_setup = LLMOrchestrator._settle_open_setup
 
+        def _settle_scaffold_contract(self):  # no model findings to re-read
+            pass
+
         def run(self, instructions):
             self._finish("run")
             self.phase3_started_at = 1.0

@@ -58,3 +58,13 @@ def test_the_recipe_manifest_and_the_download_share_one_exclusion_list():
     from besser.spec_driven_agent.pipeline.constants import EXCLUDED_OUTPUT_NAMES
 
     assert _EXCLUDED_OUTPUT_DIRS is EXCLUDED_OUTPUT_NAMES
+
+
+def test_lint_type_and_coverage_caches_are_excluded():
+    """pockindle@e9264fd (a BESSER push, 8.10.1) committed .ruff_cache/; mypy's cache and a test run's
+    coverage data are written the same way. ``htmlcov`` stays: at any depth it can be a source folder."""
+    kept = _copy_with_exclusions(
+        files=[".coverage", ".coverage.host.123", "main.py"],
+        dirs=[".ruff_cache", ".mypy_cache", "htmlcov"],
+    )
+    assert kept == ["htmlcov", "main.py"]

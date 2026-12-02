@@ -94,12 +94,10 @@ from besser.spec_driven_agent.providers.llm_client import DEFAULT_MODELS as _LLM
 from besser.spec_driven_agent.providers.llm_client import default_model as _llm_default_model
 from besser.llm.catalog import load_model_catalog
 from besser.spec_driven_agent.providers.llm_client import (
-    free_alt_models,
-    free_fallback_model,
     free_pilot_model,
-    free_secondary_models,
     free_tier_available,
     free_tier_model,
+    free_tier_model_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -530,16 +528,7 @@ def _free_tier_model_choices() -> list[dict]:
     ``create_llm_client``, where an alt id resolves to the primary base
     URL + token and the fallback id to its own.
     """
-    if not free_tier_available():
-        return []
-    primary = free_tier_model()
-    choices = [{"id": primary, "default": True}]
-    choices.extend({"id": alt, "default": False} for alt in free_alt_models())
-    choices.extend({"id": m, "default": False} for m in free_secondary_models())
-    fallback = free_fallback_model()
-    if fallback and fallback != primary:
-        choices.append({"id": fallback, "default": False})
-    return choices
+    return [{"id": model, "default": index == 0} for index, model in enumerate(free_tier_model_ids())]
 
 
 @router.get("/spec-driven/config", response_model=SpecDrivenConfigResponse)

@@ -348,7 +348,7 @@ class TestArchiveSeed:
         assert (runner._facts.mode, runner._facts.mode_reason) == ("modify", "edit of a previous result")
         # The seeded tree is the download's tree, prepared as a workspace seed is:
         # the provenance note is written again at packaging, the attribution is updated.
-        prepared = ("BESSER_GENERATION.md", ".besser_attribution.json")
+        prepared = ("BESSER_GENERATION.md", ".besser_attribution.json", ".besser_attribution_start.json")
         assert {k: v for k, v in seeded.items() if k not in prepared} == {
             k: v for k, v in _ARCHIVE_FILES.items() if k not in prepared}
         assert ".besser_attribution.json" in seeded

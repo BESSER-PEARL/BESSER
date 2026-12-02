@@ -58,3 +58,16 @@ def test_the_run_hands_the_project_name_to_the_tools(tmp_path):
     )
 
     assert orchestrator.executor.app_name == "Book_Shelf"
+
+
+def test_an_editor_default_project_name_names_no_app(tmp_path):
+    """quizapplication@57f1cea: project New_Project and model Class_Diagram_3 named the API and the database."""
+    domain, gui = _models()
+    executor = ToolExecutor(workspace=str(tmp_path), domain_model=domain, gui_model=gui, app_name="New_Project")
+
+    assert executor._gen_web_app({}).get("status") == "ok"
+
+    out = os.path.join(str(tmp_path), "web_app")
+    assert _read(out, "README.md").startswith("# Generated app\n")
+    assert "title='Generated app API'," in _read(out, "backend", "main_api.py")
+    assert "New_Project" not in _read(out, "docker-compose.yml") + _read(out, "frontend", "index.html")

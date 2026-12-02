@@ -772,6 +772,16 @@ class StereotypedEdgeData(EdgeData):
     stereotype: str | None = Field(default=None, description="e.g. 'supervises' or '«use»'.")
 
 
+def _never_null(schema: dict[str, Any]) -> None:
+    """``json_schema_extra`` of an optional field that may be omitted but not set to null."""
+    branches = [branch for branch in schema.pop("anyOf", []) if branch.get("type") != "null"]
+    if len(branches) == 1:
+        schema.update(branches[0])
+    elif branches:
+        schema["anyOf"] = branches
+    schema.pop("default", None)
+
+
 class InterfaceBinding(_Open):
     """The interfaces a KNOWS / USES dependency connects: node ids of two ``componentInterface`` nodes."""
 
@@ -784,12 +794,14 @@ class ComponentEdgeData(StereotypedEdgeData):
     ``submits`` or ``collaborates`` (the retired ``has`` / ``revises`` and a ``{permission: ...}`` suffix
     are still read)."""
 
-    interfaceBinding: InterfaceBinding = Field(
-        default=None, description="ComponentDependency with kind knows or uses only; omit for the "
-                                  "single-interface shorthand. Never null.")
-    collaborationDirection: Literal["directed", "reciprocal"] = Field(
-        default=None, description="ComponentDependency with kind collaborates only; omitted means a legacy "
-                                  "reciprocal collaboration. Never null.")
+    interfaceBinding: InterfaceBinding | None = Field(
+        default=None, json_schema_extra=_never_null,
+        description="ComponentDependency with kind knows or uses only; omit for the single-interface shorthand. "
+                    "Never null: the backend refuses a null.")
+    collaborationDirection: Literal["directed", "reciprocal"] | None = Field(
+        default=None, json_schema_extra=_never_null,
+        description="ComponentDependency with kind collaborates only; omitted means a legacy reciprocal "
+                    "collaboration. Never null: the backend refuses a null.")
 
 
 class ComponentEdge(_Edge):

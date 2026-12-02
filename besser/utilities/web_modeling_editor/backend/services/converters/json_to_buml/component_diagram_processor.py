@@ -254,7 +254,7 @@ def _build_relationships(edges: list, objects_by_id: dict, editor_ids: EditorIds
         for edge in dangling_ownership:
             owner = objects_by_id.get(edge.get("source"))
             side = "provided" if edge.get("type") == "ComponentProvidedInterface" else "required"
-            if (side, owner) in owners:
+            if owner is not None and (side, owner) in owners:
                 raise ConversionError(f"Component relationship '{edge.get('id')}' on '{owner.name}' "
                                       f"references missing capability interface '{edge.get('target')}'.")
     return drop_legacy_reverse_collaborations(out)
@@ -273,9 +273,10 @@ def _build_component_relationship(edge: dict, objects_by_id: dict) -> ComponentR
     the tokens besides its kind, plus ``data.interfaceBinding`` (KNOWS / USES)
     and ``data.collaborationDirection`` (COLLABORATES).
     """
-    edge_id = edge.get("id")
+    edge_id = str(edge.get("id"))
     edge_type = edge.get("type")
-    data = edge.get("data") if isinstance(edge.get("data"), dict) else {}
+    raw_data = edge.get("data")
+    data: dict = raw_data if isinstance(raw_data, dict) else {}
     name = data.get("name") or data.get("label") or ""
     stereotype = data.get("stereotype") or ""
     if not isinstance(stereotype, str):

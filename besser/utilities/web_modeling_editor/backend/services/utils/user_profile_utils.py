@@ -127,7 +127,7 @@ def reinject_hidden_containers(payload: dict) -> dict:
     }
 
     def _hidden_link(edge: dict) -> bool:
-        source_cls, target_cls = box_class.get(edge.get("source")), box_class.get(edge.get("target"))
+        source_cls, target_cls = box_class.get(str(edge.get("source"))), box_class.get(str(edge.get("target")))
         return ((source_cls == "User" and target_cls in _HIDDEN_CONTAINER_PARENT)
                 or (target_cls == "User" and source_cls in _HIDDEN_CONTAINER_PARENT))
 
@@ -473,11 +473,12 @@ def extract_profile_personalization_rules(diagram_payload: dict[str, Any]) -> di
     editor captured them. Keyed by the root box's ``data.name``.
     """
     nodes, edges = _user_diagram_parts(diagram_payload)
-    boxes = {node.get("id"): node for node in nodes if node.get("type") == "UserModelName" and node.get("id")}
+    boxes: dict[str, dict] = {node["id"]: node for node in nodes
+                              if node.get("type") == "UserModelName" and isinstance(node.get("id"), str)}
     adjacency: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
         source, target = edge.get("source"), edge.get("target")
-        if source in boxes and target in boxes:
+        if isinstance(source, str) and isinstance(target, str) and source in boxes and target in boxes:
             adjacency[source].add(target)
             adjacency[target].add(source)
 

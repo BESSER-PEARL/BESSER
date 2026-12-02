@@ -585,7 +585,8 @@ def _element_ids(diagram: DiagramInput) -> set:
                 continue
             if isinstance(item.get("id"), str):
                 ids.add(item["id"])
-            data = item.get("data") if isinstance(item.get("data"), dict) else {}
+            raw_data = item.get("data")
+            data: dict = raw_data if isinstance(raw_data, dict) else {}
             for row_key in ("attributes", "methods"):
                 ids.update(row["id"] for row in data.get(row_key) or []
                            if isinstance(row, dict) and isinstance(row.get("id"), str))

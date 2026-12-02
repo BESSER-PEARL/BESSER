@@ -4124,8 +4124,7 @@
       "description": "``stereotype`` holds a ComponentDependency's agentic kind: ``knows``, ``uses``, ``supervises``,\n``submits`` or ``collaborates`` (the retired ``has`` / ``revises`` and a ``{permission: ...}`` suffix\nare still read).",
       "properties": {
         "collaborationDirection": {
-          "default": null,
-          "description": "ComponentDependency with kind collaborates only; omitted means a legacy reciprocal collaboration. Never null.",
+          "description": "ComponentDependency with kind collaborates only; omitted means a legacy reciprocal collaboration. Never null: the backend refuses a null.",
           "enum": [
             "directed",
             "reciprocal"
@@ -4135,8 +4134,7 @@
         },
         "interfaceBinding": {
           "$ref": "#/$defs/InterfaceBinding",
-          "default": null,
-          "description": "ComponentDependency with kind knows or uses only; omit for the single-interface shorthand. Never null."
+          "description": "ComponentDependency with kind knows or uses only; omit for the single-interface shorthand. Never null: the backend refuses a null."
         },
         "isManuallyLayouted": {
           "anyOf": [

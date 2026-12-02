@@ -37,6 +37,7 @@ from besser.spec_driven_agent.planning.gap_analyzer import _chat_supports_kwargs
 from besser.spec_driven_agent.planning.requested_routes import _ANY_VERB as _ROUTE_ANY_VERB
 from besser.spec_driven_agent.planning.requested_routes import _PARAM_RE as _ROUTE_PARAM_RE
 from besser.spec_driven_agent.planning.requested_routes import _VERBS as _ROUTE_VERBS
+from besser.spec_driven_agent.planning.requested_routes import _WITH_METHOD_RE as _METHOD_AND_PATH_RE
 from besser.spec_driven_agent.planning.requested_routes import _literal as _route_literal
 from besser.spec_driven_agent.planning.requested_routes import _methods as _route_methods
 from besser.spec_driven_agent.planning.specification import MAX_REQUIREMENTS, validate_specification
@@ -72,6 +73,12 @@ ABSENCE_KIND = "absence"
 PRESERVATION_KIND = "preservation"
 # The status it gives besides "missing": reported, never a blocker.
 NOT_PROVABLE = "not_provable"
+# A partial or missing verdict's ``{"operation", "outcome"}``: the route or file that shows
+# the gap, and what it does wrong or lacks.
+COUNTEREXAMPLE = "counterexample"
+# Set on an unverified verdict the judge answered partial without a counterexample naming a
+# route or a file of the app: no gap is shown, so it is not confirmed, never a blocker.
+GAP_NOT_SHOWN = "gap_not_shown"
 
 # The kinds of a requirement the editor sends that the judge checks against the
 # code. An entity existing (data) is the model, already generated; the stack
@@ -576,8 +583,8 @@ _JUDGE_SYSTEM_PROMPT = (
     "- Judge observable behavior, not one preferred implementation strategy. "
     "Enforcement at any effective layer is sufficient: for example, a database "
     "unique constraint with graceful rejection/rollback needs no redundant route "
-    "duplicate query. For a partial/missing verdict, identify a publicly reachable "
-    "operation and the outcome that violates THIS requirement. Arbitrary internal "
+    "duplicate query. For a partial/missing verdict, the counterexample names a publicly "
+    "reachable operation (a route, or a file) and the outcome that violates THIS requirement. Arbitrary internal "
     "ORM writes, direct database tampering or a different requirement's defect "
     "are not counterexamples unless the original specification puts them in scope. "
     "Releasing/deactivating an allocation can be implemented by a state change "
@@ -609,8 +616,8 @@ _JUDGE_SYSTEM_PROMPT = (
     "does not implement a default, transition or computation. A validator that "
     "only returns its input does not enforce a rule. Overwritten declarations, "
     "nonexistent enum members and invalid database constraints do not count.\n"
-    "- partial: some of it is there; quote what is there and say in the "
-    "note what is missing. Missing excerpts are NOT a partial implementation: "
+    "- partial: some of it is there; quote what is there; the counterexample "
+    "shows what is missing. Missing excerpts are NOT a partial implementation: "
     "use unverified and inspection_paths when the relevant code was not shown.\n"
     "- missing: nothing in the code does it; say in the note what you looked "
     "for.\n"
@@ -662,6 +669,21 @@ _SUBMIT_VERDICTS_TOOL = {
                             ),
                         },
                         "note": {"type": "string", "description": "Explanation; never in a citation."},
+                        # Required for partial and missing by the description only: strict tool use and
+                        # several OpenAI-compatible APIs refuse conditional (if/then) schemas.
+                        COUNTEREXAMPLE: {
+                            "type": "object",
+                            "properties": {
+                                "operation": {"type": "string", "maxLength": 500,
+                                              "description": "A route the app serves (e.g. 'PUT /orders/{id}') "
+                                                             "or a source file's path as listed."},
+                                "outcome": {"type": "string", "maxLength": 1000,
+                                            "description": "What it does that violates the requirement, "
+                                                           "or the behaviour it lacks."},
+                            },
+                            "required": ["operation", "outcome"],
+                            "description": "Required when status is partial or missing.",
+                        },
                         "inspection_paths": {
                             "type": "array", "maxItems": 5,
                             "items": {"type": "string", "maxLength": 500},
@@ -1070,19 +1092,22 @@ def _changed_regions(compacted: str, generated: str, rel: str = "") -> str:
     return "\n".join(parts)
 
 
-def _source_files(output_dir: str) -> dict[str, str]:
+def _source_files(output_dir: str, *, structural: bool = False) -> dict[str, str]:
     """Only application source, never run logs/recipes, vendored or minified
     code or an escaped symlink. ``public/`` stays: an Express app serves its own
-    browser code from there."""
+    browser code from there. ``structural`` adds what only a focused digest shows:
+    the tests, and the HTML templates of a server-rendered app."""
     base = Path(output_dir).resolve()
+    skipped = _DIGEST_SKIP_DIRS - _TEST_DIRS if structural else _DIGEST_SKIP_DIRS
     files: dict[str, str] = {}
     for root, dirs, names in walk_plain(base):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _DIGEST_SKIP_DIRS
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skipped
                    and not (Path(root) == base and d in _ARTIFACT_ROOT_DIRS)]
         for name in names:
             source = Path(root, name)
-            if (name.startswith(".") or not _is_judged_source(source) or _TEST_SOURCE_NAME.search(name)
-                    or _MINIFIED_NAME_RE.search(name)):
+            template = structural and source.suffix.lower() == ".html" and _TEMPLATES_DIR in source.parent.parts
+            if (name.startswith(".") or not (_is_judged_source(source) or template)
+                    or (_TEST_SOURCE_NAME.search(name) and not structural) or _MINIFIED_NAME_RE.search(name)):
                 continue
             try:
                 if not source.resolve().is_relative_to(base) or not source.is_file():
@@ -1091,6 +1116,49 @@ def _source_files(output_dir: str) -> dict[str, str]:
                 continue
             files[source.relative_to(base).as_posix()] = str(source)
     return files
+
+
+_TEST_DIRS = frozenset({"tests", "test", "__tests__"})
+_TEMPLATES_DIR = "templates"
+_STATIC_DIR = "static"
+# A file that declares the app's routes: mounted routers, a router of pages, URL patterns.
+_ROUTING_RE = re.compile(r"\binclude_router\(|<Route\b|\bcreate(?:Browser|Hash|Memory)?Router\(|\burlpatterns\s*=|"
+                         r"@\w+\.route\(")
+
+
+def _is_test_path(rel: str) -> bool:
+    parts = rel.replace("\\", "/").strip("/").split("/")
+    return bool(_TEST_DIRS & set(parts[:-1])) or bool(_TEST_SOURCE_NAME.search(parts[-1]))
+
+
+def structural_files(output_dir: str) -> dict[str, list[str]]:
+    """The files a requirement can be about by the app's structure, not by a citation:
+    ``tests``; ``pages``, the templates and static files of a server-rendered app (one with
+    HTML templates); ``routing``, the source files that declare its routes."""
+    files = _source_files(output_dir, structural=True)
+    tests = sorted(rel for rel in files if _is_test_path(rel))
+    templates = sorted(rel for rel in files if rel.lower().endswith(".html") and rel not in tests)
+    pages = templates + sorted(rel for rel in files if templates and _STATIC_DIR in rel.split("/")[:-1]
+                               and rel not in tests)
+    routing = []
+    for rel, full in sorted(files.items()):
+        if rel in tests or rel.lower().endswith(".html") or _is_stylesheet(rel):
+            continue
+        try:
+            if _ROUTING_RE.search(Path(full).read_text(encoding="utf-8", errors="ignore")):
+                routing.append(rel)
+        except OSError:
+            continue
+    return {"tests": tests, "pages": pages, "routing": routing}
+
+
+def structural_focus(verdict: dict, structure: dict[str, list[str]]) -> list[str]:
+    """What a re-judge of ``verdict`` is shown besides the files it names: the tests when it
+    cites nothing or names a test, then the pages and the routing files (:func:`structural_files`)."""
+    named = [*verdict.get("inspection_paths", []), *cited_paths(verdict.get("evidence"))]
+    cites = any(path for path in cited_paths(verdict.get("evidence")))
+    tests = structure["tests"] if not cites or any(_is_test_path(str(path)) for path in named) else []
+    return [*tests, *structure["pages"], *structure["routing"]]
 
 
 def judged_source_fingerprint(output_dir: str) -> str:
@@ -1220,7 +1288,8 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
                              ) -> tuple[str, frozenset[str], frozenset[str]]:
     """:func:`build_app_digest_and_gaps`, and the files the digest shows (a focused one
     always shows the schema files too)."""
-    files = _source_files(output_dir)
+    # A focused digest can show what the whole-app one never does (structural_files).
+    files = _source_files(output_dir, structural=bool(focus_paths))
     baselines = _generator_baselines(output_dir, files)
     shares = _written_shares(output_dir, files, baselines)
     focused = set(resolved_focus_paths(files, focus_paths))
@@ -1425,7 +1494,50 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
                                  if isinstance(path, str)][:5]
             if isinstance(item.get("inspection_paths"), list) else [],
         }
+        counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
+        if counterexample and status in ("partial", "missing"):
+            verdicts[rid][COUNTEREXAMPLE] = counterexample
     return verdicts
+
+
+def _parse_counterexample(value) -> dict | None:
+    """``{"operation", "outcome"}`` from the tool's counterexample; a string is its outcome.
+    None when it says nothing."""
+    if isinstance(value, str):
+        value = {"operation": "", "outcome": value}
+    if not isinstance(value, dict):
+        return None
+    parsed = {key: str(value.get(key) or "").strip()[:limit] for key, limit in (("operation", 500), ("outcome", 1000))}
+    return parsed if any(parsed.values()) else None
+
+
+def render_counterexample(counterexample) -> str:
+    """A counterexample as ``operation: outcome``; "" when there is none."""
+    parsed = _parse_counterexample(counterexample)
+    return ": ".join(part for part in (parsed["operation"], parsed["outcome"]) if part) if parsed else ""
+
+
+def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: Callable[[], set]) -> bool:
+    """The counterexample names something checkable in the app: a source file it has, or a
+    route it declares (``routes``: every Python route; an app that declares none cannot be
+    checked, so a named route is taken as it is)."""
+    text = render_counterexample(counterexample)
+    for token in _FILE_TOKEN_RE.findall(text):
+        rel = token.replace("\\", "/").removeprefix("./")
+        if (rel in files or any(path.endswith("/" + rel) for path in files)
+                or (".." not in rel.split("/") and not os.path.isabs(rel)
+                    and os.path.isfile(os.path.join(output_dir, rel)))):
+            return True
+    named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
+    if named:
+        declared = routes()
+        return not declared or any(_route_called(declared, method, path) for method, path in named)
+    return False
+
+
+_GAP_NOT_SHOWN_REASON = "a partial verdict needs a counterexample naming a route the app declares or a file it has"
+# A file path or name in a counterexample: segments, a dot and an extension.
+_FILE_TOKEN_RE = re.compile(r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z]{1,5})(?![\w/\\])")
 
 
 def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
@@ -2352,7 +2464,8 @@ def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex 
     own text, so an invented part can never supply the proof. Never search a different
     file or the run's own recipe to rescue a bad citation. A declaration alone
     cannot prove enforcement or behaviour. Failed evidence is ``unverified``:
-    it does not prove that no implementation exists elsewhere. A verified
+    it does not prove that no implementation exists elsewhere. So is a partial whose
+    counterexample names no route or file of the app (:data:`GAP_NOT_SHOWN`). A verified
     verdict records ``cited_file_hashes`` ({path: sha256}) of the files it cites
     and ``dependency_file_hashes`` of the files those rest on (:meth:`ImportIndex.dependencies`).
     ``imports`` is an index of this same tree a caller reuses across calls; one is built
@@ -2364,13 +2477,29 @@ def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex 
     parsed: dict[str, _Source] = {}
     quote_cache: dict = {}
     checked: list[dict] = []
+    declared: list[set] = []
+
+    def routes() -> set:
+        if not declared:
+            declared.append({route for rel, full in files.items() if rel.endswith(".py")
+                             for route in _declared_routes(full)})
+        return declared[0]
+
     for verdict in verdicts:
         item = dict(verdict)
-        for key in (*VERDICT_FINGERPRINT_KEYS, EVIDENCE_UNLOCATED, CITED_FRAGMENT_LINES, EVIDENCE_REFUTED):
+        for key in (*VERDICT_FINGERPRINT_KEYS, EVIDENCE_UNLOCATED, CITED_FRAGMENT_LINES, EVIDENCE_REFUTED,
+                    GAP_NOT_SHOWN):
             item.pop(key, None)
         if item.get("kind") == "verification":
             item.update(status="unverified", evidence="",
                         note="requirement extraction completeness has not been established")
+            checked.append(item)
+            continue
+        if item.get("status") == "partial" and not _shows_gap(item.get(COUNTEREXAMPLE), output_dir, files, routes):
+            # Only an observed gap blocks: a partial that names none is not confirmed. The reason
+            # reaches the re-judge, whose partial with a counterexample settles it.
+            item.update(status="unverified", note=" ".join(f"{item.get('note', '')} [{_GAP_NOT_SHOWN_REASON}]".split()),
+                        **{GAP_NOT_SHOWN: True})
             checked.append(item)
             continue
         if item.get("status") != "implemented":
@@ -2907,6 +3036,9 @@ def _recorded_verdict(item) -> dict | None:
         verdict["ref"] = item["ref"]
     if item.get(MET_BY_FIELD) in MET_BY:
         verdict[MET_BY_FIELD] = item[MET_BY_FIELD]
+    counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
+    if counterexample:
+        verdict[COUNTEREXAMPLE] = counterexample
     verdict.update({key: item[key] for key in _LIFE_CYCLE_KEYS
                     if isinstance(item.get(key), str) and len(item[key]) <= _MAX_RUN_ID_CHARS})
     return verdict
@@ -3063,10 +3195,14 @@ def ledger_issues(verdicts: list[dict]) -> list[str]:
                 # Unclassified prefix: a warning, like the web acceptance matrix.
                 issues.append(f"entity coverage: {v['text']} ({status}){note}")
             continue
+        shown = render_counterexample(v.get(COUNTEREXAMPLE))
+        shown = f" — counterexample: {shown}" if shown else ""
         if status == "missing":
-            issues.append(f"requirement: {label} is not implemented{note}")
+            issues.append(f"requirement: {label} is not implemented{shown}{note}")
         elif status == "partial":
-            issues.append(f"requirement partial: {label}{note}; inspect and complete the missing behaviour")
+            issues.append(f"requirement partial: {label}{shown}{note}; inspect and complete the missing behaviour")
+        elif status == "unverified" and v.get(GAP_NOT_SHOWN):
+            issues.append(f"requirement unverified: {label} — judged partial, but the gap is not shown{note}")
         elif status == "unverified" and v.get(EVIDENCE_REFUTED):
             what = ("names a file the app does not have" if v[EVIDENCE_REFUTED] == REFUTED_MISSING_FILE
                     else "is not an implementation of it")

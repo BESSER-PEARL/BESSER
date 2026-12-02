@@ -74,11 +74,13 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     CHANGED_EARLIER_PREFIX,
     CHANGED_LATER,
     CHANGED_LATER_PREFIX,
+    COUNTEREXAMPLE,
     EVIDENCE_REFUTED,
     EXTRACTION_RETURNED_NOTHING,
     INHERITED,
     NOT_PROVABLE,
     RETIRED_IN_RUN,
+    render_counterexample,
     render_evidence,
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
@@ -875,8 +877,10 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
             reason = (("the delivered app has what it excludes" if verdict.get("kind") == ABSENCE_KIND
                        else "the delivered code does not implement it") if status == "missing"
                       else "the delivered code implements it only partly")
-            note = _CITATION_NOTE_RE.sub("", note).strip()
-            item = _item("requirement", ident, what, why=f"{reason}{f'; {note}' if note else ''}")
+            # The judge's counterexample is what shows the gap; its note is how it got there.
+            # A verdict recorded before counterexamples existed keeps its note.
+            shown = render_counterexample(verdict.get(COUNTEREXAMPLE)) or _CITATION_NOTE_RE.sub("", note).strip()
+            item = _item("requirement", ident, what, why=f"{reason}{f'; {shown}' if shown else ''}")
             unenforced.append(item)
         else:
             # The judge's note argues about citations with the agent; the user needs the outcome.

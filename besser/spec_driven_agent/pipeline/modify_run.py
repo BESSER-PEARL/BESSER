@@ -490,7 +490,8 @@ class ModifyRunMixin:
 
     def _replay_seed_workflows(self) -> None:
         """Run each workflow that passed on the previous version once on the delivered tree,
-        unless this run kept one under its id. One that fails now is a regression to confirm,
+        unless this run kept one under its id. One that passes is evidence for the requirements its
+        calls check, like this run's own (``_checks_that_ran``). One that fails now is a regression to confirm,
         never a blocker: the change may have meant it. Those that pass, and those no check
         could run, are kept for the next run (``_carried_seed_workflows``): none runs when the
         delivered tree's backend does not start, which is reported on its own. One whose
@@ -519,6 +520,10 @@ class ModifyRunMixin:
             # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
             if report.get("status") == "passed" or report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
                 self._carried_seed_workflows.append(workflow)
+                if report.get("status") == "passed":
+                    # It ran on the delivered tree: what it checked holds for this version.
+                    self._replayed_seed_workflows.append({"scenario": scenario, "report": report,
+                                                          "revision": self._workspace_revision()})
                 continue
             removed = self._removed_by_request(scenario["requests"], report)
             if removed:
@@ -738,6 +743,18 @@ class ModifyRunMixin:
         if notes:
             lines.append(notes)
         return "\n".join(lines)
+
+    def _seed_verified_tasks(self) -> frozenset[str]:
+        """The texts of the previous run's checklist items a check verified, and of those it
+        carried as verified by an earlier run. An item of the same text describes the same
+        rule of an unchanged model, so an edit need not do it again."""
+        recipe = load_recipe(self.output_dir)
+        recipe = recipe if isinstance(recipe, dict) else {}
+        carried = recipe.get("settled_checklist_items")
+        return frozenset([task["text"] for task in recipe.get("tasks") or [] if isinstance(task, dict)
+                          and isinstance(task.get("text"), str) and task.get("done") is True
+                          and not task.get("dropped") and task.get("verification") == "verified"]
+                         + [text for text in carried or [] if isinstance(text, str)])
 
     def _load_previous_verdicts(self) -> list[dict] | None:
         """The seed recipe's requirement verdicts on the seeded tree (see

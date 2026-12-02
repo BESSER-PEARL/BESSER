@@ -433,7 +433,7 @@ class ShellEdits:
     def __init__(self, workspace: str):
         self.root = os.path.realpath(workspace)
         self._known: dict[str, set[str]] | None = None
-        self._changed: set[str] = set()
+        self._changed: list[str] = []  # each command's changed files, in order
 
     def before_command(self) -> dict[str, list[int]] | None:
         listing = _source_files(self.root)
@@ -444,7 +444,11 @@ class ShellEdits:
     def after_command(self, before: dict[str, list[int]] | None) -> None:
         after = _source_files(self.root)
         if before is not None and after is not None:
-            self._changed.update(rel for rel, seen in after.items() if rel in before and before[rel] != seen)
+            self._changed.extend(sorted(rel for rel, seen in after.items() if rel in before and before[rel] != seen))
+
+    def change_count(self) -> int:
+        """How many file changes the commands so far made; ``edited(since=...)`` takes it."""
+        return len(self._changed)
 
     def note_write(self, rel: str) -> None:
         """A write tool landed on ``rel``; before any command the first listing records it."""
@@ -452,9 +456,10 @@ class ShellEdits:
         if self._known is not None and digest:
             self._known.setdefault(rel, set()).add(digest)
 
-    def edited(self) -> list[str]:
-        """Changed by a command and now holding content no recorded writer gave them."""
-        return [rel for rel in sorted(self._changed)
+    def edited(self, since: int = 0) -> list[str]:
+        """Changed by a command (one after the first ``since`` changes) and now holding content
+        no recorded writer gave them."""
+        return [rel for rel in sorted(set(self._changed[since:]))
                 if (digest := _file_digest(self.root, rel)) and digest not in (self._known or {}).get(rel, ())]
 
 

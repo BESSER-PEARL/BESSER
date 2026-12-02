@@ -327,7 +327,9 @@ allows only ``"auto"``) is asked once more with ``tool_choice`` ``auto``.
 Model sync adds to the class diagram the new classes, the new attributes of
 existing classes and the new literals of existing enumerations the newest message
 implies, before Phase 2, so the regenerated files and the pushed ``buml/`` folder
-carry them. Every recipe says how it went, in ``model_sync``: ``status``
+carry them. A new attribute whose type is neither a primitive nor an existing
+enumeration (a class, ``list[str]``) is left out, with a warning in the server
+log. Every recipe says how it went, in ``model_sync``: ``status``
 (``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
 ``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
 ``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed``;

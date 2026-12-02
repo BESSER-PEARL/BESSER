@@ -787,3 +787,30 @@ def test_model_sync_of_existing_elements_reaches_the_run_summary():
                                                               "added_literals": ["Category.Podcast"]})}
     summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
     assert "- Model sync: added `Recommendation.rating`, `Category.Podcast` to the class diagram" in summary
+
+
+def test_model_sync_skips_a_new_attribute_of_a_type_the_model_cannot_hold(tmp_path):
+    """Any type but a primitive or an enumeration became a required ``str``: a class (an association,
+    which model sync does not cover), ``list[str]`` or ``Optional[str]`` was synced, pushed in buml/
+    and regenerated as a string column."""
+    domain = _recommendations_domain()
+    domain.types = domain.types | {Class(name="Author")}
+    client = _CountingClient([], new_attributes=[
+        {"class": "Recommendation", "name": "author", "type": "Author"},
+        {"class": "Recommendation", "name": "tags", "type": "list[str]"},
+        {"class": "Recommendation", "name": "notes", "type": "Optional[str]"},
+        {"class": "Recommendation", "name": "price", "type": "Decimal"},
+        {"class": "Recommendation", "name": "rating", "type": "Integer"},
+        {"class": "Recommendation", "name": "mood", "type": "Status"}])
+    orch = LLMOrchestrator(
+        llm_client=client, domain_model=domain, output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        source_project_export=_source_export())
+
+    orch._derive_and_apply_model_deltas("Link each recommendation to its author, add tags, a price, a rating")
+
+    recommendation = orch.domain_model.get_class_by_name("Recommendation")
+    types = {a.name: a.type.name for a in recommendation.attributes}
+    assert types == {"title": "str", "category": "Category", "price": "float", "rating": "int", "mood": "Status"}
+    assert orch._model_sync["added_attributes"] == ["Recommendation.price", "Recommendation.rating",
+                                                    "Recommendation.mood"]

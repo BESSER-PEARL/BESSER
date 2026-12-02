@@ -1314,7 +1314,8 @@ class ModifyRunMixin:
             "implies a User/Account entity with username/password/role. Do NOT repeat "
             "classes that already exist.\n"
             "- new_attributes: new attributes of EXISTING classes. type is one of str, int, "
-            "float, bool, date, datetime, time, or the name of an existing enumeration.\n"
+            "float, bool, date, datetime, time, or the name of an existing enumeration; leave "
+            "out a field of any other type (a link to a class is an association, not an attribute).\n"
             "- new_literals: new values of EXISTING enumerations.\n"
             "Leave every list EMPTY if the change is purely code-level (styling, "
             "responsiveness, routing, copy, config, performance). Empty lists are the "
@@ -1441,8 +1442,9 @@ class ModifyRunMixin:
     def _apply_new_attributes(self, specs: list) -> list[str]:
         """Add each ``{"class", "name", "type"}`` to its existing class; ``Class.attribute`` of each
         added. One naming no class, or a name the class (or a parent) already holds as an
-        attribute or an association end, is skipped. ``type`` names a primitive or an enumeration."""
-        from besser.BUML.metamodel.structural import Enumeration, Property
+        attribute or an association end, is skipped. ``type`` names a primitive or an enumeration;
+        any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``."""
+        from besser.BUML.metamodel.structural import Enumeration, PrimitiveDataType, Property
 
         added = []
         for spec in specs:
@@ -1455,8 +1457,14 @@ class ModifyRunMixin:
             taken = {a.name for a in cls.all_attributes()} | {e.name for e in cls.all_association_ends()}
             if name in taken:
                 continue
-            named = self.domain_model.get_type_by_name(spec.get("type"))
-            prop_type = named if isinstance(named, Enumeration) else self._resolve_primitive_type(spec.get("type"))
+            type_name = spec.get("type") if isinstance(spec.get("type"), str) else ""
+            named = self.domain_model.get_type_by_name(type_name)
+            primitive = self._PRIMITIVE_TYPE_ALIASES.get(type_name.strip().lower())
+            if not isinstance(named, Enumeration) and primitive is None:
+                logger.warning("modify: model sync left out %s.%s: its type %r is no primitive or enumeration",
+                               cls.name, name, type_name)
+                continue
+            prop_type = named if isinstance(named, Enumeration) else PrimitiveDataType(primitive)
             try:
                 cls.add_attribute(Property(name=name, type=prop_type))
             except Exception:

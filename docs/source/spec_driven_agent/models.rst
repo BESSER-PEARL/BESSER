@@ -82,12 +82,14 @@ A deployment's file names only what differs from the default:
   new id is added after the default ones. ``"replace": true`` at the top level
   drops the default catalog altogether. Keys starting with ``_`` are notes.
 - A provider has a ``label``, optional ``hint`` and ``key_prefix`` for the key
-  field, and its ``models``: an ``id``, a ``label``, an optional ``default``
-  and an optional ``price``. The model marked ``"default": true`` is what a
+  field, and its ``models``: an ``id``, a ``label``, an optional ``default``,
+  an optional ``planning`` and an optional ``price``. The model marked ``"default": true`` is what a
   run uses when the request names no model ("Recommended default" in the key
   dialog, which preselects it for ``pia`` and ``local``); without one, the
   built-in default in the table below applies, and a gateway uses its first
-  model.
+  model. The model marked ``"planning": true`` serves the provider's planning
+  calls (see `The planning model`_); a deployment file that replaces a
+  provider's entry must mark it again, or that provider plans on its main model.
 - ``base_url`` makes the provider a **gateway**: its runs go to that
   OpenAI-compatible endpoint, which the server resolves, so the browser never
   holds the host. A request for a gateway carries no ``base_url`` and is not
@@ -180,7 +182,7 @@ stock deployment uses:
      - Override field
    * - ``anthropic``
      - ``claude-sonnet-5-5`` / ``claude-sonnet-5``
-     - ``claude-haiku-4-5``
+     - ``claude-haiku-5-5``
      - ``llm_model``
    * - ``openai``
      - ``gpt-6-sol`` / ``gpt-4o``
@@ -308,7 +310,10 @@ The planning model
 
 The cheap **planning** call (the *gap* phase, see :doc:`how_it_works`) uses the
 small sibling model above rather than the main one, so planning never costs
-more than it needs to. Cheap routing is skipped when it would not help or would
+more than it needs to. The sibling is the model the catalog marks
+``"planning": true`` for the run's provider (``openai``'s for a gateway or the
+sponsored tier); the public default marks the ones in the table above, and a
+provider with none marked plans on its main model. Cheap routing is skipped when it would not help or would
 not work: when the main model is already on the cheap tier (a ``haiku`` model
 on Anthropic, a ``mini`` / ``nano`` / ``luna`` model on OpenAI, a ``small``
 model on Mistral), and — on the OpenAI-compatible providers — when the model

@@ -823,8 +823,6 @@ class ClaudeLLMClient(LLMProvider):
     DEFAULT_MODEL = "claude-sonnet-5"
     DEFAULT_MAX_TOKENS = DEFAULT_MAX_OUTPUT_TOKENS
 
-    PLANNING_MODEL = "claude-haiku-4-5"
-
     def __init__(
         self,
         api_key: str,
@@ -871,7 +869,7 @@ class ClaudeLLMClient(LLMProvider):
             return None if env.lower() == "primary" else env
         if "haiku" in self._model.lower():
             return None  # already on the cheap tier
-        return self.PLANNING_MODEL
+        return load_model_catalog().planning_model("anthropic")
 
     def chat(
         self,
@@ -1615,9 +1613,6 @@ class OpenAIProvider(LLMProvider):
 
     DEFAULT_MODEL = "gpt-4o"
     DEFAULT_MAX_TOKENS = DEFAULT_MAX_OUTPUT_TOKENS
-    # Measured against gpt-4o-mini on model-sync, gap analysis and the ledger
-    # judge (2026-10-22): as good or better, cheaper, 128000 output tokens.
-    PLANNING_MODEL = "gpt-6-luna"
 
     def __init__(
         self,
@@ -1804,7 +1799,9 @@ class OpenAIProvider(LLMProvider):
         # per gap analysis before the primary-model retry kicks in.
         if self._free_route or is_free_local_model(self._model.lower()):
             return None
-        return self.PLANNING_MODEL
+        # gpt-6-luna in the default catalog: measured against gpt-4o-mini on model-sync,
+        # gap analysis and the ledger judge (2026-10-22), as good or better and cheaper.
+        return load_model_catalog().planning_model("openai")
 
     def chat(
         self,
@@ -2125,10 +2122,6 @@ class MistralProvider(OpenAIProvider):
 
     DEFAULT_MODEL = "mistral-large-latest"
     DEFAULT_MAX_TOKENS = DEFAULT_MAX_OUTPUT_TOKENS
-    # Mistral's small model is a cheap sibling suitable for one-shot
-    # planning calls. Like the other providers this is overridable via
-    # ``BESSER_LLM_PLANNING_MODEL`` (set to ``primary`` to disable).
-    PLANNING_MODEL = "mistral-small-latest"
     _PAID_VENDOR = True
     DEFAULT_BASE_URL = "https://api.mistral.ai/v1"
 
@@ -2166,7 +2159,7 @@ class MistralProvider(OpenAIProvider):
             return None if env.lower() == "primary" else env
         if "small" in self._model.lower():
             return None  # already on a cheap tier
-        return self.PLANNING_MODEL
+        return load_model_catalog().planning_model("mistral")
 
 
 # ======================================================================

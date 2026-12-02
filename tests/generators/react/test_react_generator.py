@@ -808,3 +808,18 @@ def test_generated_files_use_lf_line_endings(domain_model, gui_model, tmp_path):
                 offenders.append(os.path.relpath(full, str(tmp_path)))
 
     assert offenders == [], offenders
+
+
+def test_index_html_loads_no_external_fonts_without_personalization(domain_model, gui_model, tmp_path):
+    ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+    index = (tmp_path / 'app' / 'index.html').read_text(encoding='utf-8')
+    assert 'fonts.googleapis.com' not in index
+    assert 'cdn.jsdelivr.net' not in index
+
+
+def test_index_html_loads_only_the_personalized_fonts_it_uses(domain_model, gui_model, tmp_path):
+    gui_model.stylesheet = 'body { font-family: OpenDyslexic, "Comic Sans MS", Verdana, sans-serif !important; }'
+    ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+    index = (tmp_path / 'app' / 'index.html').read_text(encoding='utf-8')
+    assert 'https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.3.0/index.css' in index
+    assert 'fonts.googleapis.com' not in index

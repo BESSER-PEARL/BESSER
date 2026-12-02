@@ -56,3 +56,10 @@ def test_safe_join_refuses_a_link_that_leads_out(tmp_path):
         pytest.skip("symlinks are not available here")
     with pytest.raises(ValueError, match="resolves outside"):
         safe_join(str(tmp_path / "base"), "up/escape.py")
+
+
+def test_a_refused_path_does_not_name_the_base_folder(tmp_path):
+    """The error can reach an HTTP client, so it must not carry the server's folder."""
+    with pytest.raises(ValueError) as refused:
+        safe_join(str(tmp_path), "../outside.txt")
+    assert str(tmp_path) not in str(refused.value)

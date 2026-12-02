@@ -17,7 +17,8 @@ def safe_join(base_dir: str, name: str) -> str:
     full_path = os.path.realpath(os.path.join(real_base, name))
     # A filesystem root (``/``, ``C:\``) already ends with the separator.
     if not full_path.startswith(real_base.rstrip(os.sep) + os.sep):
-        raise ValueError(f"Invalid path: {name!r} resolves outside {base_dir!r}")
+        # The base folder is a server path: it stays out of the message, which can reach a client.
+        raise ValueError(f"Invalid path: {name!r} resolves outside its folder")
     return full_path
 
 

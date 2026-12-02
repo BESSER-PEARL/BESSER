@@ -299,6 +299,8 @@ RUNTIME_NOT_RUNNABLE = "no check can run this kind of program"
 # The reason of a ``runtime`` class an edit run could not set up: the backend's declared packages
 # were not installed, so a missing module says nothing about the app.
 RUNTIME_DEPENDENCIES_NOT_INSTALLED = "its dependencies could not be installed"
+# The same when no sandbox could confine the install, which then never runs.
+RUNTIME_DEPENDENCIES_NO_SANDBOX = f"{RUNTIME_DEPENDENCIES_NOT_INSTALLED} (no sandbox)"
 
 
 def runtime_check_unverified(check: str, reason: str) -> str:

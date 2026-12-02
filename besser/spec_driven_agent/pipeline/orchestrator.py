@@ -205,6 +205,7 @@ from besser.spec_driven_agent.validation.issues import (
     RUNTIME_NOT_CHECKABLE,
     RUNTIME_NOT_RUNNABLE,
     RUNTIME_DEPENDENCIES_NOT_INSTALLED,
+    RUNTIME_DEPENDENCIES_NO_SANDBOX,
     required_check_unverified,
     DEPENDENCIES_NOT_INSTALLED,
     dependencies_not_installed,
@@ -771,7 +772,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # ``_MAX_TASK_NUDGES`` so a stubborn model can't loop the budget).
         self._end_turn_task_nudges: int = 0
         # An edit run's install of the backend's declared requirements did not complete.
-        self._requirements_not_installed = False
+        # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
+        self._requirements_not_installed: str | None = None
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -4172,8 +4174,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         An edit run starts in a fresh sandbox home, without the packages its base run
         installed there. Same command the runbook gives the agent, under the sandbox and time
-        limit of the scaffold install. A backend not installed sets
-        ``_requirements_not_installed``; the run goes on.
+        limit of the scaffold install, and only where a sandbox confines it: never into the
+        server's own Python. A backend not installed sets ``_requirements_not_installed``; the
+        run goes on.
         """
         try:
             backends = self._probeable_backends()
@@ -4186,20 +4189,24 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             rel = os.path.relpath(folder, self.output_dir)
             if not self.allow_shell_tools:
                 logger.warning("Requirements of %s not installed: shell tools are off on this server", rel)
-                self._requirements_not_installed = True
+                self._requirements_not_installed = RUNTIME_DEPENDENCIES_NOT_INSTALLED
                 continue
+            reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             try:
                 result = run_confined(
                     [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=folder,
                     workspace=self.output_dir, network=True, env=_safe_subprocess_env(),
-                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS,
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=True,
                 )
-                failure = (result.stderr or result.stdout or "").strip()[-300:] if result.returncode else ""
-            except (SandboxUnavailable, subprocess.TimeoutExpired, OSError) as exc:
+                failure = (((result.stderr or result.stdout or "").strip()[-300:]
+                            or f"pip exited with status {result.returncode}") if result.returncode else "")
+            except SandboxUnavailable as exc:
+                failure, reason = str(exc), RUNTIME_DEPENDENCIES_NO_SANDBOX
+            except (subprocess.TimeoutExpired, OSError) as exc:
                 failure = str(exc)
             if failure:
                 logger.warning("Requirements of %s not installed: %s", rel, failure)
-                self._requirements_not_installed = True
+                self._requirements_not_installed = self._requirements_not_installed or reason
             else:
                 logger.info("Installed the requirements of %s", rel)
 
@@ -6382,8 +6389,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         notes = [m for m in messages if m.startswith(RUNTIME_CHECK_UNVERIFIED) and "(api scenario " not in m]
         text = " ".join(boots + notes).lower()
         if "missing_dependency" in text or "no module named" in text or "missing dependency" in text:
-            return (RUNTIME_DEPENDENCIES_NOT_INSTALLED if self._requirements_not_installed
-                    else "a dependency it needs is missing")
+            return self._requirements_not_installed or "a dependency it needs is missing"
         if "timed out" in text or "timeout" in text:
             return "its startup timed out"
         if "sandbox" in text:

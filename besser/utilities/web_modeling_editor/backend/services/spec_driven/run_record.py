@@ -157,7 +157,7 @@ def not_verified_message(gaps, *, updated: bool = False) -> Optional[str]:
     """The sentence of a run whose classes of checks in ``gaps`` left no evidence, or None.
     A class the server has switched off is no event of the run and is not in it. ``updated``:
     a modify run, which updated an app rather than generating one."""
-    clauses = [(_RUNTIME_NOT_SET_UP if (kind, reason) == ("runtime", RUNTIME_DEPENDENCIES_NOT_INSTALLED)
+    clauses = [(_RUNTIME_NOT_SET_UP if kind == "runtime" and reason.startswith(RUNTIME_DEPENDENCIES_NOT_INSTALLED)
                 else _GAP_CLAUSES.get(kind, "{}")).format(reason) for kind, reason, _ in run_gaps(gaps)]
     return (f"The app was {'updated' if updated else 'generated'}, but {'; and '.join(clauses)}."
             if clauses else None)

@@ -70,29 +70,48 @@ def test_an_edit_run_installs_the_backends_requirements_before_its_checks(tmp_pa
     assert kw["network"] is True and kw["workspace"] == str(tmp_path)
     assert kw["timeout"] == orchestrator_module._SCAFFOLD_INSTALL_TIMEOUT_SECONDS
     assert "ANTHROPIC_API_KEY" not in kw["env"]
+    assert kw["require_sandbox"] is True
 
 
-@pytest.mark.parametrize("install, allow_shell", [
-    (lambda argv, **kw: (_ for _ in ()).throw(SandboxUnavailable("bubblewrap (bwrap) is not installed")), True),
-    (lambda argv, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(argv, 180)), True),
-    (lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "network unreachable"), True),
-    (_installed, False),
+_NOT_INSTALLED = "its dependencies could not be installed"
+
+
+@pytest.mark.parametrize("install, allow_shell, reason", [
+    (lambda argv, **kw: (_ for _ in ()).throw(SandboxUnavailable("bubblewrap (bwrap) is not installed")), True,
+     f"{_NOT_INSTALLED} (no sandbox)"),
+    (lambda argv, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(argv, 180)), True, _NOT_INSTALLED),
+    (lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "network unreachable"), True, _NOT_INSTALLED),
+    # A failed install that printed nothing is still a failed install.
+    (lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", ""), True, _NOT_INSTALLED),
+    (_installed, False, _NOT_INSTALLED),
 ])
-def test_an_install_that_could_not_run_leaves_the_runtime_not_checked(tmp_path, monkeypatch, install, allow_shell):
+def test_an_install_that_could_not_run_leaves_the_runtime_not_checked(tmp_path, monkeypatch, install, allow_shell,
+                                                                     reason):
     _seeded(tmp_path)
     orch, order = _modify(tmp_path, monkeypatch, install, allow_shell=allow_shell)
     assert len(order) == (2 if allow_shell else 1)
 
     gaps = _never_booted(orch)
 
-    assert ("runtime", "its dependencies could not be installed", False) in gaps
+    assert ("runtime", reason, False) in gaps
     facts = run_record.RunFacts()
     facts.mode = "modify"
     facts.stop(stop_reason="completed", cancelled=False, cap_breach=False, timed_out=False,
                incomplete=False, blocker_count=0, cost=0.1, gaps=gaps)
     assert facts.outcome == "completed_unverified"
-    assert facts.stop_message == ("The app was updated, but its runtime was not checked "
-                                  "(its dependencies could not be installed).")
+    assert facts.stop_message == f"The app was updated, but its runtime was not checked ({reason})."
+
+
+def test_a_command_that_must_be_confined_never_runs_unconfined(tmp_path, monkeypatch):
+    """Where no sandbox exists (another platform, or the sandbox policy off), the install ran
+    pip in the server's own Python."""
+    from besser.spec_driven_agent.execution import sandbox
+
+    monkeypatch.setattr(sandbox, "sandbox_supported_platform", lambda: False)
+    monkeypatch.setattr(sandbox, "run_bounded", lambda *a, **k: pytest.fail("ran unconfined"))
+
+    with pytest.raises(SandboxUnavailable):
+        sandbox.run_confined(["true"], workspace=str(tmp_path), cwd=str(tmp_path), timeout=5, require_sandbox=True)
 
 
 def test_a_dependency_missing_after_the_install_is_still_reported_missing(tmp_path, monkeypatch):

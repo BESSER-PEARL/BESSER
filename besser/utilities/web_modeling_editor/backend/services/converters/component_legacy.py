@@ -9,7 +9,6 @@ permissions are dropped.
 """
 
 import logging
-from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
     AgentCategory,
@@ -25,7 +24,7 @@ logger = logging.getLogger(__name__)
 LEGACY_EDGE_KINDS = {"has": AgenticEdgeKind.KNOWS, "revises": AgenticEdgeKind.SUBMITS}
 
 
-def legacy_edge_successor(legacy: str, source, target) -> Optional[AgenticEdgeKind]:
+def legacy_edge_successor(legacy: str, source, target) -> AgenticEdgeKind | None:
     """The kind a retired ``legacy`` kind becomes between ``source`` and ``target``, or ``None``.
 
     «has» becomes «knows» only towards a Skill; «revises» becomes «submits» only
@@ -42,7 +41,7 @@ def legacy_edge_successor(legacy: str, source, target) -> Optional[AgenticEdgeKi
     return successor if roles_fit else None
 
 
-def drop_legacy_reverse_collaborations(relationships: list, warnings: Optional[list] = None) -> list:
+def drop_legacy_reverse_collaborations(relationships: list, warnings: list | None = None) -> list:
     """Keep one edge of a legacy two-way collaboration.
 
     Editors without a collaboration direction derived a two-way BPMN hand-off as

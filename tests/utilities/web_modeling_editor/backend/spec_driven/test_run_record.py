@@ -758,4 +758,3 @@ def test_the_trace_records_copy_of_the_run_is_redacted_like_the_recipe(orchestra
               encoding="utf-8") as fh:
         record = fh.read()
     assert "Library" in record and key not in record
-

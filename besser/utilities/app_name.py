@@ -25,4 +25,3 @@ def resolve_app_name(project_name, model_name) -> tuple[str, str]:
         if name and not is_default_name(name):
             return name, source
     return NEUTRAL_APP_NAME, "default"
-

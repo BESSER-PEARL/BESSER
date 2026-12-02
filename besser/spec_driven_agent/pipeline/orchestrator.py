@@ -328,7 +328,13 @@ from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMix
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
-from besser.spec_driven_agent.pipeline.run_progress import PLANNING_STEP, STARTING_STEP, StepThrottle, batch_step
+from besser.spec_driven_agent.pipeline.run_progress import (
+    PLANNING_STEP,
+    STARTING_STEP,
+    StepThrottle,
+    batch_step,
+    checklist_items,
+)
 from besser.spec_driven_agent.settings import AgentSettings
 
 # History eviction (see history_eviction.py): stale file bodies are stubbed in
@@ -388,6 +394,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         on_text: Callable[[str], None] | None = None,
         on_phase_details: Callable[[str, str], None] | None = None,
         on_findings: Callable[..., None] | None = None,
+        on_checklist: Callable[[list[dict]], None] | None = None,
         use_streaming: bool = True,
         object_model=None,
         state_machines=None,
@@ -470,6 +477,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.on_phase_details = on_phase_details
         # Phase 3 reports each validation round: (attempt, issues, restored=False).
         self.on_findings = on_findings
+        # The checklist each time it changes: ``run_progress.checklist_items`` rows.
+        self.on_checklist = on_checklist
+        self._checklist_shown: list[dict] | None = None
         self.use_streaming = use_streaming
         self.executor = ToolExecutor(
             workspace=self.output_dir,
@@ -2210,6 +2220,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
             if gap_tasks:
                 self.executor.set_tasks(gap_tasks)
+        self._report_checklist()
 
         system = self._build_system_prompt(
             instructions=instructions,
@@ -2446,6 +2457,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
                 tool_results = self._execute_tool_blocks(tool_blocks, turn)
                 messages.append({"role": "user", "content": tool_results})
+                self._report_checklist()
                 revision = self._workspace_revision()
                 source_changed = revision != last_progress_revision
                 if source_changed:
@@ -2609,6 +2621,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # No break: the runaway guard on turns ended Phase 2.
             self._phase2_stop_reason = "max_turns"
             self._phase2_stop_detail = f"turn guard reached ({self._turn_guard()} turns)"
+
+    def _report_checklist(self) -> None:
+        """Hand the checklist to ``on_checklist`` when it differs from the last one handed over."""
+        if not self.on_checklist:
+            return
+        items = checklist_items(self.executor.task_snapshot())
+        if items == self._checklist_shown:
+            return
+        self._checklist_shown = items
+        try:
+            self.on_checklist(items)
+        except Exception:
+            logger.debug("on_checklist callback raised; continuing", exc_info=True)
 
     def _planning_progress(self, turn: int, tool: str, status: str, *rest) -> None:
         """``on_progress`` for the planning call: the run card then says what planning does."""

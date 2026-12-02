@@ -23,6 +23,9 @@ _RUNS = (
     ("validate_app", "running the app's checks"),
 )
 _MAX_PATH_CHARS = 60
+# The card lists a checklist this long at most, each item cut to this many characters.
+MAX_CHECKLIST_ITEMS = 50
+MAX_CHECKLIST_TEXT = 240
 # A step stays on the card at least this long, so a fast run of turns does not flicker.
 MIN_STEP_SECONDS = 2.0
 
@@ -64,6 +67,19 @@ def batch_step(calls: list[tuple[str, object]], open_tasks: list[dict]) -> str |
     if names & _READ_TOOLS:
         return "Reading the code"
     return None
+
+
+def checklist_items(snapshot: list[dict]) -> list[dict]:
+    """The checklist as the run card shows it: ``{id, text, state}`` per item, ``state`` one of
+    ``open``, ``done``, ``blocked`` or ``dropped`` (``ToolExecutor.task_snapshot`` rows in)."""
+    items = []
+    for task in snapshot[:MAX_CHECKLIST_ITEMS]:
+        text = str(task.get("text") or "")
+        state = ("dropped" if task.get("dropped") else "blocked" if task.get("blocked")
+                 else "done" if task.get("done") else "open")
+        items.append({"id": task.get("id"), "state": state,
+                      "text": text if len(text) <= MAX_CHECKLIST_TEXT else text[:MAX_CHECKLIST_TEXT - 3] + "..."})
+    return items
 
 
 class StepThrottle:

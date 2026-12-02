@@ -91,8 +91,9 @@ def test_a_step_back_to_the_shown_one_drops_the_held_one():
     assert sent == ["Reading the code"]
 
 
-def _phase2(model, tmp_path, monkeypatch, turns):
-    """Phase 2 on ``turns``; the ``(tool, status)`` progress it reported."""
+def _phase2(model, tmp_path, monkeypatch, turns, checklists=None):
+    """Phase 2 on ``turns``; the ``(tool, status)`` progress it reported. Each checklist it
+    reported is appended to ``checklists``."""
     _workspace(tmp_path)
     reported: list[tuple[str, str]] = []
     calls = {"n": 0}
@@ -114,7 +115,8 @@ def _phase2(model, tmp_path, monkeypatch, turns):
 
     orch = LLMOrchestrator(llm_client=Client(), domain_model=model, output_dir=str(tmp_path), max_turns=60,
                            enable_tracing=False, enable_checkpointing=False, allow_shell_tools=True,
-                           on_progress=lambda turn, tool, status, *rest: reported.append((tool, status)))
+                           on_progress=lambda turn, tool, status, *rest: reported.append((tool, status)),
+                           on_checklist=None if checklists is None else checklists.append)
     orch.executor._shell = _Shell(tmp_path)
     orch._work_steps._min = 0  # every change is sent; the throttle has its own tests
     monkeypatch.setattr(module, "analyze_gaps_via_llm", plan)
@@ -144,3 +146,42 @@ def test_phase2_names_its_planning_and_each_step_of_its_work(simple_library_book
     # Each step is said before the calls it describes run.
     assert reported.index(("__work_step__", "Running a command the agent wrote")) < reported.index(
         ("run_command", "executing"))
+
+
+def test_the_checklist_is_reported_when_planning_seeds_it_and_each_time_a_turn_changes_it(
+        simple_library_book_model, tmp_path, monkeypatch):
+    turns = [[("read_file", {"path": STYLES})],
+             [("task_list", {"done": [1], "drop": [{"id": 5, "reason": "not asked for"}]})],
+             [("read_file", {"path": PAGES[0]})],
+             [("task_list", {"blocked": [{"id": 2, "reason": "the page has no list"}]})]]
+    checklists: list = []
+
+    _phase2(simple_library_book_model, tmp_path, monkeypatch, turns, checklists)
+
+    states = [[item["state"] for item in checklist] for checklist in checklists]
+    assert states == [["open"] * 5,
+                      ["done", "open", "open", "open", "dropped"],
+                      ["done", "blocked", "open", "open", "dropped"]]
+    assert [item["text"] for item in checklists[0]] == TASKS
+    assert [item["id"] for item in checklists[0]] == [1, 2, 3, 4, 5]
+
+
+def test_a_long_item_is_clipped_for_the_card():
+    from besser.spec_driven_agent.pipeline.run_progress import MAX_CHECKLIST_TEXT, checklist_items
+
+    [item] = checklist_items([{"id": 1, "text": "x" * 1000, "done": False, "blocked": False}])
+    assert len(item["text"]) == MAX_CHECKLIST_TEXT and item["text"].endswith("...")
+
+
+def test_a_validation_round_reports_the_items_it_settled(simple_library_book_model, tmp_path):
+    checklists: list = []
+    orch = LLMOrchestrator(llm_client=object(), domain_model=simple_library_book_model, output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False, on_checklist=checklists.append)
+    orch.executor.set_tasks(["Add a stats route.", "Add a footer."])
+    orch._report_findings(0, [])
+    orch._report_findings(1, [])
+    orch.executor._tasks[0]["done"] = True  # a round closes an item whose check now passes
+    orch._report_findings(2, [])
+
+    assert [[item["state"] for item in checklist] for checklist in checklists] == [["open", "open"],
+                                                                                   ["done", "open"]]

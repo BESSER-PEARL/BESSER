@@ -147,6 +147,8 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven import ru
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
     BaseSseEvent,
+    ChecklistEvent,
+    ChecklistItem,
     CostEvent,
     DoneEvent,
     ErrorEvent,
@@ -2071,6 +2073,10 @@ class SmartGenerationRunner:
                     "PhaseUpdateEvent emission failed (phase=%s)", phase, exc_info=True
                 )
 
+        def on_checklist(items: list[dict]) -> None:
+            """The agent's checklist, for the run card."""
+            _put(ChecklistEvent(items=[ChecklistItem(**item) for item in items if isinstance(item.get("id"), int)]))
+
         def on_findings(attempt: int, issues: list, restored: bool = False) -> None:
             """One Phase 3 validation round, for the run card's findings and repairs."""
             # The done event's definition, so the last round and the run's blocker count agree.
@@ -2255,6 +2261,7 @@ class SmartGenerationRunner:
             on_text=on_text,
             on_phase_details=on_phase_details,
             on_findings=on_findings,
+            on_checklist=on_checklist,
             use_streaming=True,
             should_continue=should_continue,
             # Carry through the assembled primary so the orchestrator

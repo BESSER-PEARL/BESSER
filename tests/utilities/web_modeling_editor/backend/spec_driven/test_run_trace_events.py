@@ -227,3 +227,23 @@ def test_planning_and_work_steps_are_step_events_on_their_own_rows(monkeypatch):
         assert max(i for i, p in rows if i < index and p in ("gap", "customize")) == next(
             i for i, p in reversed(rows) if i < index and p == phase)
     assert [p for _, p in rows].count("customize") == 1
+
+
+def test_the_checklist_is_a_checklist_event(monkeypatch):
+    class _Listing(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._on_checklist = kwargs["on_checklist"]
+
+        def run(self, instructions: str) -> str:
+            self._on_checklist([{"id": 1, "text": "Add a stats route.", "state": "done"},
+                                {"id": 2, "text": "Add a footer.", "state": "open"}])
+            return self._finish("run")
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Listing)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    events = [_parse(frame) for frame in asyncio.run(_collect_frames(runner))]
+    [event] = [e for e in events if e.get("event") == "checklist"]
+    assert event["items"] == [{"id": 1, "text": "Add a stats route.", "state": "done"},
+                              {"id": 2, "text": "Add a footer.", "state": "open"}]

@@ -373,6 +373,8 @@ class Phase3RepairMixin:
 
         Best-effort: a failing listener never stops the repair loop.
         """
+        # A round settles checklist items from the current tree.
+        self._report_checklist()
         if not self.on_findings:
             return
         try:

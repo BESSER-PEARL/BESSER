@@ -99,6 +99,26 @@ class StepEvent(BaseSseEvent):
     elapsedSeconds: Optional[float] = None
 
 
+ChecklistState = Literal["open", "done", "blocked", "dropped"]
+
+
+class ChecklistItem(BaseModel):
+    """One item of the agent's checklist (the ``task_list`` tool's items)."""
+
+    id: int
+    text: str
+    state: ChecklistState
+
+
+class ChecklistEvent(BaseSseEvent):
+    """The agent's checklist, whole, each time it changes: when planning seeds it, after a
+    Phase 2 turn that changed it, and after a validation round settled items from the code.
+    ``items`` is capped (``run_progress.MAX_CHECKLIST_ITEMS``) and each text clipped."""
+
+    event: Literal["checklist"] = "checklist"
+    items: list[ChecklistItem] = Field(default_factory=list)
+
+
 class TextDeltaEvent(BaseSseEvent):
     """A streaming text delta from the underlying LLM response.
 

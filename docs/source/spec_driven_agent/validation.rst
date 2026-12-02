@@ -1217,7 +1217,9 @@ extracted. Only the kinds that can be judged from code are judged (``uniqueness`
 ``integration``); ``data``, ``quality`` and ``technical`` requirements are not.
 Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``requirements_source`` says where the ledger came from (``editor`` or
-``extracted``). The assistant extracts from the user's first request only, so a
+``extracted``, or ``extraction returned nothing`` when a request that says
+something came back with no requirement twice: the extraction is asked once more
+after an empty answer). The assistant extracts from the user's first request only, so a
 request carrying later messages is extracted as before, with a warning in the log.
 A newest message that only asks to retry, continue or fix earlier work ("try
 again", "fix it"; a bare "continue" sends the earlier request unchanged) does not
@@ -1322,7 +1324,8 @@ report counts a ``verified`` or ``api_verified`` requirement as confirmed and an
 ``unverified`` one as found in the code but not run. The recipe also records
 ``business_rules_stated``: ``false`` only when the ledger ran and extracted no
 requirement at all and the model has no rule, ``null`` when the ledger did not
-run. When it is ``false``, the repository recap and the end-of-run report say
+run or extracted nothing from a request that says something (the end-of-run
+report then says the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
 "Your request stated no business rules, so none were enforced or checked", and
 the ``AGENTS.md`` block carries it as a note outside its "Still open" list; the
 next run's prompt does not get that line, from the recap or from ``AGENTS.md``.

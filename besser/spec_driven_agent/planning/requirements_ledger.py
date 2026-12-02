@@ -770,6 +770,11 @@ def _tool_input(response: dict, tool_name: str) -> dict | None:
     return extract_json(text, dict)
 
 
+# ``requirements_source`` of a run whose request extracted to no requirement twice: not
+# evidence that the request stated none (the same request gives requirements on other runs).
+EXTRACTION_RETURNED_NOTHING = "extraction returned nothing"
+
+
 def extract_requirements(instructions: str, llm_client, *,
                          can_call: Callable[[], bool] | None = None) -> list[dict] | None:
     """``[{"id": 1, "text": ..., "kind": ...}, ...]`` from the user's request,

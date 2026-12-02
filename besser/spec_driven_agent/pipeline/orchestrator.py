@@ -552,7 +552,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._stated_requirements = stated_requirements
         # The assistant's verdict that the request's newest message states nothing new.
         self._followup_states_nothing_new = followup_states_nothing_new
-        # Where the ledger came from, for the recipe: "editor", "extracted" or None.
+        # Where the ledger came from, for the recipe: "editor", "extracted",
+        # EXTRACTION_RETURNED_NOTHING or None.
         self._requirements_source: str | None = None
         self._requirement_verdicts: list[dict] = []
         self._requirement_verdicts_scope = ""  # the requirements and request they answered
@@ -5122,8 +5123,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
+        # A request that says something and extracted to nothing is asked once more.
+        found_nothing = (self._requirements == [] and follow_up is None
+                         and bool(_requirements_ledger.original_request(instructions).strip()))
+        if found_nothing and self._requirement_extraction_attempts < 2 and self._verification_call_allowed():
+            logger.warning("Requirements ledger: the extraction found no requirement in the request; asking once more")
+            self._requirements = None
+            return self._extract_requirements(instructions)
         if self._requirements is not None:
-            self._requirements_source = "extracted"
+            if found_nothing:
+                logger.warning("Requirements ledger: the extraction found no requirement in the request twice")
+            self._requirements_source = (_requirements_ledger.EXTRACTION_RETURNED_NOTHING if found_nothing
+                                         else "extracted")
             after = self._safe_usage_counters()
             # The extraction's own tokens, so the run trace can give the
             # RequirementExtraction its LLM call (and not count them twice).
@@ -6383,11 +6394,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _business_rules_stated(self) -> bool | None:
         """False only when the ledger ran and found nothing to check: no requirement in the
-        request and no rule in the model. None when the ledger did not run. Kind labels
-        are not read: they differ between runs of one request."""
+        request and no rule in the model. None when the ledger did not run, or when nothing
+        could be extracted from a request that says something. Kind labels are not read:
+        they differ between runs of one request."""
         if not self.enable_requirements_ledger or self._requirements is None:
             return None
-        return bool(getattr(self.domain_model, "constraints", None) or self._requirements_for_validation())
+        stated = bool(getattr(self.domain_model, "constraints", None) or self._requirements_for_validation())
+        return None if not stated and self._requirements_source == _requirements_ledger.EXTRACTION_RETURNED_NOTHING \
+            else stated
 
     # Paths of runtime files the recipe names; it travels in the done event.
     _MAX_RECIPE_RUNTIME_FILES = 50

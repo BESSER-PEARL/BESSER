@@ -73,6 +73,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     ABSENCE_KIND,
     CHANGED_LATER,
     EVIDENCE_REFUTED,
+    EXTRACTION_RETURNED_NOTHING,
     INHERITED,
     NOT_PROVABLE,
     RETIRED_IN_RUN,
@@ -364,6 +365,9 @@ _UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:
 # is a test the agent wrote for its own code, not a rule the user stated: when it fails, the test or the
 # app may be wrong, so it is a result to look at, not a rule shipped unenforced.
 _UNCONFIRMED = "the check could not confirm it in the delivered code"
+# The request's requirements came back empty twice: not a sign that it stated none.
+_NOT_EXTRACTED = ("The requirements of your request could not be extracted, so the result was not checked "
+                  "against them")
 # The ``why`` of a requirement whose cited code the check found is not an implementation of it.
 _UNSUPPORTED = "the code the check was pointed at does not do this"
 # A modify run's requirement the previous run had also left unmet.
@@ -871,9 +875,12 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         if run_id:
             item.traceRef = traced_requirement_id(run_id, verdict)
 
-    # 2b. An empty ledger is not a clean one: the request stated no rule to check.
+    # 2b. An empty ledger is not a clean one: the request stated no rule to check, or no
+    #     requirement could be extracted from it, which is not the same.
     if recipe.get("business_rules_stated") is False:
         not_verified.append(_item("check", "", NO_RULES_STATED))
+    elif recipe.get("requirements_source") == EXTRACTION_RETURNED_NOTHING:
+        not_verified.append(_item("check", "", _NOT_EXTRACTED))
 
     # 3. API workflows — the only evidence in the recipe that something was
     #    actually RUN against the app rather than read.

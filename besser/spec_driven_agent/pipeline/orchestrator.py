@@ -4309,7 +4309,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
         matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
-        return {cls: bool(cells.get("page")) for cls, cells in sorted(matrix.items())
+        return {cls: cells.get("page") is True for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:

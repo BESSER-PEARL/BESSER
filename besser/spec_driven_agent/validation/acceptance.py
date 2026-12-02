@@ -952,8 +952,8 @@ def build_acceptance_matrix(
     A ``None`` cell is not a finding: the signal was not measured (``route`` on
     an unparsed stack) or does not apply (``create`` of an abstract class, or,
     with a ``gui_model`` whose screens bind a class, of a class they offer no
-    way to create). ``NOT_READ``: a template with a form that posts to its server
-    holds the pages, which this check does not read. ``UNRESOLVED``: a page about
+    way to create). ``NOT_READ``: with no script source, a template with a form that
+    posts to its server holds the pages, which this check does not read. ``UNRESOLVED``: a page about
     the class renders a component whose create target is a variable it could not trace.
 
     ``endpoint_manifest`` is the statically parsed route listing (from
@@ -1145,7 +1145,8 @@ def build_acceptance_matrix(
                 break
             if rel in unresolved:
                 create = UNRESOLVED
-        if server_forms:
+        # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
+        if server_forms and not frontend_files:
             page = page or NOT_READ
             create = create if create is True else NOT_READ
         # An abstract class is created through its subclasses, and the GUI model

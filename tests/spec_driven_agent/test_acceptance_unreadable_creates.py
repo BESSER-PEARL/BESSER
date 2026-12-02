@@ -49,6 +49,20 @@ def test_server_rendered_pages_are_reported_once_as_not_checked(tmp_path):
     assert user_sentence(note).startswith("Not run: the check of the app's screens")
 
 
+def test_a_script_frontend_is_still_checked_next_to_a_server_sign_in_form(tmp_path):
+    """A backend's own server page says nothing of the script pages: their findings stay."""
+    app = _workspace(tmp_path, {
+        "backend/templates/sign_in.html": '<form method="post" action="/sign-in"><input name="user"></form>',
+        "frontend/src/pages/CustomerPage.jsx": "export default function CustomerPage() { return <table />; }\n",
+    })
+    matrix = build_acceptance_matrix(app, _model("Order", "Customer"))
+    issues = matrix_issues(matrix)
+
+    assert matrix["Customer"] == {"route": None, "page": True, "create": False}
+    assert matrix["Order"] == {"route": None, "page": False, "create": False}
+    assert not [issue for issue in issues if "did not run" in issue]
+
+
 def test_a_static_page_without_a_posting_form_is_still_checked(tmp_path):
     app = _workspace(tmp_path, {"site/index.html": "<html><body><h1>Shop</h1></body></html>"})
     issues = matrix_issues(build_acceptance_matrix(app, _model("Order")))

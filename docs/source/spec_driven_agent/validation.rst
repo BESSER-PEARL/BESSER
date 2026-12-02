@@ -739,8 +739,8 @@ Findings are classified into three severities:
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a
        create button, is not asked for a create path; it reads script source
-       only, so an app whose page templates hold a form that posts to its server
-       gets one "did not run" note instead of per-class findings, and a class
+       only, so an app with no script source whose page templates hold a form that
+       posts to its server gets one "did not run" note instead of per-class findings, and a class
        whose page renders a shared component, handing it a value, that posts to a
        path held in a variable it cannot trace is listed as not resolved, not as
        missing; a page named for a class creates that class only), ``entity coverage:`` (for an ``other`` target used through screens, the

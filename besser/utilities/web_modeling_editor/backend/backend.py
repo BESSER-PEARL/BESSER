@@ -31,6 +31,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     MAX_REQUEST_SIZE,
     API_VERSION,
     DEFAULT_CORS_ORIGINS,
+    EXPORT_WARNING_HEADER,
 )
 
 # Pre-load services.converters before config to avoid circular import:
@@ -72,6 +73,7 @@ from besser.utilities.web_modeling_editor.backend.routers import (
     spec_driven_router,
     telemetry_router,
     agent_simulator_router,
+    traceability_router,
 )
 
 # Per-app state, built in the lifespan (see dependencies.py)
@@ -218,6 +220,8 @@ async def lifespan(app: FastAPI):
     # A broken BESSER_MODEL_CATALOG stops startup here rather than silently
     # dropping a provider from the key dialog.
     load_model_catalog()
+    from besser.generators.gui.tts import log_text2speech_environment
+    log_text2speech_environment(logger)
 
     # Run an immediate cleanup of stale temp files left from previous runs,
     # then schedule a background task that repeats every hour.
@@ -270,6 +274,7 @@ async def lifespan(app: FastAPI):
     logger.info("Spec-driven runtime stopped")
 
 
+
 # Initialize FastAPI application
 app = FastAPI(
     title="BESSER Backend API",
@@ -294,7 +299,7 @@ app.add_middleware(
     # that failed at the transport layer (see spec_driven_router).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
                    "Authorization", "Idempotency-Key"],
-    expose_headers=["Content-Disposition", "X-BESSER-Run-Id"],
+    expose_headers=["Content-Disposition", "X-BESSER-Run-Id", EXPORT_WARNING_HEADER],
 )
 
 # Request logging middleware (outermost – added last so it wraps everything)
@@ -315,6 +320,7 @@ app.include_router(deployment_router.router)
 app.include_router(spec_driven_router.router)
 app.include_router(telemetry_router.router)
 app.include_router(agent_simulator_router.router)
+app.include_router(traceability_router.router)
 
 
 # Exception handlers

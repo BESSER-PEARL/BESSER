@@ -1,0 +1,28 @@
+"""The name a generated app shows: the project's, else the model's, never an editor default."""
+
+import re
+
+# The editor's names for a class diagram tab ("Class Diagram", "Class Diagram 2", which is also
+# the model's name then) and for a project ("New_Project") that nobody renamed: they name no app.
+DEFAULT_NAME_RE = re.compile(r"class diagram(?: \d+)?|new project", re.IGNORECASE)
+NEUTRAL_APP_NAME = "Generated app"
+
+
+def readable_name(name) -> str:
+    """``name`` with underscores as spaces and runs of whitespace collapsed."""
+    return " ".join(str(name or "").replace("_", " ").split())
+
+
+def is_default_name(name) -> bool:
+    """Whether ``name`` is one of the editor's default names."""
+    return bool(DEFAULT_NAME_RE.fullmatch(readable_name(name)))
+
+
+def resolve_app_name(project_name, model_name) -> tuple[str, str]:
+    """The app's name as its users read it and where it came from: ``project``, ``model`` or ``default``."""
+    for candidate, source in ((project_name, "project"), (model_name, "model")):
+        name = readable_name(candidate)
+        if name and not is_default_name(name):
+            return name, source
+    return NEUTRAL_APP_NAME, "default"
+

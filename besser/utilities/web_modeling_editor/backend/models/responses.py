@@ -64,6 +64,8 @@ class ProjectExportResponse(ResponseModel):
     project: Dict[str, Any]
     exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     version: str = "1.0.0"
+    # The project trace (trace file JSON) when the B-UML file has a TRACEABILITY section.
+    trace: Optional[Dict[str, Any]] = None
     warnings: Optional[List[Dict[str, Any]]] = None
 
 
@@ -76,6 +78,7 @@ class ValidationResponse(ResponseModel):
     valid_constraints: List[str] = []
     invalid_constraints: List[str] = []
     ocl_message: str = ""
+    missing_user_name_fields: List[str] = []
 
 
 class SemanticCheckEvent(BaseModel):

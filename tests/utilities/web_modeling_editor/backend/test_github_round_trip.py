@@ -324,6 +324,19 @@ def _merged_indices(base: dict, ours: dict, theirs: dict) -> tuple[list[str], in
     return [d["id"] for d in project["diagrams"]["ClassDiagram"]], project["currentDiagramIndices"]["ClassDiagram"]
 
 
+def test_the_writer_stamp_never_makes_a_merge_conflict(monkeypatch):
+    """The model file names the BESSER version that wrote it: two writers' versions are no model change."""
+    monkeypatch.setenv("BESSER_BUILD_SHA", "9deaedacf")
+    base = {**_class_diagrams("a"), "besserVersion": "8.10.1", "besserBuild": "555203a09"}
+    theirs = {**_class_diagrams("a", "b"), "besserVersion": "8.11.0", "besserBuild": "8404dcd27"}
+
+    files = repo_model.ModelMerge(_class_diagrams("a", "c")).merge(json.dumps(base), json.dumps(theirs))
+
+    saved = json.loads(files.files[repo_model.MODEL_FILE])
+    assert {d["id"] for d in saved["project"]["diagrams"]["ClassDiagram"]} == {"a", "b", "c"}
+    assert saved["besserBuild"] == "9deaedacf"
+
+
 def test_the_open_diagram_survives_a_merge_that_removes_one_before_it():
     # Found in review: index 2 of three diagrams stayed 2 after the other side deleted the first.
     ids, index = _merged_indices(_class_diagrams("a", "b", "c"), _class_diagrams("a", "b", "c", index=2),
@@ -788,6 +801,20 @@ def test_deploying_an_agent_commits_no_agent_credentials(github, monkeypatch):
     model = files[repo_model.MODEL_FILE][1].decode()
     assert key not in model
     assert json.loads(model)["project"]["diagrams"]["AgentDiagram"][0]["title"] == "Helper"
+
+    # A deploy push records its generator as a run push does (G32): a later run seeded from this repo
+    # found no attribution, so every line read "unknown", and the commit carried no BESSER-Origin.
+    traces = [path for path in files if path.startswith(".agent-trace/") and path != ".agent-trace/index.json"]
+    assert len(traces) == 1 and ".besser_attribution.json" in files
+    record = json.loads(files[traces[0]][1])
+    run = record["metadata"]["org.besser-pearl"]["run"]
+    assert (run["kind"], run["generator"], run["options"]) == ("generate", "agent", {"target": "agent"})
+    lines = record["metadata"]["org.besser-pearl"]["lines"]
+    assert lines["generator"] > 0 and lines["unknown"] == lines["human"] == lines["ai"] == 0
+    head = github.commit_json(github.repos["ana/helper"], github.ref(github.repos["ana/helper"], "main"))
+    message = head["commit"]["message"]
+    assert repo_model.commit_origin(message) == repo_model.ORIGIN_EDITOR
+    assert f"BESSER-Run: {run['run_id']}" in message
 
 
 def test_an_import_takes_a_run_slot_and_gives_it_back(github, monkeypatch):
@@ -1445,3 +1472,312 @@ def test_a_spec_driven_push_credits_what_it_adds_to_whoever_pushes(github):
     elements = project["diagrams"]["ClassDiagram"][0]["model"]["elements"]
     assert [elements[element]["name"] for element in records] == ["Loan"]
     assert [record["addedBy"] for record in records.values()] == ["ben"]
+
+
+def test_the_import_names_who_changed_which_files_since_the_last_run(github):
+    """commits_since_run kept sha, first message line and git name for the recap only; the seed
+    could not credit a hand edit to its author, or a commit made with another AI tool to that tool."""
+    repo, _ = _repo_with_a_pushed_run(github)
+    github.commit_files(repo, {"src/extra.py": "EXTRA = 1\n"}, "Teammate adds a helper", author="ben")
+    github.commit_files(repo, {"src/app.py": "print('v2')\n"},
+                        "Refactor\n\nCo-Authored-By: Claude <noreply@anthropic.com>", author="ben")
+    imported = _import("ana", "library")
+    base = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    with open(os.path.join(base.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        helper, refactor = json.load(fh)["commits_since_run"]
+    assert helper["files"] == ["src/extra.py"] and helper["contributor"] == {"kind": "human", "login": "ben"}
+    assert refactor["contributor"] == {"kind": "ai_external", "tool": "claude", "login": "ben"}
+    assert helper["committed_at"] and "@" not in json.dumps([helper, refactor])
+
+
+def _repo_with_a_run_record(github, tmp_path):
+    """A repo a run was pushed to: its src/app.py, attribution state and Agent Trace record."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    run_dir = str(tmp_path / "run")
+    _write(run_dir, "src/app.py", "print('v1')\n")
+    state = agent_trace.reconcile_workspace(run_dir, agent_trace.ai_contributor("openai/gpt-4o", "r" * 32))
+    agent_trace.write_trace_record(run_dir, agent_trace.build_trace_record(run_dir, state, run_id="r" * 32), "r" * 32)
+    pushed = {}
+    for root, _dirs, names in os.walk(run_dir):
+        for name in names:
+            with open(os.path.join(root, name), encoding="utf-8") as fh:
+                pushed[os.path.relpath(os.path.join(root, name), run_dir).replace(os.sep, "/")] = fh.read()
+    return github.create_repo("library", files={"README.md": "# Library\n", **pushed})
+
+
+def _assert_the_repos_records_were_kept(github, repo, tmp_path, generated: str):
+    """Both records listed, and the state crediting the run's file to ai and the deploy's to the generator."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    files = github.files(repo)
+    records = sorted(path for path in files if path.startswith(".agent-trace/") and path != ".agent-trace/index.json")
+    assert len(records) == 2
+    index = json.loads(files[".agent-trace/index.json"][1])
+    assert sorted(entry["file"] for entry in index) == records
+    (tmp_path / "check").mkdir()
+    (tmp_path / "check" / ".besser_attribution.json").write_bytes(files[".besser_attribution.json"][1])
+    state = agent_trace.AttributionState.load(str(tmp_path / "check"))
+    assert {state.contributors[i]["kind"] for i in state.files["src/app.py"][1]} == {"ai"}
+    assert {state.contributors[i]["kind"] for i in state.files[generated][1]} == {"generator"}
+
+
+def test_a_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, monkeypatch, tmp_path):
+    """Review of 57034ea9e: a deploy to a reused repo wrote a state and an index built from its own files
+    only; the push kept the run's src/app.py and its record, but the state lost the file and the index
+    listed one record of two."""
+    from types import SimpleNamespace
+
+    class _Generator:
+        def __init__(self, agent_model, output_dir, **_kwargs):
+            self.output_dir = output_dir
+
+        def generate(self):
+            _write(self.output_dir, "agent.py", "# agent\n")
+
+    monkeypatch.setattr(github_deploy_api, "get_generator_info",
+                        lambda _name: SimpleNamespace(generator_class=_Generator))
+    repo = _repo_with_a_run_record(github, tmp_path)
+    agent = {"id": "ag1", "title": "Helper", "model": {
+        "type": "AgentDiagram",
+        "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
+                     "s1": {"id": "s1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []}},
+        "relationships": {"t": {"type": "AgentStateTransitionInit", "name": "",
+                                "source": {"element": "init"}, "target": {"element": "s1"}}},
+    }}
+    r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+        "name": "Helper", "diagrams": {"AgentDiagram": [agent]}, "currentDiagramIndices": {"AgentDiagram": 0},
+        "deploy_config": {"target": "agent", "repo_name": "library", "use_existing": True},
+    })
+    assert r.status_code == 200, r.text
+    _assert_the_repos_records_were_kept(github, repo, tmp_path, "agent.py")
+
+
+def test_a_web_app_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, monkeypatch, tmp_path):
+    """The same review, on the web app path of /deploy-webapp, which has its own copy of the code."""
+    from types import SimpleNamespace
+
+    class _Generator:
+        def __init__(self, model, gui_model, output_dir, **_kwargs):
+            self.output_dir = output_dir
+
+        def generate(self):
+            _write(self.output_dir, "backend/main.py", "# backend\n")
+            _write(self.output_dir, "frontend/package.json", "{}\n")
+
+    monkeypatch.setattr(github_deploy_api, "get_generator_info",
+                        lambda _name: SimpleNamespace(generator_class=_Generator))
+    monkeypatch.setattr(github_deploy_api, "process_gui_diagram", lambda *_args: SimpleNamespace(modules=[]))
+    monkeypatch.setattr(github_deploy_api, "has_agent_components", lambda _gui: False)
+    repo = _repo_with_a_run_record(github, tmp_path)
+    r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+        "name": "Library",
+        "diagrams": {"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
+                     "GUINoCodeDiagram": [{"id": "gui1", "title": "GUI", "model": {"pages": []}}]},
+        "currentDiagramIndices": {"ClassDiagram": 0, "GUINoCodeDiagram": 0},
+        "deploy_config": {"repo_name": "library", "use_existing": True},
+    })
+    assert r.status_code == 200, r.text
+    _assert_the_repos_records_were_kept(github, repo, tmp_path, "backend/main.py")
+
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.github.com/repos/ana/library/contents/.agent-trace")
+    return httpx.HTTPStatusError("GitHub error", request=request, response=httpx.Response(code, request=request))
+
+
+_RECORD_READ_FAILURES = ["listing_500", "listing_unreachable", "record_unreadable"]
+
+
+def _unreadable_records(monkeypatch, failure: str) -> None:
+    """GitHub answers everything but the repo's Agent Trace folder, which fails as ``failure`` says."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    list_contents, read_file = GitHubService.get_repository_contents, GitHubService.get_file_content
+
+    async def get_repository_contents(self, owner, repo, path="", branch="main"):
+        if path == agent_trace.TRACE_DIRNAME and failure == "listing_500":
+            raise _status_error(500)
+        if path == agent_trace.TRACE_DIRNAME and failure == "listing_unreachable":
+            raise httpx.ConnectError("GitHub is unreachable")
+        return await list_contents(self, owner, repo, path, branch)
+
+    async def get_file_content(self, owner, repo, path, branch="main", ref=None):
+        if path.startswith(f"{agent_trace.TRACE_DIRNAME}/") and failure == "record_unreadable":
+            raise httpx.ReadTimeout("GitHub did not answer")
+        return await read_file(self, owner, repo, path, branch, ref)
+
+    monkeypatch.setattr(GitHubService, "get_repository_contents", get_repository_contents)
+    monkeypatch.setattr(GitHubService, "get_file_content", get_file_content)
+
+
+@pytest.mark.parametrize("failure", _RECORD_READ_FAILURES)
+def test_a_deploy_that_cannot_read_the_repos_records_leaves_them_as_they_are(failure, github, monkeypatch,
+                                                                            tmp_path, caplog):
+    """Review of #858: when GitHub could not be read, the deploy wrote a state and an index built from
+    its own files alone, and the push replaced the repo's: the run's src/app.py lost its author and the
+    index lost the run's record. Now the deploy goes through and the repo's records stay as they were."""
+    from types import SimpleNamespace
+
+    class _Generator:
+        def __init__(self, agent_model, output_dir, **_kwargs):
+            self.output_dir = output_dir
+
+        def generate(self):
+            _write(self.output_dir, "agent.py", "# agent\n")
+
+    monkeypatch.setattr(github_deploy_api, "get_generator_info",
+                        lambda _name: SimpleNamespace(generator_class=_Generator))
+    repo = _repo_with_a_run_record(github, tmp_path)
+    before = {path: content for path, content in github.files(repo).items()
+              if path.startswith(".agent-trace/") or path == ".besser_attribution.json"}
+    _unreadable_records(monkeypatch, failure)
+    agent = {"id": "ag1", "title": "Helper", "model": {
+        "type": "AgentDiagram",
+        "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
+                     "s1": {"id": "s1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []}},
+        "relationships": {"t": {"type": "AgentStateTransitionInit", "name": "",
+                                "source": {"element": "init"}, "target": {"element": "s1"}}},
+    }}
+    with caplog.at_level("WARNING"):
+        r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+            "name": "Helper", "diagrams": {"AgentDiagram": [agent]}, "currentDiagramIndices": {"AgentDiagram": 0},
+            "deploy_config": {"target": "agent", "repo_name": "library", "use_existing": True},
+        })
+
+    assert r.status_code == 200, r.text
+    after = github.files(repo)
+    assert "agent.py" in after
+    assert {path: content for path, content in after.items()
+            if path.startswith(".agent-trace/") or path == ".besser_attribution.json"} == before
+    assert "library" in caplog.text
+
+
+@pytest.mark.parametrize("failure", _RECORD_READ_FAILURES)
+def test_records_that_cannot_be_read_are_reported_and_not_copied(failure, github, monkeypatch, tmp_path, caplog):
+    """Not half a folder: on any failure nothing of the repo's is copied, and the caller is told."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    _repo_with_a_run_record(github, tmp_path)
+    _unreadable_records(monkeypatch, failure)
+    workdir = str(tmp_path / "deploy")
+    _write(workdir, "backend/main.py", "# backend\n")
+    with caplog.at_level("WARNING"):
+        read = asyncio.run(repo_model.fetch_attribution_records(
+            GitHubService("token"), "ana", "library", "main", workdir))
+    assert read is False
+    assert not os.path.exists(os.path.join(workdir, agent_trace.ATTRIBUTION_FILENAME))
+    assert not os.path.exists(os.path.join(workdir, agent_trace.TRACE_DIRNAME))
+    assert "library" in caplog.text
+
+
+def test_a_repo_with_no_records_reads_as_read(github, tmp_path):
+    """No .agent-trace folder and no state file is a repo nobody credited yet, not a failed read."""
+    github.create_repo("library", files={"README.md": "# Library\n"})
+    workdir = str(tmp_path / "deploy")
+    os.makedirs(workdir)
+    assert asyncio.run(repo_model.fetch_attribution_records(
+        GitHubService("token"), "ana", "library", "main", workdir)) is True
+    assert os.listdir(workdir) == []
+
+
+def test_a_repo_with_many_records_is_read_a_few_at_a_time(tmp_path):
+    """Review of #858: every record was read at once (asyncio.gather, no cap)."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    names = [f"{i:032x}.json" for i in range(20)]
+    reading = {"now": 0, "peak": 0}
+
+    class _ManyRecords:
+        async def get_repository_contents(self, owner, repo, path, branch="main"):
+            return [{"type": "file", "name": name} for name in names]
+
+        async def get_file_content(self, owner, repo, path, branch="main"):
+            reading["now"] += 1
+            reading["peak"] = max(reading["peak"], reading["now"])
+            await asyncio.sleep(0.01)
+            reading["now"] -= 1
+            return {"content": "{}"}
+
+    workdir = str(tmp_path / "deploy")
+    os.makedirs(workdir)
+    assert asyncio.run(repo_model.fetch_attribution_records(_ManyRecords(), "ana", "library", "main", workdir))
+    assert sorted(os.listdir(os.path.join(workdir, agent_trace.TRACE_DIRNAME))) == sorted(names)
+    assert reading["peak"] <= 4
+
+
+@pytest.mark.parametrize("trailer", ["AI-Tool: /x", "AI-Tool:   /"])
+def test_an_ai_tool_trailer_without_a_name_still_imports_the_repo(github, trailer):
+    """Review of b2dc50c8c: `AI-Tool: /x` raised IndexError in _external_ai_tool, outside any except,
+    so the repo could not be continued from at all."""
+    repo, _ = _repo_with_a_pushed_run(github)
+    github.commit_files(repo, {"src/app.py": "print('v2')\n"}, f"Fix\n\n{trailer}", author="bob")
+    imported = _import("ana", "library")
+    base = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    with open(os.path.join(base.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        [fix] = json.load(fh)["commits_since_run"]
+    assert fix["contributor"] == {"kind": "human", "login": "bob"}
+
+
+def test_a_push_whose_model_changed_only_its_export_date_makes_no_commit(github, tmp_path):
+    """pockindle@944d46f is a commit whose one change is buml/diagrams.json's exportedAt line: an
+    iteration with no work in it."""
+    repo, base = _model_repo(github)
+    workdir = tmp_path / "push"
+    workdir.mkdir()
+    for path, content in repo_model.model_files({**_envelope(), "exportedAt": "2026-11-26T14:04:47.803Z"}).items():
+        target = workdir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(workdir), commit_message="re-push",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert result["uploaded_files"] == []
+    assert github.ref(repo, "main") == base
+
+
+def test_a_push_whose_model_changed_only_its_editor_version_makes_no_commit(github, tmp_path):
+    """Review of #858: the editor stamps `editorVersion` on every export (projectExportUtils.ts
+    versionMetadata), so an editor upgrade alone made a commit with no work in it."""
+    repo, base = _model_repo(github)
+    workdir = tmp_path / "push"
+    workdir.mkdir()
+    for path, content in repo_model.model_files({**_envelope(), "editorVersion": "4.2.0"}).items():
+        target = workdir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(workdir), commit_message="re-push",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert result["uploaded_files"] == []
+    assert github.ref(repo, "main") == base
+
+
+def test_a_push_whose_model_check_github_does_not_answer_still_commits(github, monkeypatch, tmp_path):
+    """Review of #858: the export-stamp check reads the repo's model with no error handling, so one 5xx
+    on that extra read aborted every push that changed the model. The model now counts as changed."""
+    repo, base = _model_repo(github)
+    workdir = tmp_path / "push"
+    workdir.mkdir()
+    for path, content in repo_model.model_files(_envelope(_with_class(CLASS_DIAGRAM_MODEL, "Loan"))).items():
+        target = workdir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    read_file = GitHubService.get_file_content
+
+    async def get_file_content(self, owner, repo_name, path, branch="main", ref=None):
+        if path == repo_model.MODEL_FILE and ref == base:
+            raise _status_error(502)
+        return await read_file(self, owner, repo_name, path, branch, ref)
+
+    monkeypatch.setattr(GitHubService, "get_file_content", get_file_content)
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(workdir), commit_message="add Loan",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert repo_model.MODEL_FILE in result["uploaded_files"]
+    assert github.ref(repo, "main") != base

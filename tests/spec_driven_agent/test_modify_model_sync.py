@@ -499,7 +499,8 @@ def test_modify_model_sync_runs_on_an_openai_key(tmp_path, monkeypatch):
 def test_model_sync_failure_is_a_warning_in_the_trace_and_recipe(
         tmp_path, monkeypatch, caplog):
     """A failed model-sync call must not be silent: WARNING log, and the
-    reason in the run_start trace event and the saved recipe."""
+    reason in the run_start trace event and the saved recipe, as a code and a
+    fixed message: quizapplication@b72825e published the provider's raw 400 body."""
     import json
     import logging
 
@@ -507,7 +508,8 @@ def test_model_sync_failure_is_a_warning_in_the_trace_and_recipe(
 
     client, _ = _openai_client_like_the_api(monkeypatch, [])
     client._client.chat.completions.create.side_effect = Exception(
-        "Error code: 400 - invalid_request_error")
+        'Error code: 400 - {"error":{"message":"only `\\"auto\\"` is supported for `tool_choice`",'
+        '"type":"invalid_request_error"}}')
     orch = LLMOrchestrator(
         llm_client=client,
         domain_model=_make_domain(),
@@ -530,11 +532,13 @@ def test_model_sync_failure_is_a_warning_in_the_trace_and_recipe(
     with open(tmp_path / TRACE_FILENAME, encoding="utf-8") as f:
         events = [json.loads(line) for line in f if line.strip()]
     run_start = next(e for e in events if e["event"] == "run_start")
-    assert "invalid_request_error" in run_start["payload"]["model_sync_error"]
+    assert run_start["payload"]["model_sync_error"] == "request_rejected"
 
     with open(tmp_path / ".besser_recipe.json", encoding="utf-8") as f:
         recipe = json.load(f)
-    assert "invalid_request_error" in recipe["model_sync_error"]
+    assert recipe["model_sync_error_code"] == "request_rejected"
+    assert recipe["model_sync_error"] == "The provider rejected the call."
+    assert "tool_choice" not in json.dumps(recipe)
 
 
 def test_model_sync_falls_back_to_the_primary_when_the_key_cannot_reach_the_planning_model(
@@ -564,3 +568,154 @@ def test_model_sync_falls_back_to_the_primary_when_the_key_cannot_reach_the_plan
     assert orch._model_sync_error is None
     assert any("retrying on the primary" in r.getMessage() for r in caplog.records
                if r.levelno == logging.WARNING)
+
+
+_AUTO_ONLY = ('Error code: 400 - {"error":{"message":"only `\\"auto\\"` is supported for `tool_choice`",'
+              '"type":"invalid_request_error"}}')
+
+
+def test_model_sync_asks_again_without_a_forced_tool_when_the_provider_allows_only_auto(
+        tmp_path, monkeypatch):
+    """quizapplication (7 recipes) and TeachUsingAIVideo (2), free tier, lost every model sync to
+    'only "auto" is supported for tool_choice': the call is asked again with tool_choice auto."""
+    client, sent = _openai_client_like_the_api(monkeypatch, [{"name": "User", "attributes": []}])
+    answer = client._client.chat.completions.create.side_effect
+
+    def create(**kwargs):
+        sent.append(kwargs)
+        if "tool_choice" in kwargs:
+            raise Exception(_AUTO_ONLY)
+        return answer(**kwargs)
+
+    client._client.chat.completions.create.side_effect = create
+    orch = _make_orchestrator(tmp_path, client, source_export=_source_export())
+
+    orch._derive_and_apply_model_deltas("add user accounts")
+
+    assert "User" in _class_names(orch.domain_model)
+    assert orch._model_sync_error is None
+    assert orch._model_sync["status"] == "synced"
+    assert any("tool_choice" not in k for k in sent)
+
+
+def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
+    """modify_run._derive_and_apply_model_deltas returned silently when it skipped or found
+    nothing, and the recipe kept only a failure's code: pockindle's ClassDiagram hash stayed the
+    same over 13 commits with nothing saying whether a sync ran."""
+    from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_NOT_COVERED
+
+    orch = _make_orchestrator(tmp_path, _DeltaClient([{"name": "User", "attributes": []}]),
+                              source_export=_source_export())
+    orch._derive_and_apply_model_deltas("add users")
+    assert orch._model_sync == {"status": "synced", "reason": None, "added_classes": ["User"],
+                                "not_covered": list(MODEL_SYNC_NOT_COVERED)}
+
+    orch = _make_orchestrator(tmp_path, _DeltaClient([]))
+    orch._derive_and_apply_model_deltas("make it blue")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_classes")
+
+    orch = _make_orchestrator(tmp_path, _DeltaClient([{"name": "Book"}]))
+    orch._derive_and_apply_model_deltas("add books")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_classes")
+
+    class _Scripted:
+        model, planning_model = "m", None
+
+        def chat(self, **kwargs):
+            raise AssertionError("not called")
+
+    orch = _make_orchestrator(tmp_path, _Scripted())
+    orch._derive_and_apply_model_deltas("add auth")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("skipped", "client_unsupported")
+
+    client, _ = _openai_client_like_the_api(monkeypatch, [])
+    client._client.chat.completions.create.side_effect = Exception("Error code: 400 - bad request")
+    orch = _make_orchestrator(tmp_path, client)
+    orch._derive_and_apply_model_deltas("add auth")
+    assert orch._model_sync == {"status": "failed", "reason": "llm_error", "added_classes": [],
+                                "not_covered": list(MODEL_SYNC_NOT_COVERED), "error_code": "request_rejected"}
+
+
+def test_model_sync_without_a_class_diagram_is_not_applicable(tmp_path):
+    class _GuiModel:
+        modules = []
+
+    orch = LLMOrchestrator(
+        llm_client=_DeltaClient([]), gui_model=_GuiModel(), primary_kind="gui", output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    orch._derive_and_apply_model_deltas("add auth")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("not_applicable", "no_class_diagram")
+
+
+def test_the_recipe_records_the_model_sync_of_every_run(tmp_path, monkeypatch):
+    """A from-scratch run has no sync to do; a modify run's status reaches its recipe."""
+    import json
+
+    orch = _make_orchestrator(tmp_path, _DeltaClient([]))
+    orch._save_recipe("build a library", 1.0)
+    with open(tmp_path / ".besser_recipe.json", encoding="utf-8") as f:
+        assert json.load(f)["model_sync"]["status"] == "not_applicable"
+
+    orch = _make_orchestrator(tmp_path, _DeltaClient([{"name": "User", "attributes": []}]),
+                              source_export=_source_export())
+    _neutralise_modify_phases(monkeypatch, orch)
+    orch.modify("add user accounts")
+    with open(tmp_path / ".besser_recipe.json", encoding="utf-8") as f:
+        sync = json.load(f)["model_sync"]
+    assert (sync["status"], sync["added_classes"]) == ("synced", ["User"])
+
+
+# ----------------------------------------------------------------------
+# (f) the newest message is the change
+# ----------------------------------------------------------------------
+
+
+class _CountingClient(_DeltaClient):
+    """Keeps each prompt."""
+
+    def __init__(self, new_classes):
+        super().__init__(new_classes)
+        self.prompts = []
+
+    def chat(self, **kwargs):
+        self.prompts.append(kwargs["messages"][-1]["content"])
+        return super().chat(**kwargs)
+
+
+_FOLLOW_UP = (
+    "## The user's original request, verbatim\n\nA library app where members borrow books."
+    "\n\n## Subsequent user request, verbatim\n\n"
+    "This later request takes precedence where it changes earlier requirements.\n\nAdd a login page"
+)
+
+
+def test_model_sync_reads_the_newest_message_as_the_change(tmp_path):
+    """Live runs showed the whole hand-off (notes, original request, every earlier
+    follow-up) quoted as "this instruction", with nothing saying which part is new."""
+    client = _CountingClient([])
+    orch = _make_orchestrator(tmp_path, client, source_export=_source_export())
+
+    orch._derive_and_apply_model_deltas(_FOLLOW_UP)
+
+    [prompt] = client.prompts
+    change, context = prompt.split("The conversation so far (context only):", 1)
+    assert "newest message:\n\n'Add a login page'" in change
+    assert "members borrow books" not in change and "members borrow books" in context
+
+
+def test_a_failed_model_sync_reaches_the_run_summary():
+    """The failure was kept only as recipe.model_sync_error: BESSER_GENERATION.md, the summary a
+    pushed repo shows, said nothing, so buml/ silently stopped describing the code."""
+    from besser.spec_driven_agent.pipeline.modify_run import model_sync_record
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+        run_summary_markdown,
+    )
+
+    recipe = {"model_sync": model_sync_record("failed", "llm_error", error_code="request_rejected")}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
+    assert "- Model sync: failed (The provider rejected the call.)" in summary
+
+    recipe = {"model_sync": model_sync_record("synced", None, ["User"])}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
+    assert "- Model sync: added `User` to the class diagram" in summary

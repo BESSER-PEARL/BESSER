@@ -5,8 +5,8 @@ channel, agentic-profile token resolution, and ``AgenticEdge`` dispatch on the
 ``ComponentDependency`` wire type.
 
 Element or relationship data the metamodel rejects raises ``ConversionError``;
-unknown element types and dangling relationship endpoints are logged and
-skipped, as in the BPMN processor.
+unknown element types and dangling ordinary UML relationships are logged and
+skipped. An agentic dependency must identify both components.
 """
 
 import logging
@@ -16,6 +16,8 @@ from besser.BUML.metamodel.uml_component import (
     AgenticComponent,
     AgenticComponentModel,
     AgenticEdge,
+    AgenticEdgeKind,
+    CollaborationDirection,
     Component,
     ComponentDependency,
     ComponentElement,
@@ -26,16 +28,22 @@ from besser.BUML.metamodel.uml_component import (
     InterfaceProvided,
     InterfaceRequired,
     LLM,
-    Permission,
     RAG,
     Skill,
     Subsystem,
     Tool,
 )
+from besser.BUML.metamodel.uml_component._stereotypes import tokenise_component_stereotype
+from besser.utilities.web_modeling_editor.backend.services.converters.component_legacy import (
+    LEGACY_EDGE_KINDS,
+    drop_legacy_reverse_collaborations,
+    legacy_edge_successor,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
+    _PERMISSION_SUFFIX,
     agentic_edge_extra_tokens,
     apply_component_stereotype_tokens,
-    extract_permission_scopes,
     parse_agentic_edge_kind,
     parse_component_node_subtype,
     stereotype_has_agentic_tokens,
@@ -82,43 +90,19 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     relationships = model_data.get("relationships") or {}
     name = json_data.get("title") or "Generated_Component_Model"
 
-    permissions_by_scope: dict = {}
-    nodes_by_id: dict = _build_nodes(elements)
+    editor_ids = EditorIds()
+    nodes_by_id: dict = _build_nodes(elements, editor_ids)
     _reconstruct_containment(elements, nodes_by_id)
-    relationship_objects = _build_relationships(
-        relationships, nodes_by_id, permissions_by_scope,
-    )
+    relationships_set = set(_build_relationships(relationships, nodes_by_id, editor_ids))
 
     components = {obj for obj in nodes_by_id.values() if isinstance(obj, Component)}
     interfaces = {obj for obj in nodes_by_id.values() if isinstance(obj, Interface)}
-    permissions = set(permissions_by_scope.values())
-    relationships_set = set(relationship_objects)
-
-    # A diagram carrying any agentic element yields an AgenticComponentModel;
-    # a pure-UML diagram yields a plain ComponentModel. Skill / Tool count as
-    # agentic-notation vocabulary.
-    is_agentic = (
-        bool(permissions)
-        or any(isinstance(c, (AgenticComponent, Skill, Tool)) for c in components)
-        or any(isinstance(r, AgenticEdge) for r in relationships_set)
-    )
-    if is_agentic:
-        return AgenticComponentModel(
-            name=name,
-            components=components,
-            interfaces=interfaces,
-            permissions=permissions,
-            relationships=relationships_set,
-        )
-    return ComponentModel(
-        name=name,
-        components=components,
-        interfaces=interfaces,
-        relationships=relationships_set,
-    )
+    is_agentic = any(isinstance(c, (AgenticComponent, Skill, Tool)) for c in components)
+    model_type = AgenticComponentModel if is_agentic else ComponentModel
+    return model_type(name=name, components=components, interfaces=interfaces, relationships=relationships_set)
 
 
-def _build_nodes(elements: dict) -> dict:
+def _build_nodes(elements: dict, editor_ids: EditorIds) -> dict:
     """Pass 1 — create every element object, indexed by WME id."""
     nodes_by_id: dict = {}
     for elem_id, elem in elements.items():
@@ -143,6 +127,7 @@ def _build_nodes(elements: dict) -> dict:
             "displayStereotype": elem.get("displayStereotype", True),
             "wme_type": elem.get("type"),
         }
+        editor_ids.assign(obj, elem_id)
         nodes_by_id[elem_id] = obj
     return nodes_by_id
 
@@ -239,41 +224,25 @@ def _reconstruct_containment(elements: dict, nodes_by_id: dict) -> None:
             ) from exc
 
 
-def _build_relationships(relationships: dict, nodes_by_id: dict,
-                         permissions_by_scope: dict) -> list:
-    """Pass 3 — build relationship objects from the ``relationships`` map.
-
-    AgenticEdge dispatch and permission-suffix parsing happen here. Returns
-    a list of relationship objects (in iteration order); the caller wraps
-    them into the model's relationship set.
-    """
+def _build_relationships(relationships: dict, nodes_by_id: dict, editor_ids: EditorIds) -> list:
+    """Pass 3: build relationships after all referenced elements exist."""
     out: list = []
+    dangling_ownership = []
     for rel_id, rel in relationships.items():
         if not isinstance(rel, dict):
             raise ConversionError(
                 f"Component relationship '{rel_id}' must be an object, "
                 f"got {type(rel).__name__}."
             )
-        source_id = (rel.get("source") or {}).get("element")
-        target_id = (rel.get("target") or {}).get("element")
-        source = nodes_by_id.get(source_id)
-        target = nodes_by_id.get(target_id)
-        if source is None or target is None:
-            logger.warning(
-                "Component relationship %s has dangling endpoint(s) "
-                "(source=%s, target=%s); skipping.",
-                rel_id, source_id, target_id,
-            )
-            continue
         try:
-            obj = _build_component_relationship(
-                rel_id, rel, source, target, permissions_by_scope,
-            )
+            obj = _build_component_relationship(rel_id, rel, nodes_by_id)
         except (TypeError, ValueError) as exc:
             raise ConversionError(
                 f"Could not build Component relationship '{rel_id}': {exc}"
             ) from exc
         if obj is None:
+            if rel.get("type") in ("ComponentInterfaceProvided", "ComponentInterfaceRequired"):
+                dangling_ownership.append((rel_id, rel))
             continue
         obj.layout = {
             "id": rel_id,
@@ -285,24 +254,69 @@ def _build_relationships(relationships: dict, nodes_by_id: dict,
             "isManuallyLayouted": rel.get("isManuallyLayouted", False),
             "wme_type": rel.get("type"),
         }
+        editor_ids.assign(obj, rel_id)
         out.append(obj)
-    return out
+    if dangling_ownership:
+        # Skipping one of these links could turn an ambiguous dependency into shorthand.
+        capabilities = [edge for edge in out if isinstance(edge, AgenticEdge)
+                        and edge.kind in (AgenticEdgeKind.KNOWS, AgenticEdgeKind.USES)]
+        owners = {("ComponentInterfaceProvided", edge.target) for edge in capabilities}
+        owners.update(("ComponentInterfaceRequired", edge.source) for edge in capabilities)
+        for rel_id, rel in dangling_ownership:
+            owner = nodes_by_id.get((rel.get("source") or {}).get("element"))
+            if (rel["type"], owner) in owners:
+                target_id = (rel.get("target") or {}).get("element")
+                raise ConversionError(f"Component relationship '{rel_id}' on '{owner.name}' "
+                                      f"references missing capability interface '{target_id}'.")
+    return drop_legacy_reverse_collaborations(out)
 
 
-def _build_component_relationship(
-    rel_id: str, rel: dict, source, target, permissions_by_scope: dict,
-) -> Optional[ComponentRelationship]:
+def _build_component_relationship(rel_id: str, rel: dict, nodes_by_id: dict) -> Optional[ComponentRelationship]:
     """Build one relationship object from a WME edge dict.
 
     Branches on ``rel["type"]`` and (for ``ComponentDependency``) on the
     agentic-edge kind extracted from the stereotype. A plain relationship keeps
     its stereotype (e.g. «use») verbatim in ``stereotypes``; an AgenticEdge
-    keeps the tokens besides its kind and permission suffix.
+    keeps the tokens besides its kind.
     """
     rel_type = rel.get("type")
     name = rel.get("name") or ""
     stereotype = rel.get("stereotype") or ""
+    if not isinstance(stereotype, str):
+        raise TypeError("stereotype must be a string.")
+    if rel_type == "ComponentDependency":
+        stereotype = _migrate_legacy_edge_kind(rel_id, stereotype, rel, nodes_by_id)
     free_form = stereotype.split()
+    kind = parse_agentic_edge_kind(stereotype) if rel_type == "ComponentDependency" else None
+    if kind is not None and _PERMISSION_SUFFIX.search(stereotype):
+        # Permissions were retired; the editor strips the suffix when it loads the edge.
+        logger.warning("Component relationship %s: dropping the retired permission suffix from %r.",
+                       rel_id, stereotype)
+        stereotype = _PERMISSION_SUFFIX.sub(" ", stereotype)
+
+    if "interfaceBinding" in rel and kind is None:
+        raise ValueError("interfaceBinding belongs on a KNOWS or USES dependency.")
+
+    collaboration_direction = None
+    if "collaborationDirection" in rel:
+        if kind is not AgenticEdgeKind.COLLABORATES:
+            raise ValueError("collaborationDirection belongs on a COLLABORATES dependency.")
+        try:
+            collaboration_direction = CollaborationDirection(rel["collaborationDirection"])
+        except ValueError as exc:
+            raise ValueError("collaborationDirection must be 'directed' or 'reciprocal'.") from exc
+
+    source_ref, target_ref = rel.get("source") or {}, rel.get("target") or {}
+    if not isinstance(source_ref, dict) or not isinstance(target_ref, dict):
+        raise TypeError("source and target must be objects with element IDs.")
+    source_id, target_id = source_ref.get("element"), target_ref.get("element")
+    source, target = nodes_by_id.get(source_id), nodes_by_id.get(target_id)
+    if source is None or target is None:
+        detail = f"dangling endpoint(s) (source={source_id}, target={target_id})"
+        if kind is not None:
+            raise ValueError(detail)
+        logger.warning("Component relationship %s has %s; skipping.", rel_id, detail)
+        return None
 
     if rel_type == "ComponentInterfaceProvided":
         return InterfaceProvided(source=source, target=target, name=name,
@@ -311,15 +325,16 @@ def _build_component_relationship(
         return InterfaceRequired(source=source, target=target, name=name,
                                  stereotypes=free_form)
     if rel_type == "ComponentDependency":
-        kind = parse_agentic_edge_kind(stereotype)
         if kind is None:
             return ComponentDependency(source=source, target=target, name=name,
                                        stereotypes=free_form)
-        permissions = _resolve_permissions(stereotype, permissions_by_scope)
         return AgenticEdge(
             source=source, target=target, kind=kind,
-            permissions=permissions, name=name,
+            name=name,
             stereotypes=agentic_edge_extra_tokens(stereotype, kind),
+            interface_binding=(_resolve_interface_binding(rel["interfaceBinding"], nodes_by_id)
+                               if "interfaceBinding" in rel else None),
+            collaboration_direction=collaboration_direction,
         )
 
     logger.warning(
@@ -329,16 +344,39 @@ def _build_component_relationship(
     return None
 
 
-def _resolve_permissions(stereotype: str, permissions_by_scope: dict) -> list:
-    """Parse a ``{permission: scope1, scope2}`` suffix from an agentic-edge
-    stereotype string and resolve each scope to a deduped ``Permission``
-    instance. The dedup map is shared across the whole diagram.
+def _migrate_legacy_edge_kind(rel_id: str, stereotype: str, rel: dict, nodes_by_id: dict) -> str:
+    """Rename a retired «has» / «revises» token whose endpoints fit its successor kind.
+
+    «has» (agent -> skill) became «knows»; «revises» became «submits», which
+    only goes from a solution to a supervision agent. Other retired tokens stay
+    plain dependencies.
     """
-    out = []
-    for scope in extract_permission_scopes(stereotype):
-        permission = permissions_by_scope.get(scope)
-        if permission is None:
-            permission = Permission(name=scope, scope=scope)
-            permissions_by_scope[scope] = permission
-        out.append(permission)
-    return out
+    tokens = tokenise_component_stereotype(stereotype)
+    legacy = next((token for token in tokens if token in LEGACY_EDGE_KINDS), None)
+    source_ref, target_ref = rel.get("source"), rel.get("target")
+    if legacy is None or parse_agentic_edge_kind(stereotype) is not None or not (
+        isinstance(source_ref, dict) and isinstance(target_ref, dict)
+    ):
+        return stereotype
+    source, target = nodes_by_id.get(source_ref.get("element")), nodes_by_id.get(target_ref.get("element"))
+    successor = legacy_edge_successor(legacy, source, target)
+    if successor is None:
+        return stereotype
+    logger.warning("Component relationship %s: reading the retired kind %r as %r.",
+                   rel_id, legacy, successor.value)
+    return " ".join(successor.value if token == legacy else token for token in tokens)
+
+
+def _resolve_interface_binding(binding, nodes_by_id: dict) -> tuple[Interface, Interface]:
+    """Resolve the required and provided interface element IDs of a dependency."""
+    if not isinstance(binding, dict):
+        raise TypeError("interfaceBinding must be an object with required and provided interface IDs.")
+    required_id = binding.get("required")
+    provided_id = binding.get("provided")
+    if not isinstance(required_id, str) or not isinstance(provided_id, str):
+        raise TypeError("interfaceBinding must specify both required and provided interface IDs.")
+    required = nodes_by_id.get(required_id)
+    provided = nodes_by_id.get(provided_id)
+    if not isinstance(required, Interface) or not isinstance(provided, Interface):
+        raise ValueError("interfaceBinding required and provided IDs must refer to ComponentInterface elements.")
+    return required, provided

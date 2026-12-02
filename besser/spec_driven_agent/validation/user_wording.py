@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    MODEL_CONTRACT_UNCONFIRMED,
     OPEN_SINCE_PREVIOUS,
     REGRESSION_TO_CONFIRM,
     _TRUNCATION_NOTE_RE,
@@ -352,6 +353,10 @@ def user_finding(message: str) -> Finding:
         operation = f"{route.group('method')} {route.group('path')}" if route else "an operation"
         return Finding(f"The operation {operation} of the model is not implemented.", "operation_missing",
                        operation)
+    if lower.startswith(MODEL_CONTRACT_UNCONFIRMED):
+        return Finding("The class diagram has a problem the generated code had; that code was changed and nothing "
+                       "started the app, so it is not known whether it still does: "
+                       + _cut(text[len(MODEL_CONTRACT_UNCONFIRMED):], _MAX_REQUIREMENT))
     if lower.startswith("model contract:"):
         return Finding("The class diagram has a problem the generated code cannot resolve: "
                        + _cut(text[len("model contract:"):], _MAX_REQUIREMENT))

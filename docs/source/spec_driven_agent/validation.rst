@@ -576,7 +576,10 @@ they survive every Phase 3 pass.
   ``id`` (FastAPI and Django scaffolds), join table name clashes and class-typed
   attributes (FastAPI), and a root ``id`` attribute that is not the identifier
   (Django). A modify run knows its scaffold from the seed run and checks
-  everything at Phase 0.
+  everything at Phase 0. Each predicts that the scaffold does not load, so at
+  Phase 3 exit it is read again: it stays a blocker while the files the generator
+  wrote are unchanged, is dropped once the delivered app started, and is otherwise
+  not confirmed (the code was changed and nothing started it).
 - Other warnings (an attribute and an association end sharing a name, isolated
   classes, abstract classes without a concrete subclass, parts with several
   mandatory owners, duplicate associations) describe an app that is generated but

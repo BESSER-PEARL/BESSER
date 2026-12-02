@@ -288,6 +288,10 @@ _DID_NOT_RUN_NOTE_RE = _re.compile(
     r"^validation: (?P<check>.+?) did not run \((?P<reason>.*)\) - its checks were SKIPPED", _re.S)
 
 
+# A scaffold's model finding (``model contract:``) whose generated code was changed and that no
+# start of the app settled: the change may have fixed it.
+MODEL_CONTRACT_UNCONFIRMED = "validation unverified: model contract not re-checked:"
+
 # The reason of a ``runtime`` class no check can cover: the run built a server none starts.
 RUNTIME_NOT_CHECKABLE = "no check can start this kind of backend"
 # The reason of a ``runtime`` class an edit run could not set up: the backend's declared packages

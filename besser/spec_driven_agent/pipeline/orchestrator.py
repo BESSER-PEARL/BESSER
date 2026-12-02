@@ -191,6 +191,7 @@ from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_pla
 # Preserve established imports while lower-level consumers use these leaves.
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    MODEL_CONTRACT_UNCONFIRMED,
     PHASE3_SKIPPED,
     REQUIREMENTS_NOT_EXTRACTED,
     ValidationIssue,
@@ -663,6 +664,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Phase 3 replaces ``_validation_issues`` wholesale from
         # ``_collect_validation_issues``, which never re-derives these.
         self._model_contract_issues: list[ValidationIssue] = []
+        # The paths a fresh run's generator wrote and their revision right after Phase 1.
+        self._scaffold_output: tuple[frozenset[str], str] | None = None
         # True when Phase 3's repair was discarded because it ended
         # worse than it began; the recipe must not read as a clean fix.
         self._phase3_rolled_back = False
@@ -944,6 +947,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The scaffold's generator is known now: add the model findings that
         # only break what that generator emits.
         self._collect_model_contract_issues()
+        self._record_scaffold_output()
 
         # -- Phase 0.5: Stack-metadata floor (only when no Phase 1 ran) ---
         # When Phase 1 picked a Python generator (Django / FastAPI /
@@ -6202,11 +6206,44 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _settle_open_setup(self) -> None:
         """At Phase 3 exit, a ``verification setup:`` the agent left undone becomes what it now is:
         checks that did not run (``validation unverified:``). Rewritten once here, so the trace,
-        the recipe, the counts, telemetry and the report all read it the same way."""
+        the recipe, the counts, telemetry and the report all read it the same way. The scaffold's
+        model findings are re-read against the delivered tree here too."""
         self._validation_issues = [
             _classify_issue(dependencies_not_installed(issue.message))
             if issue.message.startswith("verification setup:") else issue
             for issue in self._validation_issues]
+        self._settle_scaffold_contract()
+
+    def _record_scaffold_output(self) -> None:
+        paths = frozenset(self.executor._generator_files)
+        self._scaffold_output = (paths, self._files_revision(paths.__contains__))
+
+    def _settle_scaffold_contract(self) -> None:
+        """Re-read each scaffold-family ``model contract:`` finding against the delivered tree.
+
+        Each predicts that the generator's output does not load. It stays a blocker while that
+        output is unchanged, is gone once the delivered app started, and is otherwise not
+        confirmed: the code was changed and no check started it.
+        """
+        prefixes = self._SCAFFOLD_CONTRACT_WARNING_PREFIXES.get(self._scaffold_family() or "", ())
+        stale = [issue for issue in self._model_contract_issues
+                 if issue.message.removeprefix("model contract:").strip().lower().startswith(prefixes)]
+        if not stale:
+            return
+        if self._scaffold_output is not None:
+            paths, revision = self._scaffold_output
+            if self._files_revision(paths.__contains__) == revision:
+                return
+        started = self._started_on_delivered_tree()
+        replaced = {issue.message: None if started else _classify_issue(
+                        MODEL_CONTRACT_UNCONFIRMED + " " + issue.message.removeprefix("model contract:").strip())
+                    for issue in stale}
+        logger.warning("Phase 3 exit: %d scaffold model finding(s) %s", len(stale),
+                       "dropped: the delivered app started" if started
+                       else "not confirmed: the code changed and nothing started it")
+        self._model_contract_issues = [i for i in self._model_contract_issues if i.message not in replaced]
+        settled = [replaced.get(issue.message, issue) for issue in self._validation_issues]
+        self._validation_issues = [issue for issue in settled if issue is not None]
 
     def _runtime_evidence(self) -> tuple[list[dict], list[dict]]:
         """The backends the probe started on the delivered tree, and the reports of the
@@ -6227,9 +6264,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 return False
         except Exception:
             logger.warning("Backend discovery failed; the app counts as never started", exc_info=True)
+        return not self._started_on_delivered_tree()
+
+    def _started_on_delivered_tree(self) -> bool:
+        """A probe boot or a ``test_api`` workflow that booted the app or passed, on the delivered tree."""
         booted, reports = self._runtime_evidence()
-        return not booted and not any(report.get("boot") == "ok" or report.get("status") == "passed"
-                                      for report in reports)
+        return bool(booted) or any(report.get("boot") == "ok" or report.get("status") == "passed"
+                                   for report in reports)
 
     def verification_gaps(self) -> list[tuple[str, str, bool]]:
         """Each class of checks that left no evidence at all on the delivered tree, with why.

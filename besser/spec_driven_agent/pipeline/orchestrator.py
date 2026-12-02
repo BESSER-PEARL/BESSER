@@ -94,7 +94,8 @@ from besser.spec_driven_agent.errors import (
     InvalidApiKeyError,
 )
 from besser.spec_driven_agent.planning.gap_analyzer import (
-    _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks, task_paths,
+    _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
+    derived_attributes, task_paths,
 )
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints, action_gap_tasks, action_implementation_issues, merge_action_tasks,
@@ -4432,10 +4433,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Its check only shows the handler is no longer a stub; the item asks for a test of it.
         tasks.extend({**task, "evidence": lambda key=task["_action_contract"]: self._action_route_tested(key)}
                      for task in action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
-        # No other check covers these two kinds of item (see _collect_task_issues).
-        tasks.extend({"text": text, "unchecked": True} for text in self._unenforced_rule_tasks())
+        # Only a passing workflow's checked result verifies these two kinds of item (see
+        # _collect_task_issues). An edit does not seed again one the previous run verified.
+        settled = self._seed_verified_tasks() if self._modify_mode else frozenset()
+        tasks.extend({"text": text, "unchecked": True, "evidence": lambda text=text: self._rule_refusal_seen(text)}
+                     for text in self._unenforced_rule_tasks() if text not in settled)
         if not self._modify_mode and self._scaffold_family() == "fastapi":
-            tasks.extend({"text": text, "unchecked": True} for text in derived_attribute_tasks(self.domain_model))
+            tasks.extend({"text": text, "unchecked": True, "evidence": self._derived_attributes_read}
+                         for text in derived_attribute_tasks(self.domain_model))
             # A path the user wrote must exist verbatim, whatever the planner judged.
             tasks.extend(requested_route_tasks(
                 self.output_dir, _requirements_ledger.original_request(self._instructions)))
@@ -4498,6 +4503,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 task.update(done=True, blocked=False, verification="evidence_checked")
                 task.pop("blocked_reason", None)
                 continue
+            if task.get("unchecked") and task.get("evidence") is not None and _evidence_holds(task["evidence"]):
+                # A passing workflow showed what it asks, whether or not the agent closed it.
+                task.update(done=True, blocked=False, verification="verified")
+                task.pop("blocked_reason", None)
+                continue
             text = task["text"]  # Verbatim: the fix prompt cites a requirement's exact text by id.
             verify = task.get("verify")
             try:
@@ -4522,19 +4532,51 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             )
         # A closed item whose check needs a test as well: verified only by a passing one.
         for task in self.executor.settle_evidence():
+            if task.get("unchecked"):
+                continue  # said below
             called = " ".join(task.get("_action_contract", ())[2:4]) or "its route"
             issues.append(
                 f"task unverified: task {task['id']} was implemented, not tested: {task['text']}. "
                 f"No passing test_api scenario called {called} on the current source."
             )
-        # An item seeded unchecked has no other check: a close on the model's word alone is said.
+        # An item seeded unchecked that no passing workflow showed: a close on the model's word alone is said.
         for task in self.executor.unverified_tasks():
             if task.get("unchecked"):
                 issues.append(
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
-                    f"{task['text']}. No other check covers this item."
+                    f"{task['text']}. No passing workflow showed it."
                 )
         return issues
+
+    def _passing_workflows(self) -> list[dict]:
+        """The ``test_api`` records, a modify run's replayed ones included, that passed on the current source."""
+        revision = self._workspace_revision()
+        return [record for record in [*self._api_scenarios.values(), *self._replayed_seed_workflows]
+                if record["revision"] == revision and record["report"].get("status") == "passed"]
+
+    def _rule_refusal_seen(self, text: str) -> bool:
+        """A passing workflow step expected a refusal and got one whose body names a modeled rule
+        ``text`` quotes: the refusal that rule's checklist item asks for."""
+        names = [constraint.name for constraint in getattr(self.domain_model, "constraints", None) or []
+                 if f"'{constraint.name}'" in text]
+        for record in self._passing_workflows() if names else ():
+            for response in record["report"].get("responses") or []:
+                status = response.get("status") if isinstance(response, dict) else None
+                if (isinstance(status, int) and 400 <= status < 500 and _asserted(record["scenario"], response)
+                        and any(name in json.dumps(response.get("json", response.get("text")), default=str)
+                                for name in names)):
+                    return True
+        return False
+
+    def _derived_attributes_read(self) -> bool:
+        """A passing workflow read each derived attribute of the model with a value its default
+        cannot give, in a response of its class's routes, and never sent it: it was computed."""
+        records = self._passing_workflows()
+        for cls, attr in derived_attributes(self.domain_model):
+            default = attr.default_value if attr.default_value is not None else _TYPE_ZERO.get(attr.type.name)
+            if not any(_computed_value_read(record, cls.name, attr.name, default) for record in records):
+                return False
+        return bool(records)
 
     def _unenforced_rule_tasks(self) -> list[str]:
         """One task per modeled OCL rule the generators could not enforce.
@@ -6845,6 +6887,48 @@ def _citation_outcome(verdicts: list[dict], checked: list[dict]) -> dict:
             reason = _check_reason(str(item.get("note") or ""))[1:-1]
             failures[str(item.get("id"))] = item.get(_requirements_ledger.EVIDENCE_UNLOCATED) or reason[:120]
     return {"citations": {"claimed": len(claimed), "verified": len(claimed) - len(failures)}, "failures": failures}
+
+
+# The value a generated column of a derived attribute without a model default starts with
+# (sql_alchemy helpers.py.j2); other types start as null.
+_TYPE_ZERO = {"int": 0, "float": 0, "str": "", "string": "", "bool": False}
+
+
+def _evidence_holds(evidence) -> bool:
+    try:
+        return bool(evidence())
+    except Exception:
+        return False  # The evidence could not be read: not shown.
+
+
+def _computed_value_read(record: dict, class_name: str, attribute: str, default) -> bool:
+    """A 2xx response of ``record`` on ``class_name``'s routes holds ``attribute`` with a value
+    other than null and ``default``, and no request of the workflow sent that attribute."""
+    def values(node):
+        if isinstance(node, dict):
+            if attribute in node:
+                yield node[attribute]
+            for value in node.values():
+                yield from values(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from values(value)
+
+    requests = (record.get("scenario") or {}).get("requests") or []
+    if any(attribute in json.dumps(request.get("json") or request.get("form") or {}, default=str)
+           for request in requests if isinstance(request, dict)):
+        return False
+    owner = class_name.lower()
+    for response in record["report"].get("responses") or []:
+        status = response.get("status") if isinstance(response, dict) else None
+        segments = [part.replace("-", "").replace("_", "").lower()
+                    for part in str(response.get("path", "") if isinstance(response, dict) else "").split("?")[0].split("/")
+                    if part]
+        if (isinstance(status, int) and 200 <= status < 300 and owner in segments[:2]
+                and not response.get("truncated")
+                and any(value is not None and value != default for value in values(response.get("json")))):
+            return True
+    return False
 
 
 def _asserted(scenario: dict, response: dict) -> bool:

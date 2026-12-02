@@ -1738,6 +1738,25 @@ def test_a_push_whose_model_changed_only_its_export_date_makes_no_commit(github,
     assert github.ref(repo, "main") == base
 
 
+def test_a_push_whose_model_changed_only_its_editor_version_makes_no_commit(github, tmp_path):
+    """Review of #858: the editor stamps `editorVersion` on every export (projectExportUtils.ts
+    versionMetadata), so an editor upgrade alone made a commit with no work in it."""
+    repo, base = _model_repo(github)
+    workdir = tmp_path / "push"
+    workdir.mkdir()
+    for path, content in repo_model.model_files({**_envelope(), "editorVersion": "4.2.0"}).items():
+        target = workdir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(workdir), commit_message="re-push",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert result["uploaded_files"] == []
+    assert github.ref(repo, "main") == base
+
+
 def test_a_push_whose_model_check_github_does_not_answer_still_commits(github, monkeypatch, tmp_path):
     """Review of #858: the export-stamp check reads the repo's model with no error handling, so one 5xx
     on that extra read aborted every push that changed the model. The model now counts as changed."""

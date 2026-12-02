@@ -93,7 +93,7 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   recorded no diagrams). For ``run_export`` that is the model the run ended
   with: the diagrams it read, with the class diagram its model sync changed.
 - A push whose ``buml/diagrams.json`` differs from the repository's only in
-  ``exportedAt``, ``besserVersion`` or ``besserBuild`` leaves that file as it
+  ``exportedAt``, ``editorVersion``, ``besserVersion`` or ``besserBuild`` leaves that file as it
   is, so a push with no other change makes no commit.
 - The ``besser`` topic on the repository, which is how the repo browser lists
   BESSER projects first.

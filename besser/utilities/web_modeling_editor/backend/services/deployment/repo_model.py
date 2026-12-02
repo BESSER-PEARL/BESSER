@@ -274,8 +274,8 @@ def _without_writer_stamp(document):
     return {key: value for key, value in document.items() if key not in _WRITER_STAMP_KEYS}
 
 
-# Top-level envelope keys that change on every export, not with the model.
-_EXPORT_STAMP_KEYS = ("exportedAt", *_WRITER_STAMP_KEYS)
+# Top-level envelope keys that change on every export or editor release, not with the model.
+_EXPORT_STAMP_KEYS = ("exportedAt", "editorVersion", *_WRITER_STAMP_KEYS)
 
 
 def same_model_file(old_text: Optional[str], new_content: bytes) -> bool:

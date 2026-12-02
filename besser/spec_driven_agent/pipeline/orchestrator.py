@@ -3428,6 +3428,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._runtime_probe_cache = (revision, list(issues))
         return issues
 
+    def _exercised_calls(self) -> set[tuple]:
+        """``(backend, method, path)`` of each call a passing scenario made on the current source
+        that acted: a 2xx whose body says the call did not act, or was cut, is not such a call."""
+        from besser.spec_driven_agent.validation.api_probe import declares_failure
+
+        revision = self._workspace_revision()
+        return {
+            (record["report"].get("backend"), response.get("method"), str(response.get("path", "")))
+            for record in self._api_scenarios.values()
+            if record["revision"] == revision and record["report"].get("status") == "passed"
+            for response in record["report"].get("responses", [])
+            if isinstance(response.get("status"), int)
+            and 200 <= response["status"] < 300
+            and not response.get("truncated")
+            and not declares_failure(response.get("json"))
+        }
+
+    def _action_route_tested(self, contract) -> bool:
+        """A passing ``test_api`` scenario on the current source called this action task's route."""
+        from besser.spec_driven_agent.planning.mutation_inventory import route_serves
+
+        method, route = contract[2], contract[3]
+        prefix = next((item.router_prefix or "" for item in self._expected_action_endpoints()
+                       if (item.path, item.function, item.http_method, item.route) == tuple(contract)), "")
+        return any(called == method and route_serves(prefix + route, called_path)
+                   for _backend, called, called_path in self._exercised_calls())
+
     def _apply_scenario_evidence(self, raw: list[str]) -> list[str]:
         """Retire probe unknowns a retained ``test_api`` workflow actually proved.
 
@@ -3439,7 +3466,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         never a blocker.
         """
         from besser.spec_driven_agent.planning.mutation_inventory import route_serves
-        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths, declares_failure
+        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 
         revision = self._workspace_revision()
         current = [record for record in self._api_scenarios.values()
@@ -3447,18 +3474,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         confirmed = {(record["report"].get("backend"), path)
                      for record in current
                      for path in confirmed_create_paths(record["report"])}
-        # An action route a passing current scenario exercised end-to-end: a
-        # 2xx whose body says the call did not act, or was cut, is not such a call.
-        exercised = {
-            (record["report"].get("backend"), str(response.get("path", "")))
-            for record in current if record["report"].get("status") == "passed"
-            for response in record["report"].get("responses", [])
-            if response.get("method") == "POST"
-            and isinstance(response.get("status"), int)
-            and 200 <= response["status"] < 300
-            and not response.get("truncated")
-            and not declares_failure(response.get("json"))
-        }
+        exercised = {(backend, path) for backend, method, path in self._exercised_calls() if method == "POST"}
 
         def settled(match, evidence) -> bool:
             # The probe prints the route template; a scenario records the path it called.
@@ -4317,7 +4333,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The requirements judge checks it in Phase 3 (agent_data); a modify
             # run's app already has an agent, so only the judge applies there.
             tasks.append(AGENT_DOMAIN_TASK.format(agent=self.agent_model.name))
-        tasks.extend(action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
+        # Its check only shows the handler is no longer a stub; the item asks for a test of it.
+        tasks.extend({**task, "evidence": lambda key=task["_action_contract"]: self._action_route_tested(key)}
+                     for task in action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
         # No other check covers these two kinds of item (see _collect_task_issues).
         tasks.extend({"text": text, "unchecked": True} for text in self._unenforced_rule_tasks())
         if not self._modify_mode and self._scaffold_family() == "fastapi":
@@ -4405,6 +4423,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             issues.append(
                 f"task unverified: task {task['id']} was not confirmed: {text}.{blocked} "
                 f"{_named_file_edits(task, self.output_dir)}Nothing closed it; the other checks still cover the app."
+            )
+        # A closed item whose check needs a test as well: verified only by a passing one.
+        for task in self.executor.settle_evidence():
+            called = " ".join(task.get("_action_contract", ())[2:4]) or "its route"
+            issues.append(
+                f"task unverified: task {task['id']} was implemented, not tested: {task['text']}. "
+                f"No passing test_api scenario called {called} on the current source."
             )
         # An item seeded unchecked has no other check: a close on the model's word alone is said.
         for task in self.executor.unverified_tasks():

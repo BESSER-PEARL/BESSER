@@ -355,7 +355,10 @@ reading a trace and wondering why a run did what it did.
        again with the same blockers on an unchanged tree. While an open
        machine-checked item has nudges left, such a repeat spends one of them
        instead; a blocker report that changed costs none. The harness closes an item itself when its check
-       passes, and refuses ``done`` while the check fails; the model closes
+       passes, and refuses ``done`` while the check fails. A model action's check
+       only shows its handler is no longer a stub, so that item counts as verified
+       only once a passing ``test_api`` scenario on the final source called its
+       route; otherwise it is listed as implemented, not tested. The model closes
        an item without a check with ``task_list(done=[...])``, without
        quoting code. An edit to a file the item names never closes it. Work
        the model cannot finish is recorded with ``blocked`` and

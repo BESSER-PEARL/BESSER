@@ -764,7 +764,8 @@ severity a finding was built or stored with:
   and the runtime gate's "no runtime evidence at all" when nothing started the
   app on the delivered tree;
 - ``task unverified:`` — a checklist item no check and no ``task_list`` close
-  settled;
+  settled, or a model action's item whose handler is implemented but that no
+  passing ``test_api`` scenario on the final source called;
 - ``open since the previous version:`` and ``regression to confirm:`` — on a
   modify run, a defect the previous version already had, and a workflow that
   passed on the previous version and fails now (see

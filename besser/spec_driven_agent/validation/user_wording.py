@@ -83,10 +83,12 @@ _ACTION_CALLING = re.compile(r"failure calling (?P<action>\w+) on a (?P<entity>\
 _ACTION_ENTITY = re.compile(r"the (?P<entity>\w+) created one request earlier")
 _SCENARIO = re.compile(r"^api scenario: (?P<id>.+?) failed:")
 _SEED_WORKFLOW = re.compile(re.escape(REGRESSION_TO_CONFIRM) + r"api scenario (?P<id>.+?) passed on the previous version")
-_TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked): "
+_TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked"
+                   r"|was implemented, not tested): "
                    r"(?P<text>.*?)\.(?: |$)", re.S)
 # What an unconfirmed item's message says about it, said for the user.
 _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it done)"),
+               ("was implemented, not tested", " (implemented; no test called it)"),
                ("Every file it names was edited", " (its files were edited)"),
                ("Some of the files it names were edited", " (some of its files were edited)"),
                ("The files it names were not touched", " (its files were not touched)"))

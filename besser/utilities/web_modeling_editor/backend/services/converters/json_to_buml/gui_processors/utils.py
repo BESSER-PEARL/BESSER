@@ -215,11 +215,11 @@ def extract_text_content(component: Dict[str, Any]) -> str:
         return str(text).strip() if text else ""
 
     content = ""
-    # Direct content if present
-    if component.get("content"):
+    children = component.get("components", []) or []
+    # GrapesJS renders a component's own content only when it has no children (#821)
+    if component.get("content") and not children:
         content += str(component.get("content"))
     # Recursively extract from all nested children
-    children = component.get("components", []) or []
     for child in children:
         if not isinstance(child, dict):
             continue

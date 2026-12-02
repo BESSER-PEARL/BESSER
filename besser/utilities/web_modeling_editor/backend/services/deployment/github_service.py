@@ -441,7 +441,12 @@ class GitHubService:
             unchanged = old and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))
             if not unchanged and old and path == MODEL_FILE:
                 # A new export stamp alone is no change: it would make a commit with no work in it.
-                current = await self.get_file_content(owner, repo_name, path, ref=parent_sha)
+                try:
+                    current = await self.get_file_content(owner, repo_name, path, ref=parent_sha)
+                except httpx.HTTPError:
+                    logger.warning("Could not read %s of %s/%s; pushing it as changed", path, owner, repo_name,
+                                   exc_info=True)
+                    current = None
                 unchanged = same_model_file(current and current.get("content"), content)
             if unchanged and old["mode"] == mode:
                 continue

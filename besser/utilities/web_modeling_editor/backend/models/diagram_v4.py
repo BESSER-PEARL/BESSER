@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 # Version of the schema file, not of the model format (that is ``version`` = "4.x.y" on a model).
 # Bump the major on a change that rejects JSON the previous schema accepted, else the minor.
-DIAGRAM_SCHEMA_VERSION = "1.2.0"
+DIAGRAM_SCHEMA_VERSION = "1.3.0"
 
 V4_MODEL_VERSION_PATTERN = r"^4\."
 
@@ -263,6 +263,27 @@ class ClassDiagram(_Diagram):
 # ObjectDiagram and UserDiagram
 # ---------------------------------------------------------------------------
 
+class PersonalizationSpec(_Open):
+    """UserDiagram personalization rules of a profile box or an attribute row. Each part is an open
+    object of the editor's choices (e.g. ``presentation.language``, ``presentation.conversationalTone``,
+    ``modality.outputModalities``, ``content.adaptContentToUserProfile``, ``gui.modality.readAloud``)."""
+
+    presentation: dict[str, Any] | None = None
+    modality: dict[str, Any] | None = None
+    content: dict[str, Any] | None = None
+    gui: dict[str, Any] | None = None
+
+
+class ProfilePersonalizationRule(_Open):
+    """One rule set of a ``User`` profile, captured by the editor before it merges boxes."""
+
+    source: Literal["profile", "box", "attribute"] | None = None
+    elementId: str | None = Field(default=None, description="Id of the box or row the rules were set on.")
+    className: str | None = None
+    attribute: str | None = Field(default=None, description="source 'attribute' only: the row's text.")
+    rules: PersonalizationSpec | None = None
+
+
 class ObjectSlot(_Open):
     id: str
     name: str
@@ -272,6 +293,8 @@ class ObjectSlot(_Open):
     defaultValue: Any = None
     visibility: Visibility | None = None
     attributeOperator: str | None = Field(default=None, description="UserDiagram rows; the backend writes '=='.")
+    personalization: PersonalizationSpec | None = Field(
+        default=None, description="UserDiagram rows: rules that apply when this criterion matches.")
 
 
 class ObjectData(_NamedData):
@@ -280,6 +303,13 @@ class ObjectData(_NamedData):
     attributes: list[ObjectSlot] = Field(default_factory=list)
     methods: list[ObjectSlot] = Field(default_factory=list)
     icon: str | None = None
+    displayLabel: str | None = Field(
+        default=None, description="UserDiagram: header shown instead of the name (attribute palette chips).")
+    personalization: PersonalizationSpec | None = Field(
+        default=None, description="UserDiagram: profile-level rules (on the root ``User`` box) or box-level rules.")
+    profilePersonalizationRules: list[ProfilePersonalizationRule] | None = Field(
+        default=None, description="UserDiagram, root ``User`` box: every rule of the profile, captured before the "
+                                  "editor merges boxes; read instead of walking the boxes when present.")
 
 
 class ObjectNode(_Node):
@@ -739,13 +769,33 @@ class InterfaceNode(_Node):
 
 
 class StereotypedEdgeData(EdgeData):
-    stereotype: str | None = Field(default=None, description="e.g. 'delegates {permission: repo:write}'.")
+    stereotype: str | None = Field(default=None, description="e.g. 'supervises' or '«use»'.")
+
+
+class InterfaceBinding(_Open):
+    """The interfaces a KNOWS / USES dependency connects: node ids of two ``componentInterface`` nodes."""
+
+    required: str = Field(description="Interface the dependency's source requires.")
+    provided: str = Field(description="Interface the dependency's target provides.")
+
+
+class ComponentEdgeData(StereotypedEdgeData):
+    """``stereotype`` holds a ComponentDependency's agentic kind: ``knows``, ``uses``, ``supervises``,
+    ``submits`` or ``collaborates`` (the retired ``has`` / ``revises`` and a ``{permission: ...}`` suffix
+    are still read)."""
+
+    interfaceBinding: InterfaceBinding = Field(
+        default=None, description="ComponentDependency with kind knows or uses only; omit for the "
+                                  "single-interface shorthand. Never null.")
+    collaborationDirection: Literal["directed", "reciprocal"] = Field(
+        default=None, description="ComponentDependency with kind collaborates only; omitted means a legacy "
+                                  "reciprocal collaboration. Never null.")
 
 
 class ComponentEdge(_Edge):
     type: Literal["ComponentDependency", "ComponentProvidedInterface", "ComponentRequiredInterface",
                   "ComponentRequiredQuarterInterface", "ComponentRequiredThreeQuarterInterface"]
-    data: StereotypedEdgeData = Field(default_factory=StereotypedEdgeData)
+    data: ComponentEdgeData = Field(default_factory=ComponentEdgeData)
 
 
 class ComponentDiagram(_Diagram):

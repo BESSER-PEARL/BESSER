@@ -895,13 +895,35 @@ type UserModelNameData = {
   description?: string;
   fillColor?: string; strokeColor?: string; textColor?: string;
   icon?: string;
+  displayLabel?: string;         // header shown instead of the name (attribute palette chips)
+  personalization?: PersonalizationSpec;  // profile-level (root `User` box) or box-level rules
+  profilePersonalizationRules?: ProfilePersonalizationRule[];  // root `User` box only, see below
 };
 
 type UserModelAttribute = {
   id: string;
-  name: string;
+  name: string;                  // "attr <op> value", e.g. "age > 65", or a bare name with `value`
   attributeType?: string;
   defaultValue?: unknown;
+  attributeOperator?: '<' | '<=' | '==' | '>=' | '>';
+  personalization?: PersonalizationSpec;  // rules that apply when this criterion matches
+};
+
+// Each part is an open object of the editor's choices (personalization-spec.ts).
+type PersonalizationSpec = {
+  presentation?: { language?: string; conversationalTone?: string; explanationStyle?: string;
+                   languageComplexity?: string; sentenceLength?: string; /* size, font, ... */ };
+  modality?: { inputModalities?: string[]; outputModalities?: string[]; /* voice ... */ };
+  content?: { adaptContentToUserProfile?: boolean };
+  gui?: { presentation?: object; content?: object; modality?: { readAloud?: boolean } };
+};
+
+type ProfilePersonalizationRule = {
+  source: 'profile' | 'box' | 'attribute';
+  elementId: string;             // the box node id or the row id
+  className: string;
+  attribute?: string;            // source 'attribute': the row's name
+  rules: PersonalizationSpec;
 };
 ```
 
@@ -928,6 +950,20 @@ type UserModelAttribute = {
 - Comments linked to user objects are kept on the request's object model,
   never on the module-level user reference model, which is shared by every
   request.
+- A profile is a root `User` box (`data.className: "User"`) and the boxes
+  reachable from it over `UserModelLink` edges without passing another `User`
+  box; a canvas may hold several. The profile's name is the value of its
+  `name` row (`name = Frenchguy`); a profile without one is a validation
+  warning, and `missing_user_name_fields` in the `/validate-diagram` response
+  lists the `User` node ids that lack the row.
+- The editor draws `User -> Disability` / `User -> Skill` directly; the hidden
+  grouping classes `Accessibility` / `Competence` are inserted by the backend
+  (`reinject_hidden_containers`) before the object model is built.
+- Personalization rules: `data.personalization` on a box and
+  `personalization` on a row. The root `User` box may carry
+  `profilePersonalizationRules`, the list the editor captured before merging
+  same-class boxes; when present the backend reads it instead of walking the
+  boxes. The generated profile document gets them as `personalizationRules`.
 - The reference metamodel JSON (`usermetamodel_buml_short.json`) is bundled
   in the new lib at `services/userMetaModel/usermetamodel.json` — backend
   remains the OCL validation authority.
@@ -1263,8 +1299,8 @@ converters `json_to_buml/component_diagram_processor.py` and
   `stereotype`; an empty string when absent). The backend tokenises it
   (`services/converters/stereotype_tokens.py`): `skill` / `tool` / `llm` /
   `db` / `rag` pick the `Skill` / `Tool` / `LLM` / `Database` / `RAG` class,
-  an agent-category token (`solution`, `supervision`, `collaboration`, `consensus`)
-  makes an `AgenticComponent`, a locality token (`local`, `external`, `hybrid`) sets
+  an agent-category token (`none`, `solution`, `supervision`, `collaboration`, `consensus`;
+  one per node, and not together with a subtype token) makes an `AgenticComponent`, a locality token (`local`, `external`, `hybrid`) sets
   `locality`; every other token (including the editor defaults `component` /
   `subsystem`) is kept and re-emitted. The backend always emits
   `stereotype` on `component` / `componentSubsystem` (empty when none).
@@ -1280,7 +1316,7 @@ converters `json_to_buml/component_diagram_processor.py` and
 
 | v3 `type` | v4 `edge.type` | B-UML |
 |-----------|----------------|-------|
-| `ComponentDependency` | `ComponentDependency` | `ComponentDependency`, or `AgenticEdge` when `data.stereotype` carries an agentic-edge kind (`delegates`, `supervises`, `revises`, `collaborates`, `has`, `uses`, `granted`, `implements`) |
+| `ComponentDependency` | `ComponentDependency` | `ComponentDependency`, or `AgenticEdge` when `data.stereotype` carries an agentic-edge kind (`knows`, `uses`, `supervises`, `submits`, `collaborates`) |
 | `ComponentInterfaceProvided` | `ComponentProvidedInterface` | `InterfaceProvided` |
 | `ComponentInterfaceRequired` (+ `Quarter` / `ThreeQuarter`) | `ComponentRequiredInterface` (+ `ComponentRequiredQuarterInterface` / `ComponentRequiredThreeQuarterInterface`) | `InterfaceRequired`; the drawn variant is kept in the layout and re-emitted |
 
@@ -1289,14 +1325,28 @@ converters `json_to_buml/component_diagram_processor.py` and
 {
   name?: string;               // backend reads name, falls back to label; emits both
   label?: string;
-  stereotype?: string;         // v3 relationship `stereotype`, verbatim; e.g. "delegates {permission: repo:write}"
+  stereotype?: string;         // v3 relationship `stereotype`, verbatim; e.g. "supervises" or "«use»"
   isManuallyLayouted?: boolean;
   points: IPoint[];
+  // ComponentDependency only (v3: the same keys on the relationship); never null when present:
+  interfaceBinding?: { required: string; provided: string };  // kind knows / uses: componentInterface node ids
+  collaborationDirection?: 'directed' | 'reciprocal';         // kind collaborates; omitted = legacy reciprocal
 }
 ```
 
-An agentic-edge stereotype may end with a `{permission: scope1, scope2}`
-suffix; the backend re-emits the scopes sorted.
+The agentic profile changed in BESSER 8.11 (schema 1.3.0): the kinds are
+`knows`, `uses`, `supervises`, `submits`, `collaborates`, with role rules per
+kind and one collaboration per unordered pair of agents. Older diagrams are
+still read: a `{permission: ...}` suffix on a typed dependency is dropped with
+a warning; `has` from an agent to a skill reads as `knows` and `revises` from
+a solution to a supervision agent as `submits`; other retired kinds
+(`delegates`, `granted`, `implements`, ...) stay plain dependencies with the
+kind as their stereotype; two direction-less `collaborates` edges between the
+same agents in opposite directions load as one. A typed dependency with a
+missing end, an `interfaceBinding` that does not name two `componentInterface`
+nodes, an `interfaceBinding` / `collaborationDirection` on another kind, or a
+provided / required edge to a missing interface of a bound capability is a
+conversion error.
 
 ## DeploymentDiagram
 

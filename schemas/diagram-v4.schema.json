@@ -4060,7 +4060,7 @@
       "additionalProperties": true,
       "properties": {
         "data": {
-          "$ref": "#/$defs/StereotypedEdgeData"
+          "$ref": "#/$defs/ComponentEdgeData"
         },
         "id": {
           "title": "Id",
@@ -4117,6 +4117,85 @@
         "type"
       ],
       "title": "ComponentEdge",
+      "type": "object"
+    },
+    "ComponentEdgeData": {
+      "additionalProperties": true,
+      "description": "``stereotype`` holds a ComponentDependency's agentic kind: ``knows``, ``uses``, ``supervises``,\n``submits`` or ``collaborates`` (the retired ``has`` / ``revises`` and a ``{permission: ...}`` suffix\nare still read).",
+      "properties": {
+        "collaborationDirection": {
+          "default": null,
+          "description": "ComponentDependency with kind collaborates only; omitted means a legacy reciprocal collaboration. Never null.",
+          "enum": [
+            "directed",
+            "reciprocal"
+          ],
+          "title": "Collaborationdirection",
+          "type": "string"
+        },
+        "interfaceBinding": {
+          "$ref": "#/$defs/InterfaceBinding",
+          "default": null,
+          "description": "ComponentDependency with kind knows or uses only; omit for the single-interface shorthand. Never null."
+        },
+        "isManuallyLayouted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ismanuallylayouted"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "stereotype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "e.g. 'supervises' or '«use»'.",
+          "title": "Stereotype"
+        }
+      },
+      "title": "ComponentEdgeData",
       "type": "object"
     },
     "ComponentNode": {
@@ -4725,6 +4804,28 @@
         }
       },
       "title": "EdgeData",
+      "type": "object"
+    },
+    "InterfaceBinding": {
+      "additionalProperties": true,
+      "description": "The interfaces a KNOWS / USES dependency connects: node ids of two ``componentInterface`` nodes.",
+      "properties": {
+        "provided": {
+          "description": "Interface the dependency's target provides.",
+          "title": "Provided",
+          "type": "string"
+        },
+        "required": {
+          "description": "Interface the dependency's source requires.",
+          "title": "Required",
+          "type": "string"
+        }
+      },
+      "required": [
+        "required",
+        "provided"
+      ],
+      "title": "InterfaceBinding",
       "type": "object"
     },
     "InterfaceNode": {
@@ -6277,6 +6378,19 @@
           "default": null,
           "title": "Description"
         },
+        "displayLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UserDiagram: header shown instead of the name (attribute palette chips).",
+          "title": "Displaylabel"
+        },
         "fillColor": {
           "anyOf": [
             {
@@ -6323,6 +6437,34 @@
         "name": {
           "title": "Name",
           "type": "string"
+        },
+        "personalization": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonalizationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UserDiagram: profile-level rules (on the root ``User`` box) or box-level rules."
+        },
+        "profilePersonalizationRules": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ProfilePersonalizationRule"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UserDiagram, root ``User`` box: every rule of the profile, captured before the editor merges boxes; read instead of walking the boxes when present.",
+          "title": "Profilepersonalizationrules"
         },
         "strokeColor": {
           "anyOf": [
@@ -6783,6 +6925,18 @@
           "title": "Name",
           "type": "string"
         },
+        "personalization": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonalizationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UserDiagram rows: rules that apply when this criterion matches."
+        },
         "value": {
           "default": null,
           "title": "Value"
@@ -6888,6 +7042,66 @@
       "title": "PackageNode",
       "type": "object"
     },
+    "PersonalizationSpec": {
+      "additionalProperties": true,
+      "description": "UserDiagram personalization rules of a profile box or an attribute row. Each part is an open\nobject of the editor's choices (e.g. ``presentation.language``, ``presentation.conversationalTone``,\n``modality.outputModalities``, ``content.adaptContentToUserProfile``, ``gui.modality.readAloud``).",
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "gui": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gui"
+        },
+        "modality": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Modality"
+        },
+        "presentation": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Presentation"
+        }
+      },
+      "title": "PersonalizationSpec",
+      "type": "object"
+    },
     "Point": {
       "additionalProperties": true,
       "properties": {
@@ -6971,6 +7185,80 @@
         "predefinedType"
       ],
       "title": "PredefinedTransition",
+      "type": "object"
+    },
+    "ProfilePersonalizationRule": {
+      "additionalProperties": true,
+      "description": "One rule set of a ``User`` profile, captured by the editor before it merges boxes.",
+      "properties": {
+        "attribute": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "source 'attribute' only: the row's text.",
+          "title": "Attribute"
+        },
+        "className": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Classname"
+        },
+        "elementId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of the box or row the rules were set on.",
+          "title": "Elementid"
+        },
+        "rules": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonalizationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "profile",
+                "box",
+                "attribute"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "title": "ProfilePersonalizationRule",
       "type": "object"
     },
     "Size": {
@@ -7910,7 +8198,7 @@
             }
           ],
           "default": null,
-          "description": "e.g. 'delegates {permission: repo:write}'.",
+          "description": "e.g. 'supervises' or '«use»'.",
           "title": "Stereotype"
         }
       },
@@ -8328,7 +8616,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it.",
-  "diagramSchemaVersion": "1.2.0",
+  "diagramSchemaVersion": "1.3.0",
   "oneOf": [
     {
       "$ref": "#/$defs/ClassDiagram"

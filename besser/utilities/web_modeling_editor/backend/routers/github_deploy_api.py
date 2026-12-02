@@ -18,7 +18,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
 from pydantic import BaseModel, Field, field_validator
 
-from besser.utilities.path_utils import is_repo_json_path
+from besser.utilities.path_utils import is_repo_json_path, safe_join
 from besser.utilities.secret_redaction import redact_credentials, sanitize_config
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
@@ -299,7 +299,7 @@ async def deploy_webapp_to_github(
                 os.makedirs(buml_dir, exist_ok=True)
                 try:
                     agent_slug_name = agent_slug(agent_model.name)
-                    agent_model_to_code(agent_model, os.path.join(buml_dir, f"agent_model_{agent_slug_name}.py"))
+                    agent_model_to_code(agent_model, safe_join(buml_dir, f"agent_model_{agent_slug_name}.py"))
                 except Exception:
                     logger.warning("Failed to export agent B-UML model — continuing without it", exc_info=True)
 
@@ -487,7 +487,7 @@ async def deploy_webapp_to_github(
                 gui_model_to_code(model=gui_model, file_path=os.path.join(buml_dir, "gui_model.py"), domain_model=buml_model)
                 for ag in agent_models:
                     slug = agent_slug(ag.name)
-                    agent_model_to_code(ag, os.path.join(buml_dir, f"agent_model_{slug}.py"))
+                    agent_model_to_code(ag, safe_join(buml_dir, f"agent_model_{slug}.py"))
             except Exception:
                 logger.warning("Failed to export B-UML models — continuing without them", exc_info=True)
 

@@ -132,3 +132,21 @@ def test_a_create_run_lists_no_unused_new_file(simple_library_book_model, tmp_pa
     _call(orchestrator, "write_file", path="frontend/vite.config.js", content="export default {}\n")
 
     assert _recipe(orchestrator, tmp_path)["unreferenced_new_files"] == []
+
+
+def test_python_modules_imported_by_a_dotted_path_and_package_files_are_not_listed(simple_library_book_model,
+                                                                                     tmp_path):
+    (tmp_path / "backend" / "routers").mkdir(parents=True)
+    (tmp_path / "backend" / "main_api.py").write_text("from routers import order\n", encoding="utf-8")
+    (tmp_path / "backend" / "routers" / "order.py").write_text("router = None\n", encoding="utf-8")
+    orchestrator = _orchestrator(simple_library_book_model, tmp_path)
+    _call(orchestrator, "write_file", path="backend/routers/pricing.py", content="def total():\n    return 1\n")
+    _call(orchestrator, "write_file", path="backend/services/__init__.py", content="")
+    _call(orchestrator, "write_file", path="backend/services/tax_rules.py", content="RATE = 1\n")
+    _call(orchestrator, "write_file", path="backend/tests/conftest.py", content="import pytest\n")
+    _call(orchestrator, "read_file", path="backend/routers/order.py")
+    _call(orchestrator, "write_file", path="backend/routers/order.py",
+          content="from .pricing import total\nfrom services.tax_rules import RATE\nrouter = None\n")
+    _call(orchestrator, "write_file", path="backend/discount_rules.py", content="RATE = 2\n")
+
+    assert _recipe(orchestrator, tmp_path)["unreferenced_new_files"] == ["backend/discount_rules.py"]

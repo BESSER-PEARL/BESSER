@@ -461,7 +461,7 @@ class ShellEdits:
 def unreferenced_new_files(output_dir: str, earlier: Iterable[str], named: Iterable[str]) -> list[str]:
     """The delivered files not in ``earlier`` (there at the start, or a generator's) that no
     task names (``named``) and no other delivered file names, by file name or, as an import
-    does, by name without its suffix."""
+    does, by name without its suffix (a Python module also as the last part of a dotted import)."""
     root = os.path.realpath(output_dir)
     files = _source_files(root) or {}
     texts = {rel: _read_small_text(root, rel) or "" for rel in files}
@@ -470,7 +470,11 @@ def unreferenced_new_files(output_dir: str, earlier: Iterable[str], named: Itera
         name = rel.rsplit("/", 1)[-1]
         if name.startswith("."):  # tool configuration (.gitignore, .env.example): read by name by no file
             continue
-        used = re.compile(rf"(?<![\w.-])(?:{re.escape(name)}|{re.escape(name.rsplit('.', 1)[0])})(?![\w-])")
+        if name in ("__init__.py", "conftest.py"):  # loaded by their folder, named by no file
+            continue
+        stem = re.escape(name.rsplit(".", 1)[0])
+        used = re.compile(rf"(?<![\w.-])(?:{re.escape(name)}|{stem})(?![\w-])"
+                          + (rf"|(?:from|import)\s+[\w.]*\.{stem}(?!\w)" if name.endswith(".py") else ""))
         if not any(used.search(text) for other, text in texts.items() if other != rel):
             unused.append(rel)
     return unused

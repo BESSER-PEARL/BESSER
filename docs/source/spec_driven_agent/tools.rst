@@ -556,7 +556,7 @@ goes without them only when every checklist item is known to be frontend
 work: it names files only under the frontend folder (or, naming no file, the
 frontend folder itself) and never the backend folder, and the run is not a
 fix run, has no model change and opens with no blocker. Its prompt then has
-one line pointing to ``validate_app`` instead. Its
+one line pointing to ``validate_app`` instead. The probe's
 subcommands (``up``, ``routes``, ``req``, ``log``, ``down``) boot the server
 detached, list its routes and send requests, so the agent can run the app
 rather than only read it. The runbook has the agent create every entity and

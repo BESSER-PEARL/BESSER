@@ -313,3 +313,22 @@ def test_a_workflow_whose_file_went_without_a_request_for_it_stays_a_regression(
     [issue] = orch._validation_issues
     assert issue.message.startswith("regression to confirm: api scenario add-book")
     assert orch._retired_api_scenarios == []
+
+
+@pytest.mark.parametrize("removed", [("Author", "Author.title"), ("Author.title",)],
+                         ids=["class-removed", "attribute-removed"])
+def test_a_workflow_of_another_class_with_a_field_of_the_same_name_stays_a_regression(
+        tmp_path, monkeypatch, removed):
+    """Review of de1c919e9: removing Author (which the model change lists with Author.title) retired a
+    failing add-book workflow because its body has a 'title' key, hiding a real regression."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._model_change = _model_change(removed=removed)
+    orch._seed_workflows = [_workflow("add-book")]
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert orch._retired_api_scenarios == []

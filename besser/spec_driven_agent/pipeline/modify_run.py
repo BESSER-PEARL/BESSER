@@ -543,7 +543,7 @@ class ModifyRunMixin:
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
-        of its path, an attribute of it by a key of its body, or a file the run removed, cited by a
+        of its path, an attribute by a key of its body on its class's path, or a file the run removed, cited by a
         requirement the request replaces, named by a segment of its path."""
         failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
         failing += [item.get("index") for item in report.get("responses") or []
@@ -559,7 +559,8 @@ class ModifyRunMixin:
         gone = [*change.removed, *(old for old, _ in change.renamed)] if change is not None else []
         for name in gone:
             owner, _, attribute = name.partition(".")
-            if (attribute.lower() in keys) if attribute else (owner.lower() in segments):
+            # An attribute counts only on its own class's path: another class may have one of that name.
+            if owner.lower() in segments and (not attribute or attribute.lower() in keys):
                 return name
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}

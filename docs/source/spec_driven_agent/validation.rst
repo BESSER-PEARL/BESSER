@@ -1171,6 +1171,8 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   has ``retired_in_run``) stays retired in every later run: unmet, it is a warning,
   ``requirement changed by an earlier message:``, never open from the previous
   run and never a blocker, also when the new messages ask to finish earlier work.
+  Met, a retired requirement is left out of the verification report and its
+  counts: the requirement in its new form is judged and reported on its own.
 
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),

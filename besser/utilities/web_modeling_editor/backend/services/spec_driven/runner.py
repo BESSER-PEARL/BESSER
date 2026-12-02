@@ -75,6 +75,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     EVIDENCE_REFUTED,
     INHERITED,
     NOT_PROVABLE,
+    RETIRED_IN_RUN,
     render_evidence,
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
@@ -803,6 +804,10 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         if id(verdict) in consumed:
             continue
         status = verdict.get("status")
+        # A newer message replaced it, and its new form is judged on its own: met, the old form
+        # is no result of this app. Unmet, it is still listed, marked as changed, below.
+        if status == "implemented" and verdict.get(RETIRED_IN_RUN):
+            continue
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
         note = str(verdict.get("note") or "")

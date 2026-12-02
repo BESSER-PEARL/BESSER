@@ -472,16 +472,17 @@ def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
     history = recipe.get("history") or []
     mode = (history[-1] if history and isinstance(history[-1], dict) else {}).get("mode")
     # Distinct files: successful edit calls (a failed or refused one changed nothing, a
-    # rollback discarded a rolled-back one) and the files the model change regeneration
-    # wrote, merged, moved or removed.
+    # rollback discarded a rolled-back one), the files a shell command changed and the files
+    # the model change regeneration wrote, merged, moved or removed.
     edited = {
         (call.get("input") or {}).get("path")
         for call in recipe.get("tool_calls") or []
         if isinstance(call, dict) and call.get("tool") in _FILE_CHANGE_TOOLS
         and call.get("success") is not False and not call.get("rolled_back")
     }
-    regenerated = recipe.get("regenerated_files")
+    regenerated, shell = recipe.get("regenerated_files"), recipe.get("shell_edited_files")
     changed = sorted(path for path in edited | set(regenerated if isinstance(regenerated, list) else [])
+                     | set(shell if isinstance(shell, list) else [])
                      if isinstance(path, str) and path not in unchanged)
     model_change = recipe.get("model_change") or {}
     return {

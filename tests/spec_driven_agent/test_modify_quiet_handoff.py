@@ -167,6 +167,36 @@ def test_scratch_writes_do_not_reset_the_count(simple_library_book_model, tmp_pa
     assert len(reminders) == 1
 
 
+def test_a_check_script_with_a_common_name_does_not_reset_the_count(simple_library_book_model, tmp_path,
+                                                                    monkeypatch):
+    """A file there at the start carries the word ``run`` in prose; ``run.mjs`` is still a scratch script."""
+    (tmp_path / "README.md").write_text("To run it, see the docs. Check the logs and test the API.\n")
+    tail = [[("write_file", {"path": "frontend/run.mjs", "content": "// 0\n"})]]
+    for n in range(1, 40):
+        tail.append([("modify_file", {"path": "frontend/run.mjs", "old_text": f"// {max(n - 2, 0)}",
+                                      "new_text": f"// {n}"})] if n % 2 else [("run_command", {"command": "node run.mjs"})])
+
+    orch, calls, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, _edits() + tail)
+
+    assert calls == len(_edits()) + 24 and orch._phase2_stop_detail.startswith("edit handoff")
+    assert len(reminders) == 1
+
+
+def test_a_new_file_reached_through_another_new_file_counts_as_a_change(simple_library_book_model, tmp_path,
+                                                                        monkeypatch):
+    turns = _edits() + [[("modify_file", {"path": APP, "old_text": "import P0",
+                                          "new_text": "import Panel from './components/Panel'\nimport P0"})],
+                        [("write_file", {"path": "frontend/src/components/Panel.jsx",
+                                         "content": "import Row from './Row.jsx'\nexport default Row\n"})]]
+    turns += [[_command(n)] for n in range(11)]
+    turns.append([("write_file", {"path": "frontend/src/components/Row.jsx", "content": "export default 1\n"})])
+    turns += [[_command(100 + n)] for n in range(11)]
+
+    orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
+
+    assert not reminders and orch._phase2_stop_reason == "completed"
+
+
 def test_a_run_that_keeps_editing_the_app_is_never_reminded(simple_library_book_model, tmp_path, monkeypatch):
     turns = _edits()
     for n in range(60):
@@ -219,3 +249,24 @@ def test_a_create_run_is_not_counted(simple_library_book_model, tmp_path, monkey
                               modify=False)
 
     assert not reminders and not orch._phase2_stop_detail.startswith("edit handoff")
+
+
+def test_only_a_path_reaches_a_new_file(tmp_path):
+    files = {"README.md": "Run it, check it, test it: see main_api.py.\n",
+             "backend/main_api.py": "from routers import order\nfrom . import billing\n",
+             "backend/routers/order.py": "from .pricing import total\nimport services.tax_rules\n",
+             "backend/billing.py": "", "backend/routers/pricing.py": "", "backend/services/tax_rules.py": "",
+             "backend/services/__init__.py": "", "frontend/index.html": '<script src="./src/main.js"></script>\n',
+             "frontend/src/main.js": "import './theme.css'\nimport Card from '@/components/Card'\n",
+             "frontend/src/theme.css": "", "frontend/src/components/Card.jsx": "",
+             "frontend/run.mjs": "import './check.mjs'\n", "frontend/check.mjs": "", "backend/test.py": ""}
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+
+    reached = module.reached_new_files(str(tmp_path), {"README.md", "backend/main_api.py", "frontend/index.html"},
+                                       {"backend/routers/order.py"})
+
+    assert reached == {"backend/billing.py", "backend/routers/pricing.py", "backend/services/tax_rules.py",
+                       "backend/services/__init__.py", "frontend/src/main.js", "frontend/src/theme.css",
+                       "frontend/src/components/Card.jsx"}

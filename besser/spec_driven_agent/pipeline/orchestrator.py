@@ -144,6 +144,7 @@ from besser.spec_driven_agent.planning.stack_metadata import (
 from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
     remove_app_runtime_files,
+    reached_new_files,
     remove_run_folder_bound_files,
     unreferenced_new_files,
 )
@@ -2651,17 +2652,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _changed_app(self, calls: list[dict], shell_changes: int) -> bool:
         """Whether ``calls`` landed a write tool on, or a shell command edited (after the first
         ``shell_changes`` command changes), a file of the app: one there at the start or a
-        generator's, one a task names, or a new file another delivered file names. A new file
-        nothing names, such as a check script the run wrote for itself, is not one."""
+        generator's, one a task names, or a new file the app names by path. A new file nothing
+        names by path, such as a check script the run wrote for itself, is not one."""
         paths = {posixpath.normpath(call["input"]["path"].replace("\\", "/")) for call in calls
                  if call["tool"] in _WRITE_TOOLS_ON_RECORD and call["success"]
                  and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
         paths.update(self.executor.shell_edits.edited(since=shell_changes))
-        new = paths - self._files_at_start - self.executor._generator_files - self._task_named_paths()
+        earlier, named = self._files_at_start | self.executor._generator_files, self._task_named_paths()
+        new = paths - earlier - named
         if paths - new:
             return True
-        scratch = set(self._scratch_files()) if new else set()
-        return any(os.path.isfile(os.path.join(self.output_dir, path)) and path not in scratch for path in new)
+        reached = reached_new_files(self.output_dir, earlier, named) if new else set()
+        return any(os.path.isfile(os.path.join(self.output_dir, path)) and (reached is None or path in reached)
+                   for path in new)
 
     def _task_named_paths(self) -> set[str]:
         return {path for task in self.executor.task_snapshot() for path in task_paths(task["text"])}

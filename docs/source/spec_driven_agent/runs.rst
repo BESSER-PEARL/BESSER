@@ -67,9 +67,11 @@ After 40 calls without a source change it is reminded to implement.
 
 A modify run that has changed the app is also held to its edits. A change to
 the app is a landed write, or a shell edit as ``shell_edited_files`` sees one,
-to a file there at the start, a file a checklist item names, or a new file
-another delivered file names; a new file nothing names (a check script the run
-wrote for itself) is not one, and neither is new command output. After 12 tool
+to a file there at the start, a file a checklist item names, or a new file the
+app names by path (an import, a quoted path, or its file name with suffix, in one
+of those files or in a new file named so); a new file nothing names that way (a
+check script the run wrote for itself, even one called ``run.mjs`` while a
+README says "run") is not one, and neither is new command output. After 12 tool
 calls with no change to the app the model is reminded, once per stretch, with
 its open checklist items, to close the finished ones, that ``validate_app`` is
 the check, and that the run moves on to its final checks if it changes nothing

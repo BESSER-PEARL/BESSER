@@ -485,6 +485,39 @@ def unreferenced_new_files(output_dir: str, earlier: Iterable[str], named: Itera
     return unused
 
 
+def reached_new_files(output_dir: str, earlier: Iterable[str], named: Iterable[str]) -> set[str] | None:
+    """The delivered files not in ``earlier`` or ``named`` that a path names, from a file in either
+    or from a new file reached so: a quoted path ending in ``/<name without suffix>``, a Python
+    import of the module, or the file name with its suffix. A bare word, as prose carries, does not.
+    None when the workspace is too large to list."""
+    root = os.path.realpath(output_dir)
+    files = _source_files(root)
+    if files is None:
+        return None
+    texts = {rel: _read_small_text(root, rel) or "" for rel in files}
+    reached = set(files) & (set(earlier) | set(named))
+    pending = {}
+    for rel in set(files) - reached:
+        name = rel.rsplit("/", 1)[-1]
+        if name.startswith(".") or name in ("__init__.py", "conftest.py"):  # as in unreferenced_new_files
+            reached.add(rel)
+            continue
+        stem = re.escape(name.rsplit(".", 1)[0])
+        pending[rel] = re.compile(
+            rf"(?<![\w.-]){re.escape(name)}(?![\w-])|['\"`][^'\"`\s]*/{stem}['\"`]"
+            + (rf"|(?:from|import)\s+(?:[\w.]*\.)?{stem}(?!\w)|from\s+[\w.]+\s+import\s+[\w\s,(]*?\b{stem}\b"
+               if name.endswith(".py") else ""))
+    sources = set(reached)
+    while sources and pending:
+        found = {rel for rel, path in pending.items()
+                 if any(path.search(texts[source]) for source in sources if source != rel)}
+        for rel in found:
+            del pending[rel]
+        reached |= found
+        sources = found
+    return reached - set(earlier) - set(named)
+
+
 def runbook_section(output_dir: str) -> str:
     """The runbook block for the system prompt, or "" when it does not apply.
 

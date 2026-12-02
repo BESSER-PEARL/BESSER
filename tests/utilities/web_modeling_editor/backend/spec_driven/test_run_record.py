@@ -773,3 +773,50 @@ def test_the_section_counts_the_workflows_that_ran_against_the_app():
     assert section["workflows_run"] == 2
     assert run_record.run_section(run_record.RunFacts(), SimpleNamespace(), provider="openai", models=[],
                                   request_chars=1)["workflows_run"] == 0
+
+
+def test_the_section_splits_tokens_and_cost_by_phase(monkeypatch):
+    """Run e7f2b1ad's recipe had one usage total: which phase spent its $0.30 (the requirement
+    judge in validation, on the planning model) could only be read off the event stream."""
+    import itertools
+
+    from besser.spec_driven_agent.providers.llm_client import UsageTracker
+
+    clock = itertools.count(100, 10)
+    monkeypatch.setattr(run_record.time, "monotonic", lambda: next(clock))
+    tracker = UsageTracker("claude-sonnet-5-5", billed=True)
+
+    def call(inp, out, cache_read=0, model=None):
+        tracker.record(SimpleNamespace(input_tokens=inp, output_tokens=out, cache_creation_input_tokens=0,
+                                       cache_read_input_tokens=cache_read), model=model)
+
+    facts = run_record.RunFacts()
+    facts.saw_phase("select", None)  # the first event comes before the client exists
+    call(3000, 100, model="claude-haiku-5-5")
+    facts.saw_phase("generate", tracker)
+    facts.saw_phase("generate", tracker)  # a phase's later events do not move its start
+    facts.saw_phase("gap", tracker)
+    call(5000, 400, model="claude-haiku-5-5")
+    facts.saw_phase("validate", tracker)
+    call(40000, 2000, model="claude-haiku-5-5")
+    call(10, 500, cache_read=20000)
+
+    usage = run_record.run_section(facts, SimpleNamespace(), provider="anthropic", models=[], request_chars=1,
+                                   usage=tracker)["phase_usage"]
+    assert list(usage) == ["select", "generate", "plan", "validate"]
+    assert usage["select"] == {"api_calls": 1, "input_tokens": 3000, "output_tokens": 100,
+                               "cache_creation_tokens": 0, "cache_read_tokens": 0, "estimated_cost_usd": 0.00035}
+    assert usage["generate"]["api_calls"] == 0 and usage["generate"]["estimated_cost_usd"] == 0
+    assert usage["plan"]["input_tokens"] == 5000 and usage["plan"]["output_tokens"] == 400
+    assert usage["validate"]["api_calls"] == 2 and usage["validate"]["cache_read_tokens"] == 20000
+    assert usage["validate"]["input_tokens"] == 40010
+    assert round(sum(phase["estimated_cost_usd"] for phase in usage.values()), 6) == round(tracker.estimated_cost, 6)
+
+
+def test_a_run_records_its_usage_per_phase(orchestrator):
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+
+    assert run["phase_usage"] and set(run["phase_usage"]) <= set(run["phase_seconds"])
+    assert set(run["phase_usage"]["select"]) == {"api_calls", "input_tokens", "output_tokens",
+                                                 "cache_creation_tokens", "cache_read_tokens",
+                                                 "estimated_cost_usd"}

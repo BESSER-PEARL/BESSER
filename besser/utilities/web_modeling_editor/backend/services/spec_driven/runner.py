@@ -1598,7 +1598,7 @@ class SmartGenerationRunner:
                 self.run_id, self._facts, provider=self.request.provider, model=event.llmModel,
                 generator=getattr(self.request, "target_generator_override", None)))
         elif isinstance(event, PhaseEvent):
-            self._facts.saw_phase(event.phase)
+            self._facts.saw_phase(event.phase, getattr(self._t_client, "usage", None))
             if event.elapsedSeconds is None:  # yielded directly, not through the worker queue
                 event = event.model_copy(update=self._run_totals())
         elif isinstance(event, ErrorEvent):
@@ -2994,7 +2994,7 @@ class SmartGenerationRunner:
             self._facts, self._t_orchestrator, provider=self.request.provider,
             models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
-            diagrams=self._trace_diagrams,
+            diagrams=self._trace_diagrams, usage=usage,
         )
         recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
         redact_recipe_models(recipe, self.request.provider)

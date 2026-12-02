@@ -700,6 +700,13 @@ keys, always in this order:
 - ``duration_seconds``, ``phase_seconds`` (``select``, ``generate``, ``plan``,
   ``customise``, ``validate``; ``validate`` starts with Phase 3 and includes its
   fix loop) and ``estimated_cost_usd``.
+- ``phase_usage``: what each of those phases spent, from the usage counters when
+  the run's event stream announced it to the next phase's: ``api_calls``,
+  ``input_tokens``, ``output_tokens``, ``cache_creation_tokens``,
+  ``cache_read_tokens`` (the ``usage`` names) and ``estimated_cost_usd``, all
+  models together (the requirement judge's calls on the planning model are in
+  ``validate``). A resumed run counts its own phases only: the seeded cost is in
+  none of them.
 - ``counts``: ``turns``, ``tool_calls``, ``files_written``, ``files_edited``,
   ``blockers`` (the unresolved blockers the run left, also when a limit or a
   cancel cut it short; the end log line carries the same count) and

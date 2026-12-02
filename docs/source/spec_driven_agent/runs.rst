@@ -136,8 +136,10 @@ the model's own text. The agent's checklist reaches the card as the
 stop working and go to its final checks with what it has. Phase 2 reads the
 request at its next turn boundary (the tool calls of the turn in progress still
 run) and hands off to Phase 3 the way the edit handoff does, with the stop
-detail ``finished early at the user's request``; Phase 3 then validates,
-repairs blockers when auto-fix is on, and packages the result as usual. It
+detail ``finished early at the user's request``; Phase 3 then validates and
+packages the result as usual, but makes no repair turn even when auto-fix is
+on: its findings, unfinished checklist items among them, are reported as they
+are. It
 works for create and edit runs and changes nothing once Phase 3 has started.
 The run record's ``stopped_by`` is ``finished early at the user's request`` and
 its ``not_done`` lists the checklist items neither done nor dropped;

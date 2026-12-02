@@ -281,6 +281,7 @@ def _stopped_by(text: str) -> str:
 
 from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     EXCLUDED_OUTPUT_NAMES,
+    FINISH_NOW_DETAIL,
     WORKSPACE_SKIP_DIRS,
     TOOL_INPUTS_FILENAME,
     _LOG_VALUE_BUDGET,
@@ -348,10 +349,6 @@ DEPENDENCIES_REMOVED_NOTE = (
     "The installed dependencies (node_modules, virtual environments, build output) were removed after "
     "the previous run finished; install them again with run_command before validating."
 )
-
-
-# The stop detail of a Phase 2 the user ended with "Finish now" (``should_finish``).
-FINISH_NOW_DETAIL = "finished early at the user's request"
 
 
 class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):

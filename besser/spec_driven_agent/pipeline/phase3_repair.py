@@ -43,6 +43,7 @@ from besser.spec_driven_agent.planning.model_rules import DROPPED
 from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest, route_serves
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
 from besser.spec_driven_agent.pipeline.constants import (
+    FINISH_NOW_DETAIL,
     _MAX_TOOLCHAIN_FIX_ITERATIONS,
     _PHASE3_CREATE_EVIDENCE_REMINDER,
     _PHASE3_FIX_CALLS,
@@ -467,6 +468,11 @@ class Phase3RepairMixin:
                 "Phase 3: auto_fix_issues=False — issues recorded, no LLM fix loop."
             )
             self._phase3_exit_reason = "auto-fix disabled"
+            return
+        # The user asked the run to stop working: its findings are reported, not repaired.
+        if self._phase2_stop_detail == FINISH_NOW_DETAIL:
+            logger.info("Phase 3: %s - issues recorded, no LLM fix loop.", FINISH_NOW_DETAIL)
+            self._phase3_exit_reason = FINISH_NOW_DETAIL
             return
 
         # Auto-fix only consumes BLOCKER issues. Style notes (truncation

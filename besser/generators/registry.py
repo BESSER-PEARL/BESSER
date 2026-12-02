@@ -466,8 +466,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         output_type="file",
         file_extension=".bpmn",
         requires_class_diagram=False,
-        # Project bucket key ("BPMN"); the model inside has type "BPMNDiagram".
-        required_diagram_type="BPMN",
+        required_diagram_type="BPMNDiagram",
         download_filename="bpmn_diagram.bpmn",
         agent_tool=AgentTool(
             name="generate_bpmn",

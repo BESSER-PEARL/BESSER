@@ -87,12 +87,13 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabRunRecord,
     LabRunsView,
     LabSettingsResponse,
+    LabSplitResponse,
     LabThreadItem,
     LabUpdateBranchResponse,
     LabUserView,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
-from besser.utilities.web_modeling_editor.backend.services.lab import diff_view, pull_requests, review
+from besser.utilities.web_modeling_editor.backend.services.lab import diff_view, issue_split, pull_requests, review
 from besser.utilities.web_modeling_editor.backend.services.lab.access import LabUser, is_admin, listed_admin_logins
 from besser.utilities.web_modeling_editor.backend.services.lab.audit import (
     AuditEntry,
@@ -127,6 +128,7 @@ _PEARL_OWNER = "besser-pearl"
 _RUNS_FILENAME = "runs.jsonl"
 _LAST_RUN_FILENAME = "last_run.json"
 _PLAN_FILENAME = "plan.json"
+_SPLIT_FILENAME = "split.json"
 _PROPOSALS_FILENAME = "note_proposals.json"
 _FINISHED = ("done", "failed", "cancelled")
 _STEP_WORDS = {"plan": "plan", "build": "build", None: "run"}
@@ -543,6 +545,48 @@ class LabService:
                                     base=info.base) for info in opened]
             await asyncio.to_thread(self._after_pull_requests, user, change_id, views, note)
         return views, note
+
+    async def split_change(self, user: LabUser, change_id: str) -> LabSplitResponse:
+        """Accept the split the change's plan proposes: one GitHub issue per part, written with ``user``'s token
+        in the repository of the issue the change started from (BESSER without one), which gets a comment listing
+        them. The change goes on with the first part: the editor then asks for its plan. Asked again, it answers
+        the issues already made.
+
+        Raises:
+            LabRefusal: ``not_found``; ``change_busy``; ``state`` for a change that is not open, whose plan
+                proposes no split, or whose build has started.
+            PullRequestError: GitHub refused or could not be reached.
+        """
+        change = await asyncio.to_thread(self._change, change_id)
+        self._require_open(change, "be split")
+        with self._holding(change_id, user.login, "split", change.title):
+            done = await asyncio.to_thread(self._read_model, change_id, _SPLIT_FILENAME, LabSplitResponse)
+            if done is not None:
+                return done
+            plan = await asyncio.to_thread(self._read_model, change_id, _PLAN_FILENAME, LabPlan)
+            if plan is None or not plan.parts:
+                raise LabRefusal("state", f'The plan of "{change.title}" proposes no split.')
+            if change.plan_approved:
+                raise LabRefusal("state", f'Change "{change.title}" is being built as one change: it can no '
+                                          "longer be split.")
+            parent = change.issues[0] if change.issues else None
+            spec = self.workspace.base_repos[parent["repo"] if parent else REPO_BESSER]
+            issues = await issue_split.create_part_issues(
+                spec, plan, parent=parent["number"] if parent else None, login=user.login,
+                access_token=user.access_token)
+            split = LabSplitResponse(issues=issues)
+            await asyncio.to_thread(self._after_split, user, change_id, split)
+        return split
+
+    def _after_split(self, user: LabUser, change_id: str, split: LabSplitResponse) -> None:
+        _write_model(self._path(change_id, _SPLIT_FILENAME), split)
+        listed = ", ".join(f"#{issue.number} {issue.title}" for issue in split.issues)
+        first = split.issues[0]
+        self.thread(change_id).add_notice(
+            user.login, f"Split into {len(split.issues)} issues, to do in this order: {listed}. This change goes "
+                        f"on with #{first.number}; start the others from the home once it is merged.")
+        self._audit(user.login, "change_split", change_id=change_id,
+                    detail=", ".join(f"{issue.repo} #{issue.number}" for issue in split.issues))
 
     # -- Preview -------------------------------------------------------------------------------------------------
 

@@ -42,6 +42,8 @@ ROUTES = [
      "LabMessageRequest", None),
     ("POST", "/besser_api/lab/pull-request", None, {"changeId": CHANGE_ID}, "LabPullRequestRequest",
      "LabPullRequestsResponse"),
+    ("POST", "/besser_api/lab/change/split", None, {"changeId": CHANGE_ID}, "LabChangeRequest",
+     "LabSplitResponse"),
     ("POST", "/besser_api/lab/change/drop", None, {"changeId": CHANGE_ID}, "LabChangeRequest",
      "LabChangesResponse"),
     ("POST", "/besser_api/lab/change/close", None, {"changeId": CHANGE_ID}, "LabChangeRequest",

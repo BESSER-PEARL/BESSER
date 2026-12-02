@@ -218,7 +218,7 @@ message without one is refused (``state``).
 records who did what to which change: ``change_created``, ``change_opened``,
 ``run`` (step, cost, model, stop reason, time), ``run_refused``,
 ``pull_requests_opened``, ``base_updated``, ``bases_refreshed``,
-``preview_slot_taken``, ``change_closed`` and ``change_dropped``. It outlives
+``preview_slot_taken``, ``change_closed``, ``change_dropped`` and ``change_split``. It outlives
 dropped changes; its ``run`` lines are what the monthly caps count. The
 settings page shows one month of it, with what each login spent.
 
@@ -277,6 +277,22 @@ How a message is handled
    use its own model (``BESSER_LAB_PLAN_LLM_MODEL``). A plan step that ends
    with a question, or with the answer that nothing needs to change, records
    the exchange in the notes, so the next message continues it.
+
+   **A plan may propose a split.** For a change that is too much to review at
+   once and whose parts can each be merged on their own (a metamodel
+   extension, its generator, the editor), ``submit_plan`` also takes ``parts``:
+   two to six parts in the order to do them, each with a title, a summary, its
+   steps and its repositories. The plan card lists them, the first marked
+   :guilabel:`Start here`, and offers :guilabel:`Split into N issues` next to
+   :guilabel:`Build this plan`. Accepting (``POST /lab/change/split``,
+   ``services/lab/issue_split.py``) opens one GitHub issue per part with the
+   user's token, in the repository of the issue the change started from
+   (BESSER without one); each issue names its place in the split, its steps
+   and the part it comes after, and the parent issue gets one comment listing
+   them as tasks. The editor then asks for the plan of the first part, with its
+   issue, so the change goes on with that part alone; the other issues are
+   started from the home later. A change is split once (asked again, the
+   route answers the issues already made), and not after its build started.
 2. **Build.** When the user builds the plan (the plan card's
    :guilabel:`Build this plan` sends ``action: "build"``), when they send a
    message to a change whose plan is approved, or for a review task (see
@@ -678,6 +694,13 @@ pages, so the Try it tab opens the preview in a new tab instead of a frame
 Pull requests and the review loop
 ---------------------------------
 
+**The page of a change.** A change opens in the editor's shell. While it has
+no model (most fixes, generators and editor changes), the conversation is the
+page; once a plan proposes a model (a metamodel or diagram-type change), the
+canvas leads with the conversation docked beside it. The change's menu
+switches between the two (:guilabel:`Work on the model canvas`,
+:guilabel:`Work in the conversation`), and the user's choice then stays.
+
 **Opening pull requests.** ``POST /lab/pull-request``
 (``services/lab/pull_requests.py``), from the change's header or the run card,
 with the clicking user's GitHub token:
@@ -1000,7 +1023,8 @@ checks that ran. ``done`` has ``mode: "modify"``, empty ``downloadUrl`` and
    }
 
 A plan step carries ``plan`` (``kind``, ``title``, ``summary``, ``steps``,
-``repos``, ``questions``) and, for a metamodel or diagram-type change,
+``repos``, ``questions`` and ``parts``, the proposed split, empty for one
+change) and, for a metamodel or diagram-type change,
 ``modelProposal`` (``title``, ``diagramType: "ClassDiagram"`` and the editor's
 class diagram JSON). A checklist item's ``done`` is ``null`` when it could not
 be judged. ``cost`` is the change's so far, ``issues`` the GitHub issues it

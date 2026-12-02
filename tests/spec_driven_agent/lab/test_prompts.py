@@ -266,6 +266,48 @@ def test_model_spec_is_normalized():
     assert spec["associations"][0]["composition"] is True
 
 
+def _parts():
+    return [
+        {"title": "Add Note to the metamodel", "summary": "The metaclass and its tests.",
+         "steps": ["Add Note to besser/BUML/metamodel/structural/structural.py"], "repos": [REPO_BESSER]},
+        {"title": "Teach the modeling agent about notes", "summary": "The agent creates notes.",
+         "steps": ["Test it"], "repos": [REPO_MODELING_AGENT, REPO_BESSER]},
+    ]
+
+
+def test_a_plan_may_propose_a_split_in_the_order_to_do_it():
+    _, [plan] = _submit(_plan_arguments(parts=_parts()))
+
+    assert [(part.title, part.repos) for part in plan.parts] == [
+        ("Add Note to the metamodel", [REPO_BESSER]),
+        ("Teach the modeling agent about notes", [REPO_BESSER, REPO_MODELING_AGENT])]
+    text = format_plan(plan)
+    assert "Proposed split, in this order (the user decides whether to split):" in text
+    assert "1. Add Note to the metamodel (besser): The metaclass and its tests." in text
+    # One change by default: no split, and none said in the plan's text.
+    _, [whole] = _submit(_plan_arguments())
+    assert whole.parts == [] and "Proposed split" not in format_plan(whole)
+
+
+def test_a_split_that_is_not_one_is_refused():
+    one = _parts()[:1]
+    outside = [{**_parts()[0], "repos": [REPO_FRONTEND]}, {**_parts()[1], "steps": []}]
+
+    for parts, expected in ((one, ["parts: a split has 2 to 6 parts"]),
+                            (outside, ["parts[0].repos: 'frontend' is not one of the plan's repos.",
+                                       "parts[1].steps: at least one step is required."])):
+        with pytest.raises(ValueError) as raised:
+            _submit(_plan_arguments(parts=parts))
+        for line in expected:
+            assert line in str(raised.value)
+
+
+def test_the_plan_step_says_when_to_split(repos):
+    schema = submit_plan_tool(lambda plan: None).schema["input_schema"]["properties"]["parts"]
+    assert (schema["minItems"], schema["maxItems"]) == (2, 6)
+    assert "parts" not in submit_plan_tool(lambda plan: None).schema["input_schema"]["required"]
+
+
 def test_plan_without_model_spec_for_a_generator():
     _, [plan] = _submit(_plan_arguments(kind="generator", model_spec=None))
 

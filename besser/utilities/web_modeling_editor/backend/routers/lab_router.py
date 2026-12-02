@@ -54,6 +54,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabRepoKey,
     LabReviewResponse,
     LabSettingsResponse,
+    LabSplitResponse,
     LabTakeSlotRequest,
     LabTouchSlotRequest,
     LabUpdateBranchRequest,
@@ -218,6 +219,19 @@ async def lab_pull_request(body: LabPullRequestRequest, user: LabUserDep, lab: L
         opened, checks_note = await lab.open_pull_requests(user, body.changeId, title=body.title, body=body.body,
                                                            closes_issues=body.closesIssues)
     return LabPullRequestsResponse(pullRequests=opened, checksNote=checks_note)
+
+
+@router.post("/lab/change/split", response_model=LabSplitResponse,
+             responses=_refusals("change_busy", "not_found", "state"))
+async def lab_split_change(body: LabChangeRequest, user: LabUserDep, lab: LabServiceDep) -> LabSplitResponse:
+    """Accept the split the change's plan proposes: each part becomes a GitHub issue (written with the user's
+    token), in the order to do them, and the change goes on with the first. Asked again, it answers the issues
+    already made.
+
+    401 when GitHub refuses the user's sign-in, so the editor asks them to sign in again.
+    """
+    with _answers():
+        return await lab.split_change(user, body.changeId)
 
 
 @router.post("/lab/change/drop", response_model=LabChangesResponse,

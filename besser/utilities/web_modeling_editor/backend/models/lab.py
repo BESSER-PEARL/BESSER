@@ -38,7 +38,7 @@ LabPreviewState = Literal["stopped", "starting", "running", "failed"]
 LabLinkMode = Literal["reflink", "hardlink"]
 LabNoteKind = Literal["decision", "mistake", "convention"]
 LabAuditAction = Literal["change_created", "change_opened", "run", "run_refused", "pull_requests_opened",
-                         "change_closed", "change_dropped", "base_updated", "bases_refreshed", "preview_slot_taken"]
+                         "change_closed", "change_dropped", "change_split", "base_updated", "bases_refreshed", "preview_slot_taken"]
 
 CHANGE_ID_PATTERN = r"^[0-9a-f]{12}$"
 
@@ -236,6 +236,15 @@ class LabChecklistItem(ResponseModel):
     done: Optional[bool]
 
 
+class LabPlanPart(ResponseModel):
+    """One part of the split a plan proposes: a change that can be reviewed and merged on its own."""
+
+    title: str
+    summary: str
+    steps: list[str]
+    repos: list[str]
+
+
 class LabPlan(ResponseModel):
     kind: ChangeKind
     title: str
@@ -243,6 +252,9 @@ class LabPlan(ResponseModel):
     steps: list[str]
     repos: list[str]
     questions: list[str]
+    #: The split the lab agent proposes, in the order to do the parts; empty when the plan is one change.
+    #: ``POST /lab/change/split`` makes each part a GitHub issue.
+    parts: list[LabPlanPart] = Field(default_factory=list)
 
 
 class LabModelProposal(ResponseModel):
@@ -586,6 +598,22 @@ class LabChangeDetail(LabChangeSummary):
     view: Optional[LabChangeView]
     thread: list[LabThreadItem]
     runs: list[LabRunRecord]
+
+
+class LabSplitIssue(ResponseModel):
+    """The GitHub issue made for one part of a split."""
+
+    repo: LabRepoKey
+    number: int
+    title: str
+    url: str
+
+
+class LabSplitResponse(ResponseModel):
+    """Response of ``POST /lab/change/split``: the issues of the parts, in the order to do them. The change
+    goes on with the first."""
+
+    issues: list[LabSplitIssue]
 
 
 class LabPullRequestsResponse(ResponseModel):

@@ -574,6 +574,11 @@ its owner or an admin.
      - ``LabPullRequestsResponse``: the draft pull requests and
        ``checksNote``. 400 (``bad_request``) for an issue that is not the change's, 401 when
        GitHub refuses the user's sign-in
+   * - ``POST /lab/change/split``
+     - ``LabChangeRequest``
+     - ``LabSplitResponse``: the GitHub issues made for the parts of the split
+       the plan proposes, in order. Refused (``state``) when the plan proposes
+       none or the build started; 401 when GitHub refuses the user's sign-in
    * - ``POST /lab/change/drop``
      - ``LabChangeRequest``
      - ``LabChangesResponse`` (``not_owner`` for anyone but the owner or an

@@ -84,6 +84,9 @@ class FakeRepo:
     # Whether the signed-in user may push (a read-only collaborator may not).
     can_push: bool = True
     pulls: list[dict] = field(default_factory=list)
+    # Issues opened through the API, and the comments on them: (issue number, body).
+    issues: list[dict] = field(default_factory=list)
+    issue_comments: list[tuple[int, str]] = field(default_factory=list)
     # Kept apart from ``pulls``, which are served as REST JSON (a log is bytes).
     pull_reviews: dict[int, FakePullReview] = field(default_factory=dict)
 
@@ -107,6 +110,8 @@ class FakeGitHub:
         self.before_ref_update: Optional[Callable[[FakeRepo, str], None]] = None
         # GitHub refuses an update-branch that brings in a workflow change when the token lacks ``workflow``.
         self.refuse_workflow_updates = False
+        # When set, a repository refuses to open more issues than this.
+        self.issue_limit: Optional[int] = None
         self.calls: Counter[str] = Counter()
         self.app = self._build_app()
 
@@ -685,6 +690,24 @@ class FakeGitHub:
             sha = fake.out(repo, "rev-parse", ref)
             data = fake.git(repo, "archive", "--format=tar.gz", f"--prefix={owner}-{name}-{sha[:7]}/", sha).stdout
             return Response(content=data, media_type="application/x-gzip")
+
+        @app.post("/repos/{owner}/{name}/issues")
+        async def create_issue(owner: str, name: str, request: Request):
+            repo, body = find(owner, name), await request.json()
+            if fake.issue_limit is not None and len(repo.issues) >= fake.issue_limit:
+                return JSONResponse({"message": "Issues are disabled for this repo"}, status_code=410)
+            # Numbered apart from the pull requests, well above them, so a test tells the two apart.
+            number = 100 + len(repo.issues) + 1
+            issue = {"number": number, "title": body["title"], "body": body.get("body", ""),
+                     "html_url": f"https://github.com/{repo.full_name}/issues/{number}"}
+            repo.issues.append(issue)
+            return JSONResponse(issue, status_code=201)
+
+        @app.post("/repos/{owner}/{name}/issues/{number}/comments")
+        async def create_issue_comment(owner: str, name: str, number: int, request: Request):
+            repo = find(owner, name)
+            repo.issue_comments.append((number, (await request.json())["body"]))
+            return JSONResponse({"id": len(repo.issue_comments)}, status_code=201)
 
         @app.post("/repos/{owner}/{name}/pulls")
         async def create_pull(owner: str, name: str, request: Request):

@@ -806,6 +806,30 @@ class GitHubService:
         data = response.json()
         return {"number": data.get("number"), "html_url": data.get("html_url", "")}
 
+    async def create_issue(self, owner: str, repo_name: str, title: str, body: str) -> Dict[str, Any]:
+        """Open an issue; returns its ``number`` and ``html_url``."""
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{self.base_url}/repos/{owner}/{repo_name}/issues",
+                headers=self.headers,
+                json={"title": title, "body": body},
+                timeout=15
+            )
+            response.raise_for_status()
+            data = response.json()
+        return {"number": data.get("number"), "html_url": data.get("html_url", "")}
+
+    async def create_issue_comment(self, owner: str, repo_name: str, number: int, body: str) -> None:
+        """Comment on issue (or pull request) ``number``."""
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{self.base_url}/repos/{owner}/{repo_name}/issues/{number}/comments",
+                headers=self.headers,
+                json={"body": body},
+                timeout=15
+            )
+            response.raise_for_status()
+
     async def update_pull_request(self, owner: str, repo_name: str, number: int, *, body: str) -> None:
         """Replace the description of pull request ``number``."""
         async with httpx.AsyncClient() as client:

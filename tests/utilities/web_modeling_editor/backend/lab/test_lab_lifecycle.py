@@ -11,16 +11,20 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
-from besser.spec_driven_agent.lab.contracts import REPO_BESSER, REPO_FRONTEND
+from besser.spec_driven_agent.lab.contracts import REPO_BESSER, REPO_FRONTEND, ChangeKind
 from besser.utilities.web_modeling_editor.backend import backend
+from besser.utilities.web_modeling_editor.backend.models.lab import LabPlan, LabPlanPart
 from besser.utilities.web_modeling_editor.backend.services.lab.access import LabUser
+from besser.utilities.web_modeling_editor.backend.services.lab.pull_requests import PullRequestError
 from besser.utilities.web_modeling_editor.backend.services.lab.service import REFUSAL_STATUS, LabRefusal, LabService
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 from tests.utilities.web_modeling_editor.backend.lab.conftest import BRANCH, LOGIN, TOKEN
 from tests.utilities.web_modeling_editor.backend.lab.test_lab_service import (  # noqa: F401 (lab_env: a fixture)
+    done,
     lab_env,
     make_service,
     record,
+    run,
 )
 
 JORDI = LabUser(login=LOGIN, session_id="session-jordi", access_token=TOKEN)
@@ -102,6 +106,99 @@ def test_closing_a_merged_change_stops_its_preview_before_removing_its_trees(lab
 
     assert closed.status == "closed"
     assert preview.trees_present_at_release == [True]
+
+
+# -- Splitting a change into issues ---------------------------------------------------------------------------
+
+def _split_plan() -> LabPlan:
+    return LabPlan(
+        kind=ChangeKind.METAMODEL, title="Call an external API from a button", summary="s",
+        steps=["Add ExternalEndpoint", "Emit the button", "Add the Call API action"],
+        repos=[REPO_FRONTEND, REPO_BESSER], questions=[],
+        parts=[LabPlanPart(title="Add ExternalEndpoint to the GUI metamodel", summary="The metaclass.",
+                           steps=["Add ExternalEndpoint"], repos=[REPO_BESSER]),
+               LabPlanPart(title="Generate the Call API button", summary="The React runtime.",
+                           steps=["Emit the button"], repos=[REPO_BESSER]),
+               LabPlanPart(title="Add the Call API action to the editor", summary="The button's traits.",
+                           steps=["Add the Call API action"], repos=[REPO_FRONTEND])])
+
+
+def _planned(service: LabService, lab, plan: LabPlan, *, issue: int | None = 42) -> str:  # noqa: ANN001
+    change_id = lab.change.id
+    if issue is not None:
+        change = service.workspace.get_change(change_id)
+        change.issues.append({"repo": REPO_BESSER, "number": issue, "title": "External APIs", "closes": False})
+        service.workspace.save_change(change)
+    run(service, change_id, LOGIN, step="plan", result=done(change_id, step="plan", plan=plan))
+    return change_id
+
+
+def test_accepting_a_split_makes_one_issue_per_part_in_order_and_tells_the_parent(lab, lab_env):  # noqa: F811
+    service = make_service(lab.workspace)
+    change_id = _planned(service, lab, _split_plan())
+
+    split = asyncio.run(service.split_change(JORDI, change_id))
+
+    besser = lab.remote(REPO_BESSER)
+    assert [(issue.repo, issue.number, issue.title) for issue in split.issues] == [
+        (REPO_BESSER, 101, "Add ExternalEndpoint to the GUI metamodel"),
+        (REPO_BESSER, 102, "Generate the Call API button"),
+        (REPO_BESSER, 103, "Add the Call API action to the editor")]
+    assert split.issues[0].url == f"https://github.com/{besser.full_name}/issues/101"
+    first, second, third = (issue["body"] for issue in besser.issues)
+    assert first.startswith("Part 1 of 3 of #42.\n\nThe metaclass.\n\nSteps:\n1. Add ExternalEndpoint\n")
+    assert "Comes after" not in first and f"by @{LOGIN}." in first
+    assert "Part 2 of 3 of #42." in second and "Comes after #101." in second
+    assert "Repositories: frontend" in third and "Comes after #102." in third
+    assert besser.issue_comments == [(42, "Split into parts, to do in this order:\n\n"
+                                          "- [ ] #101 Add ExternalEndpoint to the GUI metamodel\n"
+                                          "- [ ] #102 Generate the Call API button\n"
+                                          "- [ ] #103 Add the Call API action to the editor\n\n"
+                                          f"Planned with BESSER Bootstrapped by @{LOGIN}.")]
+    notice = service.change_detail(change_id).thread[-1]
+    assert notice.type == "notice" and "Split into 3 issues" in notice.text and "goes on with #101" in notice.text
+    assert ("change_split", "besser #101, besser #102, besser #103") in _audit(service)
+
+    # A second click (or a retry after the first part's plan failed) makes no second set of issues.
+    assert asyncio.run(service.split_change(JORDI, change_id)) == split
+    assert len(besser.issues) == 3 and len(besser.issue_comments) == 1
+
+
+def test_a_split_without_a_parent_issue_goes_to_besser_and_names_the_plan(lab, lab_env):  # noqa: F811
+    service = make_service(lab.workspace)
+    change_id = _planned(service, lab, _split_plan(), issue=None)
+
+    asyncio.run(service.split_change(JORDI, change_id))
+
+    besser = lab.remote(REPO_BESSER)
+    assert besser.issues[0]["body"].startswith('Part 1 of 3 of "Call an external API from a button".')
+    assert besser.issue_comments == []
+
+
+def test_a_change_is_split_only_while_its_plan_proposes_it_and_is_not_built(lab, lab_env):  # noqa: F811
+    service = make_service(lab.workspace)
+    plan = _split_plan()
+    change_id = _planned(service, lab, plan.model_copy(update={"parts": []}))
+    assert "proposes no split" in _refused("state", service.split_change(JORDI, change_id)).message
+
+    run(service, change_id, LOGIN, step="plan", result=done(change_id, step="plan", plan=plan))
+    change = service.workspace.get_change(change_id)
+    change.plan_approved = True
+    service.workspace.save_change(change)
+    assert "can no longer be split" in _refused("state", service.split_change(JORDI, change_id)).message
+    assert lab.remote(REPO_BESSER).issues == []
+
+
+def test_a_split_github_stops_part_way_says_which_issues_exist(lab, lab_env):  # noqa: F811
+    service = make_service(lab.workspace)
+    change_id = _planned(service, lab, _split_plan())
+    lab.fake.issue_limit = 2
+
+    with pytest.raises(PullRequestError) as caught:
+        asyncio.run(service.split_change(JORDI, change_id))
+
+    assert "Already created in" in str(caught.value) and "#101, #102" in str(caught.value)
+    assert service.change_detail(change_id).thread[-1].type != "notice"
 
 
 def test_two_viewers_auto_closing_at_once_both_get_the_closed_change(lab, lab_env):  # noqa: F811

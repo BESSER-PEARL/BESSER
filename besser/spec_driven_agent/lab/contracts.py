@@ -275,6 +275,21 @@ class ChecklistItem:
     evidence: str = ""
 
 
+#: A split has at least two parts, and few enough to follow as a list of issues.
+MIN_PLAN_PARTS = 2
+MAX_PLAN_PARTS = 6
+
+
+@dataclass
+class PlanPart:
+    """One part of a plan the lab agent proposes to split: a change that can be reviewed and merged on its own."""
+
+    title: str
+    summary: str
+    steps: list[str] = field(default_factory=list)
+    repos: list[str] = field(default_factory=list)
+
+
 @dataclass
 class Plan:
     kind: ChangeKind
@@ -283,6 +298,8 @@ class Plan:
     steps: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
+    #: The split the lab agent proposes, in the order to do the parts; empty when the plan is one change.
+    parts: list[PlanPart] = field(default_factory=list)
     #: A class diagram of the extension, or None. See ``prompts.MODEL_SPEC_SCHEMA``.
     model_spec: Optional[dict[str, Any]] = None
 

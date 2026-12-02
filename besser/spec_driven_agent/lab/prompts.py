@@ -26,7 +26,10 @@ from besser.spec_driven_agent.lab.contracts import (
     CheckResult,
     ChecklistItem,
     ExtraTool,
+    MAX_PLAN_PARTS,
+    MIN_PLAN_PARTS,
     Plan,
+    PlanPart,
     RepoChange,
     RepoSpec,
 )
@@ -156,6 +159,19 @@ _SUBMIT_PLAN_SCHEMA: dict[str, Any] = {
                 "because it is already met: say why in summary. No change or branch is created then.")},
             "questions": {"type": "array", "items": {"type": "string"}, "description": (
                 "Decisions only the user can make. Empty when nothing is open.")},
+            "parts": {"type": "array", "minItems": MIN_PLAN_PARTS, "maxItems": MAX_PLAN_PARTS, "description": (
+                "Only when the change is too much to review at once and has parts that can each be merged on "
+                "their own: the parts, in the order to do them, each building on the ones before. Every step "
+                "of the plan belongs to one part. Leave out for a change that is one piece of work, and when "
+                "the request already is one part of an earlier split."),
+                "items": {"type": "object", "required": ["title", "summary", "steps", "repos"], "properties": {
+                    "title": {"type": "string", "maxLength": _MAX_TITLE_CHARS,
+                              "description": "Short imperative title; it becomes the title of the part's issue."},
+                    "summary": {"type": "string", "description": "What this part delivers, in one or two sentences."},
+                    "steps": {"type": "array", "items": {"type": "string"},
+                              "description": "The steps of the plan this part does, each naming its files."},
+                    "repos": {"type": "array", "items": {"type": "string", "enum": list(REPO_ORDER)}},
+                }}},
             "model_spec": MODEL_SPEC_SCHEMA,
         },
         "required": ["kind", "title", "summary", "steps", "repos"],
@@ -192,6 +208,12 @@ are refused in this step. When you know which files change, call `submit_plan` o
 - steps: concrete steps that name the files to add or change, tests and docs included.
 - repos: the repositories the change touches. When the request needs no change (it is already met), submit repos and steps empty and say why in summary: no change and no branch is created.
 - questions: decisions only the user can make. Do not ask what the code answers.
+- parts: only for a change that is too much to review at once (several layers, such as a metamodel \
+extension, its converters, a generator and the editor) and whose parts can each be merged on their own. \
+List them in the order to do them: each part builds on the ones before, and the first is the one to start \
+with. The user may accept the split (each part becomes a GitHub issue, and this change continues with the \
+first) or build the plan as one change. Do not split a change that is one piece of work, and do not split \
+again a request that already is one part of a split.
 - model_spec: required for a metamodel or diagram_type change: the class diagram of the extension, with \
 the new classes, their attributes, associations and generalizations, and the existing metaclasses they \
 extend. The user reviews and edits it in the editor before the build.
@@ -379,6 +401,10 @@ def format_plan(plan: Plan) -> str:
     if plan.questions:
         lines.append("Open questions:")
         lines.extend(f"- {q}" for q in plan.questions)
+    if plan.parts:
+        lines.append("Proposed split, in this order (the user decides whether to split):")
+        lines.extend(f"{i}. {part.title} ({', '.join(part.repos)}): {part.summary}"
+                     for i, part in enumerate(plan.parts, 1))
     if plan.model_spec:
         lines.append("Model of the extension:")
         lines.append(format_model_spec(plan.model_spec))
@@ -553,6 +579,40 @@ def _parse_model_spec(spec: Any, errors: list[str]) -> dict[str, Any]:
             "generalizations": generalizations}
 
 
+def _parse_parts(value: Any, repos: Sequence[str], errors: list[str]) -> list[PlanPart]:
+    """The split a plan proposes: none, or :data:`MIN_PLAN_PARTS` to :data:`MAX_PLAN_PARTS` parts with steps,
+    each in repositories of the plan."""
+    items = _items(value, "parts", errors)
+    if not items:
+        return []
+    if not MIN_PLAN_PARTS <= len(items) <= MAX_PLAN_PARTS:
+        errors.append(f"parts: a split has {MIN_PLAN_PARTS} to {MAX_PLAN_PARTS} parts; leave parts out for a "
+                      "change that is one piece of work.")
+    parts = []
+    for i, item in enumerate(items):
+        where = f"parts[{i}]"
+        if not isinstance(item, dict):
+            errors.append(f"{where}: an object is required.")
+            continue
+        title = _text(item.get("title"), f"{where}.title", errors)
+        if len(title) > _MAX_TITLE_CHARS:
+            errors.append(f"{where}.title: at most {_MAX_TITLE_CHARS} characters; it names the part's issue.")
+        summary = _text(item.get("summary"), f"{where}.summary", errors)
+        steps = [_text(s, f"{where}.steps[{j}]", errors)
+                 for j, s in enumerate(_items(item.get("steps"), f"{where}.steps", errors))]
+        if not steps:
+            errors.append(f"{where}.steps: at least one step is required.")
+        part_repos = _items(item.get("repos"), f"{where}.repos", errors)
+        for repo in part_repos:
+            if repo not in repos:
+                errors.append(f"{where}.repos: {repo!r} is not one of the plan's repos.")
+        if not part_repos:
+            errors.append(f"{where}.repos: the repositories this part changes are required.")
+        parts.append(PlanPart(title=title, summary=summary, steps=steps,
+                              repos=[r for r in REPO_ORDER if r in part_repos]))
+    return parts
+
+
 def _parse_plan(arguments: Mapping[str, Any]) -> tuple[Optional[Plan], list[str]]:
     """The plan in ``arguments``, or None and every problem found, each prefixed by where it is."""
     errors: list[str] = []
@@ -579,6 +639,8 @@ def _parse_plan(arguments: Mapping[str, Any]) -> tuple[Optional[Plan], list[str]
     questions = [q.strip() for q in _items(arguments.get("questions"), "questions", errors)
                  if isinstance(q, str) and q.strip()]
 
+    parts = _parse_parts(arguments.get("parts"), repos, errors)
+
     model_spec = None
     if arguments.get("model_spec") is not None:
         model_spec = _parse_model_spec(arguments["model_spec"], errors)
@@ -588,7 +650,8 @@ def _parse_plan(arguments: Mapping[str, Any]) -> tuple[Optional[Plan], list[str]
     if errors:
         return None, errors
     return Plan(kind=kind, title=title, summary=summary, steps=steps,
-                repos=[r for r in REPO_ORDER if r in repos], questions=questions, model_spec=model_spec), []
+                repos=[r for r in REPO_ORDER if r in repos], questions=questions, parts=parts,
+                model_spec=model_spec), []
 
 
 def submit_plan_tool(on_plan: Callable[[Plan], None]) -> ExtraTool:

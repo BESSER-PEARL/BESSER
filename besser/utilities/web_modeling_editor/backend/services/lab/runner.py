@@ -42,6 +42,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabModelProposal,
     LabNoteProposal,
     LabPlan,
+    LabPlanPart,
     LabPullRequest,
     LabRunRecord,
 )
@@ -126,7 +127,9 @@ def lab_done(outcome: SessionOutcome, *, run_id: str, cost: LabChangeCost,
         title=title,
         kind=kind,
         plan=LabPlan(kind=plan.kind, title=plan.title, summary=plan.summary, steps=plan.steps, repos=plan.repos,
-                     questions=plan.questions) if plan is not None else None,
+                     questions=plan.questions,
+                     parts=[LabPlanPart(title=part.title, summary=part.summary, steps=part.steps, repos=part.repos)
+                            for part in plan.parts]) if plan is not None else None,
         modelProposal=LabModelProposal(**proposal) if proposal is not None else None,
         repoChanges=[repo_change_view(c) for c in build.changes] if build is not None else [],
         checks=[LabCheck(id=r.spec_id, repo=r.repo, title=r.title, passed=r.passed, skipped=r.skipped,

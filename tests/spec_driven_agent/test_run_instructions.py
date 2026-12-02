@@ -202,3 +202,28 @@ def test_the_compose_table_lists_the_app_s_own_services(tmp_path):
 def test_a_compose_file_compose_cannot_read_gets_no_readme(tmp_path):
     (tmp_path / "docker-compose.yml").write_text("services: [web, api\n", encoding="utf-8")
     assert ensure_run_instructions(str(tmp_path)) == []
+
+
+def test_a_rewrite_keeps_the_name_an_edit_gave_the_readme(tmp_path):
+    """An edit renamed the app in the README BESSER wrote; the next rewrite took the project's name
+    again and undid the rename the user asked for."""
+    _backend(tmp_path)
+    ensure_run_instructions(str(tmp_path), app_name="Order Desk")
+    readme = tmp_path / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8").replace("# Order Desk", "# Order Hub", 1), encoding="utf-8")
+    (tmp_path / "backend" / "main_api.py").write_text(
+        _MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+
+    assert ensure_run_instructions(str(tmp_path), app_name="Order Desk") == ["README.md"]
+    text = readme.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "# Order Hub" and "http://localhost:8100/docs" in text
+
+
+def test_a_readme_with_the_neutral_name_takes_the_project_s_name(tmp_path):
+    root = tmp_path / "besser_llm_run"  # a run folder names no app
+    _backend(root)
+    ensure_run_instructions(str(root))
+    assert (root / "README.md").read_text(encoding="utf-8").splitlines()[0] == "# Generated app"
+
+    ensure_run_instructions(str(root), app_name="Order Desk")
+    assert (root / "README.md").read_text(encoding="utf-8").splitlines()[0] == "# Order Desk"

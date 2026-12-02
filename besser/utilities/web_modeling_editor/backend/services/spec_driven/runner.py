@@ -464,8 +464,9 @@ def _run_status(exited_cleanly: bool, stop_reason: Optional[str]) -> ExecutionSt
             "timeout": ExecutionStatus.TIMED_OUT}.get(stop_reason or "", ExecutionStatus.FAILED)
 
 
-def run_changes(recipe: dict) -> dict:
-    """The ``DoneEvent`` fields that say what a run changed, read from its recipe."""
+def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
+    """The ``DoneEvent`` fields that say what a run changed, read from its recipe; ``unchanged``
+    are files the run delivers as it found them, whatever wrote to them meanwhile."""
     history = recipe.get("history") or []
     mode = (history[-1] if history and isinstance(history[-1], dict) else {}).get("mode")
     # Distinct files: successful edit calls (a failed or refused one changed nothing, a
@@ -479,7 +480,7 @@ def run_changes(recipe: dict) -> dict:
     }
     regenerated = recipe.get("regenerated_files")
     changed = sorted(path for path in edited | set(regenerated if isinstance(regenerated, list) else [])
-                     if isinstance(path, str))
+                     if isinstance(path, str) and path not in unchanged)
     model_change = recipe.get("model_change") or {}
     return {
         "mode": "modify" if mode == "modify" else "create",
@@ -1526,6 +1527,8 @@ class SmartGenerationRunner:
         # The seed recipe's ``open_items``, which this run's recipe carries on.
         self._seed_open_items: Any = None
         self._seed_requirements: Optional[dict] = None
+        # Text files the run delivers line for line as it started (from the attribution states).
+        self._unchanged_files: set[str] = set()
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
@@ -3203,7 +3206,7 @@ class SmartGenerationRunner:
             verification=verification,
             aiShare=ai_share,
             trace=trace,
-            **run_changes(recipe),
+            **run_changes(recipe, self._unchanged_files),
         )
         return event, entry
 
@@ -3315,6 +3318,8 @@ class SmartGenerationRunner:
                 before=before,
             )
             share = agent_trace.ai_share(state, self.run_id)
+            self._unchanged_files = {rel for rel, (hashes, _) in state.files.items()
+                                     if rel in before.files and before.files[rel][0] == hashes}
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
             churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]

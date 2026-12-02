@@ -393,6 +393,7 @@ passes it that way.
 # README to match the output; without it, the README is the user's.
 README_MARKER = ("<!-- Run instructions written by BESSER and rewritten on each generation. "
                  "Delete this line to keep your own edits. -->")
+_README_HEADING_RE = _re.compile(r"# ([^\n]+)")
 # A compose variable's default ("${WEB_PORT:-3000}"), the port it publishes when unset.
 _COMPOSE_DEFAULT_RE = _re.compile(r"\$\{\w+:?-([^}]*)\}")
 
@@ -929,8 +930,13 @@ def ensure_run_instructions(output_dir: str, app_name: str = "") -> list:
     other README is the user's and is never touched. Returns what it changed.
     """
     path = _root_readme(output_dir)
-    if path is not None and README_MARKER not in _read_text(path):
+    existing = _read_text(path) if path is not None else ""
+    if path is not None and README_MARKER not in existing:
         return []
+    # Its heading is the app's current name: an edit that renames the app renames it there.
+    heading = _README_HEADING_RE.match(existing)
+    if heading and heading.group(1).strip() != NEUTRAL_APP_NAME:
+        app_name = heading.group(1).strip()
     text = (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
             or _backend_readme(output_dir, app_name))
     if text is None:

@@ -647,6 +647,33 @@ def test_a_run_that_only_changed_a_binary_file_changed_a_file(tmp_path, orchestr
         assert ("- Changed: nothing" in fh.read()) is not changed
 
 
+def test_a_file_that_ends_the_run_as_it_started_is_not_listed_as_changed(tmp_path, orchestrator, monkeypatch):
+    """BESSER rewrote a README the agent had edited back to the seed's text, and the done event still
+    listed it among the files the run changed."""
+    class _EditsAndRestores(_Orchestrator):
+        def _finish(self, method):
+            out = super()._finish(method)
+            recipe_path = os.path.join(out, ".besser_recipe.json")
+            recipe = json.load(open(recipe_path, encoding="utf-8"))
+            recipe["tool_calls"] = [{"tool": "modify_file", "input": {"path": "app/main.py"}},
+                                    {"tool": "write_file", "input": {"path": "NEW.md"}}]
+            with open(recipe_path, "w", encoding="utf-8") as fh:
+                json.dump(recipe, fh)
+            return out
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _EditsAndRestores)
+    base_id = "a" * 32
+    base_dir = _make_base_dir(tmp_path)
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                   runtime=current_runtime(), base_run_id=base_id, mode="modify")
+    done = _parse(asyncio.run(seed._collect_frames(runner))[-1])
+
+    assert done["changedFiles"] == ["NEW.md"] and done["changedFileCount"] == 1
+
+
 # ---- Open items across runs ----
 
 def test_open_items_keep_their_id_and_record_when_they_opened_and_closed():

@@ -923,15 +923,15 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
 
     # 3b. A run that judged its requirements but never ran the app has no
     #     runtime evidence at all. Silence here reads as "it works". A run no check
-    #     can start says so once, in its runtime note.
+    #     can start gives that reason: a command-line tool has no API.
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
     if gaps is None:
         gaps = [(gap.get("check"), gap.get("reason")) for gap in run.get("not_verified") or [] if isinstance(gap, dict)]
-    if verdicts and not (recipe.get("api_scenarios") or []) and not run_record.not_checkable(gaps):
+    if verdicts and not (recipe.get("api_scenarios") or []):
         not_verified.append(_item(
             "check", "", "runtime behaviour of the delivered app",
-            why="no API workflow was run against it, so nothing here shows the "
-                "app behaves as specified when it runs",
+            why=(run_record.not_checkable(gaps) or "no API workflow was run against it")
+            + ", so nothing here shows the app behaves as specified when it runs",
         ))
 
     # 4. Checks that were SKIPPED. A collector returning [] on a timeout is

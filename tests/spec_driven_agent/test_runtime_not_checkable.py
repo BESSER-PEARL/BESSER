@@ -87,14 +87,18 @@ def test_a_web_app_written_from_scratch_no_check_starts_gets_the_note(orch, tmp_
     assert orch.verification_gaps() == [NOT_CHECKABLE]
 
 
-def test_no_run_of_the_app_is_listed_once_when_no_check_can_start_it():
-    """The runtime note says it; a second 'no API workflow was run' line would count it twice."""
+def test_the_report_keeps_the_unrun_app_worded_for_what_no_check_can_start():
+    """The report's one runtime line stays, with the reason of its kind: a command-line tool has no API."""
     recipe = {"requirements": [{"id": 1, "text": "Lists can be exported.", "status": "implemented"}],
               "run": {"not_verified": [{"check": "runtime", "reason": RUNTIME_NOT_RUNNABLE, "configured_off": True}]}}
-    whats = [item.what for item in build_verification_report(recipe).notVerified]
-    assert "runtime behaviour of the delivered app" not in whats
+    [runtime] = [item for item in build_verification_report(recipe).notVerified
+                 if item.what == "runtime behaviour of the delivered app"]
+    assert runtime.why.startswith(RUNTIME_NOT_RUNNABLE + ", so nothing here shows")
+    assert "API" not in runtime.why
     del recipe["run"]
-    assert "runtime behaviour of the delivered app" in [item.what for item in build_verification_report(recipe).notVerified]
+    [runtime] = [item for item in build_verification_report(recipe).notVerified
+                 if item.what == "runtime behaviour of the delivered app"]
+    assert runtime.why.startswith("no API workflow was run against it")
 
 
 def test_no_backend_start_is_announced_when_there_is_none_to_start(orch, monkeypatch):

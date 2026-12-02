@@ -876,8 +876,9 @@ stays reserved for a known defect. The classes are:
   command-line tool) with "no check can run this kind of program", marked like a
   check switched off (below): no edit can give it evidence, so it never makes the
   run not verified, and its run record's ``stop_message`` says the runtime could
-  not be checked. The report then states it once, in that line, and the progress
-  steps do not announce a backend start;
+  not be checked. The verification report's line on the app's runtime gives that
+  reason instead of "no API workflow was run", and the progress steps do not
+  announce a backend start;
 - *records*: the probe started the backend, no entity came back created, and no
   workflow created a record and read it back ("no record could be created through
   the API"); a single refused create stays a finding not confirmed;

@@ -164,7 +164,8 @@ def test_paths_are_relative_to_the_configuration_file(besser, write, model, tmp_
     (None, "besser.toml: no such file; 'besser schema config' prints an example to start from"),
     ("model = ", "besser.toml: not a TOML file: "),
     ('modle = "library.py"\n', "besser.toml: unknown key modle; the file takes 'model', 'test', "
-                                   "'test_timeout' and [output.NAME] tables"),
+                                   "'test_timeout', 'frontend_check' and [output.NAME] tables"),
+    ('frontend_check = "no"\n', "besser.toml: frontend_check must be true or false"),
     ('test_timeout = 0\n', "besser.toml: test_timeout must be a positive number of seconds"),
     ('test_timeout = "10"\n', "besser.toml: test_timeout must be a positive number of seconds"),
     ('model = "library.py"\n', "besser.toml: no output to build: add an [output.NAME] table with 'generator' and 'dir'"),

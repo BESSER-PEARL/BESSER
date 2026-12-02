@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import sys
 import time
@@ -469,6 +470,95 @@ def test_apply_stops_tests_that_run_past_test_timeout_and_every_process_they_sta
     assert text.stdout.startswith("FAILED: the tests timed out after 1 s (test_timeout in besser.toml)")
     assert len(text.stdout.splitlines()) == 1
     assert not _running(int((tmp_path / "server.pid").read_text()))
+
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="the frontend tools of these tests are shell scripts")
+
+
+def _frontend(tmp_path, tsc: str = "exit 0", vite: str = "exit 0", folder: str = "api") -> None:
+    """A frontend in the output's dir whose installed 'tsc' and 'vite' are the given shell lines."""
+    root = tmp_path / folder
+    for name in ("package.json", "tsconfig.json"):
+        (root / name).write_text("{}\n", encoding="utf-8")
+    (root / "vite.config.ts").write_text("export default {}\n", encoding="utf-8")
+    tools = root / "node_modules" / ".bin"
+    tools.mkdir(parents=True)
+    for name, line in (("tsc", tsc), ("vite", vite)):
+        (tools / name).write_text(f'#!/bin/sh\necho "{name} $@" >> ran.txt\n{line}\n', encoding="utf-8")
+        (tools / name).chmod(0o755)
+
+
+@needs_pygit2
+@posix_only
+def test_apply_type_checks_and_builds_a_frontend_before_the_tests(besser, model, write, tmp_path):
+    _config(write, PASSING_TEST)
+    besser("apply")
+    _frontend(tmp_path)
+    run = besser("apply", output=None)
+    as_json = besser("apply", "--json")
+
+    assert run.returncode == 0
+    assert run.stdout.rstrip("\n").endswith("; frontend: ok; tests: 3 passed")
+    ran = (tmp_path / "api" / "ran.txt").read_text().splitlines()
+    assert ran[0] == "tsc --noEmit -p ." and ran[1].startswith("vite build --logLevel error --emptyOutDir --outDir ")
+    assert [(check["dir"], check["check"], check["exit_code"]) for check in as_json.json["frontend"]] == [
+        ("api", "type-check", 0), ("api", "build", 0)]
+
+
+@needs_pygit2
+@posix_only
+def test_apply_prints_the_errors_of_a_frontend_that_does_not_compile_and_runs_no_test(besser, model, write, tmp_path):
+    _config(write, PASSING_TEST)
+    besser("apply")
+    error = "src/pages/Book.tsx(12,5): error TS1005: '}' expected."
+    _frontend(tmp_path, tsc=f'echo "Checking..."; echo "{error}"; exit 2')
+    run = besser("apply", output=None)
+    as_json = besser("apply", "--json")
+
+    assert run.returncode == 1 and run.stderr == ""
+    assert run.stdout.splitlines()[0] == error  # the compiler's error lines only
+    assert run.stdout.splitlines()[1].startswith(
+        "FAILED: frontend type-check in api (exit status 2); tests not run; build OK")
+    assert "vite" not in (tmp_path / "api" / "ran.txt").read_text()  # the first check that fails is the last
+    assert as_json.json["errors"] == ["the frontend type-check in api failed (exit status 2)"]
+    assert as_json.json["frontend"][-1]["output"] == [error] and as_json.json["test"] is None
+
+
+@needs_pygit2
+@posix_only
+def test_apply_prints_the_first_lines_of_a_frontend_build_that_fails(besser, model, write, tmp_path):
+    _config(write, PASSING_TEST)
+    besser("apply")
+    _frontend(tmp_path, vite='for i in $(seq 1 20); do echo "line $i"; done; exit 1')
+    run = besser("apply", output=None)
+
+    assert run.returncode == 1
+    assert run.stdout.splitlines()[:13] == [*(f"line {i}" for i in range(1, 13)), "... 8 more lines"]
+    assert run.stdout.splitlines()[-1].startswith("FAILED: frontend build in api (exit status 1); tests not run")
+
+
+@needs_pygit2
+def test_apply_does_not_check_a_frontend_whose_packages_are_not_installed(besser, model, write, tmp_path):
+    _config(write, PASSING_TEST)
+    besser("apply")
+    for name in ("package.json", "tsconfig.json"):
+        write(f"api/{name}", "{}\n")
+    run = besser("apply", "--json")
+
+    assert run.returncode == 0 and run.json["frontend"] is None
+    assert "frontend not checked: no packages in api (run 'npm install' there)" in run.json["notes"]
+
+
+@needs_pygit2
+@posix_only
+def test_frontend_check_false_turns_the_frontend_check_off(besser, model, write, tmp_path):
+    _config(write, "frontend_check = false\n" + PASSING_TEST)
+    besser("apply")
+    _frontend(tmp_path, tsc="exit 2")
+    run = besser("apply", output=None)
+
+    assert run.returncode == 0 and "frontend" not in run.stdout
+    assert not (tmp_path / "api" / "ran.txt").exists()
 
 
 def test_apply_without_a_test_command_says_so_in_its_one_line(besser, model, write):

@@ -1282,6 +1282,7 @@ all (``besser schema config`` prints this example):
    model = "model.py"              # the model file every output reads, unless it names its own
    test = "python -m pytest -q"    # optional: what 'besser apply' runs after the build (no shell)
    test_timeout = 600              # optional: seconds before 'besser apply' stops the tests (default 600)
+   frontend_check = true           # optional: false stops 'besser apply' type-checking and building a frontend
 
    [output.api]                  # one table per output; 'besser build api' builds this one alone
    generator = "backend"           # a generator id ('besser generators' lists them)
@@ -1400,8 +1401,34 @@ started are stopped, and ``apply`` prints one line,
 build ...``, and exits with status 1. The build's files and notes are kept, as
 when the command cannot be started.
 
+Between the build and the tests, ``apply`` checks the frontend of every
+output that has one (a ``package.json`` beside a ``tsconfig.json`` in the
+output's ``dir`` or in its ``frontend`` folder, as ``web_app`` and ``react``
+write): the TypeScript compiler without output, then a Vite build into a
+temporary folder, both run from the packages installed in that frontend. A
+page that no longer compiles or imports a name that does not exist would show
+blank in the browser while every backend test passes; here it fails the
+command:
+
+.. code-block:: console
+
+   $ besser apply
+   OK: 1 output, 0 failed: [web_app] web_app is up to date with model.py: no file changed; frontend: ok; tests: 6 passed in 0.53s
+   $ besser apply                   # one brace too many in a page
+   src/pages/Activities.tsx(168,21): error TS1005: ')' expected.
+   src/pages/Activities.tsx(170,3): error TS1128: Declaration or statement expected.
+   FAILED: frontend type-check in web_app/frontend (exit status 2); tests not run; build OK: 1 output, 0 failed: [web_app] web_app is up to date with model.py: no file changed
+
+It prints the first 12 error lines, then the ``FAILED`` line, exits with
+status 1 and runs no test. Each check has ``test_timeout`` seconds. A frontend
+whose packages are not installed (no ``node_modules``) is not checked and a
+note says so: run ``npm install`` there once. ``frontend_check = false`` in
+``besser.toml`` turns the check off.
+
 ``-c FILE`` reads another configuration file. ``--json`` is the object of
-``build`` with ``command`` ``apply`` and ``test``: its ``command``,
+``build`` with ``command`` ``apply``, ``frontend`` (the checks run, up to the
+first that failed: ``dir``, ``check``, ``exit_code``, ``output``; ``null``
+when none ran) and ``test``: its ``command``,
 ``exit_code`` (``null`` when the tests timed out), ``timed_out``,
 ``output_tail`` (the last lines, up to where they were stopped) and
 ``failing`` (the tests pytest's summary names), or ``null`` when no test ran.

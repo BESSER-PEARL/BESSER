@@ -1979,17 +1979,94 @@ def _run_tests(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None, 
             stream.close()
 
 
-def apply(config_path: str = CONFIG_FILENAME) -> Result:
-    """Build every output of the configuration file, then run its ``test`` command: one call per model change.
+# Where an output's frontend is, from the output's dir: its 'frontend' folder ('web_app') or the dir ('react').
+_FRONTEND_FOLDERS = ("frontend", "")
+_VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs")
+# A line of the TypeScript compiler that names an error: 'src/pages/Book.tsx(12,5): error TS1005: ...'.
+_TSC_ERROR = re.compile(r"\berror TS\d+:")
+# How many lines of a frontend check that fails 'apply' prints: the first errors, where the cause is.
+_FRONTEND_ERROR_LINES = 12
 
-    The build validates each model first and generates nothing from one with errors. The tests run
-    only after a build that succeeded, from the configuration file's folder, without a shell and
-    without besser's standard input, for at most ``test_timeout`` seconds. The one-line report always
-    ends with what the tests did.
+
+def _frontends(config_path: str) -> list[Path]:
+    """The frontend folder of each output that has one: a ``package.json`` beside a ``tsconfig.json``."""
+    try:
+        outputs = load_config(config_path)
+    except ConfigError:  # build read the same file: only a change in between gets here
+        return []
+    found = []
+    for output in outputs:
+        for folder in _FRONTEND_FOLDERS:
+            path = Path(output.output_dir) / folder
+            if (path / "package.json").is_file() and (path / "tsconfig.json").is_file():
+                found.append(path)
+                break
+    return found
+
+
+def _frontend_checks(frontend: Path, build_dir: str) -> list[tuple[str, list[str]]]:
+    """The checks ``frontend`` can run with the packages installed in it, as (name, command): the TypeScript
+    compiler without output, then a Vite build into ``build_dir`` (an import or a syntax error that the
+    browser would show as a blank page stops it)."""
+    tools = str((frontend / "node_modules" / ".bin").resolve())
+    checks = []
+    tsc = shutil.which("tsc", path=tools)
+    if tsc:
+        checks.append(("type-check", [tsc, "--noEmit", "-p", "."]))
+    vite = shutil.which("vite", path=tools)
+    if vite and any((frontend / name).is_file() for name in _VITE_CONFIGS):
+        checks.append(("build", [vite, "build", "--logLevel", "error", "--emptyOutDir", "--outDir", build_dir]))
+    return checks
+
+
+def _frontend_error_lines(name: str, output: list[str]) -> list[str]:
+    """What to print of a frontend check that fails: the compiler's error lines, or the lines the build
+    printed, the first ``_FRONTEND_ERROR_LINES`` of them."""
+    lines = [line for line in output if _TSC_ERROR.search(line)] if name == "type-check" else []
+    lines = lines or [line for line in output if line.strip()]
+    more = len(lines) - _FRONTEND_ERROR_LINES
+    return [*lines[:_FRONTEND_ERROR_LINES], f"... {more} more lines"] if more > 0 else lines
+
+
+def _check_frontends(config_path: str, timeout: float, notes: list[str]) -> list[dict[str, Any]]:
+    """Type-check and build the frontend of every output that has one, up to the first check that fails:
+    one record per check run (dir, check, exit_code: None when it timed out, output). A frontend whose
+    packages are not installed is not checked, and a note in ``notes`` says so."""
+    records: list[dict[str, Any]] = []
+    for frontend in _frontends(config_path):
+        where = frontend.as_posix()
+        with tempfile.TemporaryDirectory(prefix="besser-frontend-") as build_dir:
+            checks = _frontend_checks(frontend, build_dir)
+            if not checks:
+                notes.append(f"frontend not checked: no packages in {where} (run 'npm install' there)")
+                continue
+            for name, argv in checks:
+                try:
+                    returncode, printed = _run_tests(argv, frontend, timeout)
+                except OSError as exc:
+                    notes.append(f"frontend not checked: cannot run the {name} of {where}: {exc}")
+                    continue
+                output = _ANSI.sub("", printed).strip().splitlines()
+                records.append({"dir": where, "check": name, "exit_code": returncode,
+                                "output": _frontend_error_lines(name, output) if returncode != 0 else []})
+                if returncode != 0:
+                    return records
+    return records
+
+
+def apply(config_path: str = CONFIG_FILENAME) -> Result:
+    """Build every output of the configuration file, check its frontend, then run its ``test`` command: one
+    call per model change.
+
+    The build validates each model first and generates nothing from one with errors. After a build that
+    succeeded, a generated frontend whose packages are installed is type-checked and built (unless
+    ``frontend_check`` is false): its first errors fail the command before the tests. The tests run from
+    the configuration file's folder, without a shell and without besser's standard input, for at most
+    ``test_timeout`` seconds. The one-line report always ends with what the tests did.
     """
     built = build((), config_path=config_path, rerun="besser apply")
     result = dataclasses.replace(built, command="apply")
-    result.data = {**built.data, "test": None}
+    result.data = {**built.data, "frontend": None, "test": None}
     if built.exit_code != EXIT_OK:
         return result
     try:
@@ -1997,6 +2074,13 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
     except ConfigError as exc:  # build read the same file: only a change in between gets here
         return _tests_not_run(result, built, str(exc), EXIT_USAGE, exc)
     command, config_name = test.command, Path(config_path).name
+    if test.frontend_check:
+        checks = _check_frontends(config_path, test.timeout, result.notes)
+        result.data["frontend"] = checks or None
+        if checks and checks[-1]["exit_code"] != 0:
+            return _frontend_failed(result, built, checks[-1], test.timeout)
+        if checks:
+            built = dataclasses.replace(built, text=f"{built.text}\nfrontend: ok", brief=f"{built.brief}; frontend: ok")
     if command is None:
         result.notes.append(f"no tests run: {config_path} has no 'test' command")
         return _with_tests(result, built, f"none (set 'test' in {config_name})")
@@ -2031,6 +2115,21 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
         result.brief = ""
         return result
     return _with_tests(result, built, tail[-1].strip() if tail else "no output")
+
+
+def _frontend_failed(result: Result, built: Result, check: dict[str, Any], timeout: float) -> Result:
+    """``result`` failed on a frontend check: its first error lines, then one FAILED line; no test ran."""
+    what = f"frontend {check['check']} in {check['dir']}"
+    status = (f"timed out after {timeout:g} s" if check["exit_code"] is None
+              else f"exit status {check['exit_code']}")
+    error = f"the {what} failed ({status})"
+    result.exit_code = EXIT_FAILED
+    result.errors.append(error)
+    result.text = "\n".join([*check["output"], f"FAILED: {what} ({status}); tests not run; build {built.brief}"])
+    # The FAILED line says it: the error, for --json, is not printed a second time on standard error.
+    result.shown_in_text = frozenset({error})
+    result.brief = ""
+    return result
 
 
 def _tests_not_run(result: Result, built: Result, error: str, exit_code: int, cause: BaseException) -> Result:

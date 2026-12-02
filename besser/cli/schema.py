@@ -250,6 +250,10 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "config": {"type": "string", "description": "the configuration file read"},
         "dry_run": {"type": "boolean"},
         "outputs": {"type": "array", "description": "as build"},
+        "frontend": {"type": ["array", "null"], "description": "the frontend checks run after the build, up to "
+                                                               "the first that failed: dir, check (type-check or "
+                                                               "build), exit_code (null when it timed out), output "
+                                                               "(its first error lines); null when none ran"},
         "test": {"type": ["object", "null"], "description": "the tests run after the build: command, exit_code "
                                                             "(null when they timed out), timed_out (they ran past "
                                                             "test_timeout and were stopped), output_tail (the last "

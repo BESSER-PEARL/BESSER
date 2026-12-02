@@ -17,6 +17,7 @@ CONFIG_EXAMPLE = '''\
 model = "model.py"              # the model file every output reads, unless it names its own
 test = "python -m pytest -q"    # optional: what 'besser apply' runs after the build (no shell)
 test_timeout = 600              # optional: seconds before 'besser apply' stops the tests (default 600)
+frontend_check = true           # optional: false stops 'besser apply' type-checking and building a frontend
 
 [output.api]                    # one table per output; 'besser build api' builds this one alone
 generator = "backend"           # a generator id ('besser generators' lists them)
@@ -52,6 +53,8 @@ class TestConfig:
 
     command: str | None
     timeout: float = DEFAULT_TEST_TIMEOUT
+    # Whether 'apply' type-checks and builds a generated frontend before the tests.
+    frontend_check: bool = True
 
 
 @dataclass(frozen=True)
@@ -84,16 +87,18 @@ def _read_config(path: str) -> dict[str, Any]:
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: not a TOML file: {exc}") from exc
 
-    unknown = sorted(set(data) - {"model", "test", "test_timeout", "output"})
+    unknown = sorted(set(data) - {"model", "test", "test_timeout", "frontend_check", "output"})
     if unknown:
         raise ConfigError(f"{path}: unknown key {', '.join(unknown)}; the file takes 'model', 'test', "
-                          "'test_timeout' and [output.NAME] tables")
+                          "'test_timeout', 'frontend_check' and [output.NAME] tables")
     for key, what in (("model", "the path of a model file"), ("test", "a command line")):
         if key in data and not isinstance(data[key], str):
             raise ConfigError(f"{path}: {key} must be a string, {what}")
     timeout = data.get("test_timeout", DEFAULT_TEST_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
         raise ConfigError(f"{path}: test_timeout must be a positive number of seconds")
+    if not isinstance(data.get("frontend_check", True), bool):
+        raise ConfigError(f"{path}: frontend_check must be true or false")
     return data
 
 
@@ -104,7 +109,8 @@ def load_test_config(path: str) -> TestConfig:
         ConfigError: The file is missing, is not TOML, or holds a top-level key or value no command reads.
     """
     data = _read_config(path)
-    return TestConfig(data.get("test") or None, data.get("test_timeout", DEFAULT_TEST_TIMEOUT))
+    return TestConfig(data.get("test") or None, data.get("test_timeout", DEFAULT_TEST_TIMEOUT),
+                      data.get("frontend_check", True))
 
 
 def load_default_model(path: str) -> str | None:

@@ -490,7 +490,8 @@ class ModifyRunMixin:
 
     def _replay_seed_workflows(self) -> None:
         """Run each workflow that passed on the previous version once on the delivered tree,
-        unless this run kept one under its id. One that fails now is a regression to confirm,
+        unless this run kept one under its id. One that passes is evidence for the requirements its
+        calls check, like this run's own (``_checks_that_ran``). One that fails now is a regression to confirm,
         never a blocker: the change may have meant it. Those that pass, and those no check
         could run, are kept for the next run (``_carried_seed_workflows``): none runs when the
         delivered tree's backend does not start, which is reported on its own. One whose
@@ -519,6 +520,10 @@ class ModifyRunMixin:
             # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
             if report.get("status") == "passed" or report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
                 self._carried_seed_workflows.append(workflow)
+                if report.get("status") == "passed":
+                    # It ran on the delivered tree: what it checked holds for this version.
+                    self._replayed_seed_workflows.append({"scenario": scenario, "report": report,
+                                                          "revision": self._workspace_revision()})
                 continue
             removed = self._removed_by_request(scenario["requests"], report)
             if removed:

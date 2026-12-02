@@ -154,6 +154,33 @@ def test_a_workflow_that_passes_or_could_not_run_is_kept_for_the_next_run(tmp_pa
     assert orch._api_workflows_to_keep() == [_workflow("add-book")]
 
 
+def test_a_replayed_workflow_that_passes_confirms_the_requirements_it_checks(tmp_path, monkeypatch):
+    """Before: a modify run downgraded to unverified the requirements the previous version's
+    workflows confirmed, though they were replayed on the delivered tree and passed."""
+    router = tmp_path / "backend" / "routers" / "book.py"
+    router.parent.mkdir(parents=True)
+    router.write_text("from fastapi import APIRouter, HTTPException\nrouter = APIRouter(prefix='/book')\n\n\n"
+                      "@router.post('/')\ndef create_book(book: dict):\n    if not book.get('title'):\n"
+                      "        raise HTTPException(status_code=400, detail='a book needs a title')\n"
+                      "    return book\n", encoding="utf-8")
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    orch._requirement_verdicts = [{
+        "id": 1, "text": "A book needs a title", "kind": "rule", "status": "implemented", "note": "",
+        "evidence": [{"path": "backend/routers/book.py", "line": "if not book.get('title'):"}]}]
+    _replayed(monkeypatch, {"status": "passed", "boot": "ok", "responses": [
+        {"index": 0, "method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": "Dune"}}]})
+
+    assert orch._checks_that_ran()["exercised"] == set()
+    orch._modify_end_checks()
+
+    assert orch._checks_that_ran()["exercised"] == {("POST", "/book/")}
+    orch._save_recipe("rename a field", elapsed=1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert recipe["requirements"][0]["verification"] == "verified"
+
+
 _STARTUP = "application startup: backend: ImportError: cannot import name 'Book'"
 
 

@@ -808,6 +808,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The previous version's API workflows, and those of them this run keeps for the next.
         self._seed_workflows: list[dict] = []
         self._carried_seed_workflows: list[dict] = []
+        # Those replayed on the delivered tree and passing, as ``_api_scenarios`` records: evidence too.
+        self._replayed_seed_workflows: list[dict] = []
         # Model-sync during modify (class-diagram only). When a
         # ``modify()`` instruction implies new domain entities (e.g. "add
         # authentication" → a ``User`` class), ``_derive_and_apply_model_deltas``
@@ -6212,12 +6214,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _checks_that_ran(self) -> dict:
         """What ran on the delivered tree: a passing frontend build, and the calls of the
-        API workflows that passed on it that reached their handler (a request-validation
+        API workflows that passed on it (a modify run's replayed ones included) that reached their handler (a request-validation
         422 did not) and whose result the workflow checked (an expected status or value)."""
         from besser.spec_driven_agent.validation.api_probe import request_validation_refusal
 
         revision = self._workspace_revision()
-        passed = [record for record in self._api_scenarios.values()
+        passed = [record for record in [*self._api_scenarios.values(), *self._replayed_seed_workflows]
                   if record["revision"] == revision and record["report"].get("status") == "passed"]
         # A build verdict is keyed (folder, frontend revision, install markers, script); None is a pass.
         frontend = self._frontend_revision()

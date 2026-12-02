@@ -92,6 +92,8 @@ _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it d
                ("Every file it names was edited", " (its files were edited)"),
                ("Some of the files it names were edited", " (some of its files were edited)"),
                ("The files it names were not touched", " (its files were not touched)"))
+# What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
+_TASK_BLOCKED = "The agent recorded it as blocked:"
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
                           r"(?: \((?P<reason>.*?)\))?(?: - |$)")
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
@@ -300,8 +302,10 @@ def user_finding(message: str) -> Finding:
             return _requirement(text, prefix)
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
-        unverified = lower.startswith("task unverified:")
-        note = next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified else ""
+        # An item the agent recorded as blocked is, by its own account, not done.
+        unverified = lower.startswith("task unverified:") and _TASK_BLOCKED not in text
+        note = (next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified
+                else " (the agent recorded it as blocked)" if _TASK_BLOCKED in text else "")
         return Finding(("A planned change could not be confirmed as done" if unverified
                         else "A planned change is not done")
                        + (f": {_cut(task.group('text'), _MAX_REQUIREMENT)}{note}" if task else "."),

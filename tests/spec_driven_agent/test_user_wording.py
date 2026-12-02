@@ -103,6 +103,11 @@ CASES = [
     ("task unverified: task 3 remains unresolved: Add a page listing open orders. Blocked: no route. "
      "Inspect and implement the required work; record exact current evidence with task_list.",
      "A planned change could not be confirmed as done: Add a page listing open orders"),
+    # The agent recorded the item as blocked: its own account that the work was not done.
+    ("task unverified: task 5 was not confirmed: Add a page listing open orders. The agent recorded it as "
+     "blocked: the screens are still being written. The files it names were not touched. Nothing closed it; "
+     "the other checks still cover the app.",
+     "A planned change is not done: Add a page listing open orders (the agent recorded it as blocked)"),
     ("api scenario: order_flow failed: {\"assertion_failures\": [1]}. Inspect its exact requests and expected "
      "values with test_api(action='get', scenario_id='order_flow').",
      "The test workflow 'order_flow' ran and failed."),

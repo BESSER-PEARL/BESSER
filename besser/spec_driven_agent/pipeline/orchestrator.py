@@ -2328,6 +2328,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                             if _classify_issue(issue).severity == "blocker"]
                 report_state = (self._workspace_revision(), tuple(blockers))
                 open_items = self.executor.open_tasks()
+                # A blocked item is work not done: it holds the gate as an open one does.
+                blocked_items = self.executor.blocked_tasks()
                 _has_verified_open = any(t.get("verify") for t in open_items)
                 _nudge_cap = (self._MAX_TASK_NUDGES + 2 if _has_verified_open
                               else self._MAX_TASK_NUDGES)
@@ -2341,14 +2343,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self._phase2_stop_detail = "end_turn blocker gate"
                     self._phase2_exited_cleanly = False
                     break
-                if report_blockers or (open_items and self._end_turn_task_nudges < _nudge_cap):
+                if report_blockers or ((open_items or blocked_items) and self._end_turn_task_nudges < _nudge_cap):
                     if report_blockers:
                         shown_blocker_report = report_state
                     if not report_blockers or repeated_blockers:
                         self._end_turn_task_nudges += 1
                     logger.info(
                         "end_turn with %d open checklist item(s), %d blocker(s) — nudge %d/%d",
-                        len(open_items), execution_report["blocker_count"],
+                        len(open_items) + len(blocked_items), execution_report["blocker_count"],
                         self._end_turn_task_nudges, _nudge_cap,
                     )
                     # An empty end_turn reply (no text, no tool calls) is not
@@ -2387,11 +2389,27 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                             "task_list(drop=[{id, reason}]) - never mark undone work done. End "
                             "the turn only when every item is closed."
                         )
+                    if blocked_items:
+                        listing = "\n".join(
+                            f"  {t['id']}. {t['text']}" for t in blocked_items
+                        )
+                        parts.append(
+                            "These checklist items are recorded as blocked, so they are "
+                            f"reported as not done:\n{listing}\n"
+                            "If what blocked one is now possible, do the work and mark it "
+                            "done with task_list(done=[...])."
+                        )
                     messages.append({
                         "role": "user",
                         "content": [{"type": "text", "text": "\n\n".join(parts)}],
                     })
                     continue
+                if open_items or blocked_items:
+                    # Released past its nudges with work unfinished: validation takes over, not "completed".
+                    self._phase2_stop_reason = "validation_required"
+                    self._phase2_stop_detail = "end_turn with unfinished checklist items"
+                    self._phase2_exited_cleanly = False
+                    break
                 logger.info("LLM completed after %d turns", turn + 1)
                 self._phase2_exited_cleanly = True
                 self._phase2_stop_reason = "completed"

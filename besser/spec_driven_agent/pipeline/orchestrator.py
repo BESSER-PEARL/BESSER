@@ -1955,7 +1955,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ".venv/\nvenv/\nenv/\n"
         "node_modules/\ndist/\nbuild/\n.next/\n"
         "*.db\n*.sqlite\n*.sqlite3\n*.db-journal\n"
-        ".env\n.env.*\n"
+        ".env\n.env.*\n!.env.example\n"
         "*.log\n.pytest_cache/\n.DS_Store\n"
     )
 

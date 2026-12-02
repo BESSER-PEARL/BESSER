@@ -26,6 +26,7 @@ from itertools import zip_longest
 from typing import Optional
 
 import httpx
+import pygit2
 
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
 from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
@@ -130,6 +131,32 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
     )
 
 
+def _leave_out_gitignored(workdir: str) -> set[str]:
+    """Delete the files the tree's own ``.gitignore`` files exclude, as ``git add`` would skip them,
+    and return their paths. libgit2 matches them (a throwaway ``.git`` in ``workdir``, removed after);
+    it differs from git on one form: ``!name`` in a deeper ``.gitignore`` does not re-include a file a
+    shallower one excludes by a glob (``!*.ext`` does)."""
+    git_dir = os.path.join(workdir, ".git")
+    if os.path.lexists(git_dir):  # never in a push copy: .git is not copied
+        return set()
+    ignored: set[str] = set()
+    try:
+        repo = pygit2.init_repository(workdir)
+        repo.config["core.excludesFile"] = os.devnull  # the tree's rules, not the server's own
+        for directory, dirs, names in os.walk(workdir):
+            if directory == workdir:
+                dirs[:] = [name for name in dirs if name != ".git"]
+            for name in names:
+                rel = os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
+                if repo.path_is_ignored(rel):
+                    ignored.add(rel)
+    finally:
+        shutil.rmtree(git_dir, ignore_errors=True)
+    for rel in ignored:
+        os.remove(os.path.join(workdir, *rel.split("/")))
+    return ignored
+
+
 def _push_writes(workdir: str):
     """Credit the lines the enclosed push step writes to ``besser_push``; a tree without a state keeps none."""
     return agent_trace.harness_writes(workdir, agent_trace.PUSH_CONTRIBUTOR, _EXCLUDED_OUTPUT_DIRS, create=False)
@@ -201,6 +228,11 @@ async def push_run_to_github(
             entry.temp_dir, workdir, [*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES],
             dirs_exist_ok=True,
         )
+        # The app's own .gitignore applies too; the run records copied below are BESSER's.
+        gitignored = _leave_out_gitignored(workdir)
+        if gitignored:
+            logger.info("spec-driven push-to-github: left out %d file(s) the app's .gitignore excludes: %s",
+                        len(gitignored), sorted(gitignored)[:20])
         for _internal in CARRIED_RUN_FILES:
             _src = os.path.join(entry.temp_dir, _internal)
             if is_plain_entry(_src) and os.path.isfile(_src):
@@ -359,7 +391,8 @@ async def push_run_to_github(
             # such a run can have deleted one; any other run adds and updates.
             preserve_existing_files=seed_sha is None,
             base_commit_sha=base_sha,
-            keep_path=lambda path: (_hidden_from_run(path, scrubbed)
+            # A file the .gitignore excludes is left as the repo has it, as git leaves a tracked one.
+            keep_path=lambda path: (_hidden_from_run(path, scrubbed) or path in gitignored
                                     or (held_files is not None and path not in held_files)),
             model_merge=repo_model.ModelMerge(effective_export) if effective_export else None,
             base_hashes={path: digest for path, digest in (held_files or {}).items() if digest},

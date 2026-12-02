@@ -8,11 +8,14 @@ of its form field. The generated handler reads those keys from its
 for one of them (``if not isinstance(entry, dict): raise ...``, or
 ``entry["date"]``) refuses or crashes on every call the button makes.
 
-Statically, nothing imported, and precision over recall: a handler is read only
-when it takes the ``Body()`` dict the generator emits, and a key only when its
-value is refused unless it is a dict or list, or used as a mapping, in code
-that runs on every call (not inside a branch) and with no type test on it
-anywhere in the handler. A handler with a typed (Pydantic) body is not read.
+Statically, nothing imported, and precision over recall: buttons are read only
+while the app's MethodButton component still sends what the generated one does
+(the raw value of each input), a handler only when it takes the ``Body()`` dict
+the generator emits, and a key only when its value is refused unless it is a
+dict or list, or used as a mapping, in code that runs on every call (not inside
+a branch), with no type test on it anywhere in the handler and no earlier
+``return`` or ``raise`` branch that examines it. A handler with a typed
+(Pydantic) body is not read.
 """
 from __future__ import annotations
 
@@ -35,6 +38,13 @@ _PRIMITIVE_TYPES = frozenset({
 _CONTAINER_TYPES = frozenset({"dict", "Dict", "Mapping", "MutableMapping", "list", "List"})
 _TYPE_TESTS = frozenset({"isinstance", "type", "hasattr"})
 _MAPPING_METHODS = frozenset({"get", "items", "keys", "values"})
+# What the generated MethodButton passes to handleParamChange, one per input kind: a raw input value.
+_RAW_INPUT_VALUES = frozenset({
+    "e.target.value", "e.target.checked", "parseInt(e.target.value) || 0", "parseFloat(e.target.value) || 0",
+    'e.target.value === "" ? "" : coerceLookupValue(e.target.value)',
+})
+_PARAM_CHANGE = re.compile(r"handleParamChange\((.*)$", re.MULTILINE)
+_PARAM_CHANGE_CALL = re.compile(r"param\.name,\s*(?P<value>.+?)\)\}?\s*$")
 
 
 def _route_key(route: str) -> str:
@@ -71,6 +81,25 @@ def _buttons(output_dir: str) -> list[tuple[str, int, dict]]:
                         and isinstance(props.get("parameters"), list)):
                     found.append((rel, content.count("\n", 0, start) + 1, props))
     return found
+
+
+def _sends_raw_input_values(output_dir: str) -> bool:
+    """The app's MethodButton component posts ``{ params: paramValues }`` filled only with raw input
+    values, as the generated one does. False when there is none or one was changed otherwise."""
+    sources = []
+    for root, files in walk_app_tree(output_dir):
+        for name in files:
+            if name in {f"MethodButton{suffix}" for suffix in _FRONTEND_SUFFIXES}:
+                try:
+                    with open(os.path.join(root, name), encoding="utf-8", errors="ignore") as handle:
+                        sources.append(handle.read())
+                except OSError:
+                    return False
+    return bool(sources) and all(
+        "{ params: paramValues }" in source and source.count("setParamValues(") == 1
+        and all((call := _PARAM_CHANGE_CALL.match(rest)) and call["value"] in _RAW_INPUT_VALUES
+                for rest in _PARAM_CHANGE.findall(source))
+        for source in sources)
 
 
 def _name(node) -> str:
@@ -150,6 +179,32 @@ def _mapping_use(node, name: str) -> bool:
     return False
 
 
+def _examines(test, name: str) -> bool:
+    """``test`` reads ``name`` beyond a None or truth test or a mapping use, as in
+    ``str(entry).isdigit()``: a branch it guards handles some of its values."""
+    as_mapping = {id(node.func.value if isinstance(node, ast.Call) else node.value)
+                  for node in ast.walk(test) if _mapping_use(node, name)}
+    parents = {id(child): node for node in ast.walk(test) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(test):
+        if _name(node) != name or id(node) in as_mapping:
+            continue
+        parent = parents.get(id(node))
+        if parent is None or isinstance(parent, (ast.BoolOp, ast.UnaryOp)):
+            continue
+        if isinstance(parent, ast.Compare) and all(
+                isinstance(other, ast.Constant) and other.value is None
+                for other in (parent.left, *parent.comparators) if other is not node):
+            continue
+        return True
+    return False
+
+
+def _exits_early(statement, name: str) -> bool:
+    """An ``if`` that examines ``name`` and ends its branch with ``return`` or ``raise``."""
+    return (isinstance(statement, ast.If) and bool(statement.body)
+            and isinstance(statement.body[-1], (ast.Return, ast.Raise)) and _examines(statement.test, name))
+
+
 def _object_required(function) -> dict[str, tuple[int, str]]:
     """Per body key, the line and the reason the handler needs an object there."""
     aliases = _body_params(function)
@@ -168,6 +223,7 @@ def _object_required(function) -> dict[str, tuple[int, str]]:
     tested = {_name(node.args[0]) for node in ast.walk(function)
               if isinstance(node, ast.Call) and _name(node.func) in _TYPE_TESTS and node.args}
     bound: dict[str, str] = {}  # variable -> the body key it holds
+    handled: set[str] = set()  # variables an earlier return/raise branch examines
     found: dict[str, tuple[int, str]] = {}
     for statement in _unconditional(function.body):
         if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
@@ -178,11 +234,13 @@ def _object_required(function) -> dict[str, tuple[int, str]]:
                     bound[statement.targets[0].id] = key
                 continue
         for name, key in bound.items():
-            if key in found:
+            if key in found or name in handled:
                 continue
             if (isinstance(statement, ast.If) and _refuses_scalar(statement.test, name)
                     and statement.body and isinstance(statement.body[-1], ast.Raise)):
                 found[key] = (statement.lineno, f"refuses params['{key}'] unless it is a dict or list")
+            elif _exits_early(statement, name):
+                handled.add(name)
             elif name not in tested:
                 use = next((node for part in _evaluated(statement) for node in ast.walk(part)
                             if _mapping_use(node, name)), None)
@@ -216,7 +274,7 @@ def _handlers(output_dir: str) -> dict[str, tuple[str, ast.AST]]:
 def collect_method_parameter_issues(output_dir: str) -> list[str]:
     """One ``api call:`` blocker per button parameter its method's handler cannot accept."""
     buttons = _buttons(output_dir)
-    if not buttons:
+    if not buttons or not _sends_raw_input_values(output_dir):
         return []
     handlers = _handlers(output_dir)
     issues = []
@@ -235,7 +293,7 @@ def collect_method_parameter_issues(output_dir: str) -> list[str]:
             issues.append(
                 f"{PREFIX}{path} line {at}: {function.name} {reason}, but the method button '{label}' in "
                 f"{rel} line {line} sends {_sent(parameter)} there, so every call from that button fails. "
-                "Make the handler accept what the button sends (load a record by its id), or change the "
-                "button and the handler together."
+                "Make the handler accept that value (for a lookup, load the record by the id). The generated "
+                "MethodButton sends only such values, whatever type a parameter declares."
             )
     return issues

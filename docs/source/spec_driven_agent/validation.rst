@@ -156,8 +156,12 @@ that was already broken is never refused, so it can be repaired.
   reported when, on every call, it refuses one of those keys unless it is a
   dict or list (``if not isinstance(entry, dict): raise ...``) or reads it as a
   mapping (``entry["date"]``, ``entry.get(...)``) with no type test on it
-  anywhere in the handler. A use inside a branch, and a handler with a typed
-  (Pydantic) body, are not read.
+  anywhere in the handler. A use inside a branch, a use after an earlier
+  ``return`` or ``raise`` branch that examines the value beyond a ``None``
+  test (``if str(entry).isdigit(): return ...``), and a handler with a typed
+  (Pydantic) body are not read. The buttons are read only while the app's
+  ``MethodButton`` component still fills its request with the raw value of
+  each input, as the generated one does.
 - ``ruff`` lint, limited to defects that break at runtime (syntax errors, undefined
   names, redefinitions, repeated dict keys, invalid format strings and comparisons,
   ``raise NotImplemented``, a value returned from ``__init__``, a non-string in

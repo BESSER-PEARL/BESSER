@@ -7,6 +7,8 @@ agent's handler refused anything but a dict there, so every click was a 422
 while every check passed.
 """
 
+from pathlib import Path
+
 from besser.spec_driven_agent.validation.issues import _classify_issue
 from besser.spec_driven_agent.validation.method_parameters import collect_method_parameter_issues
 
@@ -51,13 +53,22 @@ export default function Profile() {
 '''
 
 
-def _app(tmp_path, body, button=BUTTON):
+# The component as the React generator writes it.
+GENERATED_METHOD_BUTTON = (Path(__file__).resolve().parents[2] / "besser" / "generators" / "react" / "templates"
+                           / "src" / "components" / "MethodButton.tsx.j2").read_text(encoding="utf-8")
+
+
+def _app(tmp_path, body, button=BUTTON, component=GENERATED_METHOD_BUTTON):
     routers = tmp_path / "backend" / "routers"
     routers.mkdir(parents=True)
     (routers / "user_methods.py").write_text(HANDLER.format(body=body), encoding="utf-8")
     pages = tmp_path / "frontend" / "src" / "pages"
     pages.mkdir(parents=True)
     (pages / "Profile.tsx").write_text(button, encoding="utf-8")
+    if component is not None:
+        components = tmp_path / "frontend" / "src" / "components"
+        components.mkdir(parents=True)
+        (components / "MethodButton.tsx").write_text(component, encoding="utf-8")
     return str(tmp_path)
 
 
@@ -97,3 +108,49 @@ def test_what_the_button_can_send_is_left_alone(tmp_path):
 def test_a_parameter_the_button_does_not_send_is_left_alone(tmp_path):
     button = BUTTON.replace('"name": "entry"', '"name": "note"')
     assert collect_method_parameter_issues(_app(tmp_path, REFUSES_AN_ID, button)) == []
+
+
+def test_the_advice_names_what_clears_the_finding(tmp_path):
+    """The advice said "or change the button and the handler together", but no change to the
+    button's parameters makes the generated component send an object (review, 2026-12-02)."""
+    [issue] = collect_method_parameter_issues(_app(tmp_path, REFUSES_AN_ID))
+
+    assert "change the button" not in issue
+    assert issue.endswith("Make the handler accept that value (for a lookup, load the record by the id). "
+                          "The generated MethodButton sends only such values, whatever type a parameter "
+                          "declares.")
+
+
+def test_a_method_button_component_the_app_changed_is_not_assumed_to_send_scalars(tmp_path):
+    """An app whose MethodButton sends what it parses from a JSON field got a blocker it could not
+    clear: the check assumed the generated component without reading it."""
+    component = GENERATED_METHOD_BUTTON.replace(
+        "onChange={(e) => handleParamChange(param.name, e.target.value)}",
+        "onChange={(e) => handleParamChange(param.name, JSON.parse(e.target.value))}", 1)
+    assert component != GENERATED_METHOD_BUTTON
+    assert collect_method_parameter_issues(_app(tmp_path, REFUSES_AN_ID, component=component)) == []
+    assert collect_method_parameter_issues(_app(tmp_path / "none", REFUSES_AN_ID, component=None)) == []
+
+
+def test_an_earlier_branch_that_handles_the_id_is_read(tmp_path):
+    """A handler that returns for the id the button sends before it reads a mapping works."""
+    body = '''\
+    entry = body.get("entry")
+    if entry is None:
+        raise HTTPException(422)
+    if str(entry).isdigit():
+        return {"loaded": int(entry)}
+    date = entry["date"]
+'''
+    assert collect_method_parameter_issues(_app(tmp_path, body)) == []
+
+
+def test_a_none_check_does_not_handle_the_id(tmp_path):
+    body = '''\
+    entry = body.get("entry")
+    if entry is None:
+        raise HTTPException(422)
+    date = entry["date"]
+'''
+    [issue] = collect_method_parameter_issues(_app(tmp_path, body))
+    assert "reads params['entry'] as a mapping (entry['date'])" in issue

@@ -2,11 +2,16 @@ Version 8.11.0
 ==============
 
 Minor release: **traceability from the model to the code**, a trace view of
-Spec-Driven Agent runs, richer agents built from a conversation or a file,
-a reworked agentic Component profile, the assistant's edits marked on the
+Spec-Driven Agent runs, **agents and GUIs personalized from user profiles**,
+with text read aloud, richer agents built from a conversation or a file, a
+reworked agentic Component profile, the assistant's edits marked on the
 canvas, **generated apps with a typed API client and text columns without a
-length limit**, and Spec-Driven runs that report only observed failures as
-blockers. It adds the traceability metamodel and traced generation endpoints.
+length limit**, Spec-Driven runs that report only observed failures as
+blockers, and records in an app's repository that keep what every run cost,
+on which models, and who wrote which lines. It adds the traceability metamodel
+and traced generation endpoints, and the user profile model gains a profile
+name and the name, deadline and description of a goal. Agent personalization
+renames ``agentStyle`` to ``conversationalTone`` and still reads the old name.
 The agentic profile of the Component metamodel replaces its dependency kinds
 and drops permissions, which breaks Python code that uses the removed names;
 diagrams and files saved before still load. Recording traces is opt-in per
@@ -109,6 +114,38 @@ Highlights
   fainter, and undoing an assistant edit removes its marks. The marks are kept
   in this browser only, so the model and its exports do not change
   (`WME #312 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/312>`_).
+* **Personalization from user profiles.** A user profile can say how the
+  agent and the generated GUI should change for the people it describes, with
+  rules set on the whole profile, on one of its boxes or on a single criterion
+  row. The profile's export keeps them as ``personalizationRules``. For agents,
+  ``agentStyle`` becomes ``conversationalTone`` (how the agent addresses the
+  user) and a new ``explanationStyle`` (``direct``, ``step-by-step`` or
+  ``narrative``) sets how it explains; Italian joins the languages, and the
+  rewrite steps run in a fixed order with the reading level last, so no later
+  step undoes it. For a GUI page, ``/personalize-gui-page`` applies explicit
+  text rules (language, simpler wording, sentence length, content fitted to the
+  profile, a short summary above each long text) and can leave out the general
+  rewrite of the page (``adaptFromProfile: false``). A profile has a ``name``,
+  which may contain spaces and names its export file; a profile without one,
+  such as one saved before, validates with a warning. A diagram with several
+  profiles exports as a ZIP with one JSON file per profile. See
+  :doc:`../../buml_language/model_types/user_diagram` and
+  :doc:`../../generators/agent_personalization`
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_,
+  `WME #304 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/304>`_).
+* **Text read aloud.** A text of a personalized GUI page can be read aloud.
+  ``/generate-gui-audio`` makes the audio of one page for the editor's
+  preview, and a web app export writes the audio of every such text into the
+  app's ``public/audio``, so the app plays it without a speech service. The
+  server chooses the provider in its environment (``BESSER_GUI_TTS_*``: OpenAI
+  by default, or a Piper service); the browser cannot. One export makes the
+  audio of at most 128 texts and 80,000 characters; over that, or without a
+  key, it answers ``409`` and the editor offers to generate without audio.
+  ``ReactGenerator`` and ``WebAppGenerator`` make audio only with
+  ``read_aloud_audio=True``, so the GitHub deploy and Spec-Driven runs never
+  call the speech service. See :doc:`../../generators/gui_tts`
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_,
+  `WME #304 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/304>`_).
 
 Generators
 ----------
@@ -156,6 +193,21 @@ Generators
   (:doc:`../../generators/full_web_app`).
 * **BAL** ``for`` loops name their variables the same way on every
   generation, so two generations of one model are identical.
+* **App names and a link back to BESSER.** An editor default name
+  (``New_Project``, ``Class_Diagram_3``) no longer names a generated app: the
+  domain model's name is used, else ``Generated app``. The SQLite file is still
+  named after the model, so regenerating an app does not move its data. Each
+  page of a generated React app ends with a small "Built with BESSER" link
+  (``built_with_besser=False`` leaves it out), and ``index.html`` names the
+  BESSER version in ``<meta name="generator">``
+  (:doc:`../../generators/full_web_app`,
+  `#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
+* **Personalized GUIs in generated apps.** ``index.html`` links the web fonts
+  personalization offers (Atkinson Hyperlegible, Lexend, Fredoka,
+  OpenDyslexic) only when the GUI uses them. A table takes a font size the
+  personalization asks for as a minimum, sizes and fonts stored with
+  ``!important`` now apply, and the app's routes follow its base URL
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_).
 
 Spec-Driven Agent
 -----------------
@@ -219,7 +271,7 @@ Spec-Driven Agent
   the commit with the trailers Diomidis Spinellis proposes in
   `Documenting AI-generated code commits <https://www.spinellis.gr/blog/20260702/>`_:
   ``AI-Tool``, ``AI-Model``, ``AI-Role`` and, new, ``AI-Tokens``
-  (``input=…, cached=…, output=…``). ``AI-Role`` follows the proposal's
+  (``input=…, cached=…, output=…, cache_write=…, api_calls=…``). ``AI-Role`` follows the proposal's
   vocabulary: a run that modified an app is ``code-transformation`` (8.10 wrote
   ``feature-modification``). The request's text is not written, since the
   repository may be public (:doc:`../../web_editor_github`).
@@ -231,6 +283,36 @@ Spec-Driven Agent
   opens the model in the editor, since the editor cannot read it without a
   token, and the link to the Built with BESSER catalog is gone
   (`#839 <https://github.com/BESSER-PEARL/BESSER/pull/839>`_).
+* **Every run's record stays in the app's repository.** Each run's
+  ``.agent-trace/<run id>.json`` now keeps that run's outcome, tokens, cost and
+  models, and nothing removes it, so the repository shows what every earlier
+  run cost, on which models, also when several runs go out in one push;
+  ``.agent-trace/index.json`` lists them. The record names every model that
+  served a call, with its tokens and cost, each fallback switch and its reason,
+  the rates used and where they came from, who pays, and how many calls had
+  their tokens estimated. Lock files are credited to the package manager, the
+  lines a push itself writes (a README title, ``.gitattributes`` entries) to
+  the push, and lines changed between runs to the GitHub login
+  of the one person who changed that file, or to another AI coding tool a
+  commit names; never to a git name or e-mail. A run that changed no file ends
+  ``no_change`` in its record. Commits carry ``BESSER-Run``,
+  ``BESSER-Base-Run`` and ``BESSER-Runs`` trailers. A download ZIP carries the
+  model (``buml/``, ``.besser/``) and a commit message for a push by hand, and a
+  deploy push (``/deploy-webapp``) writes the same records as a run; a deploy
+  that cannot read a repository's records leaves them as they were. A push
+  whose model differs only in its export date or version stamp makes no
+  commit, and ``.ruff_cache``, ``.mypy_cache`` and ``.coverage`` stay out of
+  the download and the push. See :doc:`../../spec_driven_agent/runs` and
+  :doc:`../../web_editor_github`
+  (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
+* **What each run left open.** The recipe says how model sync went
+  (``model_sync``: whether it ran, why not, and the classes it added), and an
+  endpoint that refuses a forced tool call is asked once more with
+  ``tool_choice`` ``auto``. Each requirement verdict names the runs that
+  introduced it, last judged it and retired it; a requirement an earlier
+  message changed stays retired in later runs. ``open_items`` keeps what each
+  run left open under an id that stays the same from run to run
+  (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
 * **History eviction, off by default.** ``BESSER_LLM_HISTORY_EVICTION``
   replaces stale file bodies in older messages by stubs. On recorded runs it
   sent 7.5% fewer input characters but cost about 2% more on a provider that
@@ -326,12 +408,20 @@ Fixes
   character (a zero-width space, for example) is now refused, as the
   documentation says; it was accepted before
   (`#840 <https://github.com/BESSER-PEARL/BESSER/pull/840>`_).
+* **A GUI drawn for another class diagram.** A Spec-Driven run no longer
+  converts a GUI whose screens are bound to another class diagram against the
+  one it reads: it leaves that GUI out and says so on the run card and in
+  ``BESSER_GENERATION.md``
+  (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
 * **Smaller fixes.** The SQL generator writes its DDL as UTF-8, so a class
   named "Bücher" no longer breaks on Windows; a CNOT converts back as the
   editor draws it; a project whose owner contains "PROJECT DEFINITION" imports
   whole; on the Agent Customization page, applying a personalization no longer
   resets the runtime settings
-  (`WME #296 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/296>`_).
+  (`WME #296 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/296>`_);
+  GUI personalization on a server without an OpenAI key answers ``500`` with the
+  reason instead of ``400``
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_).
 
 Upgrade notes
 -------------
@@ -387,6 +477,26 @@ Upgrade notes
   reads ``delegates`` as ``supervises`` where the roles fit
   (`#850 <https://github.com/BESSER-PEARL/BESSER/pull/850>`_,
   `WME #315 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/315>`_).
+* **"Built with BESSER" link.** Generated React and web apps show it at the
+  foot of each page by default, also an existing app when it is regenerated.
+  ``built_with_besser=False`` on ``ReactGenerator`` or ``WebAppGenerator``
+  leaves it out
+  (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
+* **Agent personalization keys.** ``agentStyle`` is read as
+  ``conversationalTone`` when that key is absent, but never written back:
+  configurations saved from now on use ``conversationalTone``
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_).
+* **Read-aloud audio uses the server's key.** A web app export from the editor
+  makes the audio of read-aloud texts with the key the request sends, else
+  with the server's ``OPENAI_API_KEY``. Set ``BESSER_GUI_TTS_*`` to choose the
+  provider, model and voice (:doc:`../../generators/gui_tts`). The backend now
+  needs ``openai`` 1.52 or later
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_).
+* **Records in an app's repository.** A model-synced push writes the editor's
+  full project file to ``buml/diagrams.json``, not the bare project, and
+  ``lines`` in the records gains ``package_manager`` and ``ai_external``. A
+  tool that reads these files should expect the new keys
+  (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
 * **Deploy order.** Deploy the backend and the generation worker together,
   then the editor, then the modeling agent. Rebuild the worker image for the
   screen check.

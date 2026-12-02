@@ -701,7 +701,7 @@ def test_the_link_file_says_the_pushed_model_is_not_the_one_the_run_built_from(m
     """rectracker@5a070bc pushed the editor's newer model (10 RecommendationCategory literals) beside code
     and a recipe built from 7, and nothing in the repo said they differ."""
     run_id = _seed_run(tmp_path)
-    _run_read(tmp_path, run_id, {**CLASS_DIAGRAM_MODEL, "elements": {}})
+    _run_read(tmp_path, run_id, {**CLASS_DIAGRAM_MODEL, "nodes": []})
     fake = _PushGitHub()
     r = _push(monkeypatch, fake, run_id)
 
@@ -727,7 +727,7 @@ def test_the_link_file_says_a_model_synced_push_is_the_runs_own_model(monkeypatc
     run_id = _seed_run(tmp_path)
     _run_read(tmp_path, run_id, CLASS_DIAGRAM_MODEL)
     entry = asyncio.run(current_runtime().registry.get(run_id))
-    entry.updated_project_export = _project({**CLASS_DIAGRAM_MODEL, "elements": {}})
+    entry.updated_project_export = _project({**CLASS_DIAGRAM_MODEL, "nodes": []})
     fake = _PushGitHub()
     r = _push(monkeypatch, fake, run_id)
 
@@ -736,12 +736,15 @@ def test_the_link_file_says_a_model_synced_push_is_the_runs_own_model(monkeypatc
         "run_id": run_id, "source": "run_export", "matches_run": True, "differing_diagrams": []}
 
 
+_EMPTY_OBJECTS = {"version": "4.0.0", "type": "ObjectDiagram", "nodes": [], "edges": []}
+
+
 def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     """Only buml/domain_model.py, gui_model.py and agent_model_*.py are written; the repo did not say which
     diagram each came from, or which diagrams have none."""
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
     envelope = _envelope()
-    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": {"elements": {}}}]
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": _EMPTY_OBJECTS}]
 
     link = json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])
 
@@ -749,7 +752,7 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     assert link["diagrams"] == [
         {"type": "ClassDiagram", "id": "cd1", "title": "Library", "sha256": diagram_sha256(CLASS_DIAGRAM_MODEL),
          "buml_source": "buml/domain_model.py"},
-        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256({"elements": {}}),
+        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256(_EMPTY_OBJECTS),
          "buml_source": None},
     ]
 
@@ -758,7 +761,9 @@ def test_a_diagram_holding_a_key_has_the_same_hash_in_the_run_and_in_the_repo():
     """The run hashed the diagram as it read it, the link file the copy the repo got with its key redacted,
     so the hash the docs say to match against the repo never matched for such a diagram."""
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
-    keyed = {"elements": {"o1": {"name": "config", "value": "sk-or-v1-0123456789abcdef0123456789abcdef"}}}
+    keyed = {**_EMPTY_OBJECTS, "nodes": [{"id": "o1", "type": "objectName", "position": {"x": 0, "y": 0}, "data": {
+        "name": "config", "attributes": [{"id": "a1", "name": "key", "value": "sk-or-v1-0123456789abcdef0123456789abcdef"}],
+    }}]}
     envelope = _envelope()
     envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Config", "model": keyed}]
 

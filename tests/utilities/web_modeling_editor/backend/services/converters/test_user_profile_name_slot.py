@@ -8,26 +8,18 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 )
 
 
-def _box():
-    return {"x": 0, "y": 0, "width": 200, "height": 100}
-
-
 def test_user_name_attribute_becomes_a_slot():
     payload = {
         "title": "Profiles",
         "model": {
+            "version": "4.0.0",
             "type": "UserDiagram",
-            "elements": {
-                "u-user": {
-                    "id": "u-user", "name": "user_1", "type": "UserModelName", "owner": None,
-                    "bounds": _box(), "attributes": ["a-name"], "methods": [], "className": "User",
-                },
-                "a-name": {
-                    "id": "a-name", "name": "name = Alice", "type": "UserModelAttribute",
-                    "owner": "u-user", "bounds": _box(), "attributeOperator": "==",
-                },
-            },
-            "relationships": {},
+            "nodes": [{
+                "id": "u-user", "type": "UserModelName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                "data": {"name": "user_1", "classId": None, "className": "User", "methods": [],
+                         "attributes": [{"id": "a-name", "name": "name = Alice", "attributeOperator": "=="}]},
+            }],
+            "edges": [],
         },
     }
 

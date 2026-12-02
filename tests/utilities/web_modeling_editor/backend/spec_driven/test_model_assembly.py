@@ -382,8 +382,9 @@ class TestGuiOfAnotherClassDiagram:
     def _assemble(monkeypatch, gui_binds):
         monkeypatch.setattr(model_assembly_module, "process_gui_diagram", lambda *args: object())
         monkeypatch.setattr(model_assembly_module, "has_agent_components", lambda gui: False)
-        newer = {"type": "ClassDiagram", "elements": {
-            "class-9": {"type": "Class", "name": "Quiz", "attributes": [], "methods": []}}, "relationships": {}}
+        newer = {"version": "4.0.0", "type": "ClassDiagram", "nodes": [
+            {"id": "class-9", "type": "class", "position": {"x": 0, "y": 0},
+             "data": {"name": "Quiz", "attributes": [], "methods": []}}], "edges": []}
         gui = {"type": "GUINoCodeDiagram", "pages": [{"frames": [{"component": {
             "type": "table", "attributes": {"data-source": gui_binds}}}]}]}
         project = ProjectInput(

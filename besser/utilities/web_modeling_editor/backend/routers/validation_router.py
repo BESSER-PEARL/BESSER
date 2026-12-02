@@ -5,7 +5,6 @@ Handles all diagram validation endpoints for the BESSER web modeling editor back
 """
 
 import logging
-import re
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -59,6 +58,7 @@ from besser.utilities.web_modeling_editor.backend.services.kg.validation import 
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     reinject_hidden_containers,
+    unnamed_user_profiles,
 )
 
 # Backend services - Validators
@@ -80,28 +80,6 @@ OCL_SYNTAX_ONLY_WARNING = (
 )
 
 
-def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
-    """Return unnamed User ids and those needing a name attribute row."""
-    elements = model.get("elements") or {}
-    unnamed, missing = [], []
-    for element_id, user in elements.items():
-        if not isinstance(user, dict) or user.get("type") != "UserModelName" or user.get("className") != "User":
-            continue
-        name_rows = []
-        for attr_id in user.get("attributes") or []:
-            attr = elements.get(attr_id)
-            if not isinstance(attr, dict) or attr.get("type") != "UserModelAttribute":
-                continue
-            parts = re.split(r"<=|>=|==|=|<|>", str(attr.get("name") or ""), maxsplit=1)
-            if parts[0].strip() == "name":
-                name_rows.append(parts[1].strip() if len(parts) > 1 else "")
-        if not name_rows or not any(name_rows):
-            unnamed.append(element_id)
-            if not name_rows:
-                missing.append(element_id)
-    return unnamed, missing
-
-
 @router.post("/validate-diagram", response_model=ValidationResponse)
 @handle_endpoint_errors("validate_diagram")
 async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlotsDep, settings: SettingsDep):
@@ -121,7 +99,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     if diagram_type == "UserDiagram":
         # A warning, not an error: profiles saved before User.name existed, and those the
         # modeling agent builds, have none. The editor adds the missing rows.
-        unnamed, missing_user_name_fields = _unnamed_users(input_data.model)
+        unnamed, missing_user_name_fields = unnamed_user_profiles({"model": input_data.model})
         if unnamed:
             validation_warnings.append(
                 "One or more User profiles have no name. Enter a name for each User profile."

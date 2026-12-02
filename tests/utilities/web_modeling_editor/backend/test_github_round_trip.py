@@ -1555,11 +1555,9 @@ def test_a_deploy_to_a_repo_a_run_was_pushed_to_keeps_the_repos_records(github, 
                         lambda _name: SimpleNamespace(generator_class=_Generator))
     repo = _repo_with_a_run_record(github, tmp_path)
     agent = {"id": "ag1", "title": "Helper", "model": {
-        "type": "AgentDiagram",
-        "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
-                     "s1": {"id": "s1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []}},
-        "relationships": {"t": {"type": "AgentStateTransitionInit", "name": "",
-                                "source": {"element": "init"}, "target": {"element": "s1"}}},
+        "version": "4.0.0", "type": "AgentDiagram", "edges": [], "components": {},
+        "nodes": [{"id": "s1", "type": "AgentState", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                   "data": {"name": "Greet", "initial": True, "bodies": [], "fallbackBodies": []}}],
     }}
     r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
         "name": "Helper", "diagrams": {"AgentDiagram": [agent]}, "currentDiagramIndices": {"AgentDiagram": 0},
@@ -1649,11 +1647,9 @@ def test_a_deploy_that_cannot_read_the_repos_records_leaves_them_as_they_are(fai
               if path.startswith(".agent-trace/") or path == ".besser_attribution.json"}
     _unreadable_records(monkeypatch, failure)
     agent = {"id": "ag1", "title": "Helper", "model": {
-        "type": "AgentDiagram",
-        "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
-                     "s1": {"id": "s1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []}},
-        "relationships": {"t": {"type": "AgentStateTransitionInit", "name": "",
-                                "source": {"element": "init"}, "target": {"element": "s1"}}},
+        "version": "4.0.0", "type": "AgentDiagram", "edges": [], "components": {},
+        "nodes": [{"id": "s1", "type": "AgentState", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                   "data": {"name": "Greet", "initial": True, "bodies": [], "fallbackBodies": []}}],
     }}
     with caplog.at_level("WARNING"):
         r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={

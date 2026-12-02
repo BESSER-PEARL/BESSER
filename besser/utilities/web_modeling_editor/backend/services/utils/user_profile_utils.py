@@ -71,20 +71,41 @@ def _container_parent_by_child() -> dict[str, str]:
 _HIDDEN_CONTAINER_PARENT: dict[str, str] = _container_parent_by_child()
 
 
+def _user_diagram_parts(payload: Any) -> tuple[list[dict], list[dict]]:
+    """The v4 ``nodes`` / ``edges`` of a UserDiagram payload (``{"model": {...}}``, or a project
+    entry with the diagram under ``model.model``); empty lists for anything else."""
+    model = payload.get("model") if isinstance(payload, dict) else None
+    if not isinstance(model, dict):
+        return [], []
+    if not model.get("nodes") and isinstance(model.get("model"), dict):
+        model = model["model"]
+    nodes = model.get("nodes")
+    edges = model.get("edges")
+    return (
+        [node for node in nodes if isinstance(node, dict)] if isinstance(nodes, list) else [],
+        [edge for edge in edges if isinstance(edge, dict)] if isinstance(edges, list) else [],
+    )
+
+
+def _box_data(node: dict) -> dict:
+    data = node.get("data")
+    return data if isinstance(data, dict) else {}
+
+
 def reinject_hidden_containers(payload: dict) -> dict:
     """Insert hidden grouping containers (Accessibility, Competence) into a
-    raw UserDiagram JSON payload before it reaches process_object_diagram.
+    raw v4 UserDiagram payload before it reaches process_object_diagram.
 
     The canvas omits these containers: it connects User→Disability directly.
     This rewrites every such direct link to User→Container→Child, mirroring
-    what the frontend's reinjectHiddenContainers does before submission.
+    what the editor's reinjectHiddenContainers does before submission.
 
     Safe to call on already-processed models: if no raw User→X links exist
     the payload is returned unchanged (same dict reference).
 
     Args:
         payload: The full ``input_data.model_dump()`` dict with a ``"model"``
-                 key holding the raw ``UserDiagram`` model.
+                 key holding the raw v4 ``UserDiagram`` model (``nodes`` / ``edges``).
 
     Returns:
         The same dict with the ``"model"`` key replaced by the re-injected
@@ -94,36 +115,32 @@ def reinject_hidden_containers(payload: dict) -> dict:
     if not isinstance(model, dict) or model.get("type") != "UserDiagram":
         return payload
 
-    elements: dict = model.get("elements", {})
-    relationships: dict = model.get("relationships", {})
-    if not elements or not relationships:
+    nodes = model.get("nodes")
+    edges = model.get("edges")
+    if not isinstance(nodes, list) or not isinstance(edges, list) or not nodes or not edges:
         return payload
 
     box_class: dict[str, str] = {
-        eid: el["className"]
-        for eid, el in elements.items()
-        if el and el.get("type") == "UserModelName" and el.get("className")
+        node["id"]: _box_data(node)["className"]
+        for node in nodes
+        if isinstance(node, dict) and node.get("type") == "UserModelName" and _box_data(node).get("className")
     }
 
-    needs_reinject = any(
-        (box_class.get(rel.get("source", {}).get("element", "")) == "User"
-         and box_class.get(rel.get("target", {}).get("element", "")) in _HIDDEN_CONTAINER_PARENT)
-        or
-        (box_class.get(rel.get("target", {}).get("element", "")) == "User"
-         and box_class.get(rel.get("source", {}).get("element", "")) in _HIDDEN_CONTAINER_PARENT)
-        for rel in relationships.values()
-        if rel
-    )
-    if not needs_reinject:
+    def _hidden_link(edge: dict) -> bool:
+        source_cls, target_cls = box_class.get(edge.get("source")), box_class.get(edge.get("target"))
+        return ((source_cls == "User" and target_cls in _HIDDEN_CONTAINER_PARENT)
+                or (target_cls == "User" and source_cls in _HIDDEN_CONTAINER_PARENT))
+
+    if not any(isinstance(edge, dict) and _hidden_link(edge) for edge in edges):
         return payload
 
-    new_elements = dict(elements)
-    new_relationships: dict = {}
+    new_nodes = list(nodes)
+    new_edges: list = []
     container_box_for: dict[tuple, str] = {}
     _seq = [0]
     # Object names must be unique across the diagram. Every profile gets its own container,
     # so take the first free ``<class>_<n>``: accessibility_1, accessibility_2, ...
-    used_names = {el.get("name") for el in elements.values() if isinstance(el, dict) and el.get("name")}
+    used_names = {_box_data(node).get("name") for node in nodes if isinstance(node, dict)} - {None, ""}
 
     def _unique_container_name(container_class: str) -> str:
         base = f"{container_class[0].lower()}{container_class[1:]}"
@@ -140,57 +157,60 @@ def reinject_hidden_containers(payload: dict) -> dict:
             return container_box_for[key]
         box_id = f"reinject_{container_class.lower()}_{_seq[0]}"
         _seq[0] += 1
-        new_elements[box_id] = {
-            "type": "UserModelName",
+        new_nodes.append({
             "id": box_id,
-            "name": _unique_container_name(container_class),
-            "owner": None,
-            "bounds": {"x": 0, "y": 0, "width": 200, "height": 50},
-            "attributes": [],
-            "methods": [],
-            "className": container_class,
-        }
+            "type": "UserModelName",
+            "position": {"x": 0, "y": 0},
+            "width": 200,
+            "height": 50,
+            "data": {
+                "name": _unique_container_name(container_class),
+                "classId": None,
+                "className": container_class,
+                "attributes": [],
+                "methods": [],
+            },
+        })
         container_box_for[key] = box_id
         return box_id
 
     def _make_link(link_id: str, src_id: str, tgt_id: str) -> dict:
         return {
             "id": link_id,
-            "type": "ObjectLink",
-            "source": {"element": src_id, "direction": "Right",
-                       "bounds": {"x": 0, "y": 0, "width": 0, "height": 0}},
-            "target": {"element": tgt_id, "direction": "Left",
-                       "bounds": {"x": 0, "y": 0, "width": 0, "height": 0}},
-            "bounds": {"x": 0, "y": 0, "width": 0, "height": 0},
-            "name": "",
-            "path": [{"x": 100, "y": 10}, {"x": 0, "y": 10}],
-            "isManuallyLayouted": False,
+            "type": "UserModelLink",
+            "source": src_id,
+            "target": tgt_id,
+            "sourceHandle": "right",
+            "targetHandle": "left",
+            "data": {"name": "", "points": []},
         }
 
-    for rel_id, rel in relationships.items():
-        src_id = rel.get("source", {}).get("element", "")
-        tgt_id = rel.get("target", {}).get("element", "")
+    for edge in edges:
+        if not isinstance(edge, dict):
+            new_edges.append(edge)
+            continue
+        edge_id = edge.get("id", "")
+        src_id = edge.get("source", "")
+        tgt_id = edge.get("target", "")
         src_cls = box_class.get(src_id, "")
         tgt_cls = box_class.get(tgt_id, "")
 
         if src_cls == "User" and tgt_cls in _HIDDEN_CONTAINER_PARENT:
-            container_cls = _HIDDEN_CONTAINER_PARENT[tgt_cls]
-            container_id = _ensure_container(src_id, container_cls)
-            new_relationships[rel_id] = _make_link(rel_id, src_id, container_id)
+            container_id = _ensure_container(src_id, _HIDDEN_CONTAINER_PARENT[tgt_cls])
+            new_edges.append(_make_link(edge_id, src_id, container_id))
             child_link_id = f"reinject_link_{_seq[0]}"
             _seq[0] += 1
-            new_relationships[child_link_id] = _make_link(child_link_id, container_id, tgt_id)
+            new_edges.append(_make_link(child_link_id, container_id, tgt_id))
         elif tgt_cls == "User" and src_cls in _HIDDEN_CONTAINER_PARENT:
-            container_cls = _HIDDEN_CONTAINER_PARENT[src_cls]
-            container_id = _ensure_container(tgt_id, container_cls)
-            new_relationships[rel_id] = _make_link(rel_id, container_id, tgt_id)
+            container_id = _ensure_container(tgt_id, _HIDDEN_CONTAINER_PARENT[src_cls])
+            new_edges.append(_make_link(edge_id, container_id, tgt_id))
             child_link_id = f"reinject_link_{_seq[0]}"
             _seq[0] += 1
-            new_relationships[child_link_id] = _make_link(child_link_id, src_id, container_id)
+            new_edges.append(_make_link(child_link_id, src_id, container_id))
         else:
-            new_relationships[rel_id] = rel
+            new_edges.append(edge)
 
-    new_model = {**model, "elements": new_elements, "relationships": new_relationships}
+    new_model = {**model, "nodes": new_nodes, "edges": new_edges}
     return {**payload, "model": new_model}
 
 
@@ -221,68 +241,83 @@ _USER_NAME_ATTRIBUTE = "name"
 _CRITERION_RE = re.compile(r"^(.*?)(?:<=|>=|==|=|<|>)(.*)$")
 
 
-def _criterion_value(raw: str, attribute_name: str) -> str | None:
-    """Return the value of a named criterion (e.g. ``name = Frenchguy`` → ``Frenchguy``).
+def row_criterion(row: Any) -> tuple[str, str]:
+    """The ``(attribute, value)`` of a v4 UserDiagram row, both stripped.
 
-    Returns ``None`` when the criterion is for a different attribute, matching
-    the frontend reader so backend file names track what the user typed.
+    A row carries either a bare attribute name with its value in ``value`` (or
+    ``defaultValue``), or the whole criterion in ``name`` ("name = Frenchguy",
+    "age > 65"), split on its first operator like the editor's
+    ``criterionValue`` (user-profile-graph.ts).
     """
-    text = raw or ""
+    if not isinstance(row, dict):
+        return "", ""
+    text = str(row.get("name") or "")
     match = _CRITERION_RE.match(text)
-    name = (match.group(1) if match else text).strip()
-    if name != attribute_name:
-        return None
-    return (match.group(2) if match else "").strip()
+    attribute = (match.group(1) if match else text).strip()
+    value = row.get("value")
+    if value is None:
+        value = row.get("defaultValue")
+    if value is None:
+        value = match.group(2) if match else ""
+    return attribute, str(value).strip()
+
+
+def _criterion_value(row: Any, attribute_name: str) -> str | None:
+    """Return the value of a named criterion row (e.g. ``name = Frenchguy`` → ``Frenchguy``).
+
+    Returns ``None`` when the row is for a different attribute, matching the
+    editor's reader so backend file names track what the user typed.
+    """
+    attribute, value = row_criterion(row)
+    return value if attribute == attribute_name else None
 
 
 def extract_user_profile_names(json_data: dict[str, Any]) -> dict[str, str]:
     """Map each ``User`` box's object name to its human profile name.
 
-    The profile name is carried by a ``name`` ``UserModelAttribute`` on the
-    ``User`` box (e.g. "Frenchguy"). It is not a domain property, so
-    object-model conversion drops it — we read it straight from the raw diagram
-    so output files can be named after the profile ("Frenchguy.json") instead
-    of the auto-generated box id ("user_1.json").
+    The profile name is carried by a ``name`` row on the ``User`` box (e.g.
+    "Frenchguy"). It is not a domain property, so object-model conversion drops
+    it — we read it straight from the raw v4 diagram so output files can be
+    named after the profile ("Frenchguy.json") instead of the auto-generated box
+    name ("user_1.json").
 
-    Keyed by the box ``name``, which becomes the generated object's ``id`` and
-    thus the ``model.id`` that ``normalize_user_model_output`` matches on. Boxes
-    without a filled-in ``name`` attribute are omitted (callers fall back).
+    Keyed by the box ``data.name``, which becomes the generated object's ``id``
+    and thus the ``model.id`` that ``normalize_user_model_output`` matches on.
+    Boxes without a filled-in ``name`` row are omitted (callers fall back).
     """
     names: dict[str, str] = {}
-    if not isinstance(json_data, dict):
-        return names
-    model_data = json_data.get("model", {})
-    if not isinstance(model_data, dict):
-        return names
-    elements = model_data.get("elements", {})
-    if not elements and isinstance(model_data.get("model"), dict):
-        elements = model_data["model"].get("elements", {})
-    if not isinstance(elements, dict):
-        return names
-
-    for element in elements.values():
-        if not isinstance(element, dict):
+    nodes, _ = _user_diagram_parts(json_data)
+    for node in nodes:
+        data = _box_data(node)
+        if node.get("type") != "UserModelName" or data.get("className") != _ROOT_CLASS_NAME:
             continue
-        if (
-            element.get("type") != "UserModelName"
-            or element.get("className") != _ROOT_CLASS_NAME
-        ):
+        object_name = data.get("name")
+        rows = data.get("attributes")
+        if not object_name or not isinstance(rows, list):
             continue
-        object_name = element.get("name")
-        if not object_name:
-            continue
-        attribute_ids = element.get("attributes")
-        if not isinstance(attribute_ids, list):
-            continue
-        for attr_id in attribute_ids:
-            attr = elements.get(attr_id)
-            if not isinstance(attr, dict) or attr.get("type") != "UserModelAttribute":
-                continue
-            value = _criterion_value(attr.get("name", ""), _USER_NAME_ATTRIBUTE)
+        for row in rows:
+            value = _criterion_value(row, _USER_NAME_ATTRIBUTE)
             if value:
                 names[object_name] = value
                 break
     return names
+
+
+def unnamed_user_profiles(json_data: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The node ids of the ``User`` boxes without a profile name, and of those with no ``name`` row at all."""
+    unnamed, missing = [], []
+    nodes, _ = _user_diagram_parts(json_data)
+    for node in nodes:
+        data = _box_data(node)
+        if node.get("type") != "UserModelName" or data.get("className") != _ROOT_CLASS_NAME:
+            continue
+        values = [_criterion_value(row, _USER_NAME_ATTRIBUTE) for row in data.get("attributes") or []]
+        values = [value for value in values if value is not None]
+        if not any(values):
+            unnamed.append(node.get("id"))
+            if not values:
+                missing.append(node.get("id"))
+    return unnamed, missing
 
 
 def build_user_model_node(
@@ -431,66 +466,54 @@ def build_user_model_hierarchy(document: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def extract_profile_personalization_rules(diagram_payload: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    """Collect each User's rules without crossing into another User's profile."""
-    model = diagram_payload.get('model', {}) if isinstance(diagram_payload, dict) else {}
-    if not isinstance(model, dict):
-        return {}
-    if not model.get('elements') and isinstance(model.get('model'), dict):
-        model = model['model']
-    elements = model.get('elements') or {}
-    relationships = model.get('relationships') or {}
-    if not isinstance(elements, dict) or not isinstance(relationships, dict):
-        return {}
-    boxes = {key: value for key, value in elements.items()
-             if isinstance(value, dict) and value.get('type') == 'UserModelName'}
+    """Collect each User's rules without crossing into another User's profile.
+
+    Reads the v4 diagram: ``data.personalization`` on a box, ``personalization``
+    on a row, and the root box's ``data.profilePersonalizationRules`` when the
+    editor captured them. Keyed by the root box's ``data.name``.
+    """
+    nodes, edges = _user_diagram_parts(diagram_payload)
+    boxes = {node.get("id"): node for node in nodes if node.get("type") == "UserModelName" and node.get("id")}
     adjacency: dict[str, set[str]] = defaultdict(set)
-    for relation in relationships.values():
-        if not isinstance(relation, dict):
-            continue
-        source_end = relation.get('source')
-        target_end = relation.get('target')
-        if not isinstance(source_end, dict) or not isinstance(target_end, dict):
-            continue
-        source = source_end.get('element')
-        target = target_end.get('element')
+    for edge in edges:
+        source, target = edge.get("source"), edge.get("target")
         if source in boxes and target in boxes:
             adjacency[source].add(target)
             adjacency[target].add(source)
 
     result: dict[str, list[dict[str, Any]]] = {}
     for root_id, root in boxes.items():
-        if root.get('className') != 'User' or not root.get('name'):
+        root_data = _box_data(root)
+        if root_data.get("className") != "User" or not root_data.get("name"):
             continue
         # The editor captures these before merging singleton boxes, so no
         # original box-level rules are lost during B-UML conversion.
-        captured = root.get('profilePersonalizationRules')
+        captured = root_data.get("profilePersonalizationRules")
         if isinstance(captured, list):
-            result[root['name']] = deepcopy(captured)
+            result[root_data["name"]] = deepcopy(captured)
             continue
         visited = {root_id}
         queue = [root_id]
         rules: list[dict[str, Any]] = []
         while queue:
             box_id = queue.pop(0)
-            box = boxes[box_id]
-            class_name = box.get('className') or ''
-            if isinstance(box.get('personalization'), dict) and box['personalization']:
-                rules.append({'source': 'profile' if box_id == root_id else 'box',
-                              'elementId': box.get('id', box_id), 'className': class_name,
-                              'rules': deepcopy(box['personalization'])})
-            for attr_id in box.get('attributes') or []:
-                attribute = elements.get(attr_id)
-                if (isinstance(attribute, dict) and attribute.get('type') == 'UserModelAttribute'
-                        and isinstance(attribute.get('personalization'), dict) and attribute['personalization']):
-                    rules.append({'source': 'attribute', 'elementId': attribute.get('id', attr_id),
-                                  'className': class_name, 'attribute': attribute.get('name') or '',
-                                  'rules': deepcopy(attribute['personalization'])})
+            data = _box_data(boxes[box_id])
+            class_name = data.get("className") or ""
+            if isinstance(data.get("personalization"), dict) and data["personalization"]:
+                rules.append({"source": "profile" if box_id == root_id else "box",
+                              "elementId": box_id, "className": class_name,
+                              "rules": deepcopy(data["personalization"])})
+            for row in data.get("attributes") or []:
+                if isinstance(row, dict) and isinstance(row.get("personalization"), dict) and row["personalization"]:
+                    rules.append({"source": "attribute", "elementId": row.get("id"),
+                                  "className": class_name, "attribute": row.get("name") or "",
+                                  "rules": deepcopy(row["personalization"])})
             for neighbor in sorted(adjacency[box_id]):
-                if neighbor not in visited and boxes[neighbor].get('className') != 'User':
+                if neighbor not in visited and _box_data(boxes[neighbor]).get("className") != "User":
                     visited.add(neighbor)
                     queue.append(neighbor)
         if rules:
-            result[root['name']] = rules
+            result[root_data["name"]] = rules
     return result
 
 
@@ -619,6 +642,9 @@ def generate_user_profile_document(user_profile_model: dict[str, Any]) -> dict[s
         or user_profile_model.get("id")
         or "UserProfile"
     )
+    if isinstance(user_profile_model.get("nodes"), list):
+        # A bare v4 model carries its own id/title (a v3 model had neither).
+        diagram_title = "UserProfile"
     prepared_payload = {
         "title": diagram_title,
         "diagramType": "UserDiagram",

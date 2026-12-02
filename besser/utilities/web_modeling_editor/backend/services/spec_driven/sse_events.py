@@ -309,6 +309,9 @@ class DoneEvent(BaseSseEvent):
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
+    # True when the user asked the run to finish early ("Finish now"): it stopped working,
+    # ran its final checks on what it had, and its open checklist items are not done. Additive.
+    finishedEarly: bool = False
     # 0 on a run that was cut short (the loop did not finish, or a cancel stopped
     # Phase 3), so clients use their cut-short copy. Otherwise, with
     # ``incomplete`` true: the unresolved blockers. With ``incomplete`` false:

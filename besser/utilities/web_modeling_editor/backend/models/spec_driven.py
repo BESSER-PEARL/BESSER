@@ -712,6 +712,8 @@ class SpecDrivenFeaturesResponse(ResponseModel):
     event_replay_enabled: bool
     cancel_abandoned_runs: bool
     disconnected_grace_seconds: int
+    finish_now_enabled: bool = Field(
+        description="POST /spec-driven/finish/{run_id} is served: a run can be told to finish now.")
 
 
 class CatalogModelResponse(ResponseModel):

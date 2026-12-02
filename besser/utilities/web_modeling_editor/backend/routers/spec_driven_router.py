@@ -572,6 +572,7 @@ async def smart_gen_config(settings: SettingsDep) -> dict:
             "event_replay_enabled": True,
             "cancel_abandoned_runs": settings.llm_cancel_abandoned_runs,
             "disconnected_grace_seconds": settings.llm_disconnected_grace_seconds,
+            "finish_now_enabled": True,
         },
         "supported_providers": ["anthropic", "openai", "mistral", "nebius"],
         # The key dialog's providers and models, from the model catalog
@@ -812,6 +813,34 @@ async def cancel_smart_gen(
     """
     cancelled = await runtime.active_runs.request_cancellation(run_id)
     return {"status": "cancelled" if cancelled else "not_found", "runId": run_id}
+
+
+# ---------------------------------------------------------------------
+# POST /besser_api/spec-driven/finish/{run_id}
+# ---------------------------------------------------------------------
+
+
+@router.post("/spec-driven/finish/{run_id}")
+@handle_endpoint_errors("finish_smart_gen")
+async def finish_smart_gen(
+    runtime: SpecDrivenRuntimeDep,
+    run_id: str = Path(
+        ...,
+        pattern=r"^[a-f0-9]{32}$",
+        description="Hex run ID returned in the `start` SSE event",
+    ),
+) -> dict:
+    """Ask a live spec-driven run to stop working and run its final checks on what it has.
+
+    At its next turn boundary the run's work phase hands off to validation, which checks and
+    packages the result as usual; the run ends with a ``done`` event carrying
+    ``finishedEarly: true``. Once validation has started the request changes nothing.
+
+    Returns ``{"status": "finishing"}`` when a live run was found and asked,
+    ``{"status": "not_found"}`` when none is live under that ID.
+    """
+    asked = await runtime.active_runs.request_finish(run_id)
+    return {"status": "finishing" if asked else "not_found", "runId": run_id}
 
 
 # ---------------------------------------------------------------------

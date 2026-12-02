@@ -350,6 +350,10 @@ DEPENDENCIES_REMOVED_NOTE = (
 )
 
 
+# The stop detail of a Phase 2 the user ended with "Finish now" (``should_finish``).
+FINISH_NOW_DETAIL = "finished early at the user's request"
+
+
 class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     """
     Three-phase orchestrator for LLM-augmented code generation.
@@ -403,6 +407,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         nn_model=None,
         auto_fix_issues: bool = False,
         should_continue: Callable[[], bool] | None = None,
+        should_finish: Callable[[], bool] | None = None,
         primary_kind: str | None = None,
         run_id: str = "",
         enable_tracing: bool = True,
@@ -603,6 +608,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # to exit cleanly — used by the SSE runner to honour
         # ``POST /cancel-smart-gen/{run_id}`` without killing the thread.
         self._should_continue = should_continue
+        # True once the user asked to finish now: Phase 2 hands off to Phase 3 at its next
+        # turn boundary. Not read after Phase 2.
+        self._should_finish = should_finish
         self.tool_calls_log: list[dict] = []
         # ``tool_calls_log`` length at the last snapshot (None: none taken by this process).
         self._snapshot_calls: int | None = None
@@ -2277,6 +2285,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 logger.warning("Cancellation requested — stopping Phase 2 loop")
                 self._phase2_stop_reason = "cancelled"
                 break
+            if self._finish_requested():
+                self._hand_off_at_users_request()
+                break
 
             # -- Phase 2's share of the time and spend ----------------------
             if self.deadline.out_of_time():
@@ -2512,7 +2523,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                            + "\n".join(f"  {t['id']}. {t['text']}" for t in open_items) if open_items else "")
                         + "</system-reminder>"
                     )}]})
-                if handoff:
+                if self._finish_requested():
+                    handoff = True
+                    self._hand_off_at_users_request()
+                elif handoff:
                     self._phase2_stop_reason = "validation_required"
                     self._phase2_stop_detail = (
                         f"inspection handoff (no source change for {no_source_progress} "
@@ -2621,6 +2635,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # No break: the runaway guard on turns ended Phase 2.
             self._phase2_stop_reason = "max_turns"
             self._phase2_stop_detail = f"turn guard reached ({self._turn_guard()} turns)"
+
+    def _finish_requested(self) -> bool:
+        return self._should_finish is not None and bool(self._should_finish())
+
+    def _hand_off_at_users_request(self) -> None:
+        """The user asked to finish now: Phase 2 hands off to Phase 3 as the edit handoff does."""
+        self._phase2_stop_reason = "validation_required"
+        self._phase2_stop_detail = FINISH_NOW_DETAIL
+        self._phase2_exited_cleanly = False
+        logger.warning("Phase 2: %s", self._phase2_stop_detail)
 
     def _report_checklist(self) -> None:
         """Hand the checklist to ``on_checklist`` when it differs from the last one handed over."""

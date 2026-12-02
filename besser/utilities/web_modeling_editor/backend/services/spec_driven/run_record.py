@@ -92,9 +92,11 @@ FINISHED, TIME_LIMIT, COST_LIMIT, TURN_LIMIT = "finished", "time limit", "cost l
 PROVIDER_ERROR, INTERNAL_ERROR, CANCELLED = "provider error", "internal error", "cancelled"
 STUCK, HANDED_OFF = "repeated edits did not land", "handed off to validation"
 OUTPUT_LIMIT = "output limit"
+FINISHED_EARLY = "finished early at the user's request"
 _STOP_REASONS = {"max_turns": TURN_LIMIT, "api_error": PROVIDER_ERROR, "cancelled": CANCELLED,
                  "cost_cap": COST_LIMIT, "timeout": TIME_LIMIT, "stuck_edit_loop": STUCK,
-                 "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT}
+                 "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT,
+                 "finished_early": FINISHED_EARLY}
 
 # ``stop_message``: the run card's sentence for each way a run ends, without its variable parts.
 _STOP_MESSAGES = {
@@ -106,6 +108,8 @@ _STOP_MESSAGES = {
     CANCELLED: "The run was cancelled before it finished.",
     STUCK: "The customization loop stopped because repeated edits to the same file were not landing.",
     HANDED_OFF: "The customization loop handed off to validation before finishing every requested change.",
+    FINISHED_EARLY: ("The run finished early at the user's request: it stopped working and ran its final "
+                     "checks on what it had."),
     OUTPUT_LIMIT: ("The model's replies were cut off at its output limit too often, so the customization "
                    "loop stopped before finishing every requested change."),
 }
@@ -194,6 +198,8 @@ _PHASES = (("select", "select"), ("generate", "generate"), ("gap", "plan"), ("cu
 _GENERATOR_IDS = {spec.agent_tool.name: spec.id for spec in GENERATORS if spec.agent_tool is not None}
 _MAX_INPUT_DIAGRAMS = 16
 _MAX_TITLE_CHARS = 120
+# The checklist items a run finished early lists as not done.
+_MAX_NOT_DONE = 20
 _WRITE_TOOLS = frozenset({"write_file"})
 _EDIT_TOOLS = frozenset({"modify_file", "replace_file_lines"})
 
@@ -312,8 +318,9 @@ class RunFacts:
 
     def stop(self, *, stop_reason: str, cancelled: bool, cap_breach: bool, timed_out: bool,
              incomplete: bool, blocker_count: int, cost: float, not_confirmed: int = 0,
-             gaps=()) -> None:
-        """Record why a run that produced output ended, in the run card's fixed words."""
+             gaps=(), work_left: bool = False) -> None:
+        """Record why a run that produced output ended, in the run card's fixed words.
+        ``work_left``: a run finished early still had checklist items open when its checks ended."""
         if self.late_error:
             self.stopped_by = self.late_error
         elif cancelled or stop_reason == "cancelled":
@@ -342,6 +349,7 @@ class RunFacts:
             self.outcome = ("completed_with_blockers" if incomplete or blocker_count
                             # Work handed off unfinished is never plain "completed".
                             else "completed_unverified" if run_gaps(gaps) or self.stopped_by == HANDED_OFF
+                            or (self.stopped_by == FINISHED_EARLY and work_left)
                             else "completed")
 
 
@@ -385,6 +393,14 @@ def _app_name(orchestrator: Any) -> dict:
     name, source = resolve_app_name(getattr(getattr(orchestrator, "executor", None), "app_name", None),
                                     getattr(getattr(orchestrator, "domain_model", None), "name", None))
     return {"name": redact_text(name)[0][:_MAX_TITLE_CHARS], "source": source}
+
+
+def _not_done(orchestrator: Any) -> list[dict]:
+    """The checklist items neither done nor dropped: ``{id, text}`` each, capped."""
+    executor = getattr(orchestrator, "executor", None)
+    tasks = executor.task_snapshot() if callable(getattr(executor, "task_snapshot", None)) else []
+    return [{"id": task.get("id"), "text": str(task.get("text") or "")} for task in tasks
+            if not task.get("done") and not task.get("dropped")][:_MAX_NOT_DONE]
 
 
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
@@ -433,6 +449,8 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         },
         "stopped_by": facts.stopped_by,
         "stop_message": facts.recorded_stop_message(),
+        # A run finished early at the user's request: the checklist items it left not done.
+        "not_done": _not_done(orchestrator) if facts.stopped_by == FINISHED_EARLY else None,
         "outcome": facts.recorded_outcome(),
         "outcome_before_no_change": facts.outcome if facts.recorded_outcome() == NO_CHANGE else None,
         "warnings": list(facts.warnings),

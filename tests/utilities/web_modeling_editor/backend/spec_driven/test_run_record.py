@@ -944,3 +944,76 @@ def test_the_packaging_readme_rewrite_follows_a_renamed_project(tmp_path, monkey
 
     with open(os.path.join(runner.temp_dir, "README.md"), encoding="utf-8") as fh:
         assert fh.readline().strip() == "# Order Hub"
+
+
+class _FinishedEarly(_Orchestrator):
+    """Phase 2 ended by "Finish now" with one checklist item done, one open and one dropped."""
+
+    stop_reason = "validation_required"
+    tasks = [{"id": 1, "text": "Restyle the order list.", "done": True},
+             {"id": 2, "text": "Add a footer with the shop's address.", "done": False},
+             {"id": 3, "text": "Add a sitemap.", "done": False, "dropped": "not asked for"}]
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        from besser.spec_driven_agent.pipeline.orchestrator import FINISH_NOW_DETAIL
+
+        self._phase2_stop_detail = FINISH_NOW_DETAIL
+        self.executor = SimpleNamespace(task_snapshot=lambda: [dict(task) for task in type(self).tasks])
+
+
+def test_a_run_finished_early_records_the_users_request_and_what_was_not_done(monkeypatch):
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _FinishedEarly)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    done = [_parse(frame) for frame in asyncio.run(seed._collect_frames(runner))][-1]
+    run = done["recipe"]["run"]
+
+    assert done["finishedEarly"] is True and done["cancelled"] is False
+    assert run["stopped_by"] == "finished early at the user's request"
+    assert run["stop_message"].startswith("The run finished early at the user's request")
+    assert run["outcome"] == "completed_unverified"
+    assert run["not_done"] == [{"id": 2, "text": "Add a footer with the shop's address."}]
+    entry = asyncio.run(current_runtime().registry.get(done["runId"]))
+    [summary_path] = [os.path.join(folder, "BESSER_GENERATION.md") for folder, _, names in os.walk(entry.temp_dir)
+                      if "BESSER_GENERATION.md" in names]
+    summary = open(summary_path, encoding="utf-8").read()
+    assert "ended: finished early at the user's request" in summary
+    assert "- Not done: `Add a footer with the shop's address.`" in summary
+
+
+def test_a_run_finished_early_whose_checks_closed_every_item_is_completed(monkeypatch):
+    monkeypatch.setattr(_FinishedEarly, "stop_reason", "completed")  # Phase 3 found the checklist closed
+    monkeypatch.setattr(_FinishedEarly, "tasks", [{"id": 1, "text": "Restyle the order list.", "done": True}])
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _FinishedEarly)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+
+    assert run["stopped_by"] == "finished early at the user's request"
+    assert run["outcome"] == "completed" and run["not_done"] == []
+
+
+def test_a_run_not_finished_early_lists_no_items(orchestrator):
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["not_done"] is None
+
+
+def test_the_runs_finish_now_request_reaches_its_orchestrator(monkeypatch):
+    seen: list[bool] = []
+
+    class _Asked(_Orchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.should_finish, self.run_id = kwargs["should_finish"], kwargs["run_id"]
+
+        def run(self, instructions):
+            seen.append(self.should_finish())
+            current_runtime().active_runs.finish_event(self.run_id).set()
+            seen.append(self.should_finish())
+            return super().run(instructions)
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Asked)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    _run(runner)
+    assert seen == [False, True]

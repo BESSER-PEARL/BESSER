@@ -44,9 +44,11 @@ Highlights
   assistant creates are credited to what created them, not to the user. The
   page shows the trace as a timeline, per diagram, as coverage, as the lineage
   of an artifact and against the requirements, and lists generators whose code
-  is out of date. Element popups open it with *Show traceability*. Traces stay
-  in the browser (IndexedDB), are safe with two tabs open, and keep the newest
-  runs per generator. The assistant can answer questions about the trace
+  is out of date. Element popups open it with *Show traceability*. Traces are
+  kept in the browser (IndexedDB), are safe with two tabs open, and keep the
+  newest runs per generator. A GitHub push takes the trace into the repository
+  only after a yes in the push dialog of a Spec-Driven run
+  (`WME #321 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/321>`_). The assistant can answer questions about the trace
   ("which code came from Book?") from a size-capped summary the editor sends.
   When a message names no element, the summary is about the elements selected
   on the class diagram, so "what is the impact if I change this?" works too.
@@ -206,7 +208,9 @@ Generators
   personalization offers (Atkinson Hyperlegible, Lexend, Fredoka,
   OpenDyslexic) only when the GUI uses them. A table takes a font size the
   personalization asks for as a minimum, sizes and fonts stored with
-  ``!important`` now apply, and the app's routes follow its base URL
+  ``!important`` now apply, and the app's routes follow its base URL. A GUI
+  text with formatting or entities (bold, a line break, ``&``) shows as text in
+  the generated app instead of as literal tags
   (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_).
 
 Spec-Driven Agent
@@ -274,7 +278,8 @@ Spec-Driven Agent
   (``input=…, cached=…, output=…, cache_write=…, api_calls=…``). ``AI-Role`` follows the proposal's
   vocabulary: a run that modified an app is ``code-transformation`` (8.10 wrote
   ``feature-modification``). The request's text is not written, since the
-  repository may be public (:doc:`../../web_editor_github`).
+  repository may be public (:doc:`../../web_editor_github`,
+  `#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
 * **The pushed README explains the BESSER files.** Its "Built with BESSER"
   block says what ``.besser_recipe.json``, ``.besser_attribution.json``,
   ``.agent-trace/<run id>.json``, the AI commit headers and
@@ -292,11 +297,13 @@ Spec-Driven Agent
   the rates used and where they came from, who pays, and how many calls had
   their tokens estimated. Lock files are credited to the package manager, the
   lines a push itself writes (a README title, ``.gitattributes`` entries) to
-  the push, and lines changed between runs to the GitHub login
-  of the one person who changed that file, or to another AI coding tool a
-  commit names; never to a git name or e-mail. A run that changed no file ends
-  ``no_change`` in its record. Commits carry ``BESSER-Run``,
-  ``BESSER-Base-Run`` and ``BESSER-Runs`` trailers. A download ZIP carries the
+  the push, and, when a run continues from a GitHub import, lines changed
+  since the last run to the GitHub login of the one person who changed that
+  file (a file two people changed stays anonymous), or to another AI coding
+  tool a commit names; never to a git name or e-mail. A run that finishes
+  without blockers and changed no file ends ``no_change`` in its record.
+  Commits carry a ``BESSER-Run`` trailer, ``BESSER-Base-Run`` for an edit run,
+  and one ``BESSER-Runs`` line per run when a push carries several. A download ZIP carries the
   model (``buml/``, ``.besser/``) and a commit message for a push by hand, and a
   deploy push (``/deploy-webapp``) writes the same records as a run; a deploy
   that cannot read a repository's records leaves them as they were. A push
@@ -401,6 +408,15 @@ Fixes
   new repository is created
   (`#855 <https://github.com/BESSER-PEARL/BESSER/pull/855>`_,
   `WME #317 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/317>`_).
+* **What a push puts in the repository.** The dialog for pushing a
+  Spec-Driven run says that the assistant conversation and the trace are saved
+  in the repository, and lets you leave them out (they are in by default). The
+  trace goes into any push only after that yes. Each assistant turn's model,
+  tokens and cost are kept on the project and pushed as totals per model, every
+  push writes a complete project file with the BESSER version, a push that
+  would change only the export date makes no commit, and a pull merges the
+  repository's trace into the project's
+  (`WME #321 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/321>`_).
 * **Long names in a GUI diagram.** Cleaning attribute and method names and
   checking a data binding's endpoint now take linear time, so a very long
   value no longer holds a conversion for seconds; the cleaned names are the
@@ -413,6 +429,11 @@ Fixes
   one it reads: it leaves that GUI out and says so on the run card and in
   ``BESSER_GENERATION.md``
   (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
+* **Cmd shortcuts in the GUI editor on a Mac.** Cmd shortcuts (copy, paste,
+  undo, duplicate) now work in the GUI editor, a bare letter no longer
+  triggers a shortcut, and Cmd+S, P and D no longer open the browser's own
+  dialog behind the editor's
+  (`WME #319 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/319>`_).
 * **Smaller fixes.** The SQL generator writes its DDL as UTF-8, so a class
   named "Bücher" no longer breaks on Windows; a CNOT converts back as the
   editor draws it; a project whose owner contains "PROJECT DEFINITION" imports
@@ -506,8 +527,10 @@ Deploy alongside
 
 The modeling agent v8.2.0 answers questions about a project's trace from the
 ``context.traceDigest`` the editor sends, opens the Traceability page with a
-``show_trace`` reply, reports the model and tokens of each turn
-(``llmUsage``), and lists the requirements of a long class-diagram request
+``show_trace`` reply, reports the model, tokens, cached tokens and cost of
+each turn (``llmUsage``,
+`modeling-agent #110 <https://github.com/BESSER-PEARL/modeling-agent/pull/110>`_),
+and lists the requirements of a long class-diagram request
 only when the project records traces (``context.traceabilityEnabled``). It
 builds agents with Markdown replies, option buttons and custom-condition
 transitions, routes voice and typed messages through the same classifier
@@ -515,4 +538,10 @@ transitions, routes voice and typed messages through the same classifier
 a request that is sent again at the replace/keep question. It writes Component
 dependencies with the five kinds of the new profile, gives a collaboration
 an explicit direction, and fits a reply that uses a retired kind or breaks a
-role rule to the profile, saying what it changed.
+role rule to the profile, saying what it changed. In the GUI, it copies a
+section, navigation bar or footer to other pages
+(`modeling-agent #105 <https://github.com/BESSER-PEARL/modeling-agent/pull/105>`_)
+and edits Basic CRUD pages and the current markup of a section correctly
+(`modeling-agent #107 <https://github.com/BESSER-PEARL/modeling-agent/pull/107>`_).
+A request for an empty diagram makes it ask what to build
+(`modeling-agent #109 <https://github.com/BESSER-PEARL/modeling-agent/pull/109>`_).

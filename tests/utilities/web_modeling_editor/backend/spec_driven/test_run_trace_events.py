@@ -191,3 +191,39 @@ def test_each_validation_step_is_a_step_event_on_the_validate_row(monkeypatch):
     assert steps[0][1]["elapsedSeconds"] >= events[opened]["elapsedSeconds"]
     # A step is not a tool call: the fix attempt's calls are its repairs, nothing else.
     assert [e["tool"] for e in events if e.get("event") == "tool_call"] == ["read_file", "modify_file", "modify_file"]
+
+
+class _WorkingOrchestrator(_StubOrchestrator):
+    """Plans, then works: the planning and work steps the orchestrator reports."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._on_progress = kwargs["on_progress"]
+
+    def run(self, instructions: str) -> str:
+        progress = self._on_progress
+        progress(0, "gap_analysis", "analyzing")
+        progress(0, "__planning_step__", "Planning the work: making a checklist from the request")
+        progress(0, "__work_step__", "Starting the work")
+        self.total_turns = 1
+        progress(1, "__work_step__", "Editing backend/main.py")
+        progress(1, "modify_file", "executing", "path=backend/main.py")
+        progress(1, "__validating__", "")
+        return self._finish("run")
+
+
+def test_planning_and_work_steps_are_step_events_on_their_own_rows(monkeypatch):
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _WorkingOrchestrator)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    events = [_parse(frame) for frame in asyncio.run(_collect_frames(runner))]
+    rows = [(i, e["phase"]) for i, e in enumerate(events) if e.get("event") == "phase"]
+    steps = [(i, e["phase"], e["message"]) for i, e in enumerate(events) if e.get("event") == "step"]
+    assert [(phase, message) for _, phase, message in steps] == [
+        ("gap", "Planning the work: making a checklist from the request"),
+        ("customize", "Starting the work"), ("customize", "Editing backend/main.py")]
+    # Each step comes after the row it belongs to opened; the first work step opens the customize row.
+    for index, phase, _ in steps:
+        assert max(i for i, p in rows if i < index and p in ("gap", "customize")) == next(
+            i for i, p in reversed(rows) if i < index and p == phase)
+    assert [p for _, p in rows].count("customize") == 1

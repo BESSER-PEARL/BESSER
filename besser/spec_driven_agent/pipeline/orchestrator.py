@@ -328,6 +328,7 @@ from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMix
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
+from besser.spec_driven_agent.pipeline.run_progress import PLANNING_STEP, STARTING_STEP, StepThrottle, batch_step
 from besser.spec_driven_agent.settings import AgentSettings
 
 # History eviction (see history_eviction.py): stale file bodies are stubbed in
@@ -614,6 +615,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # tool is observed.
         self._last_modify_warning_path: str | None = None
         self._phase2_inspection_handoff = ""
+        # What the run card says Phase 2 is doing (run_progress.py).
+        self._work_steps = StepThrottle(
+            lambda step: self._emit_progress(self.total_turns, "__work_step__", step))
         # Escalation for an edit the executor has already rejected and the
         # model sends again (see _escalate_repeat_rejection): per path the
         # repeat count already acted on.
@@ -2120,7 +2124,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     domain_model=self.domain_model,
                     inventory=self._inventory,
                     llm_client=self.client,
-                    on_progress=self.on_progress,
+                    on_progress=self._planning_progress if self.on_progress else None,
                     on_phase_details=self.on_phase_details,
                     generator_failure=self._phase1_failure_reason,
                     modify_mode=self._modify_mode,
@@ -2281,6 +2285,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         turn + 1, self._tool_calls_executed(), call_limit)
 
             messages = self._maybe_compact(messages)
+            if turn == start_turn:
+                self._work_steps.say(STARTING_STEP)
+            else:
+                self._work_steps.flush()
 
             try:
                 response = self._chat_turn(system, messages)
@@ -2432,6 +2440,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 messages.append({"role": "assistant", "content": response["content"]})
 
                 tool_blocks = _tool_use_blocks(response["content"])
+                self._work_steps.say(batch_step(
+                    [(getattr(block, "name", ""), getattr(block, "input", None)) for block in tool_blocks],
+                    self.executor.open_tasks()))
                 calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
                 tool_results = self._execute_tool_blocks(tool_blocks, turn)
                 messages.append({"role": "user", "content": tool_results})
@@ -2598,6 +2609,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # No break: the runaway guard on turns ended Phase 2.
             self._phase2_stop_reason = "max_turns"
             self._phase2_stop_detail = f"turn guard reached ({self._turn_guard()} turns)"
+
+    def _planning_progress(self, turn: int, tool: str, status: str, *rest) -> None:
+        """``on_progress`` for the planning call: the run card then says what planning does."""
+        self._emit_progress(turn, tool, status, *rest)
+        if tool == "gap_analysis":
+            self._emit_progress(turn, "__planning_step__", PLANNING_STEP)
 
     def _end_phase2_work_share(self, call_limit: int) -> None:
         """Phase 2 made the tool calls it may make: its share, or, with no share

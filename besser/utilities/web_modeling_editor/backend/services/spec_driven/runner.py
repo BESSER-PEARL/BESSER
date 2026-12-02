@@ -2083,6 +2083,12 @@ class SmartGenerationRunner:
                 restored=restored,
             ))
 
+        def open_customize_row() -> None:
+            """Emit the ``customize`` phase marker once, before anything that belongs to it."""
+            if not phase_state["customize_sent"]:
+                phase_state["customize_sent"] = True
+                _put(PhaseEvent(phase="customize", message="LLM customising generator output"))
+
         def on_progress(turn: int, tool: str, status: str,
                         detail: str | None = None) -> None:
             # Any tool/phase activity ends the current turn's prose; the
@@ -2124,6 +2130,14 @@ class SmartGenerationRunner:
             if tool == "__validation_step__":
                 # What Phase 3 is doing now (a check round, a judge call, a fix attempt).
                 _put(StepEvent(phase="validate", message=status))
+                return
+            if tool == "__planning_step__":
+                _put(StepEvent(phase="gap", message=status))
+                return
+            if tool == "__work_step__":
+                # What Phase 2 is doing now, on its own row: open it if no tool call has yet.
+                open_customize_row()
+                _put(StepEvent(phase="customize", message=status))
                 return
             if tool == "gap_analysis":
                 # Sentinel emitted by gap_analyzer.analyze_gaps_via_llm
@@ -2181,14 +2195,7 @@ class SmartGenerationRunner:
             # turn >= 1 means we're inside the LLM customization loop.
             # Emit the `customize` phase marker once, before the first
             # tool_call, so the frontend can show the transition.
-            if not phase_state["customize_sent"]:
-                phase_state["customize_sent"] = True
-                _put(
-                    PhaseEvent(
-                        phase="customize",
-                        message="LLM customising generator output",
-                    )
-                )
+            open_customize_row()
             _put(ToolCallEvent(turn=turn, tool=tool, status="executing",
                                detail=detail or None))
 

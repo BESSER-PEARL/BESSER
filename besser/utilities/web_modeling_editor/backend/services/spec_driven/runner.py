@@ -160,6 +160,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     StepEvent,
     TextDeltaEvent,
     ToolCallEvent,
+    UpdatedModel,
     VerificationCounts,
     VerificationItem,
     VerificationReport,
@@ -191,6 +192,8 @@ _REGISTRY_SWEEP_INTERVAL_SECONDS = 60
 _DOWNLOAD_DIR_SUFFIX = ".download"
 _DOWNLOAD_MANIFEST_NAME = "manifest.json"
 _DOWNLOAD_ARTIFACT_NAME = "artifact"
+# The run's ``updated_project_export``, for a process that did not run it (the push, the model endpoint).
+_UPDATED_PROJECT_NAME = "updated_project.json"
 _DOWNLOAD_DIR_RE = re.compile(
     re.escape(LLM_TEMP_DIR_PREFIX) + r"(?P<run_id>[a-f0-9]{32})_[a-z0-9_]+" + re.escape(_DOWNLOAD_DIR_SUFFIX)
 )
@@ -1099,6 +1102,15 @@ class SmartRunEntry:
     packaged: bool = False
 
 
+def run_updated_project_export(entry: SmartRunEntry) -> Optional[dict]:
+    """The run's ``updated_project_export``; an entry another process registered reads
+    the copy kept with the download. None when the run's model sync changed no model."""
+    if isinstance(entry.updated_project_export, dict):
+        return entry.updated_project_export
+    export = read_run_json(os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME))
+    return export if isinstance(export, dict) else None
+
+
 class SmartRunRegistry:
     """In-memory, TTL-bounded map of ``run_id → SmartRunEntry``.
 
@@ -1137,6 +1149,13 @@ class SmartRunRegistry:
         artifact = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
         if os.path.abspath(entry.file_path) != os.path.abspath(artifact):
             copy_plain_file(entry.file_path, artifact, root=entry.temp_dir, dst_root=download_dir)
+        updated_project = os.path.join(download_dir, _UPDATED_PROJECT_NAME)
+        if isinstance(entry.updated_project_export, dict):
+            write_atomic_plain(updated_project, json.dumps(entry.updated_project_export, separators=(",", ":")),
+                               root=download_dir)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(updated_project)
         write_atomic_plain(os.path.join(download_dir, _DOWNLOAD_MANIFEST_NAME), json.dumps({
             "version": 2,
             "runId": run_id,
@@ -2946,6 +2965,15 @@ class SmartGenerationRunner:
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
                     root=run_download_dir(entry.temp_dir))
                 self._packaged_workspace = entry.temp_dir
+                # Offered only once it is kept where every process serving the run can read it.
+                if entry.updated_project_export is not None and is_plain_file(
+                    os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME),
+                    root=run_download_dir(entry.temp_dir),
+                ):
+                    done_event.updatedModel = UpdatedModel(
+                        url=f"/besser_api/spec-driven/download/{self.run_id}/model",
+                        changes=_model_sync_changes(done_event.recipe or {}),
+                    )
                 yield self._sse(done_event)
             except _EmptyGenerationError as exc:
                 # Raised inside _package_result when the orchestrator

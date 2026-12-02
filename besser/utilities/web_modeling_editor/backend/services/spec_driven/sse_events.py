@@ -273,6 +273,16 @@ class VerificationReport(BaseModel):
     counts: VerificationCounts = Field(default_factory=VerificationCounts)
 
 
+class UpdatedModel(BaseModel):
+    """The project model a modify run's model sync changed, offered to the editor."""
+
+    # ``GET`` it for ``{run_id, project_export}``: the generation request's project with the
+    # synced class diagram, the model the GitHub push writes. Kept as long as the download.
+    url: str
+    # What model sync added, the ``modelChanges`` lines ending "added from the request".
+    changes: list[str] = Field(default_factory=list)
+
+
 class DoneEvent(BaseSseEvent):
     """Terminal event on successful completion.
 
@@ -384,6 +394,8 @@ class DoneEvent(BaseSseEvent):
     changedFiles: list[str] = Field(default_factory=list)
     changedFileCount: int = 0
     modelChanges: list[str] = Field(default_factory=list)
+    # Set only when model sync changed the project model; older editors ignore it. Additive.
+    updatedModel: Optional[UpdatedModel] = None
 
 
 ErrorCode = Literal[

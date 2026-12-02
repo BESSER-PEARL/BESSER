@@ -42,6 +42,7 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     ImportGitHubRunResponse,
     PushSmartToGitHubRequest,
     PushSmartToGitHubResponse,
+    RunModelResponse,
     SmartGenerateRequest,
     SmartPreviewRequest,
     SmartPreviewResponse,
@@ -74,6 +75,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     archived_recipe_text,
     modify_base,
     run_download_dir,
+    run_updated_project_export,
 )
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
@@ -915,6 +917,28 @@ async def download_smart(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/spec-driven/download/{run_id}/model", response_model=RunModelResponse)
+@handle_endpoint_errors("download_smart_model")
+async def download_smart_model(
+    runtime: SpecDrivenRuntimeDep,
+    run_id: str = Path(
+        ...,
+        pattern=r"^[a-f0-9]{32}$",
+        description="Hex run ID of a `done` SSE event that carried `updatedModel`",
+    ),
+) -> dict:
+    """The project model a modify run's model sync changed, for the editor to offer.
+
+    The same export the GitHub push writes for the run, kept as long as its
+    download. 404 when the run is unknown or expired, or changed no model.
+    """
+    entry = await runtime.registry.get(run_id)
+    export = await asyncio.to_thread(run_updated_project_export, entry) if entry is not None else None
+    if export is None:
+        raise HTTPException(status_code=404, detail="This run changed no model, or it has expired")
+    return {"run_id": run_id, "project_export": export}
 
 
 # ---------------------------------------------------------------------

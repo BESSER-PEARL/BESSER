@@ -603,38 +603,48 @@ def test_a_run_that_changed_a_file_counts_it_from_the_attribution(tmp_path, orch
     assert run["outcome"] == "completed"
 
 
-@pytest.mark.parametrize("written_by_the_run", [True, False])
-def test_a_run_that_only_rewrote_a_binary_file_changed_a_file(tmp_path, orchestrator, monkeypatch,
-                                                              written_by_the_run):
+@pytest.mark.parametrize("logo_bytes, logo_entry, changed", [
+    (b"\x89PNG\x00new", {"source": "llm"}, True),
+    (None, {"source": "llm"}, True),                    # the run deleted it
+    (b"\x89PNG\x00old", {"source": "llm", "seeded": True}, False),
+    # A modify run replays the seed's generator files into the recipe without ``seeded``, written or not
+    # (e.g. the React generator's agent_back.png): the untouched file is not a change.
+    (b"\x89PNG\x00old", {"source": "generator"}, False),
+])
+def test_a_run_that_only_changed_a_binary_file_changed_a_file(tmp_path, orchestrator, monkeypatch,
+                                                              logo_bytes, logo_entry, changed):
     """Review of #858: a binary or over-size file has no lines to diff, so a modify run that only
-    rewrote one was recorded as no_change and BESSER_GENERATION.md said "Changed: nothing"."""
+    rewrote one was recorded as no_change and BESSER_GENERATION.md said "Changed: nothing"; counting
+    it by its recipe source instead made a run that changed nothing completed."""
     base_dir = _make_base_dir(tmp_path)
     with open(os.path.join(base_dir, "NEW.md"), "w", encoding="utf-8") as fh:
         fh.write("# added by stub\n")
     with open(os.path.join(base_dir, "logo.png"), "wb") as fh:
         fh.write(b"\x89PNG\x00old")
 
-    class _RewritesTheLogo(_Orchestrator):
+    class _TouchesTheLogo(_Orchestrator):
         def _finish(self, method):
             out = super()._finish(method)
-            if written_by_the_run:
+            if logo_bytes is None:
+                os.remove(os.path.join(out, "logo.png"))
+            else:
                 with open(os.path.join(out, "logo.png"), "wb") as fh:
-                    fh.write(b"\x89PNG\x00new")
+                    fh.write(logo_bytes)
             recipe_path = os.path.join(out, ".besser_recipe.json")
             recipe = json.load(open(recipe_path, encoding="utf-8"))
             recipe["output_files"] = [{"path": "NEW.md", "source": "llm", "seeded": True},
-                                      {"path": "logo.png", "source": "llm", "seeded": not written_by_the_run}]
+                                      {"path": "logo.png", **logo_entry}]
             with open(recipe_path, "w", encoding="utf-8") as fh:
                 json.dump(recipe, fh)
             return out
 
-    monkeypatch.setattr(runner_module, "LLMOrchestrator", _RewritesTheLogo)
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _TouchesTheLogo)
     runner, run = _modify_from(tmp_path, base_dir)
 
-    assert run["changed_files"] == (1 if written_by_the_run else 0)
-    assert run["outcome"] == ("completed" if written_by_the_run else "no_change")
+    assert run["changed_files"] == (1 if changed else 0)
+    assert run["outcome"] == ("completed" if changed else "no_change")
     with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
-        assert ("- Changed: nothing" in fh.read()) is not written_by_the_run
+        assert ("- Changed: nothing" in fh.read()) is not changed
 
 
 # ---- Open items across runs ----

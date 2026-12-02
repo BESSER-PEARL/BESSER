@@ -701,8 +701,8 @@ keys, always in this order:
   for any other outcome), and ``BESSER_GENERATION.md`` says the verification is of
   the app as it was when the run started, and still says what was not verified.
   A file attribution leaves out (binary or too large) has no lines to compare: it
-  counts when the run wrote it (its ``not_attributed`` creator is ``ai`` or
-  ``generator``), whether or not its bytes changed.
+  counts when its bytes differ from the run's start (added, changed or deleted),
+  whoever the recipe says wrote it.
 - ``not_verified``: each class of checks that left no evidence on the delivered
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never

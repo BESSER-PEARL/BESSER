@@ -250,6 +250,8 @@ class AttributionState:
         self.moved: dict[str, str] = {}
         # What the stored file was anchored to (:func:`anchor_attribution`); never written back by ``save``.
         self.anchor: dict = {}
+        # rel path -> sha256 of a file with no lines here (binary or too large); the start state's only.
+        self.unattributed_sha256: dict[str, str] = {}
 
     # -- persistence -------------------------------------------------------
 
@@ -320,6 +322,9 @@ class AttributionState:
         if isinstance(moved, dict):
             state.moved = {new: old for new, old in moved.items()
                            if isinstance(old, str) and new in state.files}
+        unattributed = data.get("unattributed_sha256")
+        if isinstance(unattributed, dict):
+            state.unattributed_sha256 = {rel: h for rel, h in unattributed.items() if isinstance(h, str)}
         run_id = data.get("run_id")
         if isinstance(run_id, str) and _SAFE_RUN_ID.match(run_id):
             state.anchor = {"run_id": run_id}
@@ -345,6 +350,8 @@ class AttributionState:
         moved = {new: old for new, old in self.moved.items() if new in files}
         if moved:
             payload["moved"] = moved
+        if self.unattributed_sha256:
+            payload["unattributed_sha256"] = dict(sorted(self.unattributed_sha256.items()))
         if anchor:
             payload.update(anchor, line_hash=LINE_HASH_SCHEME)
         write_atomic_plain(
@@ -732,6 +739,7 @@ def seed_attribution_status(
             _restore_from_traces(state, workspace, pending_index)
             _assign_pending(state, pending_index, default, authors or {})
             state.save(workspace)
+            state.unattributed_sha256 = unattributed_sha256(workspace, state, excluded)
             state.save(workspace, name=START_STATE_FILENAME)
             return status
         except Exception:
@@ -985,6 +993,31 @@ def _not_attributed(workspace: str, rel: str) -> Optional[tuple[int, str]]:
             return (size, "binary") if not is_text(handle.read()) else None
     except OSError:
         return None
+
+
+def unattributed_sha256(
+    workspace: str, state: AttributionState, excluded: Optional[Iterable[str]] = None,
+) -> dict[str, str]:
+    """The sha256 of each file ``state`` has no lines for because it is binary or too large, by path."""
+    hashes = {}
+    for rel in iter_attributable_files(workspace, excluded):
+        if rel in state.files or _not_attributed(workspace, rel) is None:
+            continue
+        try:
+            with open_plain(os.path.join(workspace, rel), "rb", root=workspace) as handle:
+                hashes[rel] = hashlib.file_digest(handle, "sha256").hexdigest()
+        except OSError:
+            continue
+    return hashes
+
+
+def unattributed_changes(
+    workspace: str, before: AttributionState, after: AttributionState, excluded: Optional[Iterable[str]] = None,
+) -> int:
+    """How many files with no lines to compare (binary or too large) a run added, changed or deleted
+    since ``before`` (its start state), by their bytes."""
+    now, then = unattributed_sha256(workspace, after, excluded), before.unattributed_sha256
+    return sum(1 for rel in now.keys() | then.keys() if now.get(rel) != then.get(rel))
 
 
 def _trace_related(contributor: dict) -> list[dict]:

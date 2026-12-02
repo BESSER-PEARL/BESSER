@@ -3233,6 +3233,7 @@ class SmartGenerationRunner:
                 agent_trace.generator_contributor("secret_redaction", get_besser_version()),
                 _EXCLUDED_OUTPUT_DIRS,
             )
+            before = agent_trace.load_start_state(result_path)
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
@@ -3242,18 +3243,16 @@ class SmartGenerationRunner:
                 model_id=self._trace_model_id(),
                 excluded=_EXCLUDED_OUTPUT_DIRS,
                 creators=agent_trace.creators_from_output_files(recipe.get("output_files")),
-                before=agent_trace.load_start_state(result_path),
+                before=before,
             )
             share = agent_trace.ai_share(state, self.run_id)
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
             churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]
-            # A binary or over-size file has no lines to diff: one this run wrote counts as changed.
-            written_unattributed = sum(
-                1 for entry in record["metadata"][agent_trace.METADATA_KEY].get("not_attributed", ())
-                if entry["creator"] in (agent_trace.KIND_AI, agent_trace.KIND_GENERATOR))
+            # A binary or over-size file has no lines to diff: compare its bytes with the run's start.
             self._facts.changed_files = (churn["files_added"] + churn["files_deleted"] + churn["files_modified"]
-                                         + written_unattributed)
+                                         + agent_trace.unattributed_changes(result_path, before, state,
+                                                                            _EXCLUDED_OUTPUT_DIRS))
             return record, share
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)

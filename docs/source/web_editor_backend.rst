@@ -656,7 +656,54 @@ and return a structured agent configuration.
 - ``POST /personalize-gui-page`` -- Adapt a GrapesJS page snapshot
   (``{components, css}``) in style and content for a user profile, via an LLM.
   Returns ``{guiPage: {components, css}, source, model, generatedAt}``. Needs
-  an OpenAI key (request body or ``OPENAI_API_KEY``).
+  an OpenAI key (request body or ``OPENAI_API_KEY``). Body: ``guiPage``,
+  ``userProfileModel`` (a UserDiagram model), and optionally ``pageName``,
+  ``model``, ``guiPersonalization`` and ``adaptFromProfile``.
+
+  - ``guiPersonalization`` holds the explicit rules of the profile's GUI target:
+    ``presentation`` (``language``, ``languageComplexity`` -- ``original`` or
+    ``simple`` --, ``sentenceLength`` -- ``original``, ``concise`` or
+    ``verbose``) and ``content`` (``adaptContentToUserProfile``,
+    ``summarizeLongContent``, both booleans). A wrong type or value is a 400.
+    The rules rewrite only text slots, and the page structure is kept.
+  - ``adaptFromProfile`` (boolean, default ``true``) switches the general,
+    profile-driven LLM rewrite of the page on or off. ``false`` applies only the
+    explicit ``guiPersonalization`` text rules.
+  - With ``summarizeLongContent``, a short summary is inserted above each long
+    text block, marked ``data-besser-gui-summary`` in its attributes; the full
+    text is kept. Summaries are part of the returned ``guiPage``.
+
+- ``POST /generate-gui-audio`` -- Synthesize the speech of the text blocks of a
+  GUI page, on demand, for the editor's read-aloud preview. Body:
+  ``{guiPage: {components: [...]}, language?}`` (``language`` is at most 64
+  characters; a block's own ``lang`` attribute wins). Returns
+  ``{clips: [{text, path, language, mimeType, audio, isSummary}], blocks}``:
+  one clip per text block, ``audio`` being base64 WAV, ``path`` the block's
+  place in ``guiPage``. Labels, headings, forms, tables, code and bound content
+  are skipped. A page is limited to 128 text blocks and 80000 characters; beyond
+  that the answer is a 400. The provider, model, voice and credentials come only
+  from the server's environment (``BESSER_GUI_TTS_*``, ``OPENAI_API_KEY``,
+  see :doc:`generators/gui_tts`), never from the request. The response is
+  ``Cache-Control: no-store`` and nothing is stored on the server. A provider
+  failure is a 500.
+
+**Read-aloud audio in the web app export.** ``POST /generate-output`` for the
+``web_app`` generator synthesizes the audio of every text marked
+``data-besser-read-aloud`` while it generates, into the app's ``public/audio``
+(see :doc:`generators/react`). The preview's limits apply to the whole request:
+all pages of all personalization versions together. Its ``config``
+accepts:
+
+- ``openaiApiKey`` -- The key for the speech calls (OpenAI provider); without it
+  the server's ``OPENAI_API_KEY`` is used.
+- ``readAloudAudio`` -- ``false`` generates the app without audio: the texts
+  stay plain text and no speech call is made.
+
+When the audio cannot be produced (no key for the TTS provider, or a page over
+the limits), the export answers **409** with the reason in ``detail`` instead of
+failing the whole generation; the web editor then asks whether to generate again
+with ``readAloudAudio: false``. The GitHub deploy and Spec-Driven runs generate
+the web app without audio.
 
 Conversion
 ^^^^^^^^^^
@@ -1074,12 +1121,33 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   ``system.openaiApiKey`` (or ``openai_api_key``). If both are set, the
   request-scoped key wins.
 
+  It is also the default credential of the GUI text-to-speech provider
+  (``/generate-gui-audio`` and the web app export's read-aloud audio); the web
+  app export takes a per-request key from ``config.openaiApiKey``.
+
   Endpoints that never read it: image-to-model (``/get-json-model-from-image``)
   and knowledge-graph-to-model (``/get-json-model-from-kg``) take the key as a
   required ``api_key`` form field, and the Knowledge Graph LLM endpoints
   (``/kg/llm-clean``, ``/kg/classify-orphans``) take ``provider``,
   ``llm_model`` and ``api_key`` in the request body, so they also accept
   Anthropic, Mistral and Nebius keys.
+
+- ``BESSER_GUI_TTS_*`` -- The text-to-speech provider of the GUI read-aloud
+  feature (:doc:`generators/gui_tts`). All are optional; the platform operator
+  sets them, the browser cannot:
+
+  - ``BESSER_GUI_TTS_PROVIDER`` (default ``openai``) -- ``openai`` or ``piper``.
+  - ``BESSER_GUI_TTS_MODEL`` -- OpenAI: ``gpt-4o-mini-tts`` (default), ``tts-1``
+    or ``tts-1-hd``. Piper: default ``mbarnig/lb_rhasspy_piper_tts``.
+  - ``BESSER_GUI_TTS_VOICE`` -- OpenAI voice; default ``coral`` for
+    ``gpt-4o-mini-tts``, ``alloy`` for the other models.
+  - ``BESSER_GUI_TTS_SPEED`` (default ``1``) -- 0.25 to 4 for OpenAI; Piper
+    rejects any value but ``1``.
+  - ``BESSER_GUI_TTS_URL`` -- Piper service URL, default
+    ``http://localhost:8000/synthesize``.
+  - ``BESSER_GUI_TTS_SAMPLE_RATE`` -- Piper PCM16 sample rate, default ``22500``.
+  - ``BESSER_GUI_TTS_LANGUAGE`` -- The language of the deployed Piper voice
+    (e.g. ``lb``). Without it, a request that names a language is refused.
 
 - ``JAVA_HOME`` and ``BESSER_ALLOY_JAR`` -- The Java installation and the Alloy Analyzer jar that
   ``/semantic-consistency-check`` and ``/generate-object-diagram`` run (see

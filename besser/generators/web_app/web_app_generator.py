@@ -105,8 +105,12 @@ class WebAppGenerator(GeneratorInterface):
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
-                 built_with_besser: bool = True):
+                 built_with_besser: bool = True,
+                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None):
         super().__init__(model, output_dir)
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
+        self.read_aloud_budget = read_aloud_budget
         self.gui_model = gui_model
         self.app_name = app_name
         self.built_with_besser = built_with_besser
@@ -175,7 +179,9 @@ class WebAppGenerator(GeneratorInterface):
         # Generate frontend code in 'frontend' subfolder
         frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
         frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
-                                      built_with_besser=self.built_with_besser)
+                                      built_with_besser=self.built_with_besser,
+                                  read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
+                                  read_aloud_budget=self.read_aloud_budget)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 

@@ -39,7 +39,7 @@ from besser.utilities.provenance import get_besser_version
 # The canonical set, shared with get_tools_for() so the advertised list and the
 # dispatch gate can never disagree about which tools are shell tools.
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
-from besser.spec_driven_agent.agent.runbook import backend_files, files_the_app_wrote
+from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
 from besser.spec_driven_agent.agent.tools import (
@@ -934,6 +934,8 @@ class ToolExecutor:
         # Files the running app wrote under the backend during a shell command
         # (runbook.files_the_app_wrote): {path: [size, mtime_ns]}, left out of the output.
         self.command_app_files: dict[str, list[int]] = {}
+        # Delivered files a shell command changed by hand (reported, never a blocker).
+        self.shell_edits = ShellEdits(workspace)
         # Called with each generator call's files and traced regions (the run
         # log's ``generator_output`` record); set by the orchestrator.
         self.on_generated: Callable[[dict], None] | None = None
@@ -3804,6 +3806,7 @@ class ToolExecutor:
         logger.info("Running command: %s (in %s)", command, start_dir)
         records = {name: self._guarded_record(name) for name in _COMMAND_GUARDED_RECORDS}
         before = backend_files(self.workspace)
+        sources = self.shell_edits.before_command()
         try:
             # Fail closed: a command that cannot be confined is not run.
             # Falling back to an unconfined shell would silently restore both
@@ -3826,6 +3829,7 @@ class ToolExecutor:
         extra: dict = {}
         self.command_app_files.update(
             files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
+        self.shell_edits.after_command(sources)
         restored, not_restored = self._restore_guarded_records(records)
         if restored:
             extra["run_records_restored"] = restored

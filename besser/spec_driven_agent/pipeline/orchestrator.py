@@ -94,7 +94,7 @@ from besser.spec_driven_agent.errors import (
     InvalidApiKeyError,
 )
 from besser.spec_driven_agent.planning.gap_analyzer import (
-    _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
+    _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks, task_paths,
 )
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints, action_gap_tasks, action_implementation_issues, merge_action_tasks,
@@ -145,6 +145,7 @@ from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
     remove_app_runtime_files,
     remove_run_folder_bound_files,
+    unreferenced_new_files,
 )
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, ends_shell_session
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS, dumps_for_model
@@ -2976,6 +2977,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
         if execution.succeeded and tool_name in _WRITE_TOOLS_ON_RECORD:
+            if isinstance(block.input, dict) and isinstance(block.input.get("path"), str):
+                self.executor.shell_edits.note_write(posixpath.normpath(block.input["path"].replace("\\", "/")))
             closed = self.executor.autoclose_verified_tasks()
             if closed:
                 execution.payload["checklist_closed"] = closed
@@ -6212,6 +6215,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Kept: part of the app or used by it, but they name that temporary folder.
             "temporary_path_files": list(temporary_paths),
             "temporary_path_files_count": len(bound),
+            # Advisory: changed by a shell command, not by a write tool.
+            "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
+            # Advisory: new in a modify run, used by no other file and named by no task.
+            "unreferenced_new_files": unreferenced_new_files(
+                self.output_dir, self._files_at_start | self.executor._generator_files,
+                {path for task in self.executor.task_snapshot() for path in task_paths(task["text"])},
+            )[:self._MAX_RECIPE_RUNTIME_FILES] if self._modify_mode else [],
         }
 
     def _save_recipe(self, instructions: str, elapsed: float) -> None:

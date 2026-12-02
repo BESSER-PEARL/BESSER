@@ -648,6 +648,17 @@ Python file, a script in a folder, a README, a test) is kept and listed under
 folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
 
+Two more lists are advisory, never a blocker, and change nothing in the output.
+``shell_edited_files`` names the delivered files a ``run_command`` changed and
+that now hold content no write tool gave them and that they did not have before
+the run's first command (debugging lines patched in from the shell, say). Lock
+files and dependency manifests, which an install changes, and files over 1 MB
+are left out. In a modify run, ``unreferenced_new_files`` names the new files
+(not there at the start, not a generator's, no dot-file) that no checklist item
+names and no other delivered file names, by file name or by name without its
+suffix as an import does: a check script the agent wrote for itself, for
+instance.
+
 Where no sandbox applies, treat "enable shell tools" as "I am willing to run
 model-authored commands on this machine, as this user". That is acceptable on
 a developer laptop or a single-tenant on-prem box, and not on a shared one.

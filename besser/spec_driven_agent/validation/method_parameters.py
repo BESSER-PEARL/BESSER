@@ -38,7 +38,7 @@ _PRIMITIVE_TYPES = frozenset({
 _CONTAINER_TYPES = frozenset({"dict", "Dict", "Mapping", "MutableMapping", "list", "List"})
 _TYPE_TESTS = frozenset({"isinstance", "type", "hasattr"})
 _MAPPING_METHODS = frozenset({"get", "items", "keys", "values"})
-# What a mapping read raises on a scalar: a try catching one of these handles the scalar.
+# What a mapping read raises on a scalar: a try catching one of these, without raising again, handles it.
 _SCALAR_READ_ERRORS = frozenset({"TypeError", "AttributeError", "KeyError", "LookupError", "Exception",
                                  "BaseException"})
 # What the generated MethodButton passes to handleParamChange, one per input kind: a raw input value.
@@ -122,7 +122,8 @@ def _unconditional(statements):
     """Statements that run on every call that gets that far: not inside a branch or loop."""
     for statement in statements:
         yield statement
-        if isinstance(statement, ast.Try) and not any(map(_catches_scalar_read, statement.handlers)):
+        if isinstance(statement, ast.Try) and not any(
+                _catches_scalar_read(handler) and not _always_raises(handler.body) for handler in statement.handlers):
             yield from _unconditional(statement.body)
         elif isinstance(statement, (ast.With, ast.AsyncWith)):
             yield from _unconditional(statement.body)
@@ -134,6 +135,17 @@ def _catches_scalar_read(handler) -> bool:
     return handler.type is None or any(
         (item.id if isinstance(item, ast.Name) else getattr(item, "attr", "")) in _SCALAR_READ_ERRORS
         for item in caught)
+
+
+def _always_raises(statements) -> bool:
+    """Every path through ``statements`` ends in ``raise``: none returns first."""
+    for statement in statements:
+        if any(isinstance(node, ast.Return) for node in ast.walk(statement)):
+            return False
+        if isinstance(statement, ast.Raise) or (
+                isinstance(statement, ast.If) and _always_raises(statement.body) and _always_raises(statement.orelse)):
+            return True
+    return False
 
 
 def _key_read(node, aliases: set[str]) -> str | None:

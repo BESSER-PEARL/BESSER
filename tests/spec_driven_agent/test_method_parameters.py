@@ -189,3 +189,138 @@ def test_a_mapping_read_in_a_try_that_catches_another_error_is_reported(tmp_path
 '''
     [issue] = collect_method_parameter_issues(_app(tmp_path, body))
     assert "reads params['entry'] as a mapping (entry['date'])" in issue
+
+
+def _wrapped(body):
+    """``body`` inside a try whose handlers re-raise: the call still fails as the body does."""
+    indented = "".join(f"    {line}" if line.strip() else line for line in body.splitlines(keepends=True))
+    return f'''\
+    try:
+{indented}    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+'''
+
+
+@pytest.mark.parametrize("body, reason", [
+    ('''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except (TypeError, KeyError):
+        raise HTTPException(status_code=422, detail="entry must be an object")
+''', "reads params['entry'] as a mapping (entry['id'])"),
+    (_wrapped(REFUSES_AN_ID), "refuses params['entry'] unless it is a dict or list"),
+    ('''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError as exc:
+        if exc.args:
+            print(exc)
+        raise HTTPException(status_code=422, detail="entry must be an object")
+''', "reads params['entry'] as a mapping (entry['id'])"),
+    ('''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        if entry is None:
+            raise HTTPException(status_code=422, detail="entry is required")
+        else:
+            raise HTTPException(status_code=422, detail="entry must be an object")
+''', "reads params['entry'] as a mapping (entry['id'])"),
+    ('''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        raise HTTPException(status_code=422, detail="entry must be an object")
+    finally:
+        print("done")
+''', "reads params['entry'] as a mapping (entry['id'])"),
+    (_wrapped('''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        raise HTTPException(status_code=422, detail="entry must be an object")
+'''), "reads params['entry'] as a mapping (entry['id'])"),
+])
+def test_a_handler_that_catches_the_error_and_raises_on_every_path_is_reported(tmp_path, body, reason):
+    """The id the button sends still ends in an error response on every call."""
+    [issue] = collect_method_parameter_issues(_app(tmp_path, body))
+    assert reason in issue
+
+
+@pytest.mark.parametrize("body", [
+    '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        if entry is None:
+            raise HTTPException(status_code=422, detail="entry is required")
+        entry_id = entry
+''',
+    '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        if not str(entry).isdigit():
+            raise HTTPException(status_code=422, detail="entry must be an id")
+        return {"ok": True, "entry": entry}
+''',
+    '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        entry_id = entry
+    finally:
+        print("done")
+''',
+    _wrapped('''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except TypeError:
+        entry_id = entry
+'''),
+    '''\
+    entry = body.get("entry")
+    try:
+        try:
+            entry_id = entry["id"]
+        except TypeError:
+            raise HTTPException(status_code=422, detail="entry must be an object")
+    except Exception:
+        entry_id = None
+''',
+    '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    except (TypeError, KeyError):
+        return {"error": "entry must be an object"}
+''',
+])
+def test_a_handler_with_a_path_that_does_not_raise_is_left_alone(tmp_path, body):
+    """Some path through the handler that catches the scalar's error ends without raising: a branch that
+    raises only for some values, a recovery inside a re-raising wrapper or under a ``finally``, an outer
+    handler that recovers the inner one's error, or a returned value (statically not told from a result)."""
+    assert collect_method_parameter_issues(_app(tmp_path, body)) == []
+
+
+def test_a_mapping_read_in_a_try_with_only_a_finally_is_reported(tmp_path):
+    body = '''\
+    entry = body.get("entry")
+    try:
+        entry_id = entry["id"]
+    finally:
+        print("done")
+'''
+    [issue] = collect_method_parameter_issues(_app(tmp_path, body))
+    assert "reads params['entry'] as a mapping (entry['id'])" in issue

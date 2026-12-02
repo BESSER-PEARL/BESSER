@@ -869,7 +869,7 @@ class ClaudeLLMClient(LLMProvider):
             return None if env.lower() == "primary" else env
         if "haiku" in self._model.lower():
             return None  # already on the cheap tier
-        return load_model_catalog().planning_model("anthropic")
+        return catalog_planning_model("anthropic")
 
     def chat(
         self,
@@ -1801,7 +1801,7 @@ class OpenAIProvider(LLMProvider):
             return None
         # gpt-6-luna in the default catalog: measured against gpt-4o-mini on model-sync,
         # gap analysis and the ledger judge (2026-10-22), as good or better and cheaper.
-        return load_model_catalog().planning_model("openai")
+        return catalog_planning_model("openai")
 
     def chat(
         self,
@@ -2159,7 +2159,7 @@ class MistralProvider(OpenAIProvider):
             return None if env.lower() == "primary" else env
         if "small" in self._model.lower():
             return None  # already on a cheap tier
-        return load_model_catalog().planning_model("mistral")
+        return catalog_planning_model("mistral")
 
 
 # ======================================================================
@@ -2265,6 +2265,24 @@ def default_model(provider: str) -> str | None:
     deployment changes a default by config; DEFAULT_MODELS is the fallback.
     """
     return load_model_catalog().flagged_default(provider) or DEFAULT_MODELS.get(provider)
+
+
+# Providers already logged as having no planning model in the catalog: once per process.
+_NO_PLANNING_MODEL_LOGGED: set[str] = set()
+
+
+def catalog_planning_model(provider: str) -> str | None:
+    """The model catalog's ``"planning": true`` model for ``provider``, or None: the main model plans.
+
+    None is logged once, as a warning: a deployment catalog that replaces a provider's entry
+    without marking one moves every planning call onto the main, dearer model.
+    """
+    model = load_model_catalog().planning_model(provider)
+    if model is None and provider not in _NO_PLANNING_MODEL_LOGGED:
+        _NO_PLANNING_MODEL_LOGGED.add(provider)
+        logger.warning("The model catalog marks no planning model for %s: its planning calls use the "
+                       "run's main model", provider)
+    return model
 
 
 # ======================================================================

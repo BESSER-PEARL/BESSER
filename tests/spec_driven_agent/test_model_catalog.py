@@ -304,7 +304,9 @@ def test_planning_calls_use_the_cheap_model_the_catalog_lists():
     assert create_llm_client(provider="mistral", api_key="m-test").planning_model == "mistral-small-latest"
 
 
-def test_a_deployment_catalog_names_the_planning_model(use_catalog):
+def test_a_deployment_catalog_names_the_planning_model(use_catalog, monkeypatch, caplog):
+    from besser.spec_driven_agent.providers import llm_client
+    monkeypatch.setattr(llm_client, "_NO_PLANNING_MODEL_LOGGED", set())
     use_catalog({"providers": {
         "anthropic": {"label": "Anthropic", "models": [
             {"id": "claude-sonnet-5-5", "default": True},
@@ -313,8 +315,12 @@ def test_a_deployment_catalog_names_the_planning_model(use_catalog):
         "openai": {"label": "OpenAI", "models": [{"id": "gpt-6-sol", "default": True}]},
     }})
     assert create_llm_client(provider="anthropic", api_key="sk-ant-test").planning_model == "claude-haiku-6"
-    # A provider whose catalog entry flags none plans on its main model.
-    assert create_llm_client(provider="openai", api_key="sk-test").planning_model is None
+    # A provider whose catalog entry flags none plans on its main model, and the log says so once.
+    client = create_llm_client(provider="openai", api_key="sk-test")
+    assert client.planning_model is None and client.planning_model is None
+    warnings = [r.getMessage() for r in caplog.records if "marks no planning model" in r.getMessage()]
+    assert warnings == ["The model catalog marks no planning model for openai: its planning calls use the "
+                        "run's main model"]
 
 
 # --- request quirks from the catalog ----------------------------------------

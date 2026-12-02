@@ -313,7 +313,8 @@ small sibling model above rather than the main one, so planning never costs
 more than it needs to. The sibling is the model the catalog marks
 ``"planning": true`` for the run's provider (``openai``'s for a gateway or the
 sponsored tier); the public default marks the ones in the table above, and a
-provider with none marked plans on its main model. Cheap routing is skipped when it would not help or would
+provider with none marked plans on its main model, which the server log says
+once as a warning. Cheap routing is skipped when it would not help or would
 not work: when the main model is already on the cheap tier (a ``haiku`` model
 on Anthropic, a ``mini`` / ``nano`` / ``luna`` model on OpenAI, a ``small``
 model on Mistral), and — on the OpenAI-compatible providers — when the model

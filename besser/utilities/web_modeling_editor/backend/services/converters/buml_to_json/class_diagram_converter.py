@@ -35,7 +35,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.parsers.mu
     format_multiplicity_label,
 )
 from besser.utilities.utils import explicit_timestamp_iso, sort_by_timestamp
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    element_id_taker, generalization_layout_key, type_layout_key,
+)
 
 
 def _set_timestamp(target: dict, element) -> dict:
@@ -257,7 +259,7 @@ def class_buml_to_json(domain_model):
             class_id_map[type_obj] = element_id
 
             # Use saved layout position if available, otherwise fall back to grid layout
-            saved_bounds = layout_positions.get(type_obj.name)
+            saved_bounds = layout_positions.get(type_layout_key(type_obj))
             if saved_bounds:
                 x = saved_bounds["x"]
                 y = saved_bounds["y"]
@@ -642,7 +644,7 @@ def class_buml_to_json(domain_model):
             and generalization.specific in class_id_map
         ):
             # Check for saved layout positions from a previous round-trip
-            gen_key = f"gen_{generalization.specific.name}_{generalization.general.name}"
+            gen_key = generalization_layout_key(generalization.specific, generalization.general)
             saved_gen = layout_positions.get(gen_key)
             if saved_gen:
                 gen_path = saved_gen.get("path", [

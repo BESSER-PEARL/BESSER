@@ -42,9 +42,18 @@ class PydanticGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None):
         super().__init__(model, output_dir)
-        self.domain_model = model
         self.backend = backend
         self.nested_creations = nested_creations
+
+    @property
+    def domain_model(self) -> DomainModel:
+        """DomainModel: The model being generated. It is ``model``, not a copy of it, so that the model
+        a run uses (without the "..." placeholders) is the one the generator reads."""
+        return self.model
+
+    @domain_model.setter
+    def domain_model(self, model: DomainModel):
+        self.model = model
 
     def generate(self):
         """

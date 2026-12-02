@@ -135,11 +135,12 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         It needs the domain model alone, so a frontend without a GUI model gets it too.
         Returns the paths written, relative to the output directory.
         """
-        context = api_client_context(self.model)
         written = []
-        for template in API_CLIENT_TEMPLATES:
-            self._write_traced(template[:-3], self.env.get_template(template).render(**context))
-            written.append(template[:-3])
+        with self._placeholders_pruned():
+            context = api_client_context(self.model)
+            for template in API_CLIENT_TEMPLATES:
+                self._write_traced(template[:-3], self.env.get_template(template).render(**context))
+                written.append(template[:-3])
         return written
 
     def _should_generate_file(self, rel_path: str, used_component_types: set) -> bool:

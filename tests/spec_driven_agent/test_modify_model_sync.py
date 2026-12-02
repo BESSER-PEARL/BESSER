@@ -898,3 +898,61 @@ def test_model_sync_additions_reach_the_done_event():
     # Not written to the class diagram: the summary reports the failure instead.
     recipe["model_sync"] = model_sync_record("failed", "serialise_failed", {"added_classes": ["Category"]})
     assert run_changes(recipe)["modelChanges"] == ["class Book added"]
+
+
+# ----------------------------------------------------------------------
+# (i) an addition that would break the model's own contract is skipped
+# ----------------------------------------------------------------------
+
+
+def _contract_domain() -> DomainModel:
+    """Task (name), Item and its child Ebook (rating), enumeration Status (OPEN, DONE)."""
+    from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral, Generalization
+
+    string_type = PrimitiveDataType("str")
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name=n) for n in ("OPEN", "DONE")})
+    task = Class(name="Task")
+    task.attributes = {Property(name="name", type=string_type)}
+    item = Class(name="Item")
+    item.attributes = {Property(name="title", type=string_type)}
+    ebook = Class(name="Ebook")
+    ebook.attributes = {Property(name="rating", type=PrimitiveDataType("int"))}
+    return DomainModel(name="Shop", types={task, item, ebook, status},
+                       generalizations={Generalization(general=item, specific=ebook)})
+
+
+@pytest.mark.parametrize("cls, name", [
+    ("Task", "Name"),     # differs from Task.name only in case: one table, one column
+    ("Item", "rating"),   # a child class already holds it
+    ("Ebook", "Title"),   # a parent class holds it, in another case
+    ("Task", "class"),    # a Python keyword
+    ("Task", "due.date"),  # no identifier
+    ("Task", "1st"),      # no identifier
+    ("Task", "id"),       # the generated primary key
+])
+def test_model_sync_skips_an_attribute_that_breaks_the_model_contract(tmp_path, cls, name):
+    """Each of these was added: the model then failed its own validation, or the generated
+    SQLAlchemy code would not create its tables or parse."""
+    orch = LLMOrchestrator(
+        llm_client=_DeltaClient([]), domain_model=_contract_domain(), output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+
+    added = orch._apply_model_deltas({"new_attributes": [{"class": cls, "name": name, "type": "str"},
+                                                         {"class": cls, "name": "notes", "type": "str"}]})
+
+    assert added["added_attributes"] == [f"{cls}.notes"]
+    assert not orch.domain_model.validate(raise_exception=False)["errors"]
+
+
+@pytest.mark.parametrize("literal", ["Open", "in.progress", "1st", "None"])
+def test_model_sync_skips_a_literal_that_breaks_the_model_contract(tmp_path, literal):
+    """A literal that is no identifier (or a keyword) stops code generation; one that differs from
+    an existing literal only in case duplicates it."""
+    orch = LLMOrchestrator(
+        llm_client=_DeltaClient([]), domain_model=_contract_domain(), output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+
+    added = orch._apply_model_deltas({"new_literals": [{"enumeration": "Status",
+                                                        "literals": [literal, "ARCHIVED"]}]})
+
+    assert added["added_literals"] == ["Status.ARCHIVED"]

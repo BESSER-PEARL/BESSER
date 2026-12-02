@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import keyword
 import logging
 import os
 import re
@@ -1158,6 +1159,11 @@ class ModifyRunMixin:
             and "-" not in name
         )
 
+    @staticmethod
+    def _is_code_identifier(name) -> bool:
+        """Whether the generators can emit ``name`` as written: an identifier and no Python keyword."""
+        return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+
     def _resolve_primitive_type(self, type_str):
         """Map an LLM-supplied type string to a ``PrimitiveDataType``."""
         from besser.BUML.metamodel.structural import PrimitiveDataType
@@ -1448,8 +1454,9 @@ class ModifyRunMixin:
 
     def _apply_new_attributes(self, specs: list) -> list[str]:
         """Add each ``{"class", "name", "type"}`` to its existing class; ``Class.attribute`` of each
-        added. One naming no class, or a name the class (or a parent) already holds as an
-        attribute or an association end, is skipped. ``type`` names a primitive or an enumeration;
+        added. One naming no class, no identifier, a keyword, ``id`` (the generated primary key) or a
+        name that the class, a parent or a child already holds as an attribute or an association end,
+        ignoring case (one table, one column), is skipped. ``type`` names a primitive or an enumeration;
         any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``."""
         from besser.BUML.metamodel.structural import Enumeration, PrimitiveDataType, Property
 
@@ -1459,10 +1466,13 @@ class ModifyRunMixin:
                 continue
             cls = self.domain_model.get_class_by_name(spec.get("class"))
             name = spec.get("name")
-            if cls is None or not self._is_valid_model_name(name):
+            if cls is None or not self._is_code_identifier(name):
                 continue
-            taken = {a.name for a in cls.all_attributes()} | {e.name for e in cls.all_association_ends()}
-            if name in taken:
+            related = {cls} | cls.all_parents() | cls.all_specializations()
+            taken = {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
+            if name.lower() in taken:
+                logger.warning("modify: model sync left out %s.%s: the generated id, the class, a parent or "
+                               "a child already holds that name", cls.name, name)
                 continue
             type_name = spec.get("type") if isinstance(spec.get("type"), str) else ""
             named = self.domain_model.get_type_by_name(type_name)
@@ -1482,7 +1492,8 @@ class ModifyRunMixin:
 
     def _apply_new_literals(self, specs: list) -> list[str]:
         """Add each ``{"enumeration", "literals"}`` to its existing enumeration;
-        ``Enumeration.LITERAL`` of each added. A literal it already has is skipped."""
+        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case), no
+        identifier or a keyword is skipped."""
         from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
 
         added = []
@@ -1493,7 +1504,8 @@ class ModifyRunMixin:
             if not isinstance(enumeration, Enumeration):
                 continue
             for name in spec["literals"]:
-                if not self._is_valid_model_name(name) or name in {lit.name for lit in enumeration.literals}:
+                if (not self._is_code_identifier(name)
+                        or name.lower() in {lit.name.lower() for lit in enumeration.literals}):
                     continue
                 try:
                     enumeration.add_literal(EnumerationLiteral(name=name))

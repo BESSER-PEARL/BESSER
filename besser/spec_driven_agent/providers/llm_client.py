@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 
 from besser.llm import anthropic_client, openai_client
 from besser.llm.catalog import load_model_catalog
-from besser.llm.pricing import get_pricing, is_free_local_model
+from besser.llm.pricing import is_free_local_model, price_basis, price_table_sha256
 from besser.llm.retry import (
     backoff_seconds as _backoff_seconds,
     is_quota_exhausted as _is_quota_exhausted,
@@ -117,6 +117,22 @@ MODIFY_MAX_TOKENS = (
 # Cost tracking (inspired by claw-code/usage.rs)
 # ======================================================================
 
+# What the token counters of a usage summary count.
+TOKEN_BASIS = "input_tokens excludes cache reads and cache writes; total_tokens is the sum of the four counters"
+_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
+
+
+def _price_record(rates: dict[str, float], source: str) -> dict[str, Any]:
+    """A rate as a usage summary records it: USD per 1M tokens, where it came from and the hash of
+    the table it was read from (none for a free or local model)."""
+    record = {**{key: rates[key] for key in ("input", "output", "cache_write", "cache_read")},
+              "currency": "USD", "per_tokens": 1_000_000, "source": source}
+    table = price_table_sha256(source)
+    if table:
+        record["table_sha256"] = table
+    return record
+
+
 class UsageTracker:
     """Tracks token usage and estimated cost across all API calls."""
 
@@ -128,7 +144,21 @@ class UsageTracker:
         # the cost cap (it spends org credits) but is not the user's cost.
         self.billed_to_user = billed_to_user
         self.route = route
-        self.pricing = get_pricing(model, billed, route)
+        rates, source = price_basis(model, billed, route)
+        self.pricing = rates
+        self._price = _price_record(rates, source)
+        self._primary_price = self._price
+        # The model the next call without an override is billed as (the fallback after a switch).
+        self._billing_model = model
+        # Per billed model: counters, cost and rate; summed, plus the seed, they give estimated_cost.
+        self._by_model: dict[str, dict[str, Any]] = {}
+        # Fallback switches, in order: {"model", "reason", "from_api_call"}.
+        self.model_hops: list[dict[str, Any]] = []
+        # A cost the provider's response itself reported (an aggregator's ``usage.cost``).
+        self.provider_reported_cost_usd = 0.0
+        self.provider_reported_calls = 0
+        # Calls the endpoint sent no usage for: their tokens are guessed from a character count.
+        self.estimated_token_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.cache_creation_tokens = 0
@@ -139,21 +169,28 @@ class UsageTracker:
         # and cost seeded from a checkpoint on resume. ``estimated_cost``
         # adds this on top of the token-derived amount.
         self._extra_cost_usd = 0.0
+        # The part of it seeded from a checkpoint: spend the token counters do not cover.
+        self.seeded_cost_usd = 0.0
         # The actual model name OpenAI / Anthropic returned in the
         # response. May differ from ``self.model`` (the requested name)
         # if the provider aliases server-side. Captured once and held;
         # logged a warning if it changes mid-run.
         self.served_model: str | None = None
+        # Per billed model, each distinct name the provider served its calls under.
+        self._served: dict[str, list[str]] = {}
 
     def set_served_model(self, name: str | None) -> None:
         """Record the model name the provider actually served.
 
-        Idempotent: silently keeps the first non-empty value. Logs a
+        ``served_model`` holds the latest name, ``served_models`` every one. Logs a
         warning if the served model changes mid-run (rare, but would
         indicate a routing change we want to know about).
         """
         if not name:
             return
+        served = self._served.setdefault(self._billing_model, [])
+        if all(_normalize_model_id(seen) != _normalize_model_id(name) for seen in served):
+            served.append(name)
         if self.served_model is None:
             self.served_model = name
             logger.info("UsageTracker: served model = %s (requested %s)", name, self.model)
@@ -191,8 +228,16 @@ class UsageTracker:
         self.output_tokens += out
         self.cache_creation_tokens += cw
         self.cache_read_tokens += cr
+        reported = getattr(usage, "cost", None)
+        if isinstance(reported, (int, float)) and not isinstance(reported, bool) and reported >= 0:
+            self.provider_reported_cost_usd += float(reported)
+            self.provider_reported_calls += 1
+        if isinstance(usage, _EstimatedUsage):
+            self.estimated_token_calls += 1
+        billed_as, price = self._billing_model, self._price
         if model and model != self.model:
-            override = get_pricing(model, self.billed, self.route)
+            override, source = price_basis(model, self.billed, self.route)
+            billed_as, price = model, _price_record(override, source)
             primary = self.pricing
             delta = (
                 inp * (override["input"] - primary["input"])
@@ -201,6 +246,13 @@ class UsageTracker:
                 + cr * (override["cache_read"] - primary["cache_read"])
             ) / 1_000_000
             self._extra_cost_usd += delta
+        entry = self._by_model.setdefault(billed_as, {"api_calls": 0, **dict.fromkeys(_TOKEN_FIELDS, 0),
+                                                      "cost": 0.0, "pricing": price})
+        entry["api_calls"] += 1
+        for key, n in zip(_TOKEN_FIELDS, (inp, out, cw, cr)):
+            entry[key] += n
+        entry["cost"] += (inp * price["input"] + out * price["output"]
+                          + cw * price["cache_write"] + cr * price["cache_read"]) / 1_000_000
         logger.debug("API call #%d: in=%d out=%d cache_w=%d cache_r=%d",
                      self.api_calls, inp, out, cw, cr)
 
@@ -213,9 +265,10 @@ class UsageTracker:
         """
         if usd and usd > 0:
             self._extra_cost_usd += float(usd)
+            self.seeded_cost_usd += float(usd)
 
-    def reprice(self, model: str, billed: bool, route: "str | None" = None) -> None:
-        """Bill tokens recorded from now on at ``model``'s rate.
+    def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None) -> None:
+        """Bill tokens recorded from now on at ``model``'s rate; ``reason`` is why the run switched to it.
 
         Spend so far is kept: the counters are cumulative, so the difference
         between the old and new rate over them moves into the correction.
@@ -223,8 +276,22 @@ class UsageTracker:
         before = self.estimated_cost
         self.billed = billed
         self.route = route
-        self.pricing = get_pricing(model, billed, route)
+        rates, source = price_basis(model, billed, route)
+        self.pricing = rates
+        self._price = _price_record(rates, source)
+        self._billing_model = model
+        self.model_hops.append({"model": model, "reason": reason, "from_api_call": self.api_calls + 1})
         self._extra_cost_usd += before - self.estimated_cost
+
+    @property
+    def models(self) -> list[str]:
+        """The models that were billed for a call, in the order they first served."""
+        return list(self._by_model)
+
+    @property
+    def served_models(self) -> list[str]:
+        """The models that served the calls, in order: each name the provider reported, else the billed one."""
+        return list(dict.fromkeys(name for model in self._by_model for name in self._served.get(model) or [model]))
 
     @property
     def total_tokens(self) -> int:
@@ -243,8 +310,14 @@ class UsageTracker:
         )
 
     def summary(self) -> dict[str, Any]:
-        """Return a summary dict for the recipe."""
-        return {
+        """Return a summary dict for the recipe.
+
+        ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
+        ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
+        ``provider_reported_cost_usd`` (responses that carried a cost) and ``estimated_token_api_calls``
+        (calls whose tokens were guessed: the endpoint reported none).
+        """
+        summary = {
             "api_calls": self.api_calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
@@ -254,7 +327,26 @@ class UsageTracker:
             "estimated_cost_usd": round(self.estimated_cost, 4),
             "billed_to_user": self.billed_to_user,
             "model": self.model,
+            "pricing": self._primary_price,
+            "cost_kind": "estimate",
+            "token_basis": TOKEN_BASIS,
         }
+        if self.seeded_cost_usd:
+            summary["seeded_cost_usd"] = round(self.seeded_cost_usd, 4)
+        if set(self._by_model) - {self.model}:
+            summary["by_model"] = {
+                model: {**{k: v for k, v in entry.items() if k != "cost"},
+                        "estimated_cost_usd": round(entry["cost"], 4)}
+                for model, entry in self._by_model.items()
+            }
+        if self.model_hops:
+            summary["model_hops"] = [dict(hop) for hop in self.model_hops]
+        if self.provider_reported_calls:
+            summary["provider_reported_cost_usd"] = round(self.provider_reported_cost_usd, 6)
+            summary["provider_reported_api_calls"] = self.provider_reported_calls
+        if self.estimated_token_calls:
+            summary["estimated_token_api_calls"] = self.estimated_token_calls
+        return summary
 
     def __str__(self) -> str:
         return (
@@ -1499,6 +1591,8 @@ class _OpenAIUsageAdapter:
         # cache_read = cached_tokens.
         self.cache_creation_input_tokens = 0
         self.cache_read_input_tokens = cached
+        # An aggregator's own charge for the call, when its response carries one.
+        self.cost = getattr(usage, "cost", None)
 
 
 class OpenAIProvider(LLMProvider):
@@ -1673,8 +1767,6 @@ class OpenAIProvider(LLMProvider):
         self._timeout = _DEFAULT_SDK_TIMEOUT_SECONDS
         self._base_url = base_url
         self._model = fb_model
-        self._usage.reprice(fb_model, self._is_billed_route(base_url), base_url)
-        self._on_fallback = True
         # Why we fell back — lets the runner/UI say "free daily quota exhausted"
         # instead of a generic "primary unavailable" (the daily quota is the
         # common cause on the free tier).
@@ -1683,6 +1775,8 @@ class OpenAIProvider(LLMProvider):
             else "key_rejected" if past_endpoint is not None
             else "unavailable"
         )
+        self._usage.reprice(fb_model, self._is_billed_route(base_url), base_url, self.fallback_reason)
+        self._on_fallback = True
         return True
 
     @property
@@ -2491,6 +2585,36 @@ def free_secondary_choice(requested: str | None) -> str:
     if not req:
         return ""
     return req if req in free_secondary_models() else ""
+
+
+def free_tier_model_ids(settings: AgentSettings | None = None) -> list[str]:
+    """The free-tier models ``/spec-driven/config`` offers, in preference order: the primary,
+    the alt models, the secondary endpoint's and the fallback's. Empty when the tier is off."""
+    settings = settings or AgentSettings()
+    if not (settings.free_llm_base_url.strip() and free_tier_model(settings)):
+        return []
+    ids = [free_tier_model(settings), *free_alt_models(settings), *free_secondary_models(settings),
+           free_fallback_model(settings)]
+    return list(dict.fromkeys(m for m in ids if m))
+
+
+def public_model_id(provider: str, model: str | None) -> str | None:
+    """The spelling under which the server already shows ``model`` for ``provider``, or None.
+
+    Shown means listed for the provider in the model catalog's key dialog, or, on the keyless
+    tiers, a free-tier choice of ``/spec-driven/config``. A served spelling of a listed model
+    (``vendor/m:free`` for ``m``) maps to the listed one.
+    """
+    if not model:
+        return None
+    entry = load_model_catalog().providers.get(provider) or {}
+    ids = [m["id"] for m in entry.get("models", ())]
+    if provider in (FREE_TIER_PROVIDER, SPONSORED_PROVIDER):
+        ids += free_tier_model_ids()
+    if model in ids:
+        return model
+    wanted = _normalize_model_id(model)
+    return next((m for m in ids if _normalize_model_id(m) == wanted), None)
 
 
 def is_free_fallback_choice(requested: str | None) -> bool:

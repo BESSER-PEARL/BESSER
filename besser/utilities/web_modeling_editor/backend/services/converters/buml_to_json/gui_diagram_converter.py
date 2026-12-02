@@ -1103,7 +1103,11 @@ def _stylesheet_to_styles(
                 continue
             rule: dict[str, Any] = {"selectors": [], "style": _split_declarations(body)}
             match = _SIMPLE_SELECTOR.match(prelude)
-            if match:
+            # A bare ``#id`` rule left in the stylesheet was a ``selectorsAdd`` overlay (a plain
+            # one is the element's own styling and never reaches the stylesheet). Emitting it as
+            # ``selectors`` would turn it into element styling on the way back in.
+            is_overlay_on_id = not at_rule_type and re.fullmatch(r"#[\w-]+", prelude) is not None
+            if match and not is_overlay_on_id:
                 rule["selectors"] = [
                     name if name.startswith("#") else name[1:]
                     for name in re.findall(r"[.#][\w-]+", match.group(1))

@@ -32,6 +32,9 @@ from besser.BUML.metamodel.uml_component import (
     Skill,
     Tool,
 )
+from besser.BUML.metamodel.uml_component._stereotypes import (
+    tokenise_component_stereotype,
+)
 from besser.BUML.metamodel.uml_deployment import (
     Artifact,
     Locality as DeploymentLocality,
@@ -46,12 +49,9 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     NODE_KIND_TOKENS,
 )
 
-# Separator pattern: comma OR whitespace runs. WME emits a single token in
-# practice, but the metamodel allows multi-stereotype lists so split tolerantly.
+# Keep the existing Deployment interpretation of permission-like suffixes in
+# imported stereotypes.
 _TOKEN_SPLIT = re.compile(r"[,\s]+")
-
-# Permission suffix on AgenticEdge stereotypes, e.g.
-# "delegates {permission: repo:merge:approve, repo:write}".
 _PERMISSION_SUFFIX = re.compile(r"\{permission:\s*(?P<scopes>[^}]*)\}", re.IGNORECASE)
 
 
@@ -68,27 +68,9 @@ def tokenise(raw: str | None) -> list:
     """
     if not raw or not isinstance(raw, str):
         return []
-    # Strip the permission suffix first; the caller handles that separately.
     suffix_free = _PERMISSION_SUFFIX.sub(" ", raw)
     parts = [normalise_token(p) for p in _TOKEN_SPLIT.split(suffix_free) if p.strip()]
     return [p for p in parts if p]
-
-
-def extract_permission_scopes(raw: str | None) -> list:
-    """Return the list of permission-scope strings from a stereotype suffix.
-
-    Parses one ``{permission: scope1, scope2}`` suffix per stereotype
-    string. Returns ``[]`` when the suffix is absent. Scopes are trimmed but
-    case is preserved (permission scopes are typically ``repo:merge:approve``
-    style and case-sensitive on the consuming side).
-    """
-    if not raw or not isinstance(raw, str):
-        return []
-    match = _PERMISSION_SUFFIX.search(raw)
-    if not match:
-        return []
-    scopes_blob = match.group("scopes")
-    return [s.strip() for s in scopes_blob.split(",") if s.strip()]
 
 
 def parse_component_node_subtype(raw: str | None) -> str | None:
@@ -99,25 +81,36 @@ def parse_component_node_subtype(raw: str | None) -> str | None:
     Looks for the *first* subtype token in the tokenised list — the editor
     typically emits one stereotype, but defensively scan all.
     """
-    for token in tokenise(raw):
+    tokens = tokenise_component_stereotype(raw)
+    for token in tokens:
         if token in COMPONENT_SUBTYPE_TOKENS:
             return COMPONENT_SUBTYPE_TOKENS[token]
+    # A capability keeps role-like tokens as free-form stereotypes.
+    validate_component_role_tokens(tokens)
     return None
 
 
 def parse_agentic_edge_kind(raw: str | None) -> AgenticEdgeKind | None:
     """Return the ``AgenticEdgeKind`` matching the first agentic-kind token,
     or ``None`` if the stereotype carries no agentic-kind token."""
-    for token in tokenise(raw):
+    for token in tokenise_component_stereotype(raw):
         if token in AGENTIC_EDGE_KIND_TOKENS:
             return AgenticEdgeKind(token)
     return None
 
 
 def agentic_edge_extra_tokens(raw: str | None, kind: AgenticEdgeKind) -> list:
-    """Return the tokens of an AgenticEdge stereotype other than its kind token
-    (the permission suffix is not a token)."""
-    return [token for token in tokenise(raw) if token != kind.value]
+    """Return the tokens of an AgenticEdge stereotype other than its kind token."""
+    return [token for token in tokenise_component_stereotype(raw) if token != kind.value]
+
+
+def validate_component_role_tokens(tokens: list[str]) -> None:
+    """A Component node can represent a single agent role or a capability."""
+    roles = AGENT_CATEGORY_TOKENS.intersection(tokens)
+    if len(roles) > 1:
+        raise ValueError(f"A component declares multiple agent roles: {', '.join(sorted(roles))}.")
+    if roles and not COMPONENT_SUBTYPE_TOKENS.keys().isdisjoint(tokens):
+        raise ValueError("A component cannot declare both an agent role and a capability subtype.")
 
 
 def stereotype_has_agentic_tokens(raw: str | None) -> bool:
@@ -130,7 +123,7 @@ def stereotype_has_agentic_tokens(raw: str | None) -> bool:
     stereotype is likewise *not* agentic: a human has no implementation and
     stays a plain ``Component``.
     """
-    return any(token in AGENT_CATEGORY_TOKENS for token in tokenise(raw))
+    return not AGENT_CATEGORY_TOKENS.isdisjoint(tokenise_component_stereotype(raw))
 
 
 def _keep_free_form(element, tokens: list) -> None:
@@ -156,7 +149,7 @@ def apply_component_stereotype_tokens(component: Component, raw: str | None) -> 
     No-op if ``raw`` is empty / missing.
     """
     leftovers = []
-    for token in tokenise(raw):
+    for token in tokenise_component_stereotype(raw):
         if token in AGENT_CATEGORY_TOKENS and isinstance(component, AgenticComponent):
             component.agent_category = AgentCategory(token)
         elif token in LOCALITY_TOKENS:
@@ -213,7 +206,7 @@ def format_component_stereotype(component: Component) -> str:
     Subsystem from its typed slots + free-form ``stereotypes`` list.
 
     Emission order:
-    1. Agent category (if not NONE).
+    1. Agent category for AgenticComponent, including NONE.
     2. Locality (if not LOCAL — the default).
     3. Free-form ``stereotypes`` extras, in the order stored.
 
@@ -221,8 +214,7 @@ def format_component_stereotype(component: Component) -> str:
     the field entirely.
     """
     typed = []
-    if (isinstance(component, AgenticComponent)
-            and component.agent_category is not AgentCategory.NONE):
+    if isinstance(component, AgenticComponent):
         typed.append(component.agent_category.value)
     if component.locality is not ComponentLocality.LOCAL:
         typed.append(component.locality.value)
@@ -254,21 +246,9 @@ def format_component_subtype_stereotype(component: Component) -> str:
     return f"{prefix} {base}"
 
 
-def format_agentic_edge_stereotype(kind: AgenticEdgeKind, permissions: list,
-                                   extras: list) -> str:
-    """Build the WME ``stereotype`` string for an AgenticEdge.
-
-    ``permissions`` is the list of ``Permission`` instances on the edge; the
-    function emits the kind token plus a sorted (byte-stable)
-    ``{permission: scope, ...}`` suffix. ``extras`` is the edge's free-form
-    ``stereotypes`` list.
-    """
-    base = _join_parts([kind.value], extras)
-    if permissions:
-        scopes = sorted({p.scope for p in permissions if p.scope})
-        if scopes:
-            base = f"{base} {{permission: {', '.join(scopes)}}}"
-    return base
+def format_agentic_edge_stereotype(kind: AgenticEdgeKind, extras: list) -> str:
+    """Emit the dependency kind and its free-form stereotypes."""
+    return _join_parts([kind.value], extras)
 
 
 def format_node_stereotype(node: Node) -> str:

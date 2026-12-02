@@ -332,7 +332,11 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     is_excluded_output_file,
 )
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
-from besser.spec_driven_agent.pipeline.modify_run import ModifyRunMixin
+from besser.spec_driven_agent.pipeline.modify_run import (
+    MODEL_SYNC_ERRORS,
+    ModifyRunMixin,
+    model_sync_record,
+)
 from besser.spec_driven_agent.pipeline.phase3_repair import (
     Phase3RepairMixin,
     clip_finding,
@@ -432,6 +436,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
         stated_requirements: list[dict] | None = None,
         followup_states_nothing_new: bool = False,
         assembly_issues: list[dict] | None = None,
+        gui_left_out: bool = False,
     ):
         self.client = llm_client
         self.domain_model = domain_model
@@ -442,6 +447,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
         except Exception:
             self._user_model = None
         self.gui_model = gui_model
+        # The project's GUI was left out as another class diagram's.
+        self._gui_left_out = gui_left_out
         self._assembly_issues = [
             {key: str(issue.get(key, ""))[:limit] for key, limit in (
                 ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160),
@@ -839,6 +846,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
         self._seed_llm_modified: set[str] = set()
         # Why the model-sync call failed, for the trace and the recipe.
         self._model_sync_error: str | None = None
+        # How model sync went (``ModifyRunMixin._derive_and_apply_model_deltas``), for the recipe.
+        self._model_sync: dict = model_sync_record("not_applicable", "from_scratch")
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
@@ -5173,6 +5182,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
         # generator files. That is the number that says which work
         # regeneration would overwrite, so record it separately.
         llm_edited = self._llm_edited_paths()
+        # In the workspace at the start (seed, imported repo) and not written by this run.
+        seeded = self._files_at_start - self._written_paths()
         try:
             for root, dirs, fnames in walk_plain(self.output_dir):
                 dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
@@ -5188,6 +5199,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
                     }
                     if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
                         entry["llm_modified"] = True
+                    if rel in seeded:
+                        entry["seeded"] = True
                     output_files.append(entry)
         except Exception:
             pass
@@ -5267,6 +5280,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
         recipe = {
             "instructions": instructions,
             "history": history,
+            # The run that wrote these fields; a run that fails before writing its own ships this file.
+            "record_run_id": self.run_id,
             "model": recipe_model,
             "llm_model": self.client.model,
             "generator_used": self._generator_used,
@@ -5292,9 +5307,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
             # The user's requirements with the last Phase 3 verdict on each:
             # what was NOT built is read here, not inferred from the code.
             # The file hashes stay out: only this run's kept-verdict check reads them.
-            "requirements": _requirements_ledger.with_verification_levels(
+            "requirements": _requirements_ledger.with_life_cycle(_requirements_ledger.with_verification_levels(
                 _requirements_ledger.without_fingerprints(self._recorded_verdicts()), self.output_dir,
-                **self._checks_that_ran()),
+                **self._checks_that_ran()), self._previous_verdicts, self.run_id or None, self._replaced_ids),
             # False: the request and the model state no business rule, so none was checked.
             "business_rules_stated": self._business_rules_stated(),
             # "editor" when the ledger is the modeling assistant's extraction
@@ -5337,8 +5352,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin, Re
             # recipe's flattened summaries.
             "trace_file": TRACE_FILENAME if self._trace.path else None,
         }
+        recipe["model_sync"] = self._model_sync
         if self._model_sync_error:
-            recipe["model_sync_error"] = self._model_sync_error
+            code = self._model_sync_error if self._model_sync_error in MODEL_SYNC_ERRORS else "failed"
+            recipe["model_sync_error"] = MODEL_SYNC_ERRORS[code]
+            recipe["model_sync_error_code"] = code
         # Modify runs only: how the model differs from the one the base app was
         # built from, so the run card can say what changed in the model.
         model_change = getattr(self, "_model_change", None) if self._modify_mode else None

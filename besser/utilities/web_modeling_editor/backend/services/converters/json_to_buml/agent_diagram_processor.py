@@ -53,6 +53,9 @@ from besser.BUML.metamodel.state_machine.state_machine import (
     TransitionBuilder,
 )
 from besser.BUML.metamodel.structural import DomainModel, Metadata
+from besser.utilities.web_modeling_editor.backend.constants.personalization_languages import (
+    PERSONALIZATION_LANGUAGE_CODES,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
     EditorIds,
 )
@@ -651,15 +654,7 @@ def process_agent_diagram(json_data, warnings: list | None = None):
         # Use deep-translator's GoogleTranslator for free translation
         if not lang or lang == 'none':
             return text
-        lang_map = {
-            'none': 'auto',
-            'english': 'en',
-            'french': 'fr',
-            'german': 'de',
-            'spanish': 'es',
-            'luxembourgish': 'lb',
-            'portuguese': 'pt',
-        }
+        lang_map = {'none': 'auto', **PERSONALIZATION_LANGUAGE_CODES}
         target_lang = lang_map.get(lang.lower()) if isinstance(lang, str) else None
         if not target_lang:
             return text

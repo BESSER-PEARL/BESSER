@@ -423,7 +423,15 @@ def build_style_map(styles_list) -> dict[str, Styling]:
     for style_entry in styles_list or []:
         if _is_element_rule(style_entry):
             key = _selector_name(style_entry["selectors"][0])
-            style_map[key] = styling_from_css(style_entry.get("style", {}) or {})
+            # Plain ``#id`` rules only. Compound (``#hero.active``), state, media and
+            # ``selectorsAdd`` rules (personalization overlays) stay in the stylesheet,
+            # where the browser's cascade orders them and honours ``!important``.
+            # Two plain rules on one element merge, the later one winning per property.
+            style = style_entry.get("style", {}) or {}
+            if key in style_map:
+                merge_styling_with_overrides(style_map[key], style)
+            else:
+                style_map[key] = styling_from_css(style)
 
     return style_map
 

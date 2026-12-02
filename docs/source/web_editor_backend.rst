@@ -440,12 +440,60 @@ participate in project-level multi-agent system generation.
 Their v4 node and edge types and ``data`` fields are listed in the
 `UML v4 wire shape <https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__ document.
 
-**Agentic profile.** The Component diagram's agentic vocabulary is carried in
-the node's ``data.stereotype`` string (an edge's ``data.stereotype`` for
-dependencies). The converter promotes a component to
-``AgenticComponent`` / ``Skill`` / ``Tool`` (and a dependency to
-``AgenticEdge``) by matching stereotype tokens; permission scopes ride in a
-``{permission: ...}`` suffix on agentic-edge stereotypes.
+**Component dependency JSON.** A ``ComponentDependency`` edge carries its agentic
+kind in the ``data.stereotype`` string. The five tokens are ``knows``, ``uses``,
+``supervises``, ``submits`` and ``collaborates``. Use one kind per relationship.
+For a collaboration, store one relationship per unordered pair of distinct
+agents with the same effective role. The optional ``data.collaborationDirection``
+field is exclusive to ``collaborates`` dependencies. Use ``"directed"`` for
+source-to-target traversal or ``"reciprocal"`` for traversal in either direction.
+An omitted field denotes a legacy reciprocal collaboration; two such
+relationships between the same agents in opposite directions, as older editors
+derived from BPMN lanes, load as one, with a warning. JSON and B-UML
+round trips preserve the explicit direction, relationship ID, endpoint order
+and layout. Agent nodes carry one role token, including ``none`` for an
+unassigned role. An ordinary UML dependency can carry its own free-form
+stereotypes, such as ``«use»``. On a typed dependency, the JSON importer drops
+a ``{permission: ...}`` suffix left by the retired permission API and logs a
+warning, as the editor does. It also reads the retired ``has`` from an agent to
+a skill as ``knows``, and ``revises`` from a solution to a supervision agent as
+``submits``, with a warning; other retired kinds stay ordinary dependencies.
+The importer interprets these five tokens as typed relationships, including
+when the JSON came from a Python ``ComponentDependency`` with that stereotype.
+A Python ``AgenticEdge`` declares the kind explicitly and supports
+``interface_binding``.
+The B-UML importer reads a file saved with the older profile the same way
+(``AgenticEdgeKind.HAS`` and the other retired kinds, a two-way collaboration),
+drops ``Permission(...)``, ``permissions=`` and a ``GRANTED`` edge to a
+permission, and lists each change in the import's ``warnings``.
+
+A dependency with an explicit capability binding is an edge of the model's
+``edges`` list with these fields. Endpoint and interface references are node
+IDs in the same diagram.
+
+.. code-block:: json
+
+    {
+      "id": "search-dependency",
+      "type": "ComponentDependency",
+      "source": "agent",
+      "target": "search-skill",
+      "data": {
+        "stereotype": "knows",
+        "interfaceBinding": {"required": "agent-query", "provided": "skill-search"}
+      }
+    }
+
+Both binding IDs must name ``componentInterface`` nodes. Model ownership
+with a ``ComponentRequiredInterface`` edge from ``agent`` to ``agent-query`` and
+a ``ComponentProvidedInterface`` edge from ``search-skill`` to ``skill-search``.
+Omit ``interfaceBinding`` for a capability with zero modeled interfaces or
+to use the single-interface shorthand. A provider exposing several interfaces
+requires an explicit pair. A missing component endpoint or a dangling
+interface reference on a participating required or provided relationship
+is a conversion error. The backend checks the agentic relationship rules
+before emitting JSON or Python. See the :doc:`UML Component model
+<buml_language/model_types/uml_component>` for the endpoint and role rules.
 
 **JSON ↔ BUML.** ``/export-buml`` converts a Component, Deployment, or BPMN
 diagram JSON into a BUML Python file; ``/get-json-model`` reads it back,
@@ -565,12 +613,22 @@ Backend-side notes that do not belong in the contract:
 - The pushed ``README.md`` keeps the agent's text and ends with a block between
   ``<!-- besser:begin -->`` and ``<!-- besser:end -->``: a "Built with BESSER"
   badge, a link that opens ``buml/domain_model.py`` in the editor (``?buml=``),
-  the Built with BESSER catalog and ``BESSER_GENERATION.md``. A new repo whose
+  ``BESSER_GENERATION.md``, a "Continue from GitHub" line and a list that says
+  what ``.besser_recipe.json``, ``.besser_attribution.json``,
+  ``.agent-trace/<run id>.json``, the AI commit headers (``AI-Tool``,
+  ``AI-Model``, ``AI-Role``, ``AI-Tokens``, ``BESSER-Origin``) and
+  ``buml/diagrams.json`` are; when the project has a trace, it says the trace is
+  in ``buml/diagrams.json`` under ``trace``. The editor reads the ``?buml=`` file
+  without a token, so a new private repo gets no such link, and its block says
+  to use "Continue from GitHub". The backend does not look up the visibility
+  of an existing repo, so that block keeps the link. A new repo whose
   run has no README gets one titled with the repo name, followed by the
   project's description (left out when blank) and the date it was generated.
   Each push renders the block again in
-  place, and a run seeded from the repo starts without it, so its lines are never
-  attributed to a person.
+  place, also when an edit removed only its begin marker (the block then starts
+  at its rule and badge, when its ``Generated by`` line still follows them, else
+  at its end marker), and a run seeded from the repo starts without it, so
+  its lines are never attributed to a person.
 - ``/spec-driven/push-to-github``, ``/spec-driven/import-github-run`` and
   ``/spec-driven/import-generated-code`` require the ``X-GitHub-Session``
   header, like the other GitHub endpoints below.
@@ -661,7 +719,54 @@ and return a structured agent configuration.
 - ``POST /personalize-gui-page`` -- Adapt a GrapesJS page snapshot
   (``{components, css}``) in style and content for a user profile, via an LLM.
   Returns ``{guiPage: {components, css}, source, model, generatedAt}``. Needs
-  an OpenAI key (request body or ``OPENAI_API_KEY``).
+  an OpenAI key (request body or ``OPENAI_API_KEY``). Body: ``guiPage``,
+  ``userProfileModel`` (a UserDiagram model), and optionally ``pageName``,
+  ``model``, ``guiPersonalization`` and ``adaptFromProfile``.
+
+  - ``guiPersonalization`` holds the explicit rules of the profile's GUI target:
+    ``presentation`` (``language``, ``languageComplexity`` -- ``original`` or
+    ``simple`` --, ``sentenceLength`` -- ``original``, ``concise`` or
+    ``verbose``) and ``content`` (``adaptContentToUserProfile``,
+    ``summarizeLongContent``, both booleans). A wrong type or value is a 400.
+    The rules rewrite only text slots, and the page structure is kept.
+  - ``adaptFromProfile`` (boolean, default ``true``) switches the general,
+    profile-driven LLM rewrite of the page on or off. ``false`` applies only the
+    explicit ``guiPersonalization`` text rules.
+  - With ``summarizeLongContent``, a short summary is inserted above each long
+    text block, marked ``data-besser-gui-summary`` in its attributes; the full
+    text is kept. Summaries are part of the returned ``guiPage``.
+
+- ``POST /generate-gui-audio`` -- Synthesize the speech of the text blocks of a
+  GUI page, on demand, for the editor's read-aloud preview. Body:
+  ``{guiPage: {components: [...]}, language?}`` (``language`` is at most 64
+  characters; a block's own ``lang`` attribute wins). Returns
+  ``{clips: [{text, path, language, mimeType, audio, isSummary}], blocks}``:
+  one clip per text block, ``audio`` being base64 WAV, ``path`` the block's
+  place in ``guiPage``. Labels, headings, forms, tables, code and bound content
+  are skipped. A page is limited to 128 text blocks and 80000 characters; beyond
+  that the answer is a 400. The provider, model, voice and credentials come only
+  from the server's environment (``BESSER_GUI_TTS_*``, ``OPENAI_API_KEY``,
+  see :doc:`generators/gui_tts`), never from the request. The response is
+  ``Cache-Control: no-store`` and nothing is stored on the server. A provider
+  failure is a 500.
+
+**Read-aloud audio in the web app export.** ``POST /generate-output`` for the
+``web_app`` generator synthesizes the audio of every text marked
+``data-besser-read-aloud`` while it generates, into the app's ``public/audio``
+(see :doc:`generators/react`). The preview's limits apply to the whole request:
+all pages of all personalization versions together. Its ``config``
+accepts:
+
+- ``openaiApiKey`` -- The key for the speech calls (OpenAI provider); without it
+  the server's ``OPENAI_API_KEY`` is used.
+- ``readAloudAudio`` -- ``false`` generates the app without audio: the texts
+  stay plain text and no speech call is made.
+
+When the audio cannot be produced (no key for the TTS provider, or a page over
+the limits), the export answers **409** with the reason in ``detail`` instead of
+failing the whole generation; the web editor then asks whether to generate again
+with ``readAloudAudio: false``. The GitHub deploy and Spec-Driven runs generate
+the web app without audio.
 
 Conversion
 ^^^^^^^^^^
@@ -677,7 +782,8 @@ Conversion
   is loaded with the same AST allowlist as the models, restricted to the traceability metamodel, with the size
   caps of a whole project file (2 MB). The trace is best effort: a section that fails to load, or a file exported
   without its trace, gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project
-  imports without it.
+  imports without it. A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning
+  that names it; the project's other diagrams import.
 
   Updating an existing diagram from a file: ``/get-json-model`` takes an optional ``existing_model`` form field,
   the editor's v4 model of the diagram the file updates (as JSON text; a project diagram entry with the model
@@ -691,7 +797,7 @@ Conversion
   ``element-added`` (with ``placedNextTo``) and ``element-not-in-import``, each with the ``elementId``, ``type``
   and ``name``. An ``existing_model`` that is not JSON, not a v4 model, of another diagram type, or of a type
   without layout adoption leaves the import as is, with a ``layout-not-adopted`` warning saying why. Without the
-  field the response is unchanged
+  field the response is unchanged.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key)
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
 - ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)
@@ -858,7 +964,7 @@ records, a scrubbed secret ``.env``) is not taken as a deletion. The records a
 run carries (``.besser_recipe.json``, ``.besser_attribution.json``,
 ``.besser_generator_output.json`` and ``.besser_api_workflows.json``) are its own: a push from a run seeded from
 the repository deletes them when the run no longer has them. The push marks
-them ``linguist-generated`` in ``.gitattributes``, keeping the repository's own
+them, ``BESSER_GENERATION.md`` and ``.agent-trace/**`` ``linguist-generated`` in ``.gitattributes``, keeping the repository's own
 lines (and a ``linguist-generated`` setting a line already gives one of them),
 so GitHub folds their diffs. Only a run seeded from
 the repository (``.besser_github_source.json`` names it) can delete files at
@@ -994,6 +1100,40 @@ let through. The check reads the prolog with the same XML parser rdflib uses, so
 mistaken for a declaration. Turtle, N-Triples and N3 have no DTD and are not
 scanned.
 
+.. _web-editor-buml-import:
+
+What a B-UML Python import runs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An uploaded ``.py`` model is never run as Python. ``safe_load_buml`` checks it
+against an allowlist and runs only what builds the model: assignments and calls
+of B-UML constructors and of the file's own variables. Imports are dropped.
+Loops, ``if`` statements, function and class definitions are refused, with the
+line.
+
+A class diagram is often a script written by hand or by an LLM, so the class
+diagram reader (``parse_buml_content``: a class-diagram file, a project's class
+sections, ``/get-svg``) also accepts what such a script adds around the model:
+
+- plain top-level helper functions (``def build_model(): ... return model``),
+  their bodies checked the same way, with at most 10,000 calls per file (no
+  decorators, type parameters, ``*args`` or nested functions);
+- the body of ``if __name__ == "__main__":`` is loaded like top-level code;
+- a statement that runs the script rather than building the model, because it
+  uses a name that is not B-UML (``print``, a generator, ``os``) or a variable
+  only such a statement set, is skipped, never run, and listed in the import's
+  ``warnings`` (the first 20, then a count);
+- the diagram is read from the ``DomainModel`` the file builds as well as from
+  its top-level variables, so a model built inside a function imports too. A
+  file that builds several reads the last one, with a warning.
+
+A model statement that uses an unknown name (a typo such as
+``Proprety(...)``) is still an error that names its line. No name starting with
+an underscore, and not ``NameError``, may be bound anywhere in the file. The
+other B-UML readers (BPMN, quantum, component, deployment, knowledge graph, a
+project's trace) read files BESSER writes: there helper functions and script
+statements are refused, and the main block is ignored.
+
 
 .. _web-editor-backend-env:
 
@@ -1059,12 +1199,33 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   ``system.openaiApiKey`` (or ``openai_api_key``). If both are set, the
   request-scoped key wins.
 
+  It is also the default credential of the GUI text-to-speech provider
+  (``/generate-gui-audio`` and the web app export's read-aloud audio); the web
+  app export takes a per-request key from ``config.openaiApiKey``.
+
   Endpoints that never read it: image-to-model (``/get-json-model-from-image``)
   and knowledge-graph-to-model (``/get-json-model-from-kg``) take the key as a
   required ``api_key`` form field, and the Knowledge Graph LLM endpoints
   (``/kg/llm-clean``, ``/kg/classify-orphans``) take ``provider``,
   ``llm_model`` and ``api_key`` in the request body, so they also accept
   Anthropic, Mistral and Nebius keys.
+
+- ``BESSER_GUI_TTS_*`` -- The text-to-speech provider of the GUI read-aloud
+  feature (:doc:`generators/gui_tts`). All are optional; the platform operator
+  sets them, the browser cannot:
+
+  - ``BESSER_GUI_TTS_PROVIDER`` (default ``openai``) -- ``openai`` or ``piper``.
+  - ``BESSER_GUI_TTS_MODEL`` -- OpenAI: ``gpt-4o-mini-tts`` (default), ``tts-1``
+    or ``tts-1-hd``. Piper: default ``mbarnig/lb_rhasspy_piper_tts``.
+  - ``BESSER_GUI_TTS_VOICE`` -- OpenAI voice; default ``coral`` for
+    ``gpt-4o-mini-tts``, ``alloy`` for the other models.
+  - ``BESSER_GUI_TTS_SPEED`` (default ``1``) -- 0.25 to 4 for OpenAI; Piper
+    rejects any value but ``1``.
+  - ``BESSER_GUI_TTS_URL`` -- Piper service URL, default
+    ``http://localhost:8000/synthesize``.
+  - ``BESSER_GUI_TTS_SAMPLE_RATE`` -- Piper PCM16 sample rate, default ``22500``.
+  - ``BESSER_GUI_TTS_LANGUAGE`` -- The language of the deployed Piper voice
+    (e.g. ``lb``). Without it, a request that names a language is refused.
 
 - ``JAVA_HOME`` and ``BESSER_ALLOY_JAR`` -- The Java installation and the Alloy Analyzer jar that
   ``/semantic-consistency-check`` and ``/generate-object-diagram`` run (see

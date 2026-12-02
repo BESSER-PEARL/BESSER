@@ -66,6 +66,7 @@ from .utils import (
     extract_text_content,
     get_element_by_id,
     html_attributes,
+    html_to_plain_text,
 )
 
 
@@ -1064,7 +1065,7 @@ def parse_text(component: dict[str, Any], styling, name: str, meta: dict) -> Tex
     Returns:
         Text instance
     """
-    content = extract_text_content(component)
+    content = html_to_plain_text(extract_text_content(component))
     text_element = Text(
         name=name,
         content=content or "",

@@ -373,6 +373,43 @@ class TestAgentNextToAGui:
             has_domain_model=True, has_gui_model=True, has_agent_model=True)
 
 
+class TestGuiOfAnotherClassDiagram:
+    """quizapplication@57f1cea: the project held three class diagrams; its GUI bound its screens to the
+    first by class id and named no class diagram, the run built Class Diagram 3 (the active one), and
+    the app shipped seven screens bound to classes it does not have."""
+
+    @staticmethod
+    def _assemble(monkeypatch, gui_binds):
+        monkeypatch.setattr(model_assembly_module, "process_gui_diagram", lambda *args: object())
+        monkeypatch.setattr(model_assembly_module, "has_agent_components", lambda gui: False)
+        newer = {"type": "ClassDiagram", "elements": {
+            "class-9": {"type": "Class", "name": "Quiz", "attributes": [], "methods": []}}, "relationships": {}}
+        gui = {"type": "GUINoCodeDiagram", "pages": [{"frames": [{"component": {
+            "type": "table", "attributes": {"data-source": gui_binds}}}]}]}
+        project = ProjectInput(
+            id="quiz", type="BesserProject", name="New_Project", createdAt="2026-11-19T00:00:00Z",
+            diagrams={"ClassDiagram": [{"id": "cd1", "title": "Class Diagram", "model": CLASS_DIAGRAM_MODEL},
+                                       {"id": "cd3", "title": "Class Diagram 3", "model": newer}],
+                      "GUINoCodeDiagram": [{"id": "gui1", "title": "GUI Diagram", "model": gui}]},
+            currentDiagramIndices={"ClassDiagram": 1, "GUINoCodeDiagram": 0},
+        )
+        return assemble_models_from_project(project)
+
+    def test_a_gui_bound_to_another_class_diagram_stays_out_of_the_run(self, monkeypatch):
+        result = self._assemble(monkeypatch, "class-1")
+
+        assert [c.name for c in result.domain_model.get_classes()] == ["Quiz"]
+        assert result.gui_model is None
+        assert [d.diagram_id for d in result.diagrams] == ["cd3"]
+        assert result.assembly_issues == []
+        assert result.gui_left_out == "gui1"
+
+    @pytest.mark.parametrize("binds", ["class-9", "Quiz"])
+    def test_a_gui_bound_to_the_class_diagram_the_run_reads_stays(self, monkeypatch, binds):
+        result = self._assemble(monkeypatch, binds)
+        assert result.gui_model is not None and result.gui_left_out is None
+
+
 def _gui_with(*elements):
     from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 

@@ -12,7 +12,6 @@ from besser.BUML.metamodel.uml_component import (
     LLM,
     RAG,
     AgenticComponent,
-    AgenticComponentModel,
     AgenticEdge,
     Component,
     ComponentDependency,
@@ -21,10 +20,10 @@ from besser.BUML.metamodel.uml_component import (
     Interface,
     InterfaceProvided,
     InterfaceRequired,
-    Permission,
     Skill,
     Subsystem,
     Tool,
+    validate_agentic_edges,
 )
 from besser.utilities.buml_code_builder.common import (
     NameDispenser,
@@ -56,6 +55,7 @@ def _collect_imports(model: ComponentModel) -> list:
     has_agent_category = False
     has_locality_nondefault = False
     has_agentic_edge_kind = False
+    has_collaboration_direction = False
 
     for c in model.all_components():
         if isinstance(c, Subsystem):
@@ -81,13 +81,13 @@ def _collect_imports(model: ComponentModel) -> list:
 
     if model.interfaces:
         needed.add("Interface")
-    if isinstance(model, AgenticComponentModel) and model.permissions:
-        needed.add("Permission")
 
     for rel in model.relationships:
         if isinstance(rel, AgenticEdge):
             needed.add("AgenticEdge")
             has_agentic_edge_kind = True
+            if rel.collaboration_direction is not None:
+                has_collaboration_direction = True
         elif isinstance(rel, ComponentDependency):
             needed.add("ComponentDependency")
         elif isinstance(rel, InterfaceProvided):
@@ -98,17 +98,19 @@ def _collect_imports(model: ComponentModel) -> list:
     enum_imports = []
     if has_agent_category:
         enum_imports.append("AgentCategory")
-    if has_locality_nondefault or has_agentic_edge_kind:
+    if has_locality_nondefault:
         enum_imports.append("Locality")
     if has_agentic_edge_kind:
         enum_imports.append("AgenticEdgeKind")
+    if has_collaboration_direction:
+        enum_imports.append("CollaborationDirection")
 
     ordered_classes = [
         c for c in (
             "ComponentModel", "AgenticComponentModel",
             "Component", "Subsystem", "AgenticComponent",
             "Skill", "Tool", "LLM", "Database", "RAG",
-            "Interface", "Permission",
+            "Interface",
             "InterfaceProvided", "InterfaceRequired",
             "ComponentDependency", "AgenticEdge",
         )
@@ -159,20 +161,6 @@ def _emit_component(component: Component, var_name: str, dispenser: NameDispense
     return lines
 
 
-def _emit_permission(permission: Permission, var_name: str) -> list:
-    """Emit a Permission constructor + optional layout line."""
-    lines = []
-    args = [f"name='{_escape_python_string(permission.name)}'"]
-    args.append(f"scope='{_escape_python_string(permission.scope)}'")
-    if permission.stereotypes:
-        args.append(f"stereotypes={_emit_str_list(permission.stereotypes)}")
-    lines.append(f"{var_name} = Permission({', '.join(args)})")
-    layout_line = emit_layout_line(var_name, permission.layout)
-    if layout_line is not None:
-        lines.append(layout_line)
-    return lines
-
-
 def _emit_interface(interface: Interface, var_name: str) -> list:
     """Emit an Interface constructor + optional layout line."""
     lines = []
@@ -197,9 +185,11 @@ def _emit_relationship(rel, dispenser: NameDispenser, model_var_name: str) -> li
     args = [f"source={source_var}", f"target={target_var}"]
     if isinstance(rel, AgenticEdge):
         args.append(f"kind=AgenticEdgeKind.{rel.kind.name}")
-        if rel.permissions:
-            perm_vars = ", ".join(dispenser.name_for(p) for p in rel.permissions)
-            args.append(f"permissions=[{perm_vars}]")
+        if rel.interface_binding is not None:
+            required, provided = rel.interface_binding
+            args.append(f"interface_binding=({dispenser.name_for(required)}, {dispenser.name_for(provided)})")
+        if rel.collaboration_direction is not None:
+            args.append(f"collaboration_direction=CollaborationDirection.{rel.collaboration_direction.name}")
     if rel.name:
         args.append(f"name='{_escape_python_string(rel.name)}'")
     if rel.stereotypes:
@@ -241,6 +231,8 @@ def component_model_to_code(model: ComponentModel,
             f"component_model_to_code expects a ComponentModel, "
             f"got {type(model).__name__}."
         )
+
+    validate_agentic_edges(model)
 
     dispenser = NameDispenser(reserved={model_var_name})
     lines: list = []
@@ -309,17 +301,6 @@ def component_model_to_code(model: ComponentModel,
             var = dispenser.name_for(interface)
             lines.extend(_emit_interface(interface, var))
             lines.append(f"{model_var_name}.add_interface({var})")
-            lines.append("")
-
-    # ----- Permissions -- AgenticComponentModel only.
-    permissions_sorted = (sort_by_timestamp(model.permissions)
-                          if isinstance(model, AgenticComponentModel) else [])
-    if permissions_sorted:
-        lines.append("# --- Permissions ---")
-        for permission in permissions_sorted:
-            var = dispenser.name_for(permission)
-            lines.extend(_emit_permission(permission, var))
-            lines.append(f"{model_var_name}.add_permission({var})")
             lines.append("")
 
     # ----- Relationships.

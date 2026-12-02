@@ -439,7 +439,11 @@ def process_object_diagram(json_data, domain_model):
                         link_ends.append(link_end)
 
                 if len(link_ends) == 2:
-                    link_display_name = link_name if link_name else f"{source_obj.name}_{target_obj.name}_link"
+                    # Use link_name if provided, otherwise generate a default name
+                    # Object names may be display names with spaces ("Alice Smith"); a link name may not.
+                    link_display_name = link_name if link_name else sanitize_name(
+                        f"{source_obj.name}_{target_obj.name}_link"
+                    )
                     Link(name=link_display_name, association=association_obj, connections=link_ends)
                 else:
                     raise ConversionError(

@@ -1,38 +1,19 @@
-"""UML Component agentic extension -- the collaborative-agent swarm profile.
+"""Agent roles, capabilities and typed dependencies for UML Component models."""
 
-A stereotype-as-subclass extension of the base UML Component metamodel
-(``uml_component.py``). It is a **pure addition**: the base module is not
-modified and remains valid vanilla UML 2.5 modelling on its own. This mirrors
-the BPMN track's ``bpmn/bpmn.py`` (base) + ``bpmn/agentic.py`` (extension)
-split.
-
-Keeping the profile here leaves ``uml_component.py`` citable as pure UML.
-
-Adds:
-
-* ``AgenticComponent`` -- a ``Component`` that is an agent (carries an
-  ``agent_category`` role).
-* ``Skill`` / ``Tool`` -- agent capabilities (plain ``Component`` subclasses;
-  agentic-notation vocabulary).
-* ``Permission`` -- an authority carried on an ``AgenticEdge``.
-* ``AgenticEdge`` -- a typed dependency between agents and / or capabilities
-  (``AgenticEdgeKind``: «delegates» / «supervises» / «revises» / «collaborates»
-  / «has» / «uses» / «granted» / «implements»).
-* ``AgenticComponentModel`` -- a ``ComponentModel`` that also holds the
-  ``permissions`` collection and runs the agentic validation rules.
-
-The two enums' ``.value`` strings match the WME ``stereotype`` wire tokens so
-the JSON converters stay a string-passthrough.
-"""
-
+from collections import defaultdict
 from enum import Enum
 
-from besser.BUML.metamodel._checks import checked_set
 from besser.BUML.metamodel.uml_component.uml_component import (
     Component,
     ComponentDependency,
-    ComponentElement,
     ComponentModel,
+    Interface,
+    InterfaceProvided,
+    InterfaceRequired,
+)
+
+from ._stereotypes import (
+    tokenise_component_stereotype as _tokenise_component_stereotype,
 )
 
 # ---------------------------------------------------------------------------
@@ -60,35 +41,27 @@ class AgentCategory(Enum):
 
 
 class AgenticEdgeKind(Enum):
-    """The kind of an ``AgenticEdge`` -- a typed dependency between agents
-    and / or capabilities.
-
-    Agent <-> agent kinds (may carry permissions)::
-        DELEGATES, SUPERVISES, REVISES, COLLABORATES
-
-    Agent -> capability kinds::
-        HAS (-> Skill), USES (-> Tool), GRANTED (-> Permission)
-
-    Capability <-> capability kinds::
-        IMPLEMENTS (Tool -> Skill)
-    """
-    DELEGATES = "delegates"
-    SUPERVISES = "supervises"
-    REVISES = "revises"
-    COLLABORATES = "collaborates"
-    HAS = "has"
+    """The five agentic dependency stereotypes in the Component profile."""
+    KNOWS = "knows"
     USES = "uses"
-    GRANTED = "granted"
-    IMPLEMENTS = "implements"
+    SUPERVISES = "supervises"
+    SUBMITS = "submits"
+    COLLABORATES = "collaborates"
 
 
-# Edge kinds that conceptually flow between two agents.
-_AGENT_TO_AGENT_KINDS = frozenset({
-    AgenticEdgeKind.DELEGATES,
-    AgenticEdgeKind.SUPERVISES,
-    AgenticEdgeKind.REVISES,
-    AgenticEdgeKind.COLLABORATES,
-})
+class CollaborationDirection(Enum):
+    """Whether a Component collaboration applies in one or both directions."""
+
+    DIRECTED = "directed"
+    RECIPROCAL = "reciprocal"
+
+
+_EDGE_KIND_VALUES = {kind.value for kind in AgenticEdgeKind}
+_BINDABLE_EDGE_KINDS = {AgenticEdgeKind.KNOWS, AgenticEdgeKind.USES}
+_DIRECTED_EDGE_ROLES = {
+    AgenticEdgeKind.SUPERVISES: (AgentCategory.SUPERVISION, AgentCategory.SOLUTION),
+    AgenticEdgeKind.SUBMITS: (AgentCategory.SOLUTION, AgentCategory.SUPERVISION),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -197,120 +170,35 @@ class RAG(Tool):
 
 
 # ---------------------------------------------------------------------------
-# Permission (a separate ComponentElement)
-# ---------------------------------------------------------------------------
-
-class Permission(ComponentElement):
-    """A named permission token -- an authority a Component may carry on an
-    ``AgenticEdge``.
-
-    Not a ``Component`` subclass: it never appears as a Component-typed
-    endpoint of an ``InterfaceProvided`` / ``InterfaceRequired`` / plain
-    ``ComponentDependency``. It is referenced only from (a) the target of an
-    ``AgenticEdge`` with ``kind=GRANTED``, or (b) the ``permissions`` list of
-    an ``AgenticEdge`` between two agents.
-
-    Args:
-        name (str): The permission label.
-        scope (str): The permission scope, e.g. ``"repo:merge:approve"``.
-        stereotypes, layout, metadata, timestamp: Inherited from ComponentElement.
-
-    Attributes:
-        scope (str): The permission scope.
-    """
-
-    def __init__(self, name: str = "", scope: str = "",
-                 stereotypes: list[str] = None, layout: dict = None,
-                 metadata=None, timestamp=None):
-        super().__init__(name=name, stereotypes=stereotypes, layout=layout,
-                         metadata=metadata, timestamp=timestamp)
-        self.scope = scope
-
-    @property
-    def scope(self) -> str:
-        """str: Get the permission scope."""
-        return self.__scope
-
-    @scope.setter
-    def scope(self, scope: str):
-        """str: Set the permission scope.
-
-        Raises:
-            TypeError: if scope is not a str.
-        """
-        if not isinstance(scope, str):
-            raise TypeError(f"scope must be a str, got {type(scope).__name__}")
-        self.__scope = scope
-
-    def __repr__(self):
-        return f"Permission(name='{self.name}', scope='{self.scope}')"
-
-
-def _is_agent_endpoint(component) -> bool:
-    """True if ``component`` is a valid agent endpoint for an ``AgenticEdge``.
-
-    An agent *is* an ``AgenticComponent``.
-    """
-    return isinstance(component, AgenticComponent)
-
-
-# ---------------------------------------------------------------------------
-# Agentic relationship
+# Agentic relationships
 # ---------------------------------------------------------------------------
 
 class AgenticEdge(ComponentDependency):
-    """A typed agentic dependency between agents and / or capabilities.
+    """A typed dependency between an agent and another agent or capability.
 
-    The eight kinds (``AgenticEdgeKind``) cover the agent-to-agent
-    edge set (``«delegates»``, ``«supervises»``, ``«revises»``, ``«collaborates»``),
-    the agent -> capability wiring (``«has»``, ``«uses»``, ``«granted»``) and the
-    capability composition (``«implements»``).
-
-    Construction-time endpoint type rules (TypeError if violated)::
-
-        DELEGATES / SUPERVISES / REVISES / COLLABORATES:
-            AgenticComponent -> AgenticComponent
-        HAS:        AgenticComponent -> Skill
-        USES:       AgenticComponent -> Tool
-        GRANTED:    AgenticComponent -> Permission
-        IMPLEMENTS: Tool -> Skill
-
-    Because "is an agent" is now the ``AgenticComponent`` type, the old runtime
-    agentic-state check (E5) is fully enforced at construction time -- the
-    ``AgenticComponentModel`` validator re-checks it only as a second line of
-    defence against a model wired through the private slots.
-
-    Permissions attribute: only carried meaningfully on agent-to-agent kinds.
-    W3 warns if non-agent-to-agent kinds carry non-empty ``permissions``.
-
-    Args:
-        source: The relationship's source element (see endpoint table above).
-        target: The relationship's target element.
-        kind (AgenticEdgeKind): The edge kind.
-        permissions (List[Permission]): Permissions conferred on this edge
-            (meaningful for agent <-> agent kinds; empty by default).
-        name, stereotypes, layout, metadata, timestamp: Inherited.
-
-    Attributes:
-        kind (AgenticEdgeKind): The edge kind.
-        permissions (List[Permission]): The permissions list.
+    KNOWS and USES may carry an explicit (required, provided) interface pair.
+    Role and interface ownership checks run against the assembled model.
+    COLLABORATES stores one relationship per unordered pair. An omitted
+    collaboration_direction represents a legacy reciprocal relationship.
     """
 
-    def __init__(self, source, target, kind: AgenticEdgeKind,
-                 permissions: list["Permission"] = None,
+    def __init__(self, source: AgenticComponent, target: Component, kind: AgenticEdgeKind,
                  name: str = "", stereotypes: list[str] = None,
-                 layout: dict = None, metadata=None, timestamp=None):
+                 layout: dict = None, metadata=None, timestamp=None, *,
+                 interface_binding: tuple[Interface, Interface] | None = None,
+                 collaboration_direction: CollaborationDirection | None = None):
         if not isinstance(kind, AgenticEdgeKind):
             raise TypeError(
                 f"kind must be an AgenticEdgeKind, got {type(kind).__name__}"
             )
         # Set kind BEFORE source/target so _check_endpoint can read it.
         self.__kind = kind
-        self.__permissions: list[Permission] = []
         super().__init__(source=source, target=target, name=name,
                          stereotypes=stereotypes, layout=layout,
                          metadata=metadata, timestamp=timestamp)
-        self.permissions = permissions if permissions is not None else []
+        self.interface_binding = interface_binding
+        self.collaboration_direction = collaboration_direction
+        self._check_stereotypes()
 
     @property
     def kind(self) -> AgenticEdgeKind:
@@ -325,6 +213,8 @@ class AgenticEdge(ComponentDependency):
         Raises:
             TypeError: if not an AgenticEdgeKind, or if the current source/target
                 are not consistent with the new kind.
+            ValueError: if a stereotype or explicit collaboration direction
+                conflicts with the new kind.
         """
         if not isinstance(kind, AgenticEdgeKind):
             raise TypeError(
@@ -332,89 +222,177 @@ class AgenticEdge(ComponentDependency):
             )
         previous, self.__kind = self.__kind, kind
         try:
-            # Re-check endpoints if both already set (mid-construction skip).
-            if self.source is not None:
-                self._check_endpoint(self.source, "source")
-            if self.target is not None:
-                self._check_endpoint(self.target, "target")
-        except TypeError:
+            self._check_endpoint(self.source, "source")
+            self._check_endpoint(self.target, "target")
+            self._check_collaboration_direction(self.collaboration_direction)
+            self._check_stereotypes()
+        except (TypeError, ValueError):
             self.__kind = previous
             raise
 
     @property
-    def permissions(self) -> list["Permission"]:
-        """List[Permission]: Get the permissions list."""
-        return self.__permissions
+    def interface_binding(self) -> tuple[Interface, Interface] | None:
+        """The explicitly declared (required, provided) pair, if present."""
+        return self.__interface_binding
 
-    @permissions.setter
-    def permissions(self, permissions: list["Permission"]):
-        """List[Permission]: Set the permissions list.
+    @interface_binding.setter
+    def interface_binding(self, binding: tuple[Interface, Interface] | None):
+        if binding is not None:
+            if self.kind not in _BINDABLE_EDGE_KINDS:
+                raise TypeError(f"AgenticEdge[{self.kind.name}] does not support an interface binding.")
+            if not isinstance(binding, tuple) or len(binding) != 2 or not all(
+                isinstance(interface, Interface) for interface in binding
+            ):
+                raise TypeError("interface_binding must be a (required, provided) pair of Interface instances.")
+        self.__interface_binding = binding
 
-        Raises:
-            TypeError: if any element is not a Permission.
-        """
-        permissions = list(permissions)
-        for permission in permissions:
-            if not isinstance(permission, Permission):
-                raise TypeError(
-                    f"permissions must contain Permission instances, "
-                    f"got {type(permission).__name__}"
-                )
-        self.__permissions = permissions
+    @property
+    def collaboration_direction(self) -> CollaborationDirection | None:
+        """Return the declared direction. None on COLLABORATES means reciprocal."""
+        return self.__collaboration_direction
+
+    @collaboration_direction.setter
+    def collaboration_direction(self, direction: CollaborationDirection | None):
+        self._check_collaboration_direction(direction)
+        self.__collaboration_direction = direction
+
+    def _check_collaboration_direction(self, direction: CollaborationDirection | None):
+        if direction is None:
+            return
+        if not isinstance(direction, CollaborationDirection):
+            raise TypeError("collaboration_direction must be a CollaborationDirection.")
+        if self.kind is not AgenticEdgeKind.COLLABORATES:
+            raise ValueError("collaboration_direction can only be set on COLLABORATES.")
 
     def _check_endpoint(self, endpoint, role: str):
         """Per-kind construction-time endpoint type rule."""
         kind = self.__kind
-        if kind == AgenticEdgeKind.HAS:
-            if role == "source" and not isinstance(endpoint, AgenticComponent):
-                raise TypeError(
-                    f"AgenticEdge[HAS] source must be an AgenticComponent, "
-                    f"got {type(endpoint).__name__}"
-                )
-            if role == "target" and not isinstance(endpoint, Skill):
-                raise TypeError(
-                    f"AgenticEdge[HAS] target must be a Skill, "
-                    f"got {type(endpoint).__name__}"
-                )
-        elif kind == AgenticEdgeKind.USES:
-            if role == "source" and not isinstance(endpoint, AgenticComponent):
-                raise TypeError(
-                    f"AgenticEdge[USES] source must be an AgenticComponent, "
-                    f"got {type(endpoint).__name__}"
-                )
-            if role == "target" and not isinstance(endpoint, Tool):
-                raise TypeError(
-                    f"AgenticEdge[USES] target must be a Tool, "
-                    f"got {type(endpoint).__name__}"
-                )
-        elif kind == AgenticEdgeKind.GRANTED:
-            if role == "source" and not isinstance(endpoint, AgenticComponent):
-                raise TypeError(
-                    f"AgenticEdge[GRANTED] source must be an AgenticComponent, "
-                    f"got {type(endpoint).__name__}"
-                )
-            if role == "target" and not isinstance(endpoint, Permission):
-                raise TypeError(
-                    f"AgenticEdge[GRANTED] target must be a Permission, "
-                    f"got {type(endpoint).__name__}"
-                )
-        elif kind == AgenticEdgeKind.IMPLEMENTS:
-            if role == "source" and not isinstance(endpoint, Tool):
-                raise TypeError(
-                    f"AgenticEdge[IMPLEMENTS] source must be a Tool, "
-                    f"got {type(endpoint).__name__}"
-                )
-            if role == "target" and not isinstance(endpoint, Skill):
-                raise TypeError(
-                    f"AgenticEdge[IMPLEMENTS] target must be a Skill, "
-                    f"got {type(endpoint).__name__}"
-                )
-        else:  # agent <-> agent kinds
-            if not isinstance(endpoint, AgenticComponent):
-                raise TypeError(
-                    f"AgenticEdge[{kind.name}] {role} must be an "
-                    f"AgenticComponent, got {type(endpoint).__name__}"
-                )
+        if role == "source":
+            expected = AgenticComponent
+        elif kind is AgenticEdgeKind.KNOWS:
+            expected = Skill
+        elif kind is AgenticEdgeKind.USES:
+            if isinstance(endpoint, Component) and not isinstance(endpoint, (AgenticComponent, Skill)):
+                return
+            raise TypeError(f"AgenticEdge[USES] target must be a Tool or other resource Component, "
+                            f"got {type(endpoint).__name__}")
+        else:
+            expected = AgenticComponent
+        if not isinstance(endpoint, expected):
+            raise TypeError(f"AgenticEdge[{kind.name}] {role} must have type {expected.__name__}, "
+                            f"got {type(endpoint).__name__}")
+
+    def _check_stereotypes(self):
+        """Free-form stereotypes must preserve the edge's declared kind."""
+        raw = " ".join(self.stereotypes)
+        if "{permission:" in raw.lower():
+            raise ValueError(f"AgenticEdge[{self.kind.name}] '{self.name}' cannot carry a permission suffix.")
+        for token in _tokenise_component_stereotype(raw):
+            if token in _EDGE_KIND_VALUES and token != self.kind.value:
+                raise ValueError(f"AgenticEdge[{self.kind.name}] '{self.name}' also declares the kind '{token}'.")
+
+    @staticmethod
+    def _validate_profile(model, edges, errors):
+        collaborations = set()
+        required, provided = _interface_indices(model.relationships)
+        for edge in edges:
+            try:
+                edge._check_endpoint(edge.source, "source")
+                edge._check_endpoint(edge.target, "target")
+            except TypeError as exc:
+                errors.append(f"{exc} (relationship '{edge.name}').")
+                continue
+            try:
+                edge._check_stereotypes()
+                edge._check_collaboration_direction(edge.collaboration_direction)
+            except (TypeError, ValueError) as exc:
+                errors.append(str(exc))
+            if edge.kind in _BINDABLE_EDGE_KINDS:
+                try:
+                    edge._resolve_binding(model.interfaces, required[edge.source], provided[edge.target])
+                except ValueError as exc:
+                    errors.append(str(exc))
+            else:
+                edge._validate_roles(errors)
+                if edge.kind is AgenticEdgeKind.COLLABORATES:
+                    pair = frozenset((edge.source, edge.target))
+                    if pair in collaborations:
+                        errors.append(f"Duplicate COLLABORATES between '{edge.source.name}' and "
+                                      f"'{edge.target.name}'. Only one collaboration is allowed per unordered pair.")
+                    collaborations.add(pair)
+
+    def _validate_roles(self, errors: list):
+        """Check relationship direction and collaboration between peers."""
+        source_role = self.source.agent_category
+        target_role = self.target.agent_category
+        label = f"AgenticEdge[{self.kind.name}] '{self.name}' ('{self.source.name}' -> '{self.target.name}')"
+        expected_roles = _DIRECTED_EDGE_ROLES.get(self.kind)
+        if expected_roles is not None and (source_role, target_role) != expected_roles:
+            source, target = expected_roles
+            errors.append(f"{label} must go from a {source.value} agent to a {target.value} agent.")
+        if self.kind is AgenticEdgeKind.COLLABORATES and (
+            self.source is self.target or source_role is not target_role
+        ):
+            errors.append(f"{label} must connect two distinct agents with the same role.")
+
+    def _resolve_binding(self, interfaces: set, required_interfaces: set,
+                         provided_interfaces: set) -> tuple[Interface, Interface] | None:
+        label = f"AgenticEdge[{self.kind.name}] '{self.name}' ('{self.source.name}' -> '{self.target.name}')"
+        if self.interface_binding is None:
+            if len(provided_interfaces) > 1:
+                raise ValueError(f"{label} needs an explicit interface binding because "
+                                 f"'{self.target.name}' provides multiple interfaces.")
+            if not provided_interfaces:
+                return None
+            provided, = provided_interfaces
+            if provided not in interfaces:
+                raise ValueError(f"{label} provided interface is not in the model.")
+            return provided, provided
+
+        required, provided = self.interface_binding
+        problems = []
+        if required not in interfaces:
+            problems.append(f"required interface '{required.name}' is not in the model")
+        elif required not in required_interfaces:
+            problems.append(f"interface '{required.name}' must be required by '{self.source.name}'")
+        if provided not in interfaces:
+            problems.append(f"provided interface '{provided.name}' is not in the model")
+        elif provided not in provided_interfaces:
+            problems.append(f"interface '{provided.name}' must be provided by '{self.target.name}'")
+        if problems:
+            raise ValueError(f"{label} has an invalid interface binding. " + ". ".join(problems) + ".")
+        return required, provided
+
+
+def _interface_indices(relationships: set) -> tuple[dict, dict]:
+    """Index ownership once when validating several capability dependencies."""
+    required, provided = defaultdict(set), defaultdict(set)
+    for rel in relationships:
+        if isinstance(rel, InterfaceRequired):
+            required[rel.source].add(rel.target)
+        elif isinstance(rel, InterfaceProvided):
+            provided[rel.source].add(rel.target)
+    return required, provided
+
+
+def validate_agentic_edges(model: ComponentModel, raise_exception: bool = True) -> list[str]:
+    """Check the relationships that must be valid to export the agentic profile."""
+    edges = [rel for rel in model.relationships if isinstance(rel, AgenticEdge)]
+    if not edges:
+        return []
+    capabilities = [edge for edge in edges if edge.kind in _BINDABLE_EDGE_KINDS]
+    consumers = {edge.source for edge in capabilities}
+    providers = {edge.target for edge in capabilities}
+    ownership = [rel for rel in model.relationships
+                 if (isinstance(rel, InterfaceRequired) and rel.source in consumers)
+                 or (isinstance(rel, InterfaceProvided) and rel.source in providers)]
+    errors = []
+    model._validate_endpoint_references(errors, relationships=edges + ownership)
+    model._validate_relationship_endpoint_types(errors, relationships=ownership)
+    AgenticEdge._validate_profile(model, edges, errors)
+    if errors and raise_exception:
+        raise ValueError("\n".join(errors))
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -422,190 +400,78 @@ class AgenticEdge(ComponentDependency):
 # ---------------------------------------------------------------------------
 
 class AgenticComponentModel(ComponentModel):
-    """The root of an *agentic* UML Component model.
+    """A UML Component model with capability binding and agent role validation."""
 
-    Extends the pure-UML ``ComponentModel`` with the agentic profile's
-    model-level concerns: the ``permissions`` collection and the agentic
-    validation rules (agent-endpoint typing, permission membership / scope,
-    and the agentic structural-smell warnings). The converters build an
-    ``AgenticComponentModel`` whenever a diagram contains any agentic element
-    (``AgenticComponent`` / ``Skill`` / ``Tool`` / ``Permission`` /
-    ``AgenticEdge``); a pure-UML diagram yields a plain ``ComponentModel``.
+    def add_provided_interface(self, provider: Component, interface: Interface) -> None:
+        """Edit a provider, preserving shorthand bindings when it gains a second interface.
 
-    Args:
-        name (str): The model name.
-        components (set[Component]): Components in this model.
-        interfaces (set[Interface]): Interfaces in this model.
-        permissions (set[Permission]): Permissions in this model.
-        relationships (set[ComponentRelationship]): Relationships in this model.
+        Register the interface in this model and add the provision. Repeating
+        an existing provision is a no-op. Use ordinary relationship construction
+        to load a snapshot, whose insertion order has no semantic meaning.
+        """
+        provision = InterfaceProvided(provider, interface)
+        components = self.all_components()
+        if provider not in components:
+            raise ValueError("The provider must belong to the model.")
+        required, provided = _interface_indices(self.relationships)
+        previous = provided[provider]
+        if interface in previous:
+            self.add_interface(interface)
+            return
+        if len(previous) == 1:
+            original, = previous
+            shorthand = [edge for edge in self.agentic_edges(target=provider)
+                         if edge.kind in _BINDABLE_EDGE_KINDS and edge.interface_binding is None]
+            agents = {edge.source for edge in shorthand}
+            if shorthand and (original not in self.interfaces or not agents <= components):
+                raise ValueError("The original interface and its consuming agents must belong to the model.")
+            requirements = [InterfaceRequired(agent, original) for agent in agents if original not in required[agent]]
+            for requirement in requirements:
+                self.add_relationship(requirement)
+            for edge in shorthand:
+                edge.interface_binding = (original, original)
+        self.add_interface(interface)
+        self.add_relationship(provision)
 
-    Attributes:
-        permissions (set[Permission]): The model's permissions.
-    """
+    def agentic_edges(self, *, source: Component | None = None,
+                      target: Component | None = None) -> set[AgenticEdge]:
+        """Return agentic edges matching the supplied endpoints.
 
-    def __init__(self, name: str, components: set = None,
-                 interfaces: set = None, permissions: set = None,
-                 relationships: set = None, metadata=None, timestamp=None):
-        super().__init__(name=name, components=components, interfaces=interfaces,
-                         relationships=relationships,
-                         metadata=metadata, timestamp=timestamp)
-        self.__permissions: set = set()
-        self.permissions = permissions if permissions is not None else set()
+        Reciprocal collaborations, including legacy edges, match in either direction.
+        """
+        edges = set()
+        for edge in self.relationships:
+            if not isinstance(edge, AgenticEdge):
+                continue
+            if (source is None or edge.source is source) and (target is None or edge.target is target) or (edge.kind is AgenticEdgeKind.COLLABORATES
+                  and edge.collaboration_direction in (None, CollaborationDirection.RECIPROCAL)
+                  and (source is None or edge.target is source)
+                  and (target is None or edge.source is target)):
+                edges.add(edge)
+        return edges
 
-    @property
-    def permissions(self) -> set:
-        """set[Permission]: Get the permissions in this model."""
-        return self.__permissions
+    def resolve_interface_binding(self, edge: AgenticEdge) -> tuple[Interface, Interface] | None:
+        """Return an edge's effective (required, provided) interface pair.
 
-    @permissions.setter
-    def permissions(self, permissions: set):
-        """set[Permission]: Set the permissions in this model.
+        With a single provided interface the edge itself implies a requirement
+        for that same interface. A provider with no declared interfaces can
+        still be referenced by a capability dependency.
 
         Raises:
-            TypeError: if any element is not a Permission.
+            ValueError: if the binding is ambiguous or the interfaces are
+                missing from the model or wired to the wrong components.
         """
-        self.__permissions = checked_set(permissions, Permission, "permissions")
+        if edge.kind not in _BINDABLE_EDGE_KINDS:
+            return None
+        required, provided = _interface_indices(self.relationships)
+        return edge._resolve_binding(self.interfaces, required[edge.source], provided[edge.target])
 
-    def add_permission(self, permission: "Permission"):
-        """Add a permission.
-
-        Raises:
-            TypeError: if permission is not a Permission.
-        """
-        if not isinstance(permission, Permission):
-            raise TypeError(
-                f"permission must be a Permission, got {type(permission).__name__}"
-            )
-        self.__permissions.add(permission)
-
-    def remove_permission(self, permission: "Permission"):
-        """Remove a permission."""
-        self.__permissions.discard(permission)
-
-    def agentic_edges(self) -> set:
-        """set[AgenticEdge]: Convenience -- every AgenticEdge in this model."""
-        return {r for r in self.relationships if isinstance(r, AgenticEdge)}
-
-    def _all_elements(self) -> set:
-        """set[ComponentElement]: base elements plus this model's permissions."""
-        return super()._all_elements() | self.__permissions
-
-    # --- validation --------------------------------------------------------
-
-    def validate(self, raise_exception: bool = True) -> dict:
-        """Validate the agentic Component model.
-
-        Runs the base ``ComponentModel`` structural checks, then appends the
-        agentic checks (agentic-edge endpoint typing, permission membership /
-        scope, and the W1/W2/W3 agentic smells).
-
-        Args:
-            raise_exception (bool): If True, raise ValueError when validation fails.
-
-        Returns:
-            dict: ``{"success": bool, "errors": list[str], "warnings": list[str]}``.
-        """
-        result = super().validate(raise_exception=False)
-        errors = result["errors"]
-        warnings = result["warnings"]
-
-        self._validate_agentic_endpoint_types(errors)
-        self._validate_permission_membership(errors)
-        self._validate_permission_scopes(errors)
-        self._warn_agentic_smells(warnings)
-
-        result["success"] = len(errors) == 0
-        if errors and raise_exception:
-            raise ValueError("\n".join(errors))
-        return result
-
-    def _validate_agentic_endpoint_types(self, errors: list):
-        """E5-E9: per-kind endpoint type rules for AgenticEdge.
-
-        Construction-time setters already enforce these; this is the second
-        line of defence against a model wired through the private slots. The
-        agent-to-agent rule subsumes the old agentic-state check (E5): an agent
-        *is* an ``AgenticComponent``.
-        """
-        for edge in self.agentic_edges():
-            kind = edge.kind
-            if kind == AgenticEdgeKind.HAS:
-                if not (isinstance(edge.source, AgenticComponent)
-                        and isinstance(edge.target, Skill)):
-                    errors.append(
-                        f"AgenticEdge[HAS] '{edge.name}' must be "
-                        f"AgenticComponent -> Skill."
-                    )
-            elif kind == AgenticEdgeKind.USES:
-                if not (isinstance(edge.source, AgenticComponent)
-                        and isinstance(edge.target, Tool)):
-                    errors.append(
-                        f"AgenticEdge[USES] '{edge.name}' must be "
-                        f"AgenticComponent -> Tool."
-                    )
-            elif kind == AgenticEdgeKind.GRANTED:
-                if not (isinstance(edge.source, AgenticComponent)
-                        and isinstance(edge.target, Permission)):
-                    errors.append(
-                        f"AgenticEdge[GRANTED] '{edge.name}' must be "
-                        f"AgenticComponent -> Permission."
-                    )
-            elif kind == AgenticEdgeKind.IMPLEMENTS:
-                if not (isinstance(edge.source, Tool)
-                        and isinstance(edge.target, Skill)):
-                    errors.append(
-                        f"AgenticEdge[IMPLEMENTS] '{edge.name}' must be "
-                        f"Tool -> Skill."
-                    )
-            else:  # agent <-> agent
-                if not (isinstance(edge.source, AgenticComponent)
-                        and isinstance(edge.target, AgenticComponent)):
-                    errors.append(
-                        f"AgenticEdge[{kind.name}] '{edge.name}' must connect "
-                        f"two AgenticComponents."
-                    )
-
-    def _validate_permission_membership(self, errors: list):
-        """E10: every ``Permission`` carried by an ``AgenticEdge`` is in this
-        model's permissions set."""
-        for edge in self.agentic_edges():
-            for permission in edge.permissions:
-                if permission not in self.__permissions:
-                    errors.append(
-                        f"AgenticEdge[{edge.kind.name}] '{edge.name}' carries "
-                        f"Permission '{permission.name}' which is not in the model."
-                    )
-
-    def _validate_permission_scopes(self, errors: list):
-        """E12: ``Permission.scope`` is non-empty."""
-        for permission in self.__permissions:
-            if permission.scope == "":
-                errors.append(
-                    f"Permission '{permission.name}' has an empty scope."
-                )
-
-    def _warn_agentic_smells(self, warnings: list):
-        """W1-W3: non-blocking agentic structural smells.
-
-        W1: AgenticComponent with zero outgoing «has» / «uses» edges.
-        W2: AgenticComponent with no process_model_refs.
-        W3: non-agent-to-agent edge carrying non-empty permissions.
-        """
-        # Build outgoing-by-kind index.
-        outgoing_by_kind: dict = {}
-        for edge in self.agentic_edges():
-            outgoing_by_kind.setdefault(edge.source, set()).add(edge.kind)
-
+    def _warn_structural_smells(self, warnings: list):
+        """Include agents without process references in model warnings."""
+        super()._warn_structural_smells(warnings)
         for component in self.all_components():
             if not isinstance(component, AgenticComponent):
                 continue
-            # W1 -- agent with no HAS / USES outgoing.
-            kinds = outgoing_by_kind.get(component, set())
-            if not (kinds & {AgenticEdgeKind.HAS, AgenticEdgeKind.USES}):
-                warnings.append(
-                    f"AgenticComponent '{component.name}' has no outgoing "
-                    f"«has» / «uses» edges."
-                )
             # W2 -- agent with no process_model_refs.
             if not component.process_model_refs:
                 warnings.append(
@@ -613,18 +479,7 @@ class AgenticComponentModel(ComponentModel):
                     f"process (process_model_refs is empty)."
                 )
 
-        # W3 -- non-agent-to-agent kinds carrying permissions.
-        for edge in self.agentic_edges():
-            if edge.permissions and edge.kind not in _AGENT_TO_AGENT_KINDS:
-                warnings.append(
-                    f"AgenticEdge[{edge.kind.name}] '{edge.name}' carries "
-                    f"{len(edge.permissions)} permission(s); permissions are "
-                    f"meaningful only on agent <-> agent kinds."
-                )
-
     def __repr__(self):
         return (f"AgenticComponentModel(name='{self.name}', "
-                f"components={len(self.components)}, "
-                f"interfaces={len(self.interfaces)}, "
-                f"permissions={len(self.permissions)}, "
+                f"components={len(self.components)}, interfaces={len(self.interfaces)}, "
                 f"relationships={len(self.relationships)})")

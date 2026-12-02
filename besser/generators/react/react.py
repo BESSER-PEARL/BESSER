@@ -12,6 +12,7 @@ from typing import Any
 from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
+from besser.generators.gui.gui_audio import ReadAloudBudget
 from besser.utilities.generation_trace import traced_environment
 
 from .api_client import (
@@ -52,11 +53,26 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
 
     regenerable = True
 
-    def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None):
+    def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
+                 built_with_besser: bool = True,
+                 read_aloud_audio: bool = False, openai_api_key: str = None,
+                 read_aloud_budget: ReadAloudBudget = None):
+        """
+        ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
+        step that calls an external service); off by default. When on and no TTS key is
+        available this raises ``ReadAloudAudioError``.
+        ``openai_api_key``: key for that call; falls back to ``OPENAI_API_KEY``.
+        ``read_aloud_budget``: the request's audio cap, shared by every app one request generates.
+        """
         super().__init__(model, output_dir)
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
+        self.read_aloud_budget = read_aloud_budget or ReadAloudBudget()
         self.gui_model = gui_model
         # The application's name as its users see it (browser tab, README)
         self.app_name = app_name
+        # A small "Built with BESSER" link at the foot of the app
+        self.built_with_besser = built_with_besser
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(
             templates_path,

@@ -53,6 +53,7 @@ from besser.generators.structural_utils import (
     is_shadowed_by_association_end,
     normalize_method_code,
 )
+from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name
 from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.utils import sort_by_timestamp
 
@@ -366,7 +367,7 @@ def generate_modular_api(
         port=port,
         fkeys=fkeys,
         # User-supplied strings: emit Python literals (repr), never raw text.
-        api_title=repr(api_title or f"{model.name} API"),
+        api_title=repr(api_title or f"{NEUTRAL_APP_NAME if is_default_name(model.name) else model.name} API"),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
     )

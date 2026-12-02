@@ -14,14 +14,19 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
+from besser.generators.registry import GENERATORS
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE
+from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version, get_build_sha
+from besser.utilities.secret_redaction import redact_text
 
 # The two lines per run. A logger of its own: the backend installs no handler for
 # the package's loggers, so an INFO record on them is written nowhere.
@@ -116,6 +121,13 @@ _GAP_CLAUSES = {
 # The outcomes of a run that finished without being cut short, other than ``completed``: the run
 # store's status and the telemetry outcome carry them as they are.
 FINISHED_UNCLEAN = ("completed_with_blockers", "completed_unverified")
+# The record's outcome of a run that finished with every file as it was seeded.
+NO_CHANGE = "no_change"
+NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run started."
+# What the run card says, and the run records, when the GUI was left out of the run.
+GUI_LEFT_OUT_MESSAGE = ("The GUI diagram was left out of this run: its screens are bound to another class diagram "
+                        "than the one the run builds from. Set the GUI diagram's class diagram to include it.")
+GUI_LEFT_OUT_WARNING = "The GUI was left out: its screens are bound to another class diagram than the run's."
 
 
 def as_gap(gap) -> tuple[str, str, bool]:
@@ -162,6 +174,7 @@ _WARNINGS = (
     ("The customization loop stopped because repeated edits", _STOP_MESSAGES[STUCK]),
     ("The customization loop handed off to validation", _STOP_MESSAGES[HANDED_OFF]),
     ("The run was cancelled before", _STOP_MESSAGES[CANCELLED]),
+    ("The GUI diagram was left out of this run", GUI_LEFT_OUT_WARNING),
 )
 _ASSEMBLY_WARNING = "project diagram(s) could not be converted"
 
@@ -169,13 +182,29 @@ _ASSEMBLY_WARNING = "project diagram(s) could not be converted"
 _MAX_WARNINGS = 8
 _PHASES = (("select", "select"), ("generate", "generate"), ("gap", "plan"), ("customize", "customise"),
            ("validate", "validate"))
+# A generator tool's registry id: the one name a generator has across files.
+_GENERATOR_IDS = {spec.agent_tool.name: spec.id for spec in GENERATORS if spec.agent_tool is not None}
+_MAX_INPUT_DIAGRAMS = 16
+_MAX_TITLE_CHARS = 120
 _WRITE_TOOLS = frozenset({"write_file"})
 _EDIT_TOOLS = frozenset({"modify_file", "replace_file_lines"})
+
+
+def utc_now() -> str:
+    """The wall-clock time in UTC, ISO 8601 to the second."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def key_tier(provider: str) -> str:
     """Who pays for the model: the server's keyless tiers, or the user's own key."""
     return provider if provider in ("free", "sponsored") else "own key"
+
+
+def payer(provider: str, cost_usd: float) -> str:
+    """Who the run's estimated cost falls on: ``user`` (their key), ``org`` (the server's keyless tiers) or ``none``."""
+    if not cost_usd or cost_usd <= 0:
+        return "none"
+    return "org" if key_tier(provider) != "own key" else "user"
 
 
 def _fixed_warning(message: str) -> str | None:
@@ -191,7 +220,11 @@ class RunFacts:
     mode: str = "generate"
     mode_reason: str = FRESH
     base_run_id: str | None = None
+    run_id: str | None = None
+    #: What the run was seeded from: ``{"kind": "workspace"|"download"|"github", "run_id", "commit_sha"}``.
+    seed_source: dict | None = None
     started: float = field(default_factory=time.monotonic)
+    started_at: str = field(default_factory=utc_now)
     phase_started: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
     #: ``PROVIDER_ERROR`` or ``INTERNAL_ERROR`` when the worker failed after writing files.
@@ -208,6 +241,24 @@ class RunFacts:
     archive_written: bool = False
     #: Lines of the delivered files per author, from the Agent Trace record; None without one.
     lines: dict | None = None
+    #: How line attribution went: ``{"status": "ok"|"reset_unknown"|"untrusted_state"|"failed", "reason",
+    #: "previous_state_run_id"}``.
+    attribution: dict = field(default_factory=lambda: {"status": "ok", "reason": None,
+                                                       "previous_state_run_id": None})
+    #: Files whose content differs from the seed (added, deleted or modified, from the Agent Trace
+    #: record's churn); None without a record.
+    changed_files: int | None = None
+
+    def recorded_outcome(self) -> str | None:
+        """``outcome``, or ``no_change`` for a run that finished cleanly and changed no file."""
+        if self.changed_files == 0 and self.outcome in ("completed", "completed_unverified"):
+            return NO_CHANGE
+        return self.outcome
+
+    def recorded_stop_message(self) -> str | None:
+        if self.recorded_outcome() != NO_CHANGE:
+            return self.stop_message
+        return " ".join(filter(None, (NO_CHANGE_MESSAGE, self.stop_message)))
 
     def saw_phase(self, phase: str) -> None:
         self.phase_started.setdefault(phase, time.monotonic())
@@ -271,11 +322,36 @@ def _files(tool_calls: list) -> tuple[int, int]:
     return len(written), len(edited - written)
 
 
-def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int) -> dict:
+def _generator_calls(tool_calls: list) -> list[dict]:
+    """Each generator call that succeeded, with the options it was called with (the tool log's redacted input)."""
+    return [{"tool": call["tool"], "generator_id": _GENERATOR_IDS[call["tool"]],
+             "options": call.get("input") if isinstance(call.get("input"), dict) else {}, "turn": call.get("turn")}
+            for call in tool_calls
+            if isinstance(call, dict) and call.get("tool") in _GENERATOR_IDS and call.get("success")]
+
+
+def _input_diagrams(diagrams) -> list[dict]:
+    """The diagrams the run read: editor type, id, title and content hash."""
+    return [{"diagram_type": getattr(read, "diagram_type", None), "diagram_id": getattr(read, "diagram_id", None),
+             "title": redact_text(str(getattr(read, "title", "") or ""))[0][:_MAX_TITLE_CHARS],
+             "sha256": getattr(read, "sha256", None)}
+            for read in list(diagrams or ())[:_MAX_INPUT_DIAGRAMS]]
+
+
+def _app_name(orchestrator: Any) -> dict:
+    """The name the generators gave the app, and its source: ``project``, ``model`` or ``default``."""
+    name, source = resolve_app_name(getattr(getattr(orchestrator, "executor", None), "app_name", None),
+                                    getattr(getattr(orchestrator, "domain_model", None), "name", None))
+    return {"name": redact_text(name)[0][:_MAX_TITLE_CHARS], "source": source}
+
+
+def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
+                request: str | None = None, diagrams=()) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
     which is the base run's when this one failed before writing its own.
 
-    ``models`` are the ids that ran; only their public labels are kept.
+    ``models`` are the ids that ran; only their public labels are kept. ``request`` is kept as its hash.
+    ``diagrams`` are the run's ``AssembledDiagram`` reads.
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
@@ -301,7 +377,12 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "target_decided_by": decided_by,
         "frontend_requested": bool(asks_for_frontend()) if callable(asks_for_frontend) else None,
         "generator": getattr(orchestrator, "_generator_used", None),
+        "generator_id": _GENERATOR_IDS.get(getattr(orchestrator, "_generator_used", None)),
+        "generators": _generator_calls(tool_calls),
+        "input_diagrams": _input_diagrams(diagrams),
+        "app_name": _app_name(orchestrator),
         "key_tier": key_tier(provider),
+        "payer": payer(provider, facts.estimated_cost_usd),
         "models": labels,
         "limits": {
             "time_seconds": getattr(orchestrator, "max_runtime_seconds", None),
@@ -309,8 +390,9 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "turns": getattr(orchestrator, "max_turns", None),
         },
         "stopped_by": facts.stopped_by,
-        "stop_message": facts.stop_message,
-        "outcome": facts.outcome,
+        "stop_message": facts.recorded_stop_message(),
+        "outcome": facts.recorded_outcome(),
+        "outcome_before_no_change": facts.outcome if facts.recorded_outcome() == NO_CHANGE else None,
         "warnings": list(facts.warnings),
         "duration_seconds": round(time.monotonic() - facts.started, 1),
         "phase_seconds": facts.phase_seconds(time.monotonic()),
@@ -323,12 +405,19 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "blockers": facts.blocker_count,
             "not_confirmed": facts.not_confirmed,
         },
+        "changed_files": facts.changed_files,
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
                          for kind, reason, off in facts.not_verified],
         "lines": facts.lines,
+        "attribution": dict(facts.attribution),
         "besser_version": get_besser_version(),
         "besser_build": get_build_sha(),
         "request_chars": request_chars,
+        "request_sha256": "sha256:" + hashlib.sha256(request.encode("utf-8")).hexdigest() if request else None,
+        "run_id": facts.run_id,
+        "started_at": facts.started_at,
+        "ended_at": utc_now(),
+        "seed_source": facts.seed_source,
     }
 
 
@@ -341,7 +430,7 @@ def start_line(run_id: str, facts: RunFacts, *, provider: str, model: str | None
 
 # The recipe's ``usage`` names.
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
-_LINE_FIELDS = ("total", "generator", "ai", "human", "unknown", "ai_this_run")
+_LINE_FIELDS = ("total", "generator", "ai", "human", "unknown", "package_manager", "ai_external", "ai_this_run")
 
 
 def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:
@@ -351,10 +440,41 @@ def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:
 
     tokens = " ".join(f"{name}={count(getattr(usage, name, None))}" for name in _TOKEN_FIELDS)
     lines = " ".join(f"lines_{name}={(facts.lines or {}).get(name, '-')}" for name in _LINE_FIELDS)
-    return (f"spec-driven run end run_id={run_id} outcome={facts.outcome or 'failed'} "
+    return (f"spec-driven run end run_id={run_id} outcome={facts.recorded_outcome() or 'failed'} "
             f"duration_seconds={time.monotonic() - facts.started:.1f} blockers={facts.blocker_count} "
             f"not_confirmed={facts.not_confirmed} "
             f"not_verified={','.join(kind for kind, _, off in facts.not_verified if not off) or '-'} "
             f"checks_off={','.join(kind for kind, _, off in facts.not_verified if off) or '-'} "
             f"estimated_cost_usd={facts.estimated_cost_usd:.4f} {tokens} {lines} "
             f"archive_written={str(facts.archive_written).lower()}")
+
+
+# The commit message of a run's push, and of the one its download suggests.
+RUN_COMMIT_MESSAGE = "Spec-driven app + model — BESSER"
+_AI_TOKEN_COUNTS = (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens"),
+                    ("cache_write", "cache_creation_tokens"), ("api_calls", "api_calls"))
+
+
+def ai_tokens(usage) -> str | None:
+    """The ``AI-Tokens`` value (``input=…, cached=…, output=…, cache_write=…, api_calls=…``) of a run's usage,
+    or None when it recorded none."""
+    if not isinstance(usage, dict):
+        return None
+    counts = [(name, usage.get(key)) for name, key in _AI_TOKEN_COUNTS]
+    counts = [(name, n) for name, n in counts if isinstance(n, int) and not isinstance(n, bool) and n > 0]
+    return ", ".join(f"{name}={n}" for name, n in counts) or None
+
+
+def commit_trailers(recipe: dict, run_id: str | None) -> list[tuple[str, str | None]]:
+    """The trailers of a commit carrying the run ``recipe`` describes (``run_id`` when it names none)."""
+    history = recipe.get("history")
+    modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
+    run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+    return [
+        ("AI-Tool", f"besser-spec-driven-agent/{get_besser_version()}"),
+        ("AI-Model", recipe.get("llm_model")),
+        ("AI-Role", "code-transformation" if modified else "code-generation"),
+        ("AI-Tokens", ai_tokens(recipe.get("usage"))),
+        ("BESSER-Run", run.get("run_id") or run_id),
+        ("BESSER-Base-Run", run.get("base_run_id")),
+    ]

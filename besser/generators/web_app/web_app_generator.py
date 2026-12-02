@@ -8,6 +8,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
+from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 
 WEBAPP_DB_MOUNT = "/app/webapp_data"
@@ -92,9 +93,11 @@ class WebAppGenerator(GeneratorInterface):
             Pass ``False`` when the services do not share a volume (e.g. separate
             hosting services); the agent config then keeps its placeholders.
         app_name (str, optional): The application's name as its users see it: the
-            browser tab title, the README headings and the API title. Without it the
-            README is titled after the domain model, the API is ``<model name> API``
-            and the browser tab reads ``BESSER App``.
+            browser tab title, the README headings and the API title. Without it, or when
+            it is an editor default (``New_Project``), the app is named after the domain
+            model, and when that is a default too (``Class_Diagram_2``), ``Generated app``.
+        built_with_besser (bool, optional): Put a small "Built with BESSER" link at the
+            foot of the web app (default ``True``).
     """
 
     regenerable = True
@@ -102,10 +105,16 @@ class WebAppGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None,
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
-                 agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None):
+                 agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
+                 built_with_besser: bool = True,
+                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None):
         super().__init__(model, output_dir)
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
+        self.read_aloud_budget = read_aloud_budget
         self.gui_model = gui_model
         self.app_name = app_name
+        self.built_with_besser = built_with_besser
         self.link_agent_database = link_agent_database
         if agent_model is not None and not agent_models:
             agent_models = [agent_model]
@@ -172,22 +181,25 @@ class WebAppGenerator(GeneratorInterface):
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder
         frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name)
+        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
+                                      built_with_besser=self.built_with_besser,
+                                  read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
+                                  read_aloud_budget=self.read_aloud_budget)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
     def _generate_backend(self, env):
         # Generate backend code in 'backend' subfolder
         backend_dir = os.path.join(self.output_dir, "backend") if self.output_dir else "backend"
-        # Without an app name the backend keeps its default title, "<model name> API".
-        api_title = f"{self._title()} API" if self.app_name else None
+        # Without a project name the backend keeps its default title, "<model name> API".
+        api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title)
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 
     def _title(self) -> str:
         """The application's name as its users read it."""
-        return (self.app_name or self.model.name).replace("_", " ")
+        return resolve_app_name(self.app_name, self.model.name)[0]
 
     def _generate_agent(self, env):
         """Generate agent code for every configured agent model.

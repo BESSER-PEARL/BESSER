@@ -31,6 +31,7 @@ Not modelled yet:
 docstring. Everything else in this module is vanilla UML 2.5.
 """
 
+from collections import defaultdict
 from enum import Enum
 from typing import Optional
 
@@ -426,6 +427,9 @@ class ComponentRelationship(ComponentElement):
         target (ComponentElement): The relationship's target element.
     """
 
+    # Profiles can validate a group of relationships against the assembled model.
+    _validate_profile = None
+
     def __init__(self, source, target, name: str = "",
                  stereotypes: list[str] = None, layout: dict = None,
                  metadata=None, timestamp=None):
@@ -534,7 +538,7 @@ class ComponentDependency(ComponentRelationship):
     ``ComponentElement``.
 
     Endpoint rule: both source and target are ``Component`` s. Tighter than the
-    abstract base's ``ComponentElement`` to exclude Interfaces and Permissions.
+    abstract base's ``ComponentElement`` to exclude Interfaces.
     """
 
     def _check_endpoint(self, endpoint, role: str):
@@ -553,8 +557,8 @@ class ComponentModel(Model):
     """The root of a UML Component model -- a first-class B-UML model.
 
     Pure UML 2.5: holds components, interfaces, and relationships. The agentic
-    extension subclass ``AgenticComponentModel`` (in ``agentic.py``) adds the
-    ``permissions`` collection and the agentic validation rules.
+    extension subclass ``AgenticComponentModel`` (in ``agentic.py``) adds
+    capability editing and navigation.
 
     Like ``BPMNModel``, ``ComponentModel`` does not populate the inherited
     ``Model.elements`` set; it exposes its own typed accessors.
@@ -729,6 +733,7 @@ class ComponentModel(Model):
         self._validate_unique_component_names(errors)
         self._validate_subsystem_membership(errors)
         self._validate_acyclic_containment(errors)
+        self._validate_relationship_profiles(errors)
         self._warn_structural_smells(warnings)
 
         result = {"success": len(errors) == 0, "errors": errors, "warnings": warnings}
@@ -737,16 +742,15 @@ class ComponentModel(Model):
         return result
 
     def _all_elements(self) -> set:
-        """set[ComponentElement]: Every element a relationship may reference.
-
-        ``AgenticComponentModel`` overrides this to also include permissions.
-        """
+        """set[ComponentElement]: Every element a relationship may reference."""
         return self.all_components() | self.__interfaces
 
-    def _validate_endpoint_references(self, errors: list):
+    def _validate_endpoint_references(self, errors: list, *, relationships=None):
         """E1: every relationship's source / target is reachable in this model."""
         universe = self._all_elements()
-        for rel in self.__relationships:
+        if relationships is None:
+            relationships = self.__relationships
+        for rel in relationships:
             for role, endpoint in (("source", rel.source), ("target", rel.target)):
                 if endpoint is None:
                     errors.append(
@@ -759,17 +763,16 @@ class ComponentModel(Model):
                         f"not present in the model."
                     )
 
-    def _validate_relationship_endpoint_types(self, errors: list):
+    def _validate_relationship_endpoint_types(self, errors: list, *, relationships=None):
         """E2-E4: per-kind endpoint type rules for the base relationship kinds.
 
-        Construction-time setters already enforce these; validate() is the
-        second line of defence against a model assembled by wiring ``source`` /
-        ``target`` through the private slots. ``AgenticEdge`` (a
-        ``ComponentDependency`` subclass) is skipped here -- ``type(rel) is
-        ComponentDependency`` excludes it -- and re-checked by
-        ``AgenticComponentModel``.
+        Setters enforce these rules during construction. Validation also
+        checks relationships assembled through the private slots. Profile
+        relationships validate their endpoint types in their own checks.
         """
-        for rel in self.__relationships:
+        if relationships is None:
+            relationships = self.__relationships
+        for rel in relationships:
             if isinstance(rel, InterfaceProvided):
                 if not (isinstance(rel.source, Component)
                         and isinstance(rel.target, Interface)):
@@ -791,6 +794,15 @@ class ComponentModel(Model):
                         f"ComponentDependency '{rel.name}' must connect "
                         f"two Components."
                     )
+
+    def _validate_relationship_profiles(self, errors: list):
+        """Run the profile validator once for each group of relationships."""
+        profiles = defaultdict(list)
+        for rel in self.__relationships:
+            if rel._validate_profile is not None:
+                profiles[rel._validate_profile].append(rel)
+        for validate_profile, relationships in profiles.items():
+            validate_profile(self, relationships, errors)
 
     def _validate_unique_component_names(self, errors: list):
         """E11: Component names within a model are unique."""
@@ -835,8 +847,7 @@ class ComponentModel(Model):
 
         W7: Interface with no incoming InterfaceProvided / InterfaceRequired.
 
-        The agentic smells (W1 agent with no «has»/«uses», W2 agent in no BPMN
-        process, W3 permissions on a non-agent-to-agent edge) live in
+        The warning for agents in no BPMN process lives in
         ``AgenticComponentModel`` in ``agentic.py``.
         """
         # W7 -- orphan interface.

@@ -591,3 +591,52 @@ def test_a_changed_requirement_says_whether_it_was_implemented_before(run, rid, 
 
     assert changed.startswith(f"requirement changed by your newest message: R{rid}")
     assert ("It was implemented when the previous run ended." in changed) is (before == "implemented")
+
+
+# ------------------------------------------------------------------ life cycle
+
+EARLIER_RUN, THIS_RUN = "e" * 32, "f" * 32
+# R3 was replaced by a message of an earlier run: its recipe recorded the run that retired it.
+RETIRED_EARLIER = [*PREVIOUS[:2], {**PREVIOUS[2], ledger.RETIRED_IN_RUN: EARLIER_RUN}]
+
+
+@pytest.mark.parametrize("continues", [False, True])
+def test_a_requirement_an_earlier_message_replaced_stays_replaced(tmp_path, monkeypatch, continues):
+    """The replaces list names only what the newest messages change, and the recipe kept no mark:
+    one run later the replaced requirement was open again, and a blocker on a retry (pockindle,
+    "delete EUR overview" after "six cards in this order", as built on 8.10.1)."""
+    _seed(tmp_path, previous=RETIRED_EARLIER)
+    client = _Client({"requirements": [] if continues else [NEW], "replaces": [], "continues_earlier_work": continues})
+    orch = _orchestrator(tmp_path, client, instructions=_instructions(RETRY if continues else LATEST))
+    monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, digest, client, **kwargs: [
+        {**item, "note": "", "evidence": "", "status": "missing"} for item in requirements])
+
+    issues = orch._collect_requirement_issues()
+
+    [r3] = _about(issues, 3)
+    assert r3.startswith("requirement changed by an earlier message: R3")
+    assert _classify_issue(r3).severity == "warning"
+
+
+def test_each_requirement_records_when_it_came_in_was_last_judged_and_was_retired(run):
+    """quizapplication's ledger went from some requirements to 0 between runs, and nothing in a
+    recipe said when a requirement first appeared, was last judged or was dropped."""
+    recipe_path = run.root / ".besser_recipe.json"
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    for item in recipe["requirements"]:
+        item.update({ledger.INTRODUCED_IN_RUN: EARLIER_RUN, ledger.LAST_JUDGED_IN_RUN: EARLIER_RUN})
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+    run.orch._previous_verdicts = run.orch._load_previous_verdicts()
+    run.client.reply = {"requirements": [NEW], "replaces": [2], "continues_earlier_work": False}
+    _fix_the_reported_error(run.root)
+
+    run.orch._collect_requirement_issues()
+    recorded = {item["id"]: item for item in ledger.with_life_cycle(
+        run.orch._requirement_verdicts, run.orch._previous_verdicts, THIS_RUN, run.orch._replaced_ids)}
+
+    assert recorded[2][ledger.INTRODUCED_IN_RUN] == EARLIER_RUN
+    assert recorded[2][ledger.RETIRED_IN_RUN] == THIS_RUN
+    assert recorded[4][ledger.INTRODUCED_IN_RUN] == THIS_RUN
+    assert recorded[4][ledger.LAST_JUDGED_IN_RUN] == THIS_RUN
+    assert ledger.RETIRED_IN_RUN not in recorded[4]
+    assert recorded[3][ledger.LAST_JUDGED_IN_RUN] == EARLIER_RUN  # its files unchanged: not judged again

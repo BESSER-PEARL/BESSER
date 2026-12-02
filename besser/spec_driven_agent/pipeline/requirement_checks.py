@@ -156,6 +156,7 @@ class RequirementChecksMixin:
     output_dir: str
     domain_model: Any  # untyped in LLMOrchestrator.__init__
     gui_model: Any
+    _gui_left_out: bool
     agent_model: Any
     target: Target | None
     max_cost_usd: float
@@ -303,11 +304,14 @@ class RequirementChecksMixin:
     def _app_agent(self):
         """The agent model when it is part of the app: without a GUI, when a screen
         uses it, or when the run targets the agent (as its primary kind or through
-        the BAF generator); else None."""
+        the BAF generator); else None. A GUI left out as another class diagram's
+        still counts as a GUI that does not use the agent."""
         targets_agent = (self.primary_kind == "agent"
                          or "generate_baf" in (self._generator_used, self.target_generator))
-        if self.agent_model is None or self.gui_model is None or targets_agent:
+        if self.agent_model is None or targets_agent:
             return self.agent_model
+        if self.gui_model is None:
+            return None if self._gui_left_out else self.agent_model
         return self.agent_model if gui_uses_agent(self.gui_model) else None
 
     def _deterministic_gap_tasks(self) -> list[str]:

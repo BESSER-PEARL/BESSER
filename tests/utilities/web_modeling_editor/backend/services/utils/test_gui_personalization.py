@@ -254,3 +254,21 @@ class TestPersonalizeGuiPageErrors:
         with chat, profile:
             with pytest.raises(GenerationError):
                 personalize_gui_page(_PAGE, _PROFILE, openai_api_key="sk-test")
+
+
+@pytest.mark.parametrize("payload", [
+    {"guiPage": _PAGE, "userProfileModel": _PROFILE},
+    {"guiPage": _PAGE, "userProfileModel": _PROFILE, "adaptFromProfile": False,
+     "guiPersonalization": {"content": {"summarizeLongContent": True}}},
+])
+def test_a_missing_server_openai_key_is_a_500_not_a_400(payload):
+    # A missing key is a server set-up problem (as handle_endpoint_errors maps it), not bad input.
+    from fastapi import HTTPException
+    from besser.generators.agents.agent_personalization import MissingOpenAIKeyError
+    from besser.utilities.web_modeling_editor.backend.routers.generation_router import personalize_gui_page as endpoint
+    page = {"components": [{"type": "text", "content": " ".join(["A long sentence to summarize."] * 40)}], "css": []}
+    with patch(f"{MODULE}.call_openai_chat", side_effect=MissingOpenAIKeyError("No OpenAI API key")), \
+            patch(f"{MODULE}.generate_user_profile_document", return_value={}):
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(endpoint({**payload, "guiPage": page}))
+    assert caught.value.status_code == 500

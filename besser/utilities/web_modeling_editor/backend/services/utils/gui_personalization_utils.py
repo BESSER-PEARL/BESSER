@@ -19,6 +19,7 @@ from html.parser import HTMLParser
 
 from besser.generators.agents.agent_personalization import (
     DEFAULT_OPENAI_MODEL,
+    MissingOpenAIKeyError,
     call_openai_chat,
     complexity_text_batch,
     sentence_length_batch,
@@ -508,6 +509,8 @@ def personalize_gui_page(
                                             user_profile=profile_document, model=llm_model, openai_api_key=openai_api_key)
             if summarize_content:
                 page = summarize_gui_content(page, model=llm_model, openai_api_key=openai_api_key)
+        except MissingOpenAIKeyError:
+            raise  # a server set-up problem: the endpoint handler answers 500
         except RuntimeError as error:
             raise ValidationError(str(error)) from error
         except (ValueError, TypeError) as error:
@@ -527,8 +530,9 @@ def personalize_gui_page(
             model=llm_model,
             openai_api_key=openai_api_key,
         )
+    except MissingOpenAIKeyError:
+        raise  # a server set-up problem: the endpoint handler answers 500
     except RuntimeError as runtime_error:
-        # Raised by call_openai_chat when no OpenAI API key is configured.
         raise ValidationError(str(runtime_error)) from runtime_error
 
     try:

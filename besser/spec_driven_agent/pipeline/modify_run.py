@@ -21,11 +21,13 @@ from collections import Counter
 
 from besser.llm.retry import is_quota_exhausted, is_rate_limit, status_code
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
+from besser.spec_driven_agent.agent.runbook import _find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
 from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, regenerate
+from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
     compare_with_base,
@@ -531,6 +533,24 @@ class ModifyRunMixin:
         # incomplete with an honest, target-specific message instead of a
         # clean "success / 0 blockers".
         self._evaluate_fix_target_gate()
+
+    def _runbook_in_scope(self, gap_tasks: list | None, scoped_issues: list[str]) -> bool:
+        """Whether Phase 2's prompt carries the runtime runbook. A modify run gets it only when
+        its work reaches the backend: a task names a file there, it fixes a reported failure,
+        the model changed, or it opens with a blocker. Without a checklist it is kept."""
+        if not self._modify_mode or gap_tasks is None:
+            return True
+        change = getattr(self, "_model_change", None)
+        if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_classes
+                or self._seed_unresolved_issues
+                or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
+            return True
+        backend = _find_backend(self.output_dir)
+        if backend in (None, "."):
+            return True
+        return any(path.startswith(backend + "/")
+                   for task in gap_tasks
+                   for path in task_paths(task.get("text", "") if isinstance(task, dict) else str(task)))
 
     def _render_model_change(self) -> str:
         """Every model change since the seed run, so the edit follows the new

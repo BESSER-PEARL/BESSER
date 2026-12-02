@@ -5573,6 +5573,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Without both, the runtime-verification runbook never renders.
             allow_shell=self.allow_shell_tools,
             output_dir=self.output_dir,
+            runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
         )
 
     def _maybe_compact(self, messages: list[dict]) -> list[dict]:

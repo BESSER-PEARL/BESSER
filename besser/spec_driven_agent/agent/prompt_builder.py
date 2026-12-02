@@ -63,6 +63,11 @@ DROPPED_RULES_NOTE = (
     "just removed from the model: do not re-implement them and do not add back "
     "what they used."
 )
+# In place of the runtime runbook in a modify run whose work does not reach the backend.
+RUNBOOK_POINTER = (
+    "\n\nNo task of this change is in the backend: validate_app checks it. Call it after "
+    "your edits instead of booting the app yourself.\n"
+)
 
 def build_system_prompt(
     domain_model,
@@ -90,6 +95,7 @@ def build_system_prompt(
     previous_target: Target | None = None,
     routed_stack: str | None = None,
     scaffold_family: str | None = None,
+    runbook_in_scope: bool = True,
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -146,6 +152,9 @@ def build_system_prompt(
             than React.
         scaffold_family: The generated scaffold's family (``"fastapi"``,
             ``"django"``), ``None`` without one.
+        runbook_in_scope: False when a modify run's work does not reach the
+            backend: the runbook is replaced by ``RUNBOOK_POINTER``. Ignored
+            outside a modify run.
 
     Returns:
         The full system prompt string.
@@ -390,7 +399,9 @@ def build_system_prompt(
     # the end of the variable tail, where the last substantive instruction
     # before "summarize what you changed" is the one about verifying first.
     runbook_block = ""
-    if allow_shell and output_dir:
+    if allow_shell and output_dir and modify_mode and not runbook_in_scope:
+        runbook_block = RUNBOOK_POINTER
+    elif allow_shell and output_dir:
         try:
             runbook_block = runbook_section(output_dir)
         except Exception:

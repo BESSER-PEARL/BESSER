@@ -143,6 +143,7 @@ from besser.spec_driven_agent.planning.stack_metadata import (
 )
 from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
+    app_runtime_files,
     remove_app_runtime_files,
     reached_new_files,
     remove_run_folder_bound_files,
@@ -5167,7 +5168,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Hash every authored file's path and content.
 
         Runtime outputs (``_REVISION_IGNORED_SUFFIXES`` / ``_DIRS`` /
-        ``_PROJECT_OUTPUT_DIRS``) are skipped entirely, and data the app writes
+        ``_PROJECT_OUTPUT_DIRS``) and the files packaging removes as the app's
+        own writes (``app_runtime_files``) are skipped entirely, and data the app writes
         counts by path only; ``_workspace_file_list`` has already dropped
         dependency dirs and ``.besser_*``. A file is hashed up to
         ``_REVISION_HASH_CAP`` bytes plus its size, so a large asset cannot
@@ -5201,6 +5203,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         fingerprint = hashlib.sha256()
         workspace = os.path.realpath(self.output_dir)
         rels = sorted(self._workspace_file_list())
+        # What packaging deletes as the app's own writes (a generated key) is no source.
+        runtime = set(app_runtime_files(workspace, self._written_paths() | self._files_at_start,
+                                        self.executor.command_app_files)[0])
         names_by_dir: dict[str, set[str]] = {}
         for rel in rels:
             folder, _, name = rel.rpartition("/")
@@ -5208,7 +5213,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         for rel in rels:
             if keep is not None and not keep(rel):
                 continue
-            if (rel.lower().endswith(_REVISION_IGNORED_SUFFIXES)
+            if (rel in runtime or rel.lower().endswith(_REVISION_IGNORED_SUFFIXES)
                     or _REVISION_IGNORED_DIRS.intersection(rel.split("/")[:-1])
                     or self._is_project_tool_output(rel, names_by_dir)):
                 continue

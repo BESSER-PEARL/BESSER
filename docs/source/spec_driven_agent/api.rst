@@ -73,8 +73,9 @@ Endpoints
        ``buml/`` — to a GitHub repository, as the change the run made: only
        files that differ from the base commit are sent, modes are kept, and
        paths the run never held (build output, ``*.db``, symlinks, secret
-       ``.env`` files, files the app's own ``.gitignore`` files exclude) are
-       left as they are. ``deploy_config.owner`` is the
+       ``.env`` files) are left as they are. A file the app's own
+       ``.gitignore`` files exclude is sent only when the repository already
+       tracks it, as ``git add`` does. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``
        is the commit the run's code came from: commits made on the branch

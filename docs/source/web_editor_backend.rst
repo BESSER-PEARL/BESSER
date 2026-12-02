@@ -883,8 +883,8 @@ untouched file can differ from its blob), a changed file keeps its mode,
 links and submodules are never touched, and a repository path the run could
 not hold (build and dependency output, ``*.db``, BESSER's other ``.besser_*``
 records, a scrubbed secret ``.env``) is not taken as a deletion. Files the
-tree's own ``.gitignore`` files exclude are left out of the push as ``git add``
-would skip them, and a copy the repository already has is left as it is; libgit2
+tree's own ``.gitignore`` files exclude are left out of the push unless the
+commit it starts from already tracks them, as ``git add`` does; libgit2
 (``pygit2``) matches them, which differs from git in one case: ``!name`` in a
 deeper ``.gitignore`` does not re-include a file a shallower one excludes by a
 glob (``!*.ext`` does). The records a

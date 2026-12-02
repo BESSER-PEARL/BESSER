@@ -61,9 +61,11 @@ class _FakeGitHubService:
     during the call, which is exactly what the endpoint does in practice.
     """
 
-    def __init__(self, *, branches=None, get_branches_404=False, default_branch="main", repo_files=None):
+    def __init__(self, *, branches=None, get_branches_404=False, default_branch="main", repo_files=None,
+                 tree=None):
         self._branches = ["main"] if branches is None else branches
         self._repo_files = repo_files or {}
+        self._tree = tree or {}
         self._default_branch = default_branch
         self._get_branches_404 = get_branches_404
         self.created = False
@@ -104,7 +106,7 @@ class _FakeGitHubService:
         return "a" * 40
 
     async def get_tree_entries(self, owner, repo_name, commit_sha):
-        return {}
+        return {path: {"mode": "100644", "type": "blob", "sha": "0" * 40} for path in self._tree}
 
     async def get_file_content(self, owner, repo_name, file_path, branch="main", ref=None):
         content = self._repo_files.get(file_path)
@@ -339,8 +341,6 @@ class TestPushSmartToGitHub:
         for left_out in ("data/uploads/a.json", "docs/manual.pdf", "web_app/frontend/coverage/lcov.info",
                          "web_app/frontend/.eslintcache", ".cache/state", ".cache/.gitignore"):
             assert left_out not in pushed, left_out
-            # A copy the repository already holds is left as it is, as git leaves a tracked file.
-            assert fake.push["keep_path"](left_out)
         assert not any(path == ".git" or path.startswith(".git/") for path in pushed)
 
     def test_model_and_diagrams_land_in_pushed_dir(self, monkeypatch):
@@ -682,6 +682,31 @@ def test_the_gitignore_besser_writes_keeps_an_env_template_in_the_push(monkeypat
     assert ".env" not in fake.push["files"] and ".env.local" not in fake.push["files"]
 
 
+def test_a_file_the_repo_already_tracks_is_pushed_although_the_gitignore_matches_it(monkeypatch):
+    """git commits changes to a tracked file its .gitignore matches. An app whose .gitignore predates
+    ``!.env.example`` had its tracked ``.env.example`` frozen: the agent's edits were never pushed."""
+    run_id = "7" * 32
+    tmp = _seed_run(run_id, with_secret_env=False)
+    for rel, text in ((".gitignore", ".env\n.env.*\n*.log\n"),
+                      (".env.example", "API_URL=\nNEW_VAR=\n"),
+                      (".env.local", "DEBUG=0\n"), ("server.log", "x\n"),
+                      (".env", "OPENAI_API_KEY=sk-ant-REALSECRET0123456789abcdefghij\n")):
+        with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    # The repo tracks the template, and (by mistake) its .env: a populated .env is still never pushed.
+    fake = _FakeGitHubService(tree=["main.py", ".gitignore", ".env.example", ".env"])
+    _install(monkeypatch, fake)
+
+    r = _post({"run_id": run_id, "projectExport": _project_export(),
+               "deploy_config": {"repo_name": "my-generated-app", "use_existing": True}},
+              headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200, r.text
+    pushed = fake.push["files"]
+    assert ".env.example" in pushed
+    for left_out in (".env.local", "server.log", ".env"):
+        assert left_out not in pushed, left_out
+
+
 @pytest.mark.xfail(strict=True, reason="libgit2 1.9.7: '!name' in a deeper .gitignore does not re-include "
                                         "a file a shallower one excludes by a glob; git does")
 def test_a_deeper_gitignore_can_re_include_a_file_by_name(tmp_path):
@@ -689,4 +714,4 @@ def test_a_deeper_gitignore_can_re_include_a_file_by_name(tmp_path):
     (tmp_path / ".gitignore").write_text("*.db\n", encoding="utf-8")
     (tmp_path / "sub" / ".gitignore").write_text("!keep.db\n", encoding="utf-8")
     (tmp_path / "sub" / "keep.db").write_text("x", encoding="utf-8")
-    assert github_sync._leave_out_gitignored(str(tmp_path)) == set()
+    assert github_sync._gitignored_files(str(tmp_path)) == set()

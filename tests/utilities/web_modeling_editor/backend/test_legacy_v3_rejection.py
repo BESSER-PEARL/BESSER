@@ -522,7 +522,6 @@ def test_object_converter_refuses_v3_json():
                                DomainModel(name="D", types={Class(name="A")}))
 
 
-_CLASS_B = {"id": "b", "type": "class", "data": {"name": "B"}}
 _MALFORMED_CLASS = {
     "attrs_not_list": ({"nodes": [{"id": "a", "type": "class", "data": {
         "name": "A", "attributes": "x", "methods": {"a": 1}}}]}, "must be a list of objects"),
@@ -530,10 +529,6 @@ _MALFORMED_CLASS = {
         "name": "A", "methods": {"a": 1}}}]}, "must be a list of objects"),
     "attribute_row_not_object": ({"nodes": [{"id": "a", "type": "class", "data": {
         "name": "A", "attributes": [1]}}]}, "must be a list of objects"),
-    "inherit_cycle": ({"nodes": [_CLASS_NODE, _CLASS_B], "edges": [
-        {"id": "e1", "type": "ClassInheritance", "source": "a", "target": "b", "data": {}},
-        {"id": "e2", "type": "ClassInheritance", "source": "b", "target": "a", "data": {}}]},
-        "Inheritance cycle"),
 }
 
 

@@ -103,7 +103,7 @@ from besser.utilities.provenance import (
     write_generation_provenance,
 )
 from besser.spec_driven_agent.validation.user_wording import (
-    Finding, not_checked, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
+    Finding, exposes_accounts, not_checked, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
@@ -756,6 +756,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
     unenforced: list[VerificationItem] = []
     failed: list[VerificationItem] = []
     advisory: list[VerificationItem] = []
+    # Listed first, so a cut summary keeps them ahead of one record's link changed by another account.
+    exposed: list[VerificationItem] = []
 
     if recipe.get("warning") and not any(
         recipe.get(key) for key in
@@ -946,7 +948,7 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         elif not is_not_confirmed(message) and (issue.get("severity") or _classify_issue(message).severity) == "warning":
             # A plain warning (the stored severity, as blockerCount counts it): what a check could
             # not look at is not verified; what it saw is advisory.
-            (not_verified if not_checked(message) else advisory).append(
+            (not_verified if not_checked(message) else exposed if exposes_accounts(message) else advisory).append(
                 _item("check", "", user_sentence(message)))
 
     # 5. The requirements ledger can fail before producing a single verdict
@@ -963,7 +965,7 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
                 break
 
     return {"verified": verified, "foundInCode": found_in_code, "notVerified": not_verified,
-            "shippedUnenforced": unenforced, "failed": failed, "advisory": advisory}
+            "shippedUnenforced": unenforced, "failed": failed, "advisory": exposed + advisory}
 
 
 # The ``open_items`` state of each open verification state, and of a blocker the report does not list.

@@ -96,6 +96,11 @@ _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it d
                ("The files it names were not touched", " (its files were not touched)"))
 # What the authorization check saw, after its backend folder: already said for the user.
 _AUTHORIZATION = re.compile(r"^authorization: [^:]*: (?P<detail>.+)$", re.S)
+# What the access checks saw on accounts (credentials shown, login fields changed, an account deleted
+# or locked out) or on anyone's writes, as opposed to one record's field changed by another account.
+_ACCOUNT_EXPOSURE = re.compile(r"^(?:open account writes:|authorization: .*(?:an account's|identif(?:y|ies) the "
+                               r"account| account through |its own record|not logged in could successfully send"
+                               r"|the token of an account))")
 # What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
 _TASK_BLOCKED = "The agent recorded it as blocked:"
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
@@ -372,6 +377,11 @@ def not_checked(message: str) -> bool:
     """A screen-check note saying what it could not look at, as opposed to what it saw."""
     text = " ".join(str(message or "").split())
     return bool(_SCREEN_COVERAGE.match(text) or _SCREENS_NOT_RUN.match(text))
+
+
+def exposes_accounts(message: str) -> bool:
+    """An access finding on accounts or on anyone's writes: listed before the other findings seen."""
+    return bool(_ACCOUNT_EXPOSURE.match(" ".join(str(message or "").split())))
 
 
 def user_sentence(message: str) -> str:

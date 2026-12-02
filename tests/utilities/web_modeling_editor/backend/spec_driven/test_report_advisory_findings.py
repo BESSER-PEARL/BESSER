@@ -115,3 +115,86 @@ def test_a_deferred_requirements_judgment_is_not_confirmed_and_a_rollback_has_it
         "An automatic fix attempt was undone because it made the app worse; the run's detailed report lists "
         "what was seen only in the undone version."]
     assert GENERIC_SENTENCE not in {item.what for item in report.notVerified + report.advisory}
+
+
+# Run h-a4 (production 8.11): 13 findings seen; the summary shows 8 lines.
+H_A4 = [
+    "acceptance: entity Category — no frontend create path found (no POST call, no api-client create "
+    "resolved to it, and no TableBlock bound to it with editable form fields)",
+    "acceptance: entity Location — no frontend create path found (no POST call, no api-client create "
+    "resolved to it, and no TableBlock bound to it with editable form fields)",
+    "authorization coverage: backend: records of Favourite (its record cannot be read back by id) could not be "
+    "set up for the check, so what other accounts can do to them was not checked",
+    "authorization: backend: a caller who is not logged in could read an account's email and phone through "
+    "GET /listing/, GET /listing/{listing_id}/favouritedBy/, GET /message/, GET /offer/, GET /user/, "
+    "GET /user/paginated/ (+2 more)",
+    "authorization: backend: a caller who is not logged in could successfully send POST /category/, "
+    "POST /category/bulk/, PUT /category/{category_id}/, PUT /favourite/{favouritedBy_id}/{favouritedListings_id}/, "
+    "POST /listing/bulk/, POST /location/ (+16 more)",
+    "authorization: backend: another account could change Listing.category_id through POST /category/; "
+    "PUT /listing/{listing_id}/ refused that account",
+    "authorization: backend: another account could change Listing.category_id through PUT /category/{category_id}/; "
+    "PUT /listing/{listing_id}/ refused that account",
+    "authorization: backend: another account could change Listing.locations_id through POST /location/; "
+    "PUT /listing/{listing_id}/ refused that account",
+    "authorization: backend: another account could change Listing.locations_id through PUT /location/{location_id}/; "
+    "PUT /listing/{listing_id}/ refused that account",
+    "authorization: backend: another account could change Listing.owner_id through POST /user/; "
+    "PUT /listing/{listing_id}/ refused that account",
+    "authorization: backend: another account could change User.email, User.passwordHash, User.username through "
+    "PUT /user/{user_id}/; User.email, User.passwordHash, User.username identify the account",
+    "authorization: backend: GET /listing/, GET /listing/{listing_id}/favouritedBy/, GET /message/, GET /offer/, "
+    "GET /user/, GET /user/paginated/ (+2 more) returned an account's `passwordHash` to other callers",
+    "open account writes: backend: PUT /user/{user_id}/, DELETE /user/{user_id}/ changed a User record for a request "
+    "with no credentials, in an app with its own login (POST /auth/login/)",
+]
+
+
+def test_what_exposes_accounts_is_in_the_summary_ahead_of_one_record_link_changed():
+    """Run h-a4: five lines of another account re-linking a Listing filled the summary, and the
+    password hashes shown to everyone and the account anyone could rewrite were cut into "and 5 more"."""
+    report = build_verification_report(_recipe(*H_A4))
+    assert report.counts.advisory == 13
+
+    summary = "\n".join(run_summary_markdown(_recipe(*H_A4), report))
+
+    assert "returned an account's passwordHash to other callers" in summary
+    assert "User.email, User.passwordHash, User.username identify the account" in summary
+    assert "could successfully send POST /category/" in summary
+    assert "A route lets a request change records it should not be allowed to change." in summary
+    assert "- and 5 more" in summary
+
+
+def test_each_account_level_access_finding_leads_and_a_record_link_change_follows():
+    """The probe's own wordings: what touches accounts or anyone's writes comes first."""
+    from besser.spec_driven_agent.validation.authorization_probe import _findings
+
+    rule = {"route": "PUT /order/{order_id}/"}
+    messages = _findings({
+        "boot": "ok", "account_entity": "Account", "entities": {"Order": {"rule": rule, "delete_rule": rule}},
+        "effects": [
+            {"entity": "Order", "kind": "relation", "route": "POST /shop/", "relation": "shop_id"},
+            {"entity": "Order", "kind": "delete", "route": "DELETE /x/"},
+            {"entity": "Order", "kind": "lockout", "route": "PUT /y/"},
+            {"entity": "Account", "kind": "update", "route": "PUT /account/{account_id}/", "keys": ["email"]},
+            {"entity": "Account", "kind": "delete", "route": "DELETE /account/{account_id}/"},
+            {"entity": "Account", "kind": "lockout", "route": "PUT /z/"},
+        ],
+        "anonymous": [{"route": "POST /product/"}],
+        "exposed": [{"route": "GET /account/", "credentials": ["passwordHash"], "fields": ["email"]}],
+        "stale_token": [{"route": "GET /me/"}],
+    }, "backend")
+    record_level = messages[:3]
+    assert all("Order" in message for message in record_level)
+
+    advisory = build_verification_report(_recipe(*sorted(messages))).advisory
+
+    order = [item.what for item in advisory]
+    first_record_level = min(order.index(_recipe_sentence(m)) for m in record_level)
+    assert all(order.index(_recipe_sentence(m)) < first_record_level for m in messages[3:])
+
+
+def _recipe_sentence(message: str) -> str:
+    from besser.spec_driven_agent.validation.user_wording import user_sentence
+
+    return user_sentence(message)

@@ -172,6 +172,89 @@ agent generator's personalization pipeline consume. Consumers never see the
 editor-internal object-and-relationships layout.
 
 
+Profile names and hidden containers
+-----------------------------------
+
+**Profile name.** The root ``User`` class has a ``name`` attribute (``str``).
+It is the human name of the profile (``name = Frenchguy``) and is used to name
+the exported file of that profile. It may contain spaces (``Alice Smith``).
+Older diagrams whose ``User`` has no name still validate, with a warning, and
+export under the box's own name (``user_1``).
+
+**Hidden containers.** The Web Modeling Editor draws ``User → Disability`` and
+``User → Skill`` directly: the grouping classes ``Accessibility`` and
+``Competence`` carry no attributes and are not shown on the canvas. Before the
+diagram is converted, the backend (``reinject_hidden_containers``) rewrites each
+such link to ``User → Accessibility → Disability`` (or ``User → Competence →
+Skill``). Which classes nest under which container is read from the reference
+metamodel (``Disability`` under ``Accessibility``; ``Skill``, ``Language``,
+``Education``, ``Experience`` and ``Knowledge`` under ``Competence``). Each
+``User`` gets its own container, and the container objects get the first free
+name of the form ``accessibility_1``, ``accessibility_2``, … — object names must
+be unique in the diagram, so profiles never share a container.
+
+
+Personalization rules
+---------------------
+
+A profile can carry **personalization rules**: how the agent and the generated
+GUI should change for the users it describes. Rules are authored in the editor
+on the ``User`` box (the whole profile), on other boxes, and on single
+attribute rows. Each element stores a ``personalization`` object with these
+sections, all optional:
+
+- ``presentation`` — agent presentation (language, ``conversationalTone``,
+  ``explanationStyle``, ``languageComplexity``, ``sentenceLength``,
+  ``useAbbreviations``, and text styling: ``size``, ``font``, ``lineSpacing``,
+  ``alignment``, ``color``, ``contrast``).
+- ``modality`` — ``inputModalities``, ``outputModalities``, ``voiceGender``,
+  ``voiceSpeed``.
+- ``content`` — ``adaptContentToUserProfile``.
+- ``gui`` — the same kind of settings for the generated GUI, kept separate from
+  the agent's: ``gui.presentation`` (text styling, ``language``,
+  ``languageComplexity``, ``sentenceLength``), ``gui.content``
+  (``adaptContentToUserProfile``, ``summarizeLongContent``) and
+  ``gui.modality`` (``readAloud``).
+
+The object-diagram conversion does not carry them (they are not properties of
+the reference metamodel), so the backend reads them from the raw diagram
+(``extract_profile_personalization_rules``) and writes them into the exported
+profile document as ``personalizationRules``: a list with one entry per element
+of that profile that carries rules.
+
+.. code-block:: json
+
+    {
+      "model": {"id": "user_1", "class": "User"},
+      "personalizationRules": [
+        {"source": "profile", "elementId": "u1", "className": "User",
+         "rules": {"presentation": {"conversationalTone": "friendly"}}},
+        {"source": "attribute", "elementId": "a7", "className": "Personal_Information",
+         "attribute": "age >= 65",
+         "rules": {"presentation": {"size": 24}}}
+      ]
+    }
+
+``source`` is ``profile`` for the ``User`` box, ``box`` for another box of the
+profile, and ``attribute`` for a single criterion row (its text is in
+``attribute``). Only the elements reachable from that ``User`` are collected, so
+one profile's rules never appear in another's document. The key is omitted when
+a profile has no rules.
+
+
+Exporting several profiles
+--------------------------
+
+One diagram can hold several ``User`` instances. A diagram with a single
+``User`` is exported as one JSON file, as before. With several, the export
+(JSON object generator) is a ZIP, ``user_object_models.zip``, with **one JSON
+file per profile**, each with its own hierarchy and ``personalizationRules``.
+A file is named after the profile's ``name`` (else the box name, else
+``user_<n>``), with characters other than letters, digits, ``_`` and ``-``
+replaced by ``_``. Two profiles with the same name never overwrite each other:
+the later files get ``_2``, ``_3``, …
+
+
 Semantic validation
 -------------------
 

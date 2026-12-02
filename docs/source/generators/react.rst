@@ -358,6 +358,41 @@ block in Tailwind's ``base`` layer that restores, inside the pages, the size and
 weight of headings and the look of a plain button. The design's own rules and
 utility classes take precedence over it.
 
+Read-Aloud Audio
+----------------
+
+A text block whose attributes carry ``data-besser-read-aloud`` (the GUI editor's
+*Read text aloud* rule of a user profile) is rendered wrapped in the ``ReadAloud``
+runtime component (``src/components/runtime/ReadAloud.tsx``). It adds Play/Pause
+and Stop buttons below the text, an AI-voice notice, never starts by itself, and
+lets only one text play at a time. Summaries inserted by the GUI personalization
+get their own player.
+
+The audio is made **while generating**. For each such block the generator
+synthesizes the spoken text through the text-to-speech provider the server is
+configured with (:doc:`gui_tts`) and writes it as ``public/audio/<id>.wav``,
+where ``<id>`` is a hash of the text, language and provider settings; identical
+texts share one file. The page plays it from ``audio/<id>.wav`` under the app's
+base URL, so the exported app needs no TTS service at run time. Text that is
+bound to data, and labels, headings, forms, tables and code, is not read.
+
+This is the one step of the generator that calls an external service:
+
+- The OpenAI provider's key is the ``openai_api_key`` constructor argument, else
+  ``OPENAI_API_KEY``.
+- One generation may synthesize at most 128 read-aloud text blocks and 80000
+  characters over all its pages (the editor's audio preview allows as much for
+  one page). Generators given one ``read_aloud_budget`` (a ``ReadAloudBudget``)
+  share that cap. Above it, or when no key is available, the generator raises
+  ``ReadAloudAudioError`` (a ``RuntimeError``) and stops.
+- The audio is made only with ``ReactGenerator(..., read_aloud_audio=True)``. By
+  default it is skipped: the texts are rendered as plain text, with no
+  ``ReadAloud`` wrapper and no speech call.
+
+The web editor's backend turns the error into an HTTP 409 and offers to generate
+without audio (see :doc:`../web_editor_backend`). ``WebAppGenerator`` takes the
+same arguments and passes them on.
+
 Trace Links
 -----------
 

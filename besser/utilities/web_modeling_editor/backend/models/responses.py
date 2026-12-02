@@ -78,6 +78,7 @@ class ValidationResponse(ResponseModel):
     valid_constraints: List[str] = []
     invalid_constraints: List[str] = []
     ocl_message: str = ""
+    missing_user_name_fields: List[str] = []
 
 
 class SemanticCheckEvent(BaseModel):

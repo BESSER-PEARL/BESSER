@@ -185,6 +185,7 @@ Generate code for various frameworks and programming languages:
    generators/java
    generators/flutter
    generators/react
+   generators/gui_tts
    generators/alloy
 
 Data & API

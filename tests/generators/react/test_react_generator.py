@@ -1,6 +1,11 @@
 import json
 import os
 import pytest
+import json
+import io
+import wave
+from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
 from besser.BUML.metamodel.structural import (
     AssociationClass, Class, DomainModel, Property, StringType, IntegerType, FloatType,
     BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral, BooleanType
@@ -60,6 +65,71 @@ def test_react_generator_instantiation(domain_model, gui_model):
     generator = ReactGenerator(model=domain_model, gui_model=gui_model)
     assert generator is not None
     assert generator.gui_model is gui_model
+
+
+def test_generated_read_aloud_synthesizes_final_text_without_preview_cache(domain_model, gui_model, tmp_path):
+    from besser.generators.gui.tts.base import SpeechAudio
+    audio = io.BytesIO()
+    with wave.open(audio, 'wb') as stream:
+        stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000)
+        stream.writeframes(b'\x00\x00' * 100)
+    text = next(iter(next(iter(next(iter(gui_model.modules)).screens)).view_elements))
+    text.content = 'Hello World everyone'
+    text.custom_attributes = {'data-besser-read-aloud': 'true', 'data-besser-audio': json.dumps({'text': 'Legacy cached text', 'assetId': 'a' * 64})}
+    provider = SimpleNamespace(configuration={'provider': 'fake', 'model': 'fake'}, text2speech=MagicMock(return_value=SpeechAudio(audio.getvalue())))
+    generator = ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                               read_aloud_audio=True)
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=provider): generator.generate()
+    page = next((tmp_path / 'app' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
+    assert '<ReadAloud' in page
+    assert 'import.meta.env.BASE_URL' in page
+    assert next((tmp_path / 'app' / 'public' / 'audio').glob('*.wav')).read_bytes() == audio.getvalue()
+    assert (tmp_path / 'app' / 'src' / 'components' / 'runtime' / 'ReadAloud.tsx').exists()
+    text.content = 'Read the new instructions carefully.'
+    generator = ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'stale'),
+                               read_aloud_audio=True)
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=provider): generator.generate()
+    page = next((tmp_path / 'stale' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
+    assert '<ReadAloud' in page
+    assert provider.text2speech.call_args.args[0] == text.content
+
+
+def _read_aloud_text(gui_model, content='Hello World everyone'):
+    text = next(iter(next(iter(next(iter(gui_model.modules)).screens)).view_elements))
+    text.content = content
+    text.custom_attributes = {'data-besser-read-aloud': 'true'}
+    return text
+
+
+def test_read_aloud_without_tts_key_raises_so_the_caller_can_ask(domain_model, gui_model, tmp_path, monkeypatch):
+    from besser.generators.gui.gui_audio import ReadAloudAudioError
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('BESSER_GUI_TTS_PROVIDER', raising=False)
+    _read_aloud_text(gui_model)
+    with pytest.raises(ReadAloudAudioError):
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                       read_aloud_audio=True).generate()
+
+
+def test_read_aloud_audio_can_be_skipped_without_any_tts_call(domain_model, gui_model, tmp_path):
+    _read_aloud_text(gui_model)
+    with patch('besser.generators.gui.tts.create_text2speech') as create:
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                       read_aloud_audio=False).generate()
+    create.assert_not_called()
+    page = next((tmp_path / 'app' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
+    assert '<ReadAloud' not in page and 'Hello World everyone' in page
+
+
+def test_read_aloud_page_over_the_cap_is_refused_before_any_tts_call(domain_model, gui_model, tmp_path):
+    from besser.generators.gui.gui_audio import MAX_AUDIO_CHARS, ReadAloudAudioError
+    _read_aloud_text(gui_model, 'word ' * (MAX_AUDIO_CHARS // 5 + 10))
+    provider = SimpleNamespace(configuration={'provider': 'fake'}, text2speech=MagicMock())
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=provider):
+        with pytest.raises(ReadAloudAudioError, match='too much read-aloud text'):
+            ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                           read_aloud_audio=True).generate()
+    provider.text2speech.assert_not_called()
 
 
 def test_react_generator_generate(domain_model, gui_model, tmpdir):
@@ -742,3 +812,80 @@ def test_generated_files_use_lf_line_endings(domain_model, gui_model, tmp_path):
                 offenders.append(os.path.relpath(full, str(tmp_path)))
 
     assert offenders == [], offenders
+
+
+def test_index_html_loads_no_external_fonts_without_personalization(domain_model, gui_model, tmp_path):
+    ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+    index = (tmp_path / 'app' / 'index.html').read_text(encoding='utf-8')
+    assert 'fonts.googleapis.com' not in index
+    assert 'cdn.jsdelivr.net' not in index
+
+
+def test_index_html_loads_only_the_personalized_fonts_it_uses(domain_model, gui_model, tmp_path):
+    gui_model.stylesheet = 'body { font-family: OpenDyslexic, "Comic Sans MS", Verdana, sans-serif !important; }'
+    ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+    index = (tmp_path / 'app' / 'index.html').read_text(encoding='utf-8')
+    assert 'https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.3.0/index.css' in index
+    assert 'fonts.googleapis.com' not in index
+
+
+def test_read_aloud_audio_is_off_unless_the_caller_asks(domain_model, gui_model, tmp_path):
+    # Callers that carry no user key (GitHub deploy, Spec-Driven runs) must not spend the server's.
+    from besser.generators.web_app import WebAppGenerator
+    _read_aloud_text(gui_model)
+    with patch('besser.generators.gui.tts.create_text2speech') as create:
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
+    create.assert_not_called()
+    assert WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path / 'web')).read_aloud_audio is False
+
+
+def _wav_provider():
+    from besser.generators.gui.tts.base import SpeechAudio
+    audio = io.BytesIO()
+    with wave.open(audio, 'wb') as stream:
+        stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000)
+        stream.writeframes(b'\x00\x00' * 100)
+    return SimpleNamespace(configuration={'provider': 'fake'},
+                           text2speech=MagicMock(return_value=SpeechAudio(audio.getvalue())))
+
+
+def _read_aloud_screen(name, content):
+    text = Text(name=f'{name}_text', content=content)
+    text.custom_attributes = {'data-besser-read-aloud': 'true'}
+    return Screen(name=name, description='', view_elements={text})
+
+
+def test_read_aloud_cap_covers_all_pages_of_one_request(domain_model, gui_model, tmp_path):
+    # Each page is under the cap; together they are over it.
+    from besser.generators.gui.gui_audio import MAX_AUDIO_CHARS, ReadAloudAudioError
+    words = 'word ' * (MAX_AUDIO_CHARS // 5 * 6 // 10)
+    module = next(iter(gui_model.modules))
+    module.screens = {_read_aloud_screen('First', words), _read_aloud_screen('Second', words)}
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
+        with pytest.raises(ReadAloudAudioError, match='too much read-aloud text'):
+            ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                           read_aloud_audio=True).generate()
+
+
+def test_read_aloud_cap_is_shared_by_the_versions_of_one_request(domain_model, gui_model, tmp_path):
+    from besser.generators.gui.gui_audio import MAX_AUDIO_CHARS, ReadAloudAudioError, ReadAloudBudget
+    _read_aloud_text(gui_model, 'word ' * (MAX_AUDIO_CHARS // 5 * 6 // 10))
+    budget = ReadAloudBudget()
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'v1'),
+                       read_aloud_audio=True, read_aloud_budget=budget).generate()
+        with pytest.raises(ReadAloudAudioError, match='too much read-aloud text'):
+            ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'v2'),
+                           read_aloud_audio=True, read_aloud_budget=budget).generate()
+
+
+def test_read_aloud_summary_keeps_its_heading_on_its_own_line(domain_model, gui_model, tmp_path):
+    # A summary's content is "heading\ntext", shown with white-space: pre-line.
+    text = _read_aloud_text(gui_model, 'Summary\nKeep your details ready.')
+    text.custom_attributes = {'data-besser-read-aloud': 'true', 'data-besser-gui-summary': 'true'}
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                       read_aloud_audio=True).generate()
+    page = next((tmp_path / 'app' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
+    assert '<ReadAloud' in page
+    assert json.dumps('Summary\nKeep your details ready.') in page

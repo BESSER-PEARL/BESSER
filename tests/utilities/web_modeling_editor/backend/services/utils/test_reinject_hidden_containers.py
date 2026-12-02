@@ -10,28 +10,25 @@ from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_ut
 )
 
 
-def _box():
-    return {"x": 0, "y": 0, "width": 200, "height": 100}
-
-
 def _name_box(box_id, name, class_name):
-    return {"id": box_id, "name": name, "type": "UserModelName", "owner": None, "bounds": _box(),
-            "attributes": [], "methods": [], "className": class_name}
+    return {"id": box_id, "type": "UserModelName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+            "data": {"name": name, "attributes": [], "methods": [], "className": class_name}}
 
 
 def _link(link_id, source, target):
-    return {"id": link_id, "name": "", "type": "ObjectLink", "owner": None, "bounds": _box(),
-            "source": {"element": source, "direction": "Right"}, "target": {"element": target, "direction": "Left"}}
+    return {"id": link_id, "type": "UserModelLink", "source": source, "target": target,
+            "sourceHandle": "right", "targetHandle": "left", "data": {"name": "", "points": []}}
 
 
 def _two_profiles():
     return {"model": {
+        "version": "4.0.0",
         "type": "UserDiagram",
-        "elements": {
-            "u1": _name_box("u1", "user_1", "User"), "u2": _name_box("u2", "user_2", "User"),
-            "d1": _name_box("d1", "blind", "Disability"), "d2": _name_box("d2", "deaf", "Disability"),
-        },
-        "relationships": {"l1": _link("l1", "u1", "d1"), "l2": _link("l2", "u2", "d2")},
+        "nodes": [
+            _name_box("u1", "user_1", "User"), _name_box("u2", "user_2", "User"),
+            _name_box("d1", "blind", "Disability"), _name_box("d2", "deaf", "Disability"),
+        ],
+        "edges": [_link("l1", "u1", "d1"), _link("l2", "u2", "d2")],
     }}
 
 
@@ -45,27 +42,27 @@ def test_routes_come_from_the_reference_metamodel():
 
 def test_each_profile_gets_its_own_container_with_a_unique_name():
     model = reinject_hidden_containers(_two_profiles())["model"]
-    containers = [el for el in model["elements"].values() if el["className"] == "Accessibility"]
-    assert sorted(el["name"] for el in containers) == ["accessibility_1", "accessibility_2"]
+    containers = [node["data"] for node in model["nodes"] if node["data"]["className"] == "Accessibility"]
+    assert sorted(data["name"] for data in containers) == ["accessibility_1", "accessibility_2"]
 
 
 def test_container_names_skip_names_already_in_use():
     payload = _two_profiles()
-    payload["model"]["elements"]["x"] = _name_box("x", "accessibility_1", "Accessibility")
+    payload["model"]["nodes"].append(_name_box("x", "accessibility_1", "Accessibility"))
     model = reinject_hidden_containers(payload)["model"]
-    injected = [el["name"] for eid, el in model["elements"].items() if eid.startswith("reinject_")]
+    injected = [node["data"]["name"] for node in model["nodes"] if node["id"].startswith("reinject_")]
     assert sorted(injected) == ["accessibility_2", "accessibility_3"]
 
 
 def test_profiles_do_not_leak_into_each_other():
     reinjected = reinject_hidden_containers(_two_profiles())
     model = reinjected["model"]
-    class_of = {eid: el["className"] for eid, el in model["elements"].items()}
+    data_of = {node["id"]: node["data"] for node in model["nodes"]}
     children_of: dict[str, set[str]] = {}
-    for rel in model["relationships"].values():
-        source, target = rel["source"]["element"], rel["target"]["element"]
-        if class_of.get(source) == "Accessibility":
-            children_of.setdefault(source, set()).add(model["elements"][target]["name"])
+    for edge in model["edges"]:
+        source, target = edge["source"], edge["target"]
+        if data_of[source]["className"] == "Accessibility":
+            children_of.setdefault(source, set()).add(data_of[target]["name"])
     assert sorted(map(sorted, children_of.values())) == [["blind"], ["deaf"]]
 
     # The object model keeps one object per name, so nothing is merged across profiles.

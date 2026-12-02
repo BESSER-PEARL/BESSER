@@ -78,24 +78,25 @@ OCL_SYNTAX_ONLY_WARNING = (
 
 
 def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
-    """Return unnamed User ids and those needing a name attribute row."""
-    elements = model.get("elements") or {}
+    """Return unnamed User node ids and those needing a ``name`` attribute row."""
     unnamed, missing = [], []
-    for element_id, user in elements.items():
-        if not isinstance(user, dict) or user.get("type") != "UserModelName" or user.get("className") != "User":
+    for node in model.get("nodes") or []:
+        data = node.get("data") if isinstance(node, dict) else None
+        if not isinstance(data, dict) or node.get("type") != "UserModelName" or data.get("className") != "User":
             continue
         name_rows = []
-        for attr_id in user.get("attributes") or []:
-            attr = elements.get(attr_id)
-            if not isinstance(attr, dict) or attr.get("type") != "UserModelAttribute":
+        for row in data.get("attributes") or []:
+            if not isinstance(row, dict):
                 continue
-            parts = re.split(r"<=|>=|==|=|<|>", str(attr.get("name") or ""), maxsplit=1)
+            # A row has a bare name with its value in ``value``, or a legacy "name = value" name.
+            parts = re.split(r"<=|>=|==|=|<|>", str(row.get("name") or ""), maxsplit=1)
             if parts[0].strip() == "name":
-                name_rows.append(parts[1].strip() if len(parts) > 1 else "")
+                value = parts[1] if len(parts) > 1 else row.get("value", row.get("defaultValue"))
+                name_rows.append(str(value or "").strip())
         if not name_rows or not any(name_rows):
-            unnamed.append(element_id)
+            unnamed.append(node.get("id"))
             if not name_rows:
-                missing.append(element_id)
+                missing.append(node.get("id"))
     return unnamed, missing
 
 

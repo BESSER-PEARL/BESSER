@@ -231,3 +231,22 @@ def test_the_rejudge_is_told_why_a_partial_was_not_confirmed(orch, monkeypatch):
     [feedback] = sent[1]
     assert "needs a counterexample naming a route" in feedback["note"]
     assert orch._requirement_verdicts[0]["status"] == "partial"
+
+
+@pytest.mark.parametrize("counterexample, blocks", [
+    ({"operation": "PUT /order/{id}/", "outcome": "stores quantity 0"}, True),
+    (None, False),
+    ({"operation": "PATCH /nowhere/", "outcome": "stores quantity 0"}, False),
+])
+def test_a_rejudge_missing_settles_a_partial_that_showed_no_gap_like_a_partial(orch, monkeypatch,
+                                                                              counterexample, blocks):
+    # A stronger answer naming a declared route blocks; one naming nothing checkable stays unconfirmed.
+    answer = {"status": "missing", "evidence": "", "note": "no quantity check anywhere"}
+    calls = _judge(monkeypatch, {"status": "partial", "evidence": "", "note": "unsure"},
+                   {**answer, **({ledger.COUNTEREXAMPLE: counterexample} if counterexample else {})})
+    issues = orch._collect_requirement_issues()
+    assert len(calls) == 2
+    assert orch._requirement_verdicts[0]["status"] == ("partial" if blocks else "unverified")
+    assert any(_classify_issue(issue).severity == "blocker" for issue in issues) is blocks, issues
+    if blocks:
+        assert any(issue.startswith("requirement partial: R1") and "stores quantity 0" in issue for issue in issues)

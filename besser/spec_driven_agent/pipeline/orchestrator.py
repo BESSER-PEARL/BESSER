@@ -4989,8 +4989,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         Only a verified "implemented" replaces a verdict as it is: the focused digest omits
         most of the app, so a missing/partial from it proves no absence, except about a
-        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial about
-        a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
+        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial or
+        missing about a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
         outlive an answer that is unverified or an uncited implemented. Otherwise the
         CHECKED first verdict keeps its status and takes the re-judge's citation (when it
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
@@ -5039,12 +5039,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
                 # Its own "implemented" is kept and re-checked, so the reason is about its citation.
                 # Its missing or partial settles a refuted citation, whose file it was shown whole;
-                # its partial settles a first partial that showed no gap. An uncited "implemented"
+                # its partial or missing settles a first partial that showed no gap, as a partial whose
+                # counterexample is checked again below. An uncited "implemented"
                 # or an "unverified" replaces a first partial: the later round does not confirm it.
                 status = ("implemented" if item.get("status") == "implemented" and cited
                           else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
                           and item.get("status") in ("missing", "partial")
-                          else "partial" if gap_not_shown and item.get("status") == "partial"
+                          else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
                           else "unverified" if (base["status"] == "partial" or gap_not_shown)
                           and item.get("status") in ("unverified", "implemented")
                           else base["status"])

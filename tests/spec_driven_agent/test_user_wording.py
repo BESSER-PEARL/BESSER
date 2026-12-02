@@ -14,7 +14,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import ledger_issues
 from besser.spec_driven_agent.validation.acceptance import matrix_issues
 from besser.spec_driven_agent.validation.constructibility import _issues_from_report
 from besser.spec_driven_agent.validation.issues import (
-    _check_did_not_run, required_check_unverified, runtime_check_unverified,
+    _check_did_not_run, _classify_issue, required_check_unverified, runtime_check_unverified,
 )
 from besser.spec_driven_agent.validation.user_wording import (
     GENERIC_SENTENCE, Finding, summary_lines, user_sentence,
@@ -209,3 +209,35 @@ TRUE_TO_SEVERITY = [
 @pytest.mark.parametrize("message, sentence", TRUE_TO_SEVERITY, ids=[s[:40] for _, s in TRUE_TO_SEVERITY])
 def test_each_sentence_stays_true_to_its_finding(message, sentence):
     assert user_sentence(message) == sentence
+
+
+def _authorization_findings():
+    from besser.spec_driven_agent.validation.authorization_probe import _findings
+
+    return _findings({
+        "boot": "ok", "account_entity": "Account", "entities": {},
+        "effects": [{"entity": "Account", "kind": "update", "route": "PUT /account/{account_id}/",
+                     "keys": ["email", "passwordHash"]}],
+        "anonymous": [{"route": "POST /product/"}],
+        "exposed": [{"route": "GET /account/", "credentials": ["passwordHash"], "fields": ["email"]}],
+    }, "backend")
+
+
+def test_what_the_authorization_check_saw_is_said_with_what_it_exposes():
+    """Each observed access is named, never the generic sentence."""
+    findings = _authorization_findings()
+    sentences = [user_sentence(message) for message in findings]
+
+    assert sentences == [
+        "The access check saw: another account could change Account.email, Account.passwordHash through "
+        "PUT /account/{account_id}/; Account.email, Account.passwordHash identify the account.",
+        "The access check saw: a caller who is not logged in could successfully send POST /product/.",
+        "The access check saw: GET /account/ returned an account's passwordHash to other callers.",
+        "The access check saw: a caller who is not logged in could read an account's email through GET /account/.",
+    ]
+    assert not [s for s in sentences for fragment in FORBIDDEN if fragment in s]
+
+
+def test_what_the_authorization_check_saw_stays_seen_not_blocking():
+    """The check's own rule: what it saw is listed for the user to judge, never a blocker."""
+    assert {_classify_issue(message).severity for message in _authorization_findings()} == {"warning"}

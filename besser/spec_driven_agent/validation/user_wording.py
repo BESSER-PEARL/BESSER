@@ -92,6 +92,8 @@ _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it d
                ("Every file it names was edited", " (its files were edited)"),
                ("Some of the files it names were edited", " (some of its files were edited)"),
                ("The files it names were not touched", " (its files were not touched)"))
+# What the authorization check saw, after its backend folder: already said for the user.
+_AUTHORIZATION = re.compile(r"^authorization: [^:]*: (?P<detail>.+)$", re.S)
 # What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
 _TASK_BLOCKED = "The agent recorded it as blocked:"
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
@@ -310,6 +312,9 @@ def user_finding(message: str) -> Finding:
                         else "A planned change is not done")
                        + (f": {_cut(task.group('text'), _MAX_REQUIREMENT)}{note}" if task else "."),
                        "task_unconfirmed" if unverified else "task_incomplete")
+    if authorization := _AUTHORIZATION.match(text):
+        return Finding("The access check saw: "
+                       + " ".join(authorization.group("detail").replace("`", "").split()).rstrip(".") + ".")
     if scenario := _SCENARIO.match(text):
         name = scenario.group("id")
         return Finding(f"The test workflow '{name}' ran and failed.", "workflow_failed", name)

@@ -9,6 +9,7 @@ import zipfile
 import pytest
 
 from besser.BUML.metamodel.structural import PLACEHOLDER_NAME
+from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram
 from tests.utilities.web_modeling_editor.backend.services.converters.placeholder_diagram import placeholder_diagram
 
 
@@ -82,3 +83,55 @@ def test_generation_keeps_the_real_literals_of_an_enumeration_with_a_placeholder
     assert "class Kind(Enum)" in response.text
     assert "RED" in response.text and "GREEN" in response.text
     assert "class ..." not in response.text
+
+
+def _class(name):
+    return {"type": "Class", "name": name, "attributes": [], "methods": [],
+            "bounds": {"x": 0, "y": 0, "width": 160, "height": 100}}
+
+
+def _inheritance(specific, general):
+    return {"type": "ClassInheritance", "source": {"element": specific}, "target": {"element": general}}
+
+
+def _diagram(elements, relationships=None):
+    return {"title": "Zoo", "model": {"type": "ClassDiagram", "elements": elements,
+                                      "relationships": relationships or {}}}
+
+
+_EXPORT_CASES = {
+    "generalization": _diagram({"animal": _class("Animal"), "h1": _class(PLACEHOLDER_NAME)},
+                               {"g1": _inheritance("h1", "animal")}),
+    "two": _diagram({"animal": _class("Animal"), "dog": _class("Dog"),
+                     "h1": _class(PLACEHOLDER_NAME), "h2": _class(PLACEHOLDER_NAME)},
+                    {"g1": _inheritance("h1", "animal"), "g2": _inheritance("h2", "dog")}),
+    "association": _diagram({"owner": _class("Owner"), "h1": _class(PLACEHOLDER_NAME)}, {"a1": {
+        "type": "ClassBidirectional",
+        "source": {"element": "owner", "multiplicity": "1", "role": "owner"},
+        "target": {"element": "h1", "multiplicity": "0..*", "role": "hidden"}}}),
+    "all": placeholder_diagram(),
+}
+
+
+def _shape(model):
+    return (
+        sorted((cls.name, sorted(attr.name for attr in cls.attributes)) for cls in model.get_classes()),
+        sorted((enum.name, sorted(literal.name for literal in enum.literals)) for enum in model.get_enumerations()),
+        sorted((g.specific.name, g.general.name) for g in model.generalizations),
+        sorted(sorted((end.name, end.type.name, end.multiplicity.max) for end in a.ends) for a in model.associations),
+    )
+
+
+@pytest.mark.parametrize("case", sorted(_EXPORT_CASES))
+def test_an_exported_diagram_with_placeholders_imports_back(client, case):
+    # The import refused the exported file: a "..." class had the variable "____6eae3a".
+    diagram = _EXPORT_CASES[case]
+    exported = client.post("/besser_api/export-buml", json=diagram)
+    assert exported.status_code == 200, exported.text
+
+    imported = client.post("/besser_api/get-json-model",
+                           files={"buml_file": ("domain_model.py", exported.content, "text/plain")})
+
+    assert imported.status_code == 200, imported.text
+    again = process_class_diagram({"title": "Zoo", "model": imported.json()["model"]})
+    assert _shape(again) == _shape(process_class_diagram(diagram))

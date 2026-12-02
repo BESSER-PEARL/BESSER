@@ -234,7 +234,13 @@ def safe_class_name(name):
     if not name:
         return "unnamed_class"
 
-    name = identifier_part(name)
+    var = identifier_part(name)
+    if var.startswith('_'):
+        # The B-UML importer refuses a variable starting with "_", which "..." (a placeholder class) or
+        # "_x" would give. The hash of the name keeps the variable unique.
+        digest = hashlib.sha1(name.encode('utf-8')).hexdigest()[:6]
+        var = '_'.join(part for part in ('placeholder', _sanitize_identifier(name).strip('_'), digest) if part)
+    name = var
     if keyword.iskeyword(name):
         return f"{name}_"
     if name.endswith('_'):

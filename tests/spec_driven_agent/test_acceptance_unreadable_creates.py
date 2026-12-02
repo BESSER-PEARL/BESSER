@@ -103,3 +103,63 @@ def test_a_create_through_an_untraced_shared_component_is_unresolved_not_missing
     # A page that renders no such component keeps its finding.
     customer = next(issue for issue in issues if "entity Customer " in issue)
     assert user_sentence(customer) == "The user interface offers no way to create a Customer."
+
+
+# A page named for its class: its untraced create is that class's own.
+ORDER_LIST = """\
+import { api } from '../api.js';
+export default function OrderList({ base }) {
+  const save = (row) => { const url = base + '/order/'; return api.post(url, row); };
+  return <button onClick={() => save({})}>New order</button>;
+}
+"""
+
+CUSTOMER_LIST = """\
+import { api } from '../api.js';
+export default function CustomerList() { api.get('/customer/'); return <table />; }
+"""
+
+
+def test_a_class_page_create_does_not_make_the_router_hide_another_class_gap(tmp_path):
+    app = _workspace(tmp_path, {
+        "frontend/src/api.js": API,
+        "frontend/src/pages/OrderList.jsx": ORDER_LIST,
+        "frontend/src/pages/CustomerList.jsx": CUSTOMER_LIST,
+        "frontend/src/App.jsx": (
+            "import OrderList from './pages/OrderList.jsx';\n"
+            "import CustomerList from './pages/CustomerList.jsx';\n"
+            "export default function App() {\n"
+            "  return <Routes><Route path='/orders' element={<OrderList base='' />} />"
+            "<Route path='/customers' element={<CustomerList />} /></Routes>;\n}\n"),
+    })
+    matrix = build_acceptance_matrix(app, _model("Order", "Customer"))
+
+    assert matrix["Order"]["create"] is True
+    assert matrix["Customer"]["create"] is False
+
+
+# A layout widget posting to a configured address: given nothing by the page, it creates no class.
+FEEDBACK_BOX = """\
+import { useState } from 'react';
+import { api } from '../api.js';
+const target = import.meta.env.VITE_FEEDBACK_URL;
+export default function FeedbackBox() {
+  const [text, setText] = useState('');
+  return <form onSubmit={(e) => { e.preventDefault(); api.post(target, { text }); }}>
+    <label>Feedback <input value={text} onChange={(e) => setText(e.target.value)} /></label></form>;
+}
+"""
+
+
+def test_a_component_rendered_with_nothing_handed_in_does_not_hide_a_gap(tmp_path):
+    app = _workspace(tmp_path, {
+        "frontend/src/api.js": API,
+        "frontend/src/components/FeedbackBox.jsx": FEEDBACK_BOX,
+        "frontend/src/App.jsx": (
+            "import FeedbackBox from './components/FeedbackBox.jsx';\n"
+            "export default function App() {\n"
+            "  return <main><nav>Customers</nav><FeedbackBox /></main>;\n}\n"),
+    })
+    matrix = build_acceptance_matrix(app, _model("Customer", "Label"))
+
+    assert matrix["Customer"]["create"] is False

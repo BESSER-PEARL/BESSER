@@ -741,8 +741,9 @@ Findings are classified into three severities:
        create button, is not asked for a create path; it reads script source
        only, so an app whose page templates hold a form that posts to its server
        gets one "did not run" note instead of per-class findings, and a class
-       whose page renders a shared component posting to a path held in a variable
-       it cannot trace is listed as not resolved, not as missing), ``entity coverage:`` (for an ``other`` target used through screens, the
+       whose page renders a shared component, handing it a value, that posts to a
+       path held in a variable it cannot trace is listed as not resolved, not as
+       missing; a page named for a class creates that class only), ``entity coverage:`` (for an ``other`` target used through screens, the
        judge also checks that every entity can be created, viewed, edited and
        deleted, since the acceptance matrix only reads web routes and pages;
        like the matrix it is reported, never a blocker. Abstract classes are

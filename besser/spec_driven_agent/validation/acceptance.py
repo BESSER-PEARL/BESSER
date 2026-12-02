@@ -1098,16 +1098,19 @@ def build_acceptance_matrix(
     # Files that create through a target held in a variable no rule above traces (no generic
     # creator, no metadata entry, no path handed in) and whose call names no class, themselves or
     # through a component they render: a page about a class among them creates something
-    # unresolved. A call naming a class (`endpoints.booking`) is that class's create.
+    # unresolved. A call naming a class (`endpoints.booking`) is that class's create, and so is
+    # one in a file named for a class (`OrderList`). It spreads only to a file that hands the
+    # component something (`entity={k}`): one rendering `<OrderList />` among all its routes does not.
     unresolved = {rel for rel in create_calls
                   if any(not _mentions(text, all_forms) for text in unnamed[rel]) and rel not in generic_creators
-                  and not traced[rel] and not handed[rel]}
+                  and not traced[rel] and not handed[rel] and not _mentions(rel.rsplit("/", 1)[-1], all_forms)}
     grew = True
     while grew:
         grew = False
         for rel, content in frontend_files:
             if rel not in unresolved and any(
-                    target in unresolved and re.search(r"<\s*" + re.escape(binding) + r"\b", content)
+                    target in unresolved and any(attrs.strip(" \t\r\n/")
+                                                 for _, attrs, _ in _jsx_tags(content, re.escape(binding)))
                     for binding, target in imports[rel].items()):
                 unresolved.add(rel)
                 grew = True

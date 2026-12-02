@@ -352,7 +352,7 @@ class TestAgentNextToAGui:
             "GUINoCodeDiagram": [{"id": "gui1", "title": "Screens",
                                   "model": {"type": "GUINoCodeDiagram", "pages": []}}],
             "AgentDiagram": [{"id": "ad1", "title": "Helper",
-                              "model": {"type": "AgentDiagram", "elements": {}, "relationships": {}}}],
+                              "model": {"version": "4.0.0", "type": "AgentDiagram", "nodes": [], "edges": []}}],
         })
         return assemble_models_from_project(project, **kwargs), agent
 
@@ -382,8 +382,9 @@ class TestGuiOfAnotherClassDiagram:
     def _assemble(monkeypatch, gui_binds):
         monkeypatch.setattr(model_assembly_module, "process_gui_diagram", lambda *args: object())
         monkeypatch.setattr(model_assembly_module, "has_agent_components", lambda gui: False)
-        newer = {"type": "ClassDiagram", "elements": {
-            "class-9": {"type": "Class", "name": "Quiz", "attributes": [], "methods": []}}, "relationships": {}}
+        newer = {"version": "4.0.0", "type": "ClassDiagram", "edges": [], "nodes": [
+            {"id": "class-9", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+             "data": {"name": "Quiz", "attributes": [], "methods": []}}]}
         gui = {"type": "GUINoCodeDiagram", "pages": [{"frames": [{"component": {
             "type": "table", "attributes": {"data-source": gui_binds}}}]}]}
         project = ProjectInput(

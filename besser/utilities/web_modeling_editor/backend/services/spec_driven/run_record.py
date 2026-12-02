@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from besser.generators.registry import GENERATORS
 from besser.spec_driven_agent.state import agent_trace
-from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE
+from besser.spec_driven_agent.validation.issues import RUNTIME_DEPENDENCIES_NOT_INSTALLED, RUNTIME_NOT_CHECKABLE
 from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.secret_redaction import redact_text
@@ -116,6 +116,8 @@ _GAP_CLAUSES = {
     "build": "its frontend was never built or type-checked ({})",
     "checks": "its checks could not be read ({})",
 }
+# The runtime class when the check could not be set up: nothing was learned about the app.
+_RUNTIME_NOT_SET_UP = "its runtime was not checked ({})"
 
 
 # The outcomes of a run that finished without being cut short, other than ``completed``: the run
@@ -150,7 +152,8 @@ def not_verified_message(gaps, *, updated: bool = False) -> Optional[str]:
     """The sentence of a run whose classes of checks in ``gaps`` left no evidence, or None.
     A class the server has switched off is no event of the run and is not in it. ``updated``:
     a modify run, which updated an app rather than generating one."""
-    clauses = [_GAP_CLAUSES.get(kind, "{}").format(reason) for kind, reason, _ in run_gaps(gaps)]
+    clauses = [(_RUNTIME_NOT_SET_UP if (kind, reason) == ("runtime", RUNTIME_DEPENDENCIES_NOT_INSTALLED)
+                else _GAP_CLAUSES.get(kind, "{}")).format(reason) for kind, reason, _ in run_gaps(gaps)]
     return (f"The app was {'updated' if updated else 'generated'}, but {'; and '.join(clauses)}."
             if clauses else None)
 

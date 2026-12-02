@@ -122,6 +122,29 @@ the download start no command and take seconds; they may end a few seconds past
 the cap, which the watchdog's grace (``BESSER_LLM_WATCHDOG_GRACE_SECONDS``)
 covers.
 
+The run card says what the run is doing in every phase (the ``step`` event,
+see :doc:`api`): planning, each Phase 2 turn named from its tool calls (reading
+the code, editing a named file and the checklist item that names it, running
+the app's checks, testing it through its API, running a command the agent
+wrote), and each Phase 3 check, judge call and fix attempt. No sentence quotes
+the model's own text. The agent's checklist reaches the card as the
+``checklist`` event, with each item's state.
+
+.. _spec-driven-finish-now:
+
+**Finish now.** ``POST /besser_api/spec-driven/finish/{run_id}`` tells a run to
+stop working and go to its final checks with what it has. Phase 2 reads the
+request at its next turn boundary (the tool calls of the turn in progress still
+run) and hands off to Phase 3 the way the edit handoff does, with the stop
+detail ``finished early at the user's request``; Phase 3 then validates,
+repairs blockers when auto-fix is on, and packages the result as usual. It
+works for create and edit runs and changes nothing once Phase 3 has started.
+The run record's ``stopped_by`` is ``finished early at the user's request`` and
+its ``not_done`` lists the checklist items neither done nor dropped;
+``BESSER_GENERATION.md`` says the same (``ended: finished early at the user's
+request`` and a ``Not done`` line), and the ``done`` event carries
+``finishedEarly: true``. Unlike a cancel, the result is checked.
+
 A cancellation — from ``POST /besser_api/spec-driven/cancel/{run_id}``, a closed
 connection, the abandonment timer or the runtime watchdog — takes effect at
 once: the command running at that moment is killed with every process it
@@ -683,9 +706,14 @@ keys, always in this order:
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
-  ``output limit`` or ``handed off to validation``), ``stop_message`` (the run
-  card's sentence for that ending, without its variable parts), ``outcome`` and
-  ``outcome_before_no_change`` (see ``changed_files``).
+  ``output limit``, ``handed off to validation`` or ``finished early at the
+  user's request``), ``stop_message`` (the run card's sentence for that ending,
+  without its variable parts), ``outcome`` and ``outcome_before_no_change``
+  (see ``changed_files``). ``not_done`` lists, for a run finished early at the
+  user's request (see :ref:`Finish now <spec-driven-finish-now>`), the checklist items
+  neither done nor dropped as ``{id, text}`` (at most 20); ``null`` on any
+  other run. Such a run's ``outcome`` is never ``completed`` while one of them
+  is left.
   ``turn limit`` means the customization loop made every tool call of the
   budget (auto-fix off, so no share was kept) or reached the runaway guard on
   turns; ``time limit`` and ``cost limit`` mean the cap itself, never only

@@ -25,7 +25,10 @@ Describe, review, generate
 4. Choose a provider if prompted. A saved provider key can start the requested
    run immediately and incur provider charges; set the per-run budget in the
    key dialog before starting.
-5. Follow the run card. Use **Stop** to cancel or wait for the result.
+5. Follow the run card: it says what the agent is doing and shows its checklist.
+   Wait for the result, use **Finish now** when the change you asked for is done
+   (the run stops working and checks what it has), or **Stop** to end it at once
+   (the files it wrote are kept, unchecked).
 6. Download the archive and read its README. Review its verification findings
    before running or deploying it.
 

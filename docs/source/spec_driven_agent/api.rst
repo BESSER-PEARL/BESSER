@@ -34,7 +34,9 @@ Endpoints
      - Caps, the workspace and download lifetimes (``download_ttl_seconds``,
        ``archive_ttl_seconds``), cost-tick interval, concurrency, feature flags,
        the model catalog's providers and models (``providers``), provider
-       default models, and free-tier availability.
+       default models, and free-tier availability. ``features.finish_now_enabled``
+       is true when the server serves ``/spec-driven/finish/{run_id}``: a client
+       shows its "Finish now" control only then.
    * - ``/spec-driven/runs/{run_id}``
      - GET
      - Durable lifecycle metadata for a run (never the request or the key).
@@ -63,6 +65,13 @@ Endpoints
      - POST
      - Cancel an in-flight run: the command or streaming LLM call it is
        running is stopped at once (see :doc:`runs`).
+   * - ``/spec-driven/finish/{run_id}``
+     - POST
+     - Ask an in-flight run to finish now: it stops working at its next turn
+       and runs its final checks on what it has (see
+       :ref:`Finish now <spec-driven-finish-now>`). Answers ``{"status": "finishing"}``, or
+       ``{"status": "not_found"}`` when no run is live under that ID. Once the
+       final checks have begun it changes nothing.
    * - ``/spec-driven/download/{run_id}``
      - GET
      - Download the generated ZIP/file (re-fetchable for
@@ -349,14 +358,28 @@ SSE event types
        ``validate``, the first check's result as ``message``
        (``"2 blockers / 5 total"``).
    * - ``step``
-     - What the current phase is doing now, sent during ``validate`` because
-       one check round, requirement judge call or fix attempt can take
-       minutes: ``phase``, ``message`` (for example ``"First check: checking
-       35 requirements against the code"``, ``"Fix attempt 2: fixing 24
-       blockers (20 about requirements)"``, ``"Packaging the result"``) and
-       ``elapsedSeconds``, the run's elapsed time when the step started. A
-       step lasts until the next ``step``, ``phase`` or terminal event; the
-       ``cost`` ticks tell how long it has been running.
+     - What the current phase is doing now: ``phase``, ``message`` and
+       ``elapsedSeconds``, the run's elapsed time when the step started. Sent
+       during ``gap`` (``"Planning the work: making a checklist from the
+       request"``), during ``customize`` for each turn, built from its tool
+       calls and never from the model's text (``"Reading the code"``,
+       ``"Editing frontend/src/App.jsx (checklist item 3)"``, ``"Editing
+       backend/main_api.py, then running the app's checks"``, ``"Running a
+       command the agent wrote"``), at most one change every two seconds, and
+       during ``validate``, where one check round, requirement judge call or fix
+       attempt can take minutes (``"First check: checking 35 requirements
+       against the code"``, ``"Fix attempt 2: fixing 24 blockers (20 about
+       requirements)"``, ``"Packaging the result"``). A step lasts until the
+       next ``step``, ``phase`` or terminal event; the ``cost`` ticks tell how
+       long it has been running.
+   * - ``checklist``
+     - The agent's checklist (the ``task_list`` tool's items), whole, each
+       time it changes: when planning seeds it, after a Phase 2 turn that
+       changed it, and after a validation round that settled items from the
+       code. ``items`` holds ``{id, text, state}`` per item, ``state`` one of
+       ``open``, ``done``, ``blocked`` or ``dropped`` (at most 50 items, each
+       text clipped to 240 characters). Additive: a client that ignores it is
+       unaffected.
    * - ``findings``
      - One Phase 3 validation round: ``attempt`` (0 for the first check, n for
        the re-check after fix attempt n), ``blockers`` (at most 20 messages,
@@ -400,7 +423,9 @@ SSE event types
        additive: a warning a check observed, such as a screen that reported an
        error, one item per finding), with true totals in
        ``counts``; a finding counted as a blocker is never in ``notVerified``),
-       ``incomplete`` / ``incompleteReason``, ``cancelled`` (true
+       ``incomplete`` / ``incompleteReason``, ``finishedEarly`` (true when the
+       user asked the run to finish now, see :ref:`Finish now <spec-driven-finish-now>`;
+       additive), ``cancelled`` (true
        when a cancel request was honoured after the run had written files, so
        the output is what it had made by then; a run the server stopped because
        nobody followed it reads the same; it is stored with the event, so a

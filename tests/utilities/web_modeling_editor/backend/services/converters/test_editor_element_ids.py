@@ -60,27 +60,27 @@ STATE_MACHINE = _diagram(_json(FIXTURES / "template_state_machine_traffic_light.
 QUANTUM = _diagram({"cols": [["H", 1], ["•", "X"], ["Swap", "Swap"]], "gateMetadata": {}}, "q-diagram", "Bell")
 
 
-def _element(element_id, element_type, name, owner=None, **extra):
-    return {"id": element_id, "type": element_type, "name": name, "owner": owner,
-            "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}, **extra}
+def _node(node_id, node_type, name, parent=None, **data):
+    node = {"id": node_id, "type": node_type, "position": {"x": 0, "y": 0}, "width": 100, "height": 100,
+            "data": {"name": name, **data}}
+    return {**node, "parentId": parent} if parent else node
 
 
-def _relationship(rel_id, rel_type, source, target):
-    return {"id": rel_id, "type": rel_type, "name": "", "owner": None,
-            "bounds": {"x": 0, "y": 0, "width": 1, "height": 1}, "path": [],
-            "source": {"element": source, "direction": "Right"}, "target": {"element": target, "direction": "Left"}}
+def _edge(edge_id, edge_type, source, target):
+    return {"id": edge_id, "type": edge_type, "source": source, "target": target,
+            "sourceHandle": "Right", "targetHandle": "Left", "data": {"name": "", "points": []}}
 
 
-DEPLOYMENT = _diagram({"type": "DeploymentDiagram", "elements": {
-    "node-1": _element("node-1", "DeploymentNode", "server"),
-    "node-2": _element("node-2", "DeploymentNode", "db"),
-    "artifact-1": _element("artifact-1", "DeploymentArtifact", "api", "node-1"),
-}, "relationships": {"path-1": _relationship("path-1", "DeploymentAssociation", "node-1", "node-2")}},
+DEPLOYMENT = _diagram({"version": "4.0.0", "type": "DeploymentDiagram", "nodes": [
+    _node("node-1", "deploymentNode", "server", stereotype="node"),
+    _node("node-2", "deploymentNode", "db", stereotype="node"),
+    _node("artifact-1", "deploymentArtifact", "api", "node-1"),
+], "edges": [_edge("path-1", "DeploymentAssociation", "node-1", "node-2")]},
     "deployment-diagram", "Cloud")
-COMPONENT = _diagram({"type": "ComponentDiagram", "elements": {
-    "component-1": _element("component-1", "Component", "Orders"),
-    "component-2": _element("component-2", "Component", "Billing"),
-}, "relationships": {"dep-1": _relationship("dep-1", "ComponentDependency", "component-1", "component-2")}},
+COMPONENT = _diagram({"version": "4.0.0", "type": "ComponentDiagram", "nodes": [
+    _node("component-1", "component", "Orders", stereotype=""),
+    _node("component-2", "component", "Billing", stereotype=""),
+], "edges": [_edge("dep-1", "ComponentDependency", "component-1", "component-2")]},
     "component-diagram", "Parts")
 
 
@@ -108,9 +108,8 @@ def _editor_ids(model_json: dict) -> set:
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
-            for key in ("elements", "relationships", "components"):
-                if isinstance(value.get(key), dict):
-                    ids.update(value[key])
+            if isinstance(value.get("components"), dict):  # an agent diagram's intents, tools, ...
+                ids.update(value["components"])
             if isinstance(value.get("id"), str):
                 ids.add(value["id"])
             pending.extend(value.values())
@@ -133,6 +132,10 @@ def test_the_ids_are_editor_ids_unique_in_the_model(kind):
     assert set(ids) <= _editor_ids(model_json)
 
 
+def _ids(items) -> set:
+    return {item["id"] for item in items}
+
+
 def _with_id(model, metaclass_name):
     return {e.name: e.id for e in _own_elements(model) if type(e).__name__ == metaclass_name}
 
@@ -140,13 +143,13 @@ def _with_id(model, metaclass_name):
 def test_the_elements_the_editor_traces_have_their_ids():
     models = _models()
     agent, agent_json = models["agent"]
-    states = {e["name"]: e_id for e_id, e in agent_json["elements"].items() if e["type"] == "AgentState"}
+    states = {n["data"]["name"]: n["id"] for n in agent_json["nodes"] if n["type"] == "AgentState"}
     assert _with_id(agent, "AgentState") == states
-    intents = {e["name"]: e_id for e_id, e in {**agent_json["elements"], **agent_json.get("components", {})}.items()
-               if e["type"] == "AgentIntent"}
+    intents = {c["name"]: c_id for c_id, c in agent_json.get("components", {}).items() if c["type"] == "AgentIntent"}
+    intents.update({n["data"]["name"]: n["id"] for n in agent_json["nodes"] if n["type"] == "AgentIntent"})
     assert _with_id(agent, "Intent") == intents
     transitions = [e for e in _own_elements(agent) if type(e).__name__ == "Transition"]
-    assert transitions and all(t.id in agent_json["relationships"] for t in transitions)
+    assert transitions and all(t.id in _ids(agent_json["edges"]) for t in transitions)
 
     gui, gui_json = models["gui"]
     pages = {page["id"] for page in gui_json["pages"]}
@@ -156,12 +159,12 @@ def test_the_elements_the_editor_traces_have_their_ids():
     assert not any(e.id for e in _own_elements(gui) if type(e).__name__ in ("Text", "ViewContainer"))
 
     nn, nn_json = models["nn"]
-    layers = {e_id for e_id, e in nn_json["elements"].items() if e["type"].endswith("Layer")}
+    layers = {n["id"] for n in nn_json["nodes"] if n["type"].endswith("Layer")}
     assert {e.id for e in _own_elements(nn) if type(e).__name__ in
             ("Conv2D", "PoolingLayer", "FlattenLayer", "LinearLayer")} == layers
     assert {e.id for e in _own_elements(nn) if type(e).__name__ == "Dataset"} == {
-        e_id for e_id, e in nn_json["elements"].items() if e["type"] in ("TrainingDataset", "TestDataset")}
-    (container,) = [e_id for e_id, e in nn_json["elements"].items() if e["type"] == "NNContainer"]
+        n["id"] for n in nn_json["nodes"] if n["type"] in ("TrainingDataset", "TestDataset")}
+    (container,) = [n["id"] for n in nn_json["nodes"] if n["type"] == "NNContainer"]
     assert nn.id == container
 
     quantum, _ = models["quantum"]
@@ -244,5 +247,5 @@ def test_a_model_converted_back_to_json_keeps_the_editor_ids(kind):
     back = to_json(model)
     back = back.get("model", back)
     kept = {e.id for e in _own_elements(model) if e.id} | ({model.id} if getattr(model, "id", None) else set())
-    assert kept <= set(back["elements"]) | set(back["relationships"])
+    assert kept <= _ids(back["nodes"]) | _ids(back["edges"])
     assert kept <= _editor_ids(model_json)

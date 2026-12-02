@@ -452,7 +452,8 @@ SSE event types
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
        startup check, the build check or shell tools), and ``runtime`` for a
-       server the run built that no check can start (a Django app): no edit of
+       server or program the run built that no check can start (a Django app,
+       a command-line tool): no edit of
        the run can change either, so it never sets ``unverified`` and never counts in
        ``blockerCount`` beyond its own finding notes. These fields,
        ``notConfirmedCount`` and ``unresolvedBlockerCount`` are additive: a

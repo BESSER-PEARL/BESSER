@@ -294,6 +294,8 @@ MODEL_CONTRACT_UNCONFIRMED = "validation unverified: model contract not re-check
 
 # The reason of a ``runtime`` class no check can cover: the run built a server none starts.
 RUNTIME_NOT_CHECKABLE = "no check can start this kind of backend"
+# The same for a program that is no server (a command-line tool, a desktop app).
+RUNTIME_NOT_RUNNABLE = "no check can run this kind of program"
 # The reason of a ``runtime`` class an edit run could not set up: the backend's declared packages
 # were not installed, so a missing module says nothing about the app.
 RUNTIME_DEPENDENCIES_NOT_INSTALLED = "its dependencies could not be installed"

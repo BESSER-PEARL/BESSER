@@ -734,7 +734,8 @@ keys, always in this order:
   server has that check switched off; such an entry is a property of the server
   and changes neither the outcome nor the ``stop_message``. It is also true for
   ``runtime`` with the reason ``no check can start this kind of backend`` (a
-  server no check starts, see :ref:`spec-driven-not-verified`): the outcome stays
+  server no check starts, see :ref:`spec-driven-not-verified`), or ``no check can
+  run this kind of program`` (a command-line tool or another program): the outcome stays
   as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
   was generated, but its runtime could not be checked: no check can start this
   kind of backend.`` A finished run with

@@ -14,8 +14,8 @@ from __future__ import annotations
 import pytest
 
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
-from besser.spec_driven_agent.planning.target import BACKEND, OTHER, Target
-from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE
+from besser.spec_driven_agent.planning.target import BACKEND, OTHER, WEB_APP, Target
+from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE, RUNTIME_NOT_RUNNABLE
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     build_verification_report,
@@ -65,10 +65,51 @@ def test_a_backend_target_written_from_scratch_gets_the_note(orch, tmp_path):
     assert NOT_CHECKABLE in orch.verification_gaps()
 
 
-def test_a_run_that_built_no_server_has_no_runtime_class(orch, tmp_path):
+def test_a_program_no_check_runs_gets_a_note_worded_for_a_program(orch, tmp_path):
     _write(tmp_path, {"cli/main.py": "print('hi')\n"})
     orch.target = Target(kind=OTHER, description="Python CLI", has_user_interface=False)
-    assert orch.verification_gaps() == []
+
+    gaps = orch.verification_gaps()
+
+    assert gaps == [("runtime", RUNTIME_NOT_RUNNABLE, True)]
+    facts = _stop(gaps)
+    assert facts.outcome == "completed"
+    assert facts.stop_message == f"The app was generated, but its runtime could not be checked: {RUNTIME_NOT_RUNNABLE}."
+    section = run_record.run_section(facts, object(), provider="free", models=[], request_chars=0)
+    summary = "\n".join(run_summary_markdown({"run": section}, build_verification_report({})))
+    assert f"- Not checked: the app's runtime (`{RUNTIME_NOT_RUNNABLE}`)" in summary
+    assert "Checks off on this server" not in summary
+
+
+def test_a_web_app_written_from_scratch_no_check_starts_gets_the_note(orch, tmp_path):
+    _write(tmp_path, {"app.py": "from flask import Flask\napp = Flask(__name__)\n"})
+    orch.target = Target(kind=WEB_APP, description="web app", has_user_interface=True)
+    assert orch.verification_gaps() == [NOT_CHECKABLE]
+
+
+def test_no_run_of_the_app_is_listed_once_when_no_check_can_start_it():
+    """The runtime note says it; a second 'no API workflow was run' line would count it twice."""
+    recipe = {"requirements": [{"id": 1, "text": "Lists can be exported.", "status": "implemented"}],
+              "run": {"not_verified": [{"check": "runtime", "reason": RUNTIME_NOT_RUNNABLE, "configured_off": True}]}}
+    whats = [item.what for item in build_verification_report(recipe).notVerified]
+    assert "runtime behaviour of the delivered app" not in whats
+    del recipe["run"]
+    assert "runtime behaviour of the delivered app" in [item.what for item in build_verification_report(recipe).notVerified]
+
+
+def test_no_backend_start_is_announced_when_there_is_none_to_start(orch, monkeypatch):
+    steps = []
+    monkeypatch.setattr(orch, "_report_round_step", steps.append)
+    orch._phase3_sweep_running = True
+    orch._runtime_probe_issues()
+    assert not any("starting the app's backend" in step for step in steps)
+
+    monkeypatch.setattr(orch, "_probeable_backends", lambda: ["backend"])
+    monkeypatch.setattr("besser.spec_driven_agent.validation.constructibility.collect_constructibility_report",
+                        lambda output_dir, model: {"issues": [], "backends": []})
+    orch._runtime_probe_cache = None
+    orch._runtime_probe_issues()
+    assert any("starting the app's backend" in step for step in steps)
 
 
 def test_a_backend_the_probe_drives_is_judged_by_the_probe(orch, monkeypatch):

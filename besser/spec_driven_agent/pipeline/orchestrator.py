@@ -203,6 +203,7 @@ from besser.spec_driven_agent.validation.issues import (
     is_not_confirmed,
     RUNTIME_CHECK_UNVERIFIED,
     RUNTIME_NOT_CHECKABLE,
+    RUNTIME_NOT_RUNNABLE,
     RUNTIME_DEPENDENCIES_NOT_INSTALLED,
     required_check_unverified,
     DEPENDENCIES_NOT_INSTALLED,
@@ -3436,7 +3437,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         cached = getattr(self, "_runtime_probe_cache", None)
         if cached and cached[0] == revision:
             return list(cached[1])
-        if self._phase3_sweep_running:
+        if self._phase3_sweep_running and self._backends_to_start():
             self._report_round_step("starting the app's backend and creating test records")
         issues: list[str] = []
         mapper_issues = _import_smoke_issues(self.output_dir)
@@ -6295,8 +6296,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         check, the build check or shell tools): a property of the server, not of this run.
         Individual findings that are not confirmed are not gaps. Only the FastAPI backends the
         probe drives count for ``runtime``: a server the run built that no check can start is
-        ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, marked ``configured_off``, since no edit
-        can give it evidence.
+        ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, another program (an ``other`` target) with
+        ``RUNTIME_NOT_RUNNABLE``, both marked ``configured_off``, since no edit can give it evidence.
         """
         from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 
@@ -6320,8 +6321,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             gaps.append(("runtime", "the startup check is off on this server", True)
                         if not self.enable_import_smoke_check and not skipped else
                         ("runtime", _stopped_by(skipped) if skipped else self._never_started_reason(messages), False))
-        elif self._unprobeable_server():
-            gaps.append(("runtime", RUNTIME_NOT_CHECKABLE, True))
+        elif unprobeable := self._unprobeable_reason():
+            gaps.append(("runtime", unprobeable, True))
         else:
             booted, reports = self._runtime_evidence()
             entities = [entry for backend in booted for entry in (backend.get("entities") or {}).values()]
@@ -6339,16 +6340,29 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                              else _stopped_by(skipped) if skipped else "the build did not run", False))
         return gaps
 
-    def _unprobeable_server(self) -> bool:
-        """The run built a server (a whole-application generator, or a backend target) and no
-        runtime check can start it: the workspace holds no backend the probe drives."""
-        if self._generator_used not in _APPLICATION_OUTPUT_DIRS and getattr(self.target, "kind", None) != BACKEND:
-            return False
+    def _unprobeable_reason(self) -> str | None:
+        """Why no runtime check can start what the run built, or None. It built a server (a
+        whole-application generator, a web app or backend target) or another program (an
+        ``other`` target), and the workspace holds no backend the probe drives."""
+        kind = getattr(self.target, "kind", None)
+        if self._generator_used in _APPLICATION_OUTPUT_DIRS or kind in (BACKEND, WEB_APP):
+            reason = RUNTIME_NOT_CHECKABLE
+        elif kind == OTHER:
+            reason = RUNTIME_NOT_RUNNABLE
+        else:
+            return None
         try:
-            return not self._probeable_backends()
+            return None if self._probeable_backends() else reason
         except Exception:
             logger.warning("Backend discovery failed; the runtime class is left to _never_started", exc_info=True)
-            return False
+            return None
+
+    def _backends_to_start(self) -> bool:
+        """Whether the runtime probe has a backend to start; True when discovery fails."""
+        try:
+            return bool(self._probeable_backends())
+        except Exception:
+            return True
 
     def _never_started_reason(self, messages: list[str]) -> str:
         """Why the backend was never started, as a fixed phrase."""

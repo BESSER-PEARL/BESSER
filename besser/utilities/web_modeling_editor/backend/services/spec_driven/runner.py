@@ -107,7 +107,6 @@ from besser.spec_driven_agent.validation.user_wording import (
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
-    RUNTIME_NOT_CHECKABLE,
     _classify_issue,
     is_completion_issue,
     is_configured_off,
@@ -623,9 +622,9 @@ def run_summary_markdown(
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
             lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
-        if run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
-            lines.append(f"- Not checked: the app's runtime ({one_line(RUNTIME_NOT_CHECKABLE)})")
-            off = [gap for gap in off if gap.get("reason") != RUNTIME_NOT_CHECKABLE]
+        if unchecked := run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
+            lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
+            off = [gap for gap in off if gap.get("reason") != unchecked]
         if off:
             lines.append("- Checks off on this server: " + "; ".join(
                 f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
@@ -738,7 +737,8 @@ def _verification_report(states: dict[str, list[VerificationItem]]) -> Verificat
                               counts=VerificationCounts(**{state: len(items) for state, items in states.items()}))
 
 
-def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str, list[VerificationItem]]:
+def verification_states(recipe: dict, run_id: Optional[str] = None,
+                        gaps: Optional[list] = None) -> dict[str, list[VerificationItem]]:
     """Split the recipe's own evidence into the four states a count hides, uncapped, by report field.
 
     "we ran it and it works", "we found it in the code but did not run it",
@@ -748,7 +748,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
     "21 blockers".
 
     With ``run_id``, a requirement item carries its ``traceRef``: the id of
-    its RequirementArtifact in the run's trace.
+    its RequirementArtifact in the run's trace. ``gaps``: the run's classes of checks with no
+    evidence, before the recipe has its run section; read from that section when None.
     """
     verified: list[VerificationItem] = []
     found_in_code: list[VerificationItem] = []
@@ -914,8 +915,12 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
                                           why=f"the agent retired it: {reason}"))
 
     # 3b. A run that judged its requirements but never ran the app has no
-    #     runtime evidence at all. Silence here reads as "it works".
-    if verdicts and not (recipe.get("api_scenarios") or []):
+    #     runtime evidence at all. Silence here reads as "it works". A run no check
+    #     can start says so once, in its runtime note.
+    run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+    if gaps is None:
+        gaps = [(gap.get("check"), gap.get("reason")) for gap in run.get("not_verified") or [] if isinstance(gap, dict)]
+    if verdicts and not (recipe.get("api_scenarios") or []) and not run_record.not_checkable(gaps):
         not_verified.append(_item(
             "check", "", "runtime behaviour of the delivered app",
             why="no API workflow was run against it, so nothing here shows the "
@@ -2998,7 +3003,8 @@ class SmartGenerationRunner:
             self._attribution_failed("building the Agent Trace record failed")
         states: Optional[dict] = None
         try:
-            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None)
+            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None,
+                                         gaps=self._facts.not_verified)
             verification = _verification_report(states)
         except Exception:
             # Never block the download on the report. An empty report would

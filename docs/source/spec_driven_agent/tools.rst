@@ -552,10 +552,11 @@ What it does not:
 When shell tools are on and the workspace holds a generated FastAPI backend,
 Phase 2's system prompt gains a *runtime verification* runbook, and a probe
 script, ``.besser_probe.py``, is written to the workspace root. A modify run
-gets them only when its work reaches the backend: a checklist item names a
-file under the backend folder, the run fixes a reported failure, the model
-changed, or the run opens with a blocker. Otherwise the prompt has one line
-pointing to ``validate_app`` instead. Its
+goes without them only when every checklist item is known to be frontend
+work: it names files only under the frontend folder (or, naming no file, the
+frontend folder itself) and never the backend folder, and the run is not a
+fix run, has no model change and opens with no blocker. Its prompt then has
+one line pointing to ``validate_app`` instead. Its
 subcommands (``up``, ``routes``, ``req``, ``log``, ``down``) boot the server
 detached, list its routes and send requests, so the agent can run the app
 rather than only read it. The runbook has the agent create every entity and

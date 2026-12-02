@@ -16,6 +16,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import time
 from collections import Counter
 
@@ -53,6 +54,7 @@ from besser.spec_driven_agent.planning.target import (
     Target,
 )
 from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
+from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
 from besser.spec_driven_agent.run_recap import (
     NO_REQUEST,
     load_recipe,
@@ -535,10 +537,11 @@ class ModifyRunMixin:
         self._evaluate_fix_target_gate()
 
     def _runbook_in_scope(self, gap_tasks: list | None, scoped_issues: list[str]) -> bool:
-        """Whether Phase 2's prompt carries the runtime runbook. A modify run gets it only when
-        its work reaches the backend: a task names a file there, it fixes a reported failure,
-        the model changed, or it opens with a blocker. Without a checklist it is kept."""
-        if not self._modify_mode or gap_tasks is None:
+        """Whether Phase 2's prompt carries the runtime runbook. A modify run loses it only when
+        every task is known to be frontend work: it names files only under the frontend folder
+        (or, naming none, that folder itself) and never the backend folder. A fix run, a model
+        change, an opening blocker or an empty checklist keeps it."""
+        if not self._modify_mode or not gap_tasks:
             return True
         change = getattr(self, "_model_change", None)
         if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_classes
@@ -546,11 +549,23 @@ class ModifyRunMixin:
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
         backend = _find_backend(self.output_dir)
-        if backend in (None, "."):
+        frontends = [os.path.relpath(folder, self.output_dir).replace("\\", "/")
+                     for folder, _ in _find_vite_react_frontends(self.output_dir)]
+        frontends = [rel for rel in frontends if rel != "."]
+        if backend in (None, ".") or not frontends:
             return True
-        return any(path.startswith(backend + "/")
-                   for task in gap_tasks
-                   for path in task_paths(task.get("text", "") if isinstance(task, dict) else str(task)))
+
+        def names(folder: str, text: str) -> bool:
+            return re.search(rf"\b{re.escape(os.path.basename(folder))}\b", text, re.IGNORECASE) is not None
+
+        for task in gap_tasks:
+            text = task.get("text", "") if isinstance(task, dict) else str(task)
+            paths = task_paths(text)
+            frontend_only = (all(any(path.startswith(rel + "/") for rel in frontends) for path in paths)
+                             if paths else any(names(rel, text) for rel in frontends))
+            if names(backend, text) or not frontend_only:
+                return True
+        return False
 
     def _render_model_change(self) -> str:
         """Every model change since the seed run, so the edit follows the new

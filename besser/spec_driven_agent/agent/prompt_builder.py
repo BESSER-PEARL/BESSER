@@ -63,10 +63,10 @@ DROPPED_RULES_NOTE = (
     "just removed from the model: do not re-implement them and do not add back "
     "what they used."
 )
-# In place of the runtime runbook in a modify run whose work does not reach the backend.
+# In place of the runtime runbook in a modify run whose tasks are all frontend work.
 RUNBOOK_POINTER = (
-    "\n\nNo task of this change is in the backend: validate_app checks it. Call it after "
-    "your edits instead of booting the app yourself.\n"
+    "\n\nvalidate_app checks the app: call it after your edits. Boot the app yourself "
+    "only if you change the backend.\n"
 )
 
 def build_system_prompt(

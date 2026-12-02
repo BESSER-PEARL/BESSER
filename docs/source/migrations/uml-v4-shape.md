@@ -833,13 +833,17 @@ The Python transition normalizer (`_normalise_agent_transitions` in
 same fallthrough order:
 
 1. If `transitionType === 'custom'` **or** legacy `condition === 'custom_transition'`
-   **or** `custom.event` non-empty/`custom.condition` non-empty: emit
-   `transitionType: 'custom'` with `custom` filled.
+   **or** `custom.event` non-empty and not `"None"`/`custom.condition` non-empty: emit
+   `transitionType: 'custom'` with `custom` filled. The conditions come from
+   `custom.condition`, else a top-level `conditions` or list-valued `condition`,
+   else `customConditions`, else the nested `conditionValue.conditions`.
 2. Else: emit `transitionType: 'predefined'` with `predefined` filled.
 3. Inside `predefined`, the type comes from
    `predefined.predefinedType ?? predefinedType ?? (legacy condition string) ?? 'when_intent_matched'`.
 4. `intentName` / `variable`/`operator`/`targetValue` / `fileType` extracted
-   per the per-type rules above.
+   per the per-type rules above. A missing `intentName` (`when_intent_matched`)
+   or `fileType` (`when_file_received`) falls back to a string
+   `predefined.conditionValue`, then a string top-level `conditionValue`.
 
 ### Mapping rules (AgentDiagram)
 

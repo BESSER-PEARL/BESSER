@@ -530,7 +530,8 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
         is_custom = (
             ndata.get("transitionType") == "custom"
             or ndata.get("condition") == "custom_transition"
-            or (isinstance(custom.get("event"), str) and custom.get("event"))
+            # The editor leaves an idle ``custom: {event: "None"}`` on predefined transitions.
+            or (isinstance(custom.get("event"), str) and custom.get("event") not in ("", "None"))
             or (isinstance(custom.get("condition"), list) and any(
                 isinstance(c, str) and c.strip() for c in custom["condition"]
             ))
@@ -549,6 +550,12 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
                 or "None"
             )
             cond = custom.get("condition")
+            if not (isinstance(cond, list) and cond):
+                # Older shapes keep the conditions on the edge data, as development read them.
+                cond = next(
+                    (c for c in (ndata.get("conditions"), ndata.get("condition")) if isinstance(c, list) and c),
+                    cond,
+                )
             if not isinstance(cond, list):
                 cond = ndata.get("customConditions")
             if not isinstance(cond, list):
@@ -575,10 +582,20 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
                 or "when_intent_matched"
             )
             block = {"predefinedType": predefined_type}
+            # An intent name or file type stored only as ``conditionValue`` (older
+            # shapes) still names it, as on development.
+            legacy_value = next(
+                (v for v in (predefined.get("conditionValue"), ndata.get("conditionValue")) if isinstance(v, str) and v),
+                None,
+            )
             intent_name = predefined.get("intentName") or ndata.get("intentName")
+            if not intent_name and predefined_type == "when_intent_matched":
+                intent_name = legacy_value or intent_name
             if intent_name is not None:
                 block["intentName"] = intent_name
             file_type = predefined.get("fileType") or ndata.get("fileType")
+            if not file_type and predefined_type == "when_file_received":
+                file_type = legacy_value or file_type
             if file_type is not None:
                 block["fileType"] = file_type
             form_gui_id = predefined.get("formGuiId") or ndata.get("formGuiId")

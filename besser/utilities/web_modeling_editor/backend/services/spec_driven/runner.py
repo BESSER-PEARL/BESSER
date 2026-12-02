@@ -1546,6 +1546,8 @@ class SmartGenerationRunner:
         # The seed recipe's ``open_items``, which this run's recipe carries on.
         self._seed_open_items: Any = None
         self._seed_requirements: Optional[dict] = None
+        # A cancel stopped Phase 2 or Phase 3 before every check ran; set before packaging.
+        self._cancel_cut_work = False
         # Text files the run delivers line for line as it started (from the attribution states).
         self._unchanged_files: set[str] = set()
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
@@ -2849,6 +2851,7 @@ class SmartGenerationRunner:
             cancelled = self._facts.stopped_by == run_record.CANCELLED
             cut_by_cancel = (cancelled and exited_cleanly
                              and bool(getattr(orchestrator, "_phase3_interrupted", True)))
+            self._cancel_cut_work = cut_by_cancel or (cancelled and not exited_cleanly)
             if cut_by_cancel:
                 incomplete = True
                 incomplete_reason_msg = " ".join(filter(None, (self._facts.stop_message, incomplete_reason_msg)))
@@ -3077,8 +3080,9 @@ class SmartGenerationRunner:
             agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
         # Without the report's states nothing is known closed: the seed's ledger stays as it was.
-        # A cancelled edit checked nothing to the end, so it leaves both of its seed's ledgers as they were.
-        cancelled = self._seeded and self._facts.stopped_by == run_record.CANCELLED
+        # An edit a cancel cut short checked nothing to the end, so it leaves both of its seed's ledgers as
+        # they were. A cancel that came after every check ran changes nothing here.
+        cancelled = self._seeded and self._cancel_cut_work
         recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
                                                   self._seed_open_items, self.run_id)
                                 if states is not None and not cancelled else self._seed_open_items)

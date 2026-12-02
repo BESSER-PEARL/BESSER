@@ -752,6 +752,49 @@ def test_a_cancelled_edit_leaves_the_requirements_and_open_items_of_its_seed_as_
     assert written[runner_module.CARRIED_REQUIREMENTS] == carried and written["open_items"] == open_items
 
 
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_a_cancel_keeps_the_seed_ledger_only_when_it_cut_the_edit_short(tmp_path, monkeypatch, interrupted):
+    """Review of a7e894b61: a cancel that landed after Phase 3 had finished every check still restored
+    the seed's open items and requirements, so what the finished edit built and checked was dropped."""
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _BlockedOrchestrator)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    monkeypatch.setattr(_BlockedOrchestrator, "interrupted", interrupted)
+    monkeypatch.setattr(_BlockedOrchestrator, "severity", "warning")
+    monkeypatch.setattr(_BlockedOrchestrator, "prefix", "validation unverified: the boot check")
+    base_dir = _make_base_dir(tmp_path)
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    open_items = [{"id": "oi-0123456789ab", "kind": "requirement", "state": "not_met",
+                   "what": "Orders list their items", "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    recipe.update({"instructions": "build the shop", "open_items": open_items,
+                   "requirements": [{"id": 1, "text": "Orders list their items", "kind": "data", "status": "missing"}]})
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    base_id = "a" * 32
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    _BlockedOrchestrator.stop_reason, _BlockedOrchestrator.cancel = "completed", asyncio.Event()
+    try:
+        runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id), runtime=current_runtime(),
+                                       base_run_id=base_id, mode="modify",
+                                       reserved_cancel_event=_BlockedOrchestrator.cancel)
+        done = _parse(asyncio.run(seed._collect_frames(runner))[-1])
+    finally:
+        _BlockedOrchestrator.cancel = None
+
+    assert (done["cancelled"], done["incomplete"]) == (True, interrupted)
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        written = json.load(fh)
+    if interrupted:
+        assert written["open_items"] == open_items and runner_module.CARRIED_REQUIREMENTS in written
+    else:
+        # Every check ran to the end: this edit's ledger stands.
+        assert runner_module.CARRIED_REQUIREMENTS not in written
+        seed_item = next(i for i in written["open_items"] if i["id"] == "oi-0123456789ab")
+        assert (seed_item["state"], seed_item["closed_in_run"]) == ("closed", runner.run_id)
+
+
 def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(tmp_path, orchestrator):
     """Review of 66d22b100: completed_unverified with 0 changed files became no_change, and
     BESSER_GENERATION.md lost its '- Not verified:' line."""

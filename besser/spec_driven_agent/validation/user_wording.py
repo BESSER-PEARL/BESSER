@@ -53,6 +53,8 @@ GROUP_SENTENCES = {
     "task_unconfirmed": "{n} planned changes could not be confirmed as done.",
     "task_incomplete": "{n} planned changes are not done.",
     "workflow_failed": "{n} test workflows ran and failed: {subjects}.",
+    "screens_unchecked": "Part of the app's screens could not be checked in a browser ({n} findings); the run's "
+                         "detailed report says what was not covered.",
     "no_create_screen": "The user interface offers no way to create: {subjects}.",
     "operation_missing": "{n} operations of the model are not implemented: {subjects}.",
     "record_not_shown": "For {n} kinds of record created through the app's API, the record's text was not found "
@@ -331,7 +333,7 @@ def user_finding(message: str) -> Finding:
                        "page text or form fields of any screen that was opened.", "record_not_shown", entity)
     if _SCREEN_COVERAGE.match(text):
         return Finding("Part of the app's screens could not be checked in a browser; the run's detailed report "
-                       "says what was not covered.")
+                       "says what was not covered.", "screens_unchecked")
     if screens := _SCREENS_NOT_RUN.match(text):
         return Finding(f"Not run: opening the app's screens in a browser ({plain_reason(screens.group('reason'))}), "
                        "so they are not covered.")

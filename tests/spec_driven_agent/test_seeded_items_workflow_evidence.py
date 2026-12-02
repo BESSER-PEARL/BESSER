@@ -128,3 +128,15 @@ def test_an_edit_does_not_seed_again_a_rule_item_the_previous_run_verified(orch,
     orch._modify_mode = True
     texts = [task["text"] for task in orch._deterministic_gap_tasks() if isinstance(task, dict)]
     assert (RULE_ITEM in texts) is seeded
+
+
+def test_an_item_an_edit_did_not_seed_again_stays_settled_for_the_next_edit(orch, tmp_path):
+    (tmp_path / ".besser_recipe.json").write_text(json.dumps({"tasks": [
+        {"id": 1, "text": RULE_ITEM, "done": True, "verification": "verified"}]}), encoding="utf-8")
+    orch._modify_mode = True
+    orch._deterministic_gap_tasks()
+    orch._save_recipe("rename a field", elapsed=1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert RULE_ITEM not in [task["text"] for task in recipe["tasks"]]
+    assert recipe["settled_checklist_items"] == [RULE_ITEM]
+    assert RULE_ITEM not in [task["text"] for task in orch._deterministic_gap_tasks() if isinstance(task, dict)]

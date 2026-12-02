@@ -811,6 +811,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._carried_seed_workflows: list[dict] = []
         # Those replayed on the delivered tree and passing, as ``_api_scenarios`` records: evidence too.
         self._replayed_seed_workflows: list[dict] = []
+        # The harness's checklist items an earlier run verified that this edit does not seed again.
+        self._settled_seed_items: list[str] = []
         # Model-sync during modify (class-diagram only). When a
         # ``modify()`` instruction implies new domain entities (e.g. "add
         # authentication" → a ``User`` class), ``_derive_and_apply_model_deltas``
@@ -4436,8 +4438,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Only a passing workflow's checked result verifies these two kinds of item (see
         # _collect_task_issues). An edit does not seed again one the previous run verified.
         settled = self._seed_verified_tasks() if self._modify_mode else frozenset()
+        rules = self._unenforced_rule_tasks()
+        self._settled_seed_items = [text for text in rules if text in settled]
         tasks.extend({"text": text, "unchecked": True, "evidence": lambda text=text: self._rule_refusal_seen(text)}
-                     for text in self._unenforced_rule_tasks() if text not in settled)
+                     for text in rules if text not in settled)
         if not self._modify_mode and self._scaffold_family() == "fastapi":
             tasks.extend({"text": text, "unchecked": True, "evidence": self._derived_attributes_read}
                          for text in derived_attribute_tasks(self.domain_model))
@@ -6696,6 +6700,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "adaptive_budget_applied": self._adaptive_budget_applied,
             # Items the model declined as not requested (task_list drop) with
             # its stated reasons: the reviewer sees what was NOT built and why.
+            # Kept for the next edit, which does not seed them either.
+            "settled_checklist_items": self._settled_seed_items,
             "dropped_tasks": [
                 {"id": t["id"], "text": t["text"], "reason": t["dropped"]}
                 for t in getattr(self.executor, "_tasks", []) if t.get("dropped")

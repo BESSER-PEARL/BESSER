@@ -745,13 +745,16 @@ class ModifyRunMixin:
         return "\n".join(lines)
 
     def _seed_verified_tasks(self) -> frozenset[str]:
-        """The texts of the previous run's checklist items a check verified. An item of the same
-        text describes the same rule of an unchanged model, so an edit need not do it again."""
+        """The texts of the previous run's checklist items a check verified, and of those it
+        carried as verified by an earlier run. An item of the same text describes the same
+        rule of an unchanged model, so an edit need not do it again."""
         recipe = load_recipe(self.output_dir)
-        tasks = recipe.get("tasks") if isinstance(recipe, dict) else None
-        return frozenset(task["text"] for task in tasks or [] if isinstance(task, dict)
-                         and isinstance(task.get("text"), str) and task.get("done") is True
-                         and not task.get("dropped") and task.get("verification") == "verified")
+        recipe = recipe if isinstance(recipe, dict) else {}
+        carried = recipe.get("settled_checklist_items")
+        return frozenset([task["text"] for task in recipe.get("tasks") or [] if isinstance(task, dict)
+                          and isinstance(task.get("text"), str) and task.get("done") is True
+                          and not task.get("dropped") and task.get("verification") == "verified"]
+                         + [text for text in carried or [] if isinstance(text, str)])
 
     def _load_previous_verdicts(self) -> list[dict] | None:
         """The seed recipe's requirement verdicts on the seeded tree (see

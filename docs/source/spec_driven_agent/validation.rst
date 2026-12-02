@@ -728,7 +728,8 @@ Findings are classified into three severities:
        expected a refusal and got one whose body names the rule, and a read, on
        the class's routes, of each derived attribute with a value other than
        null and its default that no request of the workflow sent. An edit does
-       not seed again a rule item whose identical text the previous run verified. It is
+       not seed again a rule item whose identical text the previous run verified,
+       and records it in the recipe's ``settled_checklist_items`` for the next edit. It is
        not confirmed (below); on a fix run it is not promoted to the reported
        failure even when it names the reported entity. A
        missing behavior behind it is still caught by the build, startup and

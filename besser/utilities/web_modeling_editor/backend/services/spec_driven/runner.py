@@ -594,6 +594,10 @@ def run_summary_markdown(
         why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
         if unverified and why:
             lines.append(f"- Not verified: {one_line(why)}")
+        if run.get("workflows_run") == 0 and recipe.get("requirements"):
+            # Not a class of checks the outcome counts (the startup check may still have run the app).
+            lines.append("- Not run: no test workflow ran against the app, so no requirement was confirmed "
+                         "by running it")
         if run.get("outcome") == run_record.NO_CHANGE:
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):

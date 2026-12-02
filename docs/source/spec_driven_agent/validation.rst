@@ -870,6 +870,12 @@ stays reserved for a known defect. The classes are:
 - *build*: a frontend with a ``package.json`` that was never built (its
   dependencies were not installed, or a limit stopped it).
 
+A run in which no API workflow ran is not one of these classes: the startup
+check may still have booted the app and created records. Such a run can end
+``completed``, its run record's ``workflows_run`` is 0, and
+``BESSER_GENERATION.md`` says "Not run: no test workflow ran against the app, so
+no requirement was confirmed by running it".
+
 A class the server has switched off (the requirements ledger, the startup check,
 the build check or shell tools) has no evidence on any run there. It is reported
 apart, as ``configured_off`` in the run record and in the ``done`` event's

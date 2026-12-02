@@ -759,3 +759,17 @@ def test_the_trace_records_copy_of_the_run_is_redacted_like_the_recipe(orchestra
         record = fh.read()
     assert "Library" in record and key not in record
 
+
+
+def test_the_section_counts_the_workflows_that_ran_against_the_app():
+    """Run e7f2b1ad's section said ``completed`` and nothing about workflows: none had run."""
+    orchestrator = SimpleNamespace(_api_scenarios={
+        "named:create": {"report": {"status": "passed"}},
+        "named:refuse": {"report": {"status": "failed"}},
+        "named:offline": {"report": {"status": "unverified"}},
+    })
+    section = run_record.run_section(run_record.RunFacts(), orchestrator, provider="openai", models=[],
+                                     request_chars=1)
+    assert section["workflows_run"] == 2
+    assert run_record.run_section(run_record.RunFacts(), SimpleNamespace(), provider="openai", models=[],
+                                  request_chars=1)["workflows_run"] == 0

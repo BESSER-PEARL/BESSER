@@ -107,3 +107,19 @@ def test_a_packaged_backend_says_where_its_run_instructions_are(tmp_path):
 
 def test_the_summary_points_to_no_readme_that_is_not_there():
     assert not [line for line in run_summary_markdown({}, VerificationReport()) if "README" in line]
+
+
+def test_a_run_no_workflow_ran_against_says_so_where_it_is_summarised():
+    """Run e7f2b1ad (2026-12-02) ended ``completed``: the startup check booted the app and
+    created records, so no class of checks was empty. No API workflow ran, though, so none of
+    its 21 requirements was confirmed by running the app; only the report's list said so."""
+    requirement = {"id": 1, "text": "Recommendation has a title", "status": "implemented"}
+    run = {"mode": "generate", "mode_reason": "fresh project", "stopped_by": "finished",
+           "outcome": "completed", "workflows_run": 0}
+    text = "\n".join(run_summary_markdown({"requirements": [requirement], "run": run}, VerificationReport()))
+    assert ("- Not run: no test workflow ran against the app, so no requirement was confirmed "
+            "by running it") in text
+
+    ran = "\n".join(run_summary_markdown(
+        {"requirements": [requirement], "run": {**run, "workflows_run": 1}}, VerificationReport()))
+    assert "Not run:" not in ran

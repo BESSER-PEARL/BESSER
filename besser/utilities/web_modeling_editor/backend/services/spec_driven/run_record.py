@@ -322,6 +322,13 @@ def _files(tool_calls: list) -> tuple[int, int]:
     return len(written), len(edited - written)
 
 
+def workflows_run(scenarios) -> int:
+    """The API workflows that ran against the app (passed or failed); the others could not be run.
+    No requirement is confirmed by running the app without one; the outcome does not count it."""
+    return sum(1 for scenario in scenarios or ()
+               if isinstance(scenario, dict) and (scenario.get("report") or {}).get("status") in ("passed", "failed"))
+
+
 def _generator_calls(tool_calls: list) -> list[dict]:
     """Each generator call that succeeded, with the options it was called with (the tool log's redacted input)."""
     return [{"tool": call["tool"], "generator_id": _GENERATOR_IDS[call["tool"]],
@@ -408,6 +415,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "changed_files": facts.changed_files,
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
                          for kind, reason, off in facts.not_verified],
+        "workflows_run": workflows_run((getattr(orchestrator, "_api_scenarios", None) or {}).values()),
         "lines": facts.lines,
         "attribution": dict(facts.attribution),
         "besser_version": get_besser_version(),

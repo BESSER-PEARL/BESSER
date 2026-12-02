@@ -734,6 +734,10 @@ keys, always in this order:
   another entry and no blocker ends ``completed_unverified``, and its
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
+- ``workflows_run``: the API workflows that ran against the app (passed or
+  failed). 0 means no requirement was confirmed by running the app; the outcome
+  does not count it (see :ref:`spec-driven-not-verified`), and
+  ``BESSER_GENERATION.md`` then has a *Not run* line.
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
   Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``,
   ``package_manager``, ``ai_external``, and ``ai_this_run`` (the part of ``ai``

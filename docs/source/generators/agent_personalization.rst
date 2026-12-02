@@ -216,7 +216,7 @@ backend also exposes two endpoints that **recommend** a configuration from a
 :doc:`user profile <../buml_language/model_types/user_diagram>`.
 
 Rule-based manual mapping
-^^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The manual mapping lives in
 ``besser/utilities/web_modeling_editor/backend/services/utils/agent_config_manual_mapping_utils.py``.
@@ -239,7 +239,7 @@ merged onto the defaults via ``merge_dicts``. This backend is deterministic
 and does not require an OpenAI key.
 
 LLM-based recommendation
-^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 The LLM backend sends the normalised user-profile document, the allowed values,
 the default configuration, and an optional ``currentConfig`` to an OpenAI model

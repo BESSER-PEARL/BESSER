@@ -200,8 +200,9 @@ Personalization rules
 A profile can carry **personalization rules**: how the agent and the generated
 GUI should change for the users it describes. Rules are authored in the editor
 on the ``User`` box (the whole profile), on other boxes, and on single
-attribute rows. Each element stores a ``personalization`` object with these
-sections, all optional:
+attribute rows. Each one stores a ``personalization`` object (in the v4 diagram,
+``data.personalization`` of a box node and ``personalization`` of a row in its
+``data.attributes``) with these sections, all optional:
 
 - ``presentation`` — agent presentation (language, ``conversationalTone``,
   ``explanationStyle``, ``languageComplexity``, ``sentenceLength``,

@@ -61,6 +61,14 @@ _CHARTS = (LineChart, BarChart, PieChart, RadarChart, RadialBarChart)
 # DataBinding.endpoint; tables, maps and forms also write back through the
 # class's CRUD API and keep it.
 _ENDPOINT_READERS = (*_CHARTS, MetricCard)
+# Web fonts personalization can choose (the editor's READABILITY_FONT_STYLESHEETS), by the
+# family names that need them. index.html links only those the GUI uses.
+_PERSONALIZATION_FONT_STYLESHEETS = (
+    (("Atkinson Hyperlegible", "Lexend", "Fredoka"),
+     "https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700"
+     "&family=Lexend:wght@400;700&family=Fredoka:wght@400;700&display=swap"),
+    (("OpenDyslexic",), "https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.3.0/index.css"),
+)
 
 
 def _enum_options(enumeration: Enumeration) -> List[str]:
@@ -78,6 +86,12 @@ class GuiSerializationMixin:
         # Get used component types for conditional rendering in templates
         used_component_types = self._get_used_component_types()
 
+        styles_text = f"{components_payload} {styles_payload} {getattr(self.gui_model, 'stylesheet', '')}".lower()
+        font_stylesheets = [
+            href for families, href in _PERSONALIZATION_FONT_STYLESHEETS
+            if any(family.lower() in styles_text for family in families)
+        ]
+
         return {
             "model": self.gui_model,
             "components_json": self._to_pretty_json(components_payload),
@@ -89,6 +103,7 @@ class GuiSerializationMixin:
             "all_table_fields": all_table_fields,
             "used_components": used_component_types,
             "app_title": self._humanize(self.app_name) or "BESSER App",
+            "font_stylesheets": font_stylesheets,
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -1204,6 +1219,14 @@ class GuiSerializationMixin:
             layout = styling.layout
         if layout:
             style.update(self._extract_layout_style(layout))
+
+        # React inline styles do not accept "!important" (the declaration is
+        # dropped by the browser). Personalized variants store sizes, fonts and
+        # line heights with that flag, so strip it here for every property.
+        style = {
+            key: (value.replace(" !important", "").replace("!important", "").strip() if isinstance(value, str) else value)
+            for key, value in style.items()
+        }
 
         return self._filter_style(style)
 

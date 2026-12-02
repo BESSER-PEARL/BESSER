@@ -101,8 +101,12 @@ class WebAppGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None,
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
-                 agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None):
+                 agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
+                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None):
         super().__init__(model, output_dir)
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
+        self.read_aloud_budget = read_aloud_budget
         self.gui_model = gui_model
         self.app_name = app_name
         self.link_agent_database = link_agent_database
@@ -169,7 +173,9 @@ class WebAppGenerator(GeneratorInterface):
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder
         frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name)
+        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
+                                  read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
+                                  read_aloud_budget=self.read_aloud_budget)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 

@@ -13,6 +13,8 @@ import subprocess
 
 from fastapi import HTTPException
 
+from besser.generators.agents.agent_personalization import MissingOpenAIKeyError
+
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConfigurationError,
     ConversionError,
@@ -47,8 +49,8 @@ def handle_endpoint_errors(endpoint_name: str):
         * ``ValidationError``  -> HTTP 400
         * ``GenerationError``  -> HTTP 500
         * ``UpstreamError``    -> its ``status_code`` (an external service failed)
-        * ``ConfigurationError`` -> HTTP 500 (server set-up, e.g. a missing
-          optional dependency), with its message
+        * ``ConfigurationError`` / ``MissingOpenAIKeyError`` -> HTTP 500 (server
+          set-up, e.g. a missing optional dependency or API key), with its message
         * ``subprocess.TimeoutExpired`` -> HTTP 504 (a generator's child process
           ran past ``BESSER_GENERATOR_SUBPROCESS_TIMEOUT``)
         * ``HTTPException``    -> re-raised as-is
@@ -83,7 +85,7 @@ def handle_endpoint_errors(endpoint_name: str):
             except UpstreamError as exc:
                 logger.warning("Upstream error in %s: %s", endpoint_name, exc)
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-            except ConfigurationError as exc:
+            except (ConfigurationError, MissingOpenAIKeyError) as exc:
                 logger.error("Configuration error in %s: %s", endpoint_name, exc)
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             except subprocess.TimeoutExpired as exc:
@@ -119,7 +121,7 @@ def handle_endpoint_errors(endpoint_name: str):
             except UpstreamError as exc:
                 logger.warning("Upstream error in %s: %s", endpoint_name, exc)
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-            except ConfigurationError as exc:
+            except (ConfigurationError, MissingOpenAIKeyError) as exc:
                 logger.error("Configuration error in %s: %s", endpoint_name, exc)
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             except subprocess.TimeoutExpired as exc:

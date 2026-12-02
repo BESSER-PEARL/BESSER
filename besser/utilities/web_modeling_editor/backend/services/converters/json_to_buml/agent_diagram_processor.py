@@ -6,6 +6,9 @@ import logging
 import operator
 from typing import Optional
 
+from besser.utilities.web_modeling_editor.backend.constants.personalization_languages import (
+    PERSONALIZATION_LANGUAGE_CODES,
+)
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.condition_code import (
     rename_condition_function,
 )
@@ -374,15 +377,7 @@ def process_agent_diagram(json_data, warnings: Optional[list] = None):
         # Use deep-translator's GoogleTranslator for free translation
         if not lang or lang == 'none':
             return text
-        lang_map = {
-            'none': 'auto',
-            'english': 'en',
-            'french': 'fr',
-            'german': 'de',
-            'spanish': 'es',
-            'luxembourgish': 'lb',
-            'portuguese': 'pt',
-        }
+        lang_map = {'none': 'auto', **PERSONALIZATION_LANGUAGE_CODES}
         target_lang = lang_map.get(lang.lower()) if isinstance(lang, str) else None
         if not target_lang:
             return text

@@ -109,7 +109,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   existing repository, which keeps the repository's other files, builds on the
   repository's attribution state and ``.agent-trace/`` folder: the state keeps
   the authors of the files the deploy does not write, and ``index.json`` lists
-  every record.
+  every record. When GitHub cannot return them, the deploy still goes through
+  but writes no record and no ``BESSER-Run`` trailer, leaving the repository's
+  records as they were.
 - A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
   the model the run built from (``buml/`` and ``.besser/project.json``, as a
   push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",

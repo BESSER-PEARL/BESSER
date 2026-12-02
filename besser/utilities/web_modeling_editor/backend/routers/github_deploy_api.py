@@ -315,10 +315,11 @@ async def deploy_webapp_to_github(
                         deployment_type="chatbot",
                         description=body.get("description", ""),
                     ))
-                if reused_repo:
-                    await repo_model.fetch_attribution_records(github, username, repo_name, default_branch, temp_dir)
+                records_read = not reused_repo or await repo_model.fetch_attribution_records(
+                    github, username, repo_name, default_branch, temp_dir)
+                # Records built from this deploy's files alone would replace the repo's on push.
                 generation_id = repo_model.write_generation_record(
-                    temp_dir, "agent", {"target": deploy_target}, push_written=("README.md",))
+                    temp_dir, "agent", {"target": deploy_target}, push_written=("README.md",)) if records_read else None
 
                 if custom_commit_message:
                     commit_message = custom_commit_message
@@ -503,10 +504,11 @@ async def deploy_webapp_to_github(
                     deployment_type="webapp",
                     description=body.get("description", ""),
                 ))
-            if reused_repo:
-                await repo_model.fetch_attribution_records(github, username, repo_name, default_branch, temp_dir)
+            records_read = not reused_repo or await repo_model.fetch_attribution_records(
+                github, username, repo_name, default_branch, temp_dir)
+            # Records built from this deploy's files alone would replace the repo's on push.
             generation_id = repo_model.write_generation_record(
-                temp_dir, "web_app", {"target": deploy_target}, push_written=("README.md",))
+                temp_dir, "web_app", {"target": deploy_target}, push_written=("README.md",)) if records_read else None
 
             # Push code to repository
             if custom_commit_message:

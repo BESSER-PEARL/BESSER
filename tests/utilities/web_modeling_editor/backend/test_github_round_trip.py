@@ -1586,39 +1586,124 @@ def _status_error(code: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("GitHub error", request=request, response=httpx.Response(code, request=request))
 
 
-@pytest.mark.parametrize("failure", ["listing_500", "listing_unreachable", "record_unreadable"])
-def test_a_deploy_that_cannot_read_the_repos_records_records_its_own_generation(failure, tmp_path, caplog):
-    """The fallback of fetch_attribution_records: when GitHub cannot be read, nothing of the repo's
-    is copied (not half a folder), a warning is logged, and the deploy records its generation alone."""
+_RECORD_READ_FAILURES = ["listing_500", "listing_unreachable", "record_unreadable"]
+
+
+def _unreadable_records(monkeypatch, failure: str) -> None:
+    """GitHub answers everything but the repo's Agent Trace folder, which fails as ``failure`` says."""
     from besser.spec_driven_agent.state import agent_trace
 
-    class _UnreadableGitHub:
-        async def get_repository_contents(self, owner, repo, path, branch="main"):
-            if failure == "listing_500":
-                raise _status_error(500)
-            if failure == "listing_unreachable":
-                raise httpx.ConnectError("GitHub is unreachable")
-            return [{"type": "file", "name": "r" * 32 + ".json"}]
+    list_contents, read_file = GitHubService.get_repository_contents, GitHubService.get_file_content
 
-        async def get_file_content(self, owner, repo, path, branch="main"):
-            if path.startswith(agent_trace.TRACE_DIRNAME):
-                raise httpx.ReadTimeout("GitHub did not answer")
-            return {"content": "{}"}
+    async def get_repository_contents(self, owner, repo, path="", branch="main"):
+        if path == agent_trace.TRACE_DIRNAME and failure == "listing_500":
+            raise _status_error(500)
+        if path == agent_trace.TRACE_DIRNAME and failure == "listing_unreachable":
+            raise httpx.ConnectError("GitHub is unreachable")
+        return await list_contents(self, owner, repo, path, branch)
 
+    async def get_file_content(self, owner, repo, path, branch="main", ref=None):
+        if path.startswith(f"{agent_trace.TRACE_DIRNAME}/") and failure == "record_unreadable":
+            raise httpx.ReadTimeout("GitHub did not answer")
+        return await read_file(self, owner, repo, path, branch, ref)
+
+    monkeypatch.setattr(GitHubService, "get_repository_contents", get_repository_contents)
+    monkeypatch.setattr(GitHubService, "get_file_content", get_file_content)
+
+
+@pytest.mark.parametrize("failure", _RECORD_READ_FAILURES)
+def test_a_deploy_that_cannot_read_the_repos_records_leaves_them_as_they_are(failure, github, monkeypatch,
+                                                                            tmp_path, caplog):
+    """Review of #858: when GitHub could not be read, the deploy wrote a state and an index built from
+    its own files alone, and the push replaced the repo's: the run's src/app.py lost its author and the
+    index lost the run's record. Now the deploy goes through and the repo's records stay as they were."""
+    from types import SimpleNamespace
+
+    class _Generator:
+        def __init__(self, agent_model, output_dir, **_kwargs):
+            self.output_dir = output_dir
+
+        def generate(self):
+            _write(self.output_dir, "agent.py", "# agent\n")
+
+    monkeypatch.setattr(github_deploy_api, "get_generator_info",
+                        lambda _name: SimpleNamespace(generator_class=_Generator))
+    repo = _repo_with_a_run_record(github, tmp_path)
+    before = {path: content for path, content in github.files(repo).items()
+              if path.startswith(".agent-trace/") or path == ".besser_attribution.json"}
+    _unreadable_records(monkeypatch, failure)
+    agent = {"id": "ag1", "title": "Helper", "model": {
+        "type": "AgentDiagram",
+        "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
+                     "s1": {"id": "s1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []}},
+        "relationships": {"t": {"type": "AgentStateTransitionInit", "name": "",
+                                "source": {"element": "init"}, "target": {"element": "s1"}}},
+    }}
+    with caplog.at_level("WARNING"):
+        r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+            "name": "Helper", "diagrams": {"AgentDiagram": [agent]}, "currentDiagramIndices": {"AgentDiagram": 0},
+            "deploy_config": {"target": "agent", "repo_name": "library", "use_existing": True},
+        })
+
+    assert r.status_code == 200, r.text
+    after = github.files(repo)
+    assert "agent.py" in after
+    assert {path: content for path, content in after.items()
+            if path.startswith(".agent-trace/") or path == ".besser_attribution.json"} == before
+    assert "library" in caplog.text
+
+
+@pytest.mark.parametrize("failure", _RECORD_READ_FAILURES)
+def test_records_that_cannot_be_read_are_reported_and_not_copied(failure, github, monkeypatch, tmp_path, caplog):
+    """Not half a folder: on any failure nothing of the repo's is copied, and the caller is told."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    _repo_with_a_run_record(github, tmp_path)
+    _unreadable_records(monkeypatch, failure)
     workdir = str(tmp_path / "deploy")
     _write(workdir, "backend/main.py", "# backend\n")
     with caplog.at_level("WARNING"):
-        asyncio.run(repo_model.fetch_attribution_records(_UnreadableGitHub(), "ana", "library", "main", workdir))
+        read = asyncio.run(repo_model.fetch_attribution_records(
+            GitHubService("token"), "ana", "library", "main", workdir))
+    assert read is False
     assert not os.path.exists(os.path.join(workdir, agent_trace.ATTRIBUTION_FILENAME))
     assert not os.path.exists(os.path.join(workdir, agent_trace.TRACE_DIRNAME))
     assert "library" in caplog.text
 
-    generation_id = repo_model.write_generation_record(workdir, "web_app", {"target": "webapp"})
-    assert generation_id
-    assert sorted(os.listdir(os.path.join(workdir, agent_trace.TRACE_DIRNAME))) == [
-        f"{generation_id}.json", agent_trace.TRACE_INDEX_FILENAME]
-    state = agent_trace.AttributionState.load(workdir)
-    assert {state.contributors[i]["kind"] for i in state.files["backend/main.py"][1]} == {"generator"}
+
+def test_a_repo_with_no_records_reads_as_read(github, tmp_path):
+    """No .agent-trace folder and no state file is a repo nobody credited yet, not a failed read."""
+    github.create_repo("library", files={"README.md": "# Library\n"})
+    workdir = str(tmp_path / "deploy")
+    os.makedirs(workdir)
+    assert asyncio.run(repo_model.fetch_attribution_records(
+        GitHubService("token"), "ana", "library", "main", workdir)) is True
+    assert os.listdir(workdir) == []
+
+
+def test_a_repo_with_many_records_is_read_a_few_at_a_time(tmp_path):
+    """Review of #858: every record was read at once (asyncio.gather, no cap)."""
+    from besser.spec_driven_agent.state import agent_trace
+
+    names = [f"{i:032x}.json" for i in range(20)]
+    reading = {"now": 0, "peak": 0}
+
+    class _ManyRecords:
+        async def get_repository_contents(self, owner, repo, path, branch="main"):
+            return [{"type": "file", "name": name} for name in names]
+
+        async def get_file_content(self, owner, repo, path, branch="main"):
+            reading["now"] += 1
+            reading["peak"] = max(reading["peak"], reading["now"])
+            await asyncio.sleep(0.01)
+            reading["now"] -= 1
+            return {"content": "{}"}
+
+    workdir = str(tmp_path / "deploy")
+    os.makedirs(workdir)
+    assert asyncio.run(repo_model.fetch_attribution_records(_ManyRecords(), "ana", "library", "main", workdir))
+    assert sorted(os.listdir(os.path.join(workdir, agent_trace.TRACE_DIRNAME))) == sorted(names)
+    assert reading["peak"] <= 4
 
 
 @pytest.mark.parametrize("trailer", ["AI-Tool: /x", "AI-Tool:   /"])

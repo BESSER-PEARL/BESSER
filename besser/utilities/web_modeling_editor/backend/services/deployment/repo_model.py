@@ -380,14 +380,17 @@ def write_model_files(workdir: str, project_export: Optional[dict]) -> None:
 EDITOR_TOOL_NAME = "BESSER Web Modeling Editor"
 # A file of the repo's Agent Trace folder: a record or the index.
 _SAFE_TRACE_FILE = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
+# Record reads in flight at once: a repo gains one record per run, and GitHub limits bursts.
+_RECORD_READS_AT_ONCE = 4
 
 
-async def fetch_attribution_records(github, owner: str, repo: str, branch: str, workdir: str) -> None:
-    """Copy the repo's attribution state and Agent Trace folder into ``workdir``.
+async def fetch_attribution_records(github, owner: str, repo: str, branch: str, workdir: str) -> bool:
+    """Copy the repo's attribution state and Agent Trace folder into ``workdir``; False when they
+    could not be read (a repo with none reads fine).
 
     A push that keeps the repo's other files must extend these, not replace them with
-    ones that know only its own files. On failure nothing is copied and the push
-    writes them from its files alone, as before.
+    ones that know only its own files. On failure nothing is copied, and the caller
+    must not write records that would replace the repo's.
     """
     paths = [agent_trace.ATTRIBUTION_FILENAME]
     try:
@@ -395,23 +398,30 @@ async def fetch_attribution_records(github, owner: str, repo: str, branch: str, 
     except httpx.HTTPStatusError as exc:
         if exc.response is None or exc.response.status_code != 404:
             logger.warning("Could not list %s in %s/%s", agent_trace.TRACE_DIRNAME, owner, repo, exc_info=True)
-            return
+            return False
         listing = []
     except httpx.HTTPError:
         logger.warning("Could not list %s in %s/%s", agent_trace.TRACE_DIRNAME, owner, repo, exc_info=True)
-        return
+        return False
     paths += [f"{agent_trace.TRACE_DIRNAME}/{entry['name']}" for entry in listing
               if entry.get("type") == "file" and _SAFE_TRACE_FILE.fullmatch(str(entry.get("name")))]
+    reads = asyncio.Semaphore(_RECORD_READS_AT_ONCE)
+
+    async def read(path: str):
+        async with reads:
+            return await github.get_file_content(owner, repo, path, branch=branch)
+
     try:
-        found = await asyncio.gather(*(github.get_file_content(owner, repo, path, branch=branch) for path in paths))
+        found = await asyncio.gather(*(read(path) for path in paths))
     except (httpx.HTTPError, UnicodeDecodeError):
         logger.warning("Could not read the attribution records of %s/%s", owner, repo, exc_info=True)
-        return
+        return False
     for path, file_data in zip(paths, found):
         if file_data and isinstance(file_data.get("content"), str):
             target = os.path.join(workdir, *path.split("/"))
             os.makedirs(os.path.dirname(target), exist_ok=True)
             write_atomic_plain(target, file_data["content"], root=workdir, newline="")
+    return True
 
 
 def write_generation_record(workdir: str, generator: str, options: Mapping[str, object],

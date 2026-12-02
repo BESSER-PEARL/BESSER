@@ -840,7 +840,9 @@ A run whose only findings are not confirmed starts no fix attempt. The agent's
 report can corroborate what the running app did: a ``create``, ``action`` or
 ``runtime unverified:`` refusal that names what the user reported failing
 (``finding_matches_target``) is promoted to the reported failure, repaired, and
-keeps the run from claiming the failure fixed. It never corroborates "no
+keeps the run from claiming the failure fixed. What the report names is what the
+message itself names (a path, a handler, a model class); an entity only the
+routing call's ``reported_entity`` gave frames the run but promotes nothing. It never corroborates "no
 conclusion about the code" or "the check did not run": ``requirement
 unverified:``, ``validation unverified:``, ``task unverified:`` and the screen
 check's findings (``screen:``, ``screen warning:``, ``screens: not run``) are never

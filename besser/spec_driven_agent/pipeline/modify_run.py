@@ -967,7 +967,8 @@ class ModifyRunMixin:
             p for p in state.get("seed_llm_modified") or [] if isinstance(p, str))
         fix_target = state.get("fix_target")
         self._fix_target = (
-            ReportedTarget(**{**fix_target, "entities": tuple(fix_target.get("entities") or ())})
+            ReportedTarget(**{**fix_target, "entities": tuple(fix_target.get("entities") or ()),
+                              "stated": tuple(fix_target.get("stated") or ())})
             if isinstance(fix_target, dict) else None)
         self._is_fix_run = self._fix_target is not None
         self._previous_target = Target.from_payload(state.get("previous_target"))
@@ -1068,6 +1069,8 @@ class ModifyRunMixin:
         from besser.spec_driven_agent.planning.fix_target import finding_matches_target
 
         earlier = self._earlier_requirement_findings()
+        # Only what the report itself names ties a finding to it, not the routing call's guess.
+        stated = dataclasses.replace(self._fix_target, entities=self._fix_target.stated)
         promoted: list[ValidationIssue] = []
         for issue in issues:
             # A refusal the probe observed is corroborated when it matches what the user reported.
@@ -1075,7 +1078,7 @@ class ModifyRunMixin:
                 issue.severity != "blocker"
                 and issue.message not in earlier
                 and not issue.message.startswith(_NEVER_PROMOTED)
-                and finding_matches_target(issue.message, self._fix_target)
+                and finding_matches_target(issue.message, stated)
             ):
                 promoted.append(ValidationIssue(
                     "blocker",

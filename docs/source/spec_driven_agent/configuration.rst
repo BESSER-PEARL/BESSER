@@ -336,6 +336,20 @@ never changes: ``associations``, ``new_enumerations``,
 ``llm_error``, the ``error_code`` above. A failure and the elements added are also
 a line of the *This run* section of ``BESSER_GENERATION.md``.
 
+Every recipe also says, in ``model_drift``, what the delivered code has that the
+run's class model (after model sync) lacks, so a regeneration from the model would
+drop it. It compares the app's SQLAlchemy models (``sql_alchemy.py``: mapped
+classes, their columns other than relationships, foreign keys, the surrogate ``id``
+and the polymorphic discriminator, and enumerations) with the class model:
+``status`` (``found``, ``none``, ``not_checked`` or ``not_applicable``), on
+``found`` and ``none`` the lists ``classes``, ``attributes``
+(``Class.attribute``), ``enumerations`` and ``literals``
+(``Enumeration.LITERAL``), and on the other two a ``reason``
+(``no_sqlalchemy_models`` for another stack, ``failed``, ``no_class_diagram``).
+Drift that was found is a warning in the server log and a line of the *This run*
+section of ``BESSER_GENERATION.md``. Elements the model has and the code lacks
+are not drift: the model conformance check of a modify run reports those.
+
 Storage and lifecycle
 ---------------------
 

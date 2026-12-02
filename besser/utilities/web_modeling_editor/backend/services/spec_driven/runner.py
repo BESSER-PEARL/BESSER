@@ -487,6 +487,8 @@ def run_changes(recipe: dict) -> dict:
 
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
+# Elements the summary's model-drift line names; the recipe's ``model_drift`` has them all.
+_MAX_DRIFT_NAMES = 20
 # ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
 _MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of model elements",
                         "serialise_failed": "the updated class diagram could not be written"}
@@ -612,6 +614,14 @@ def run_summary_markdown(
                  if isinstance(sync.get(key), list) for name in sync[key]]
         if added:
             lines.append(f"- Model sync: added {', '.join(map(one_line, added))} to the class diagram")
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    differs = [name for key in ("classes", "attributes", "enumerations", "literals")
+               if isinstance(drift.get(key), list) for name in drift[key]]
+    if drift.get("status") == "found" and differs:
+        shown = ", ".join(map(one_line, differs[:_MAX_DRIFT_NAMES]))
+        more = f" and {len(differs) - _MAX_DRIFT_NAMES} more" if len(differs) > _MAX_DRIFT_NAMES else ""
+        lines.append(f"- Model drift: the code has {shown}{more}, which the class diagram lacks; "
+                     "regenerating from the model would drop them")
     if readme:
         lines.append("- How to run it: see `README.md`")
     lines.append(

@@ -527,13 +527,13 @@ have no safe place for one and are returned unchanged.
 Spec-Driven Agent
 ^^^^^^^^^^^^^^^^^
 
-Thirteen endpoints under ``/spec-driven/*`` back the
+Fourteen endpoints under ``/spec-driven/*`` back the
 :doc:`Spec-Driven Agent <spec_driven_agent/index>` -- the hybrid pipeline that
 runs a deterministic generator, lets an LLM customise its output, then validates
 and repairs the result: ``generate``, ``preview``, ``config``,
 ``runs/{run_id}``, ``runs/{run_id}/events``, ``runs/{run_id}/events.json``,
 ``resume/{run_id}``, ``cancel/{run_id}``, ``finish/{run_id}``, ``download/{run_id}``,
-``push-to-github``, ``import-github-run`` and ``import-generated-code``.
+``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``.
 
 They are documented once, with the agent, rather than twice: see
 :doc:`spec_driven_agent/api` for the endpoint table, the request contract, the

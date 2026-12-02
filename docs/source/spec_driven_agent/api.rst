@@ -76,6 +76,15 @@ Endpoints
      - GET
      - Download the generated ZIP/file (re-fetchable for
        ``BESSER_LLM_ARCHIVE_TTL_SECONDS``).
+   * - ``/spec-driven/download/{run_id}/model``
+     - GET
+     - The project model a modify run's model sync changed, for a run whose
+       ``done`` event carried ``updatedModel``: ``{"run_id", "project_export"}``,
+       where ``project_export`` is the generation request's project with the
+       class diagram model sync changed, the model the GitHub push writes to
+       ``buml/``. Kept, like the download, for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``
+       and served by any process that shares the run workspace; ``404`` when
+       the run is unknown or expired, or changed no model.
    * - ``/spec-driven/push-to-github``
      - POST
      - Push a finished run's code — plus the re-importable model under
@@ -445,6 +454,11 @@ SSE event types
        it (``class Category added from the request``, ``Recommendation.rating added
        from the request``, ``enumeration Status: Paused added from the request``)
        (modify runs).
+       ``updatedModel`` (additive) is set only when model sync changed the
+       model: ``url``, where to ``GET`` it (``/spec-driven/download/{run_id}/model``),
+       and ``changes``, what it adds (the ``modelChanges`` lines model sync
+       wrote). The editor offers it on the run card instead of loading it
+       unasked; an older editor ignores the field.
 
        ``blockerCount`` is 0 on a run cut short (by a limit, an error or a
        cancel). On an ``incomplete`` run it is the unresolved blockers. On a run

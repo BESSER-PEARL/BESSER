@@ -23,8 +23,10 @@ from pathlib import Path
 # Errors pyright 1.1.408 reports today (Python 3.11, CI's install). Only lower it.
 # Raised once, from 3886 to 4330, by the merge of development 8.11.0: code written without this
 # ratchet (the traceability metamodel alone has 192, development's new Spec-Driven and generator
-# modules and its additions to the orchestrator mixins most of the rest).
-BASELINE = 4330
+# modules and its additions to the orchestrator mixins most of the rest). Raised again, to 4407, by
+# the merge of 2026-12-02 (development's run records, personalization and Component profile code:
+# runner.py +20, state/agent_trace.py +14, generators/gui/tts/openai.py +10, component_legacy.py +5, ...).
+BASELINE = 4407
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

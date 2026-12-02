@@ -4320,9 +4320,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            # Server page templates are Django's pages, not a single-page app's.
-            return {"text": self._frontend_task_text(), "verify": self._has_frontend_files
-                    if self._scaffold_family() == "django" else self._has_script_frontend_files}
+            # Only a routed stack naming a script framework rules out server templates as its pages.
+            return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
+                    if routed_frontend_framework(self._unsupported_stack) else self._has_frontend_files}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))

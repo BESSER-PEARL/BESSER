@@ -107,7 +107,7 @@ def test_with_a_gui_model_the_item_is_unchanged(tmp_path):
     orch.gui_model = mock.sentinel.gui_model
     task = _task(orch)
     assert task["text"] == orch._FRONTEND_CHECKLIST_TASK
-    assert task["verify"] == orch._has_script_frontend_files
+    assert task["verify"] == orch._has_frontend_files
 
 
 def test_resume_reattaches_the_verifier_to_an_older_item_text(tmp_path, monkeypatch):

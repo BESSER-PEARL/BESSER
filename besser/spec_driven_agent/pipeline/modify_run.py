@@ -107,15 +107,24 @@ MODEL_SYNC_ERRORS = {
 }
 
 
-# What model sync never changes: it only adds classes the request implies.
-MODEL_SYNC_NOT_COVERED = ("attributes_of_existing_classes", "associations", "gui", "other_diagrams")
+# What model sync never changes: it only adds the classes, the attributes of existing classes
+# and the literals of existing enumerations the request implies.
+MODEL_SYNC_NOT_COVERED = ("associations", "new_enumerations", "changes_to_existing_elements", "gui",
+                          "other_diagrams")
+# The model-sync answer's lists, by the recipe key of the names each adds.
+_MODEL_SYNC_DELTAS = {"new_classes": "added_classes", "new_attributes": "added_attributes",
+                      "new_literals": "added_literals"}
 
 
-def model_sync_record(status: str, reason: str | None, added: list[str] | None = None, **extra) -> dict:
+def model_sync_record(status: str, reason: str | None, added: dict[str, list[str]] | None = None,
+                      **extra) -> dict:
     """The recipe's ``model_sync``. ``status``: ``synced``, ``skipped``, ``empty``, ``failed`` or
     ``not_applicable``; ``reason``: ``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
-    ``no_new_classes``, ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced)."""
-    return {"status": status, "reason": reason, "added_classes": list(added or []),
+    ``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced).
+    ``added`` holds the names added, by recipe key (``added_classes``: ``Class``,
+    ``added_attributes``: ``Class.attribute``, ``added_literals``: ``Enumeration.LITERAL``)."""
+    return {"status": status, "reason": reason,
+            **{key: list((added or {}).get(key) or []) for key in _MODEL_SYNC_DELTAS.values()},
             "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
 
 
@@ -410,7 +419,7 @@ class ModifyRunMixin:
         opening = [issue.message for issue in self._verify_workspace()]
         if self._seed_baseline is None and self._resume_messages is None:
             change = getattr(self, "_model_change", None)
-            unchanged = (not ((change is not None and change.changes) or self._model_sync_classes)
+            unchanged = (not ((change is not None and change.changes) or self._model_sync_deltas)
                          and self._seed_source_hashes == source_hashes(self.output_dir))
             self._seed_baseline = [*(opening if unchanged else []), *self._seed_recorded_issues]
         current = {self._seed_identity(issue) for issue in opening
@@ -544,7 +553,7 @@ class ModifyRunMixin:
         if not self._modify_mode or not gap_tasks:
             return True
         change = getattr(self, "_model_change", None)
-        if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_classes
+        if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_deltas
                 or self._seed_unresolved_issues
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
@@ -607,7 +616,7 @@ class ModifyRunMixin:
         newer generator's output, which the modify request did not ask for.
         """
         change = getattr(self, "_model_change", None)
-        if not ((change is not None and change.changes) or self._model_sync_classes):
+        if not ((change is not None and change.changes) or self._model_sync_deltas):
             return
         generator = self._seed_generator_used
         if not generator:
@@ -891,7 +900,7 @@ class ModifyRunMixin:
             "model_change": (
                 {**change.to_dict(), "base": change.base, "new": change.new} if change else None),
             # Model sync is an LLM call: its result is replayed, not asked again.
-            "model_sync_classes": self._model_sync_classes,
+            "model_sync_deltas": self._model_sync_deltas,
             "updated_project_export": self._updated_project_export,
             "model_sync_error": self._model_sync_error,
             "model_sync": self._model_sync,
@@ -930,10 +939,12 @@ class ModifyRunMixin:
         self._seed_dropped_rules = [
             i for i in state.get("seed_dropped_rules") or [] if isinstance(i, dict)]
         self._mark_rules_broken_by_model_change()
-        classes = state.get("model_sync_classes")
-        if isinstance(classes, list) and classes and self.domain_model is not None:
-            self._model_sync_classes = classes
-            self._apply_new_classes(classes)
+        deltas = state.get("model_sync_deltas")
+        if isinstance(state.get("model_sync_classes"), list):  # an older checkpoint: classes only
+            deltas = {"new_classes": state["model_sync_classes"]}
+        if isinstance(deltas, dict) and any(deltas.values()) and self.domain_model is not None:
+            self._model_sync_deltas = deltas
+            self._apply_model_deltas(deltas)
         export = state.get("updated_project_export")
         self._updated_project_export = export if isinstance(export, dict) else None
         self._model_sync_error = state.get("model_sync_error")
@@ -1159,7 +1170,8 @@ class ModifyRunMixin:
 
         Asks the orchestrator's LLM for genuinely-new domain entities
         implied by ``instructions`` (e.g. "add authentication" → a ``User``
-        class), applies them to ``self.domain_model`` IN PLACE, and
+        class), new attributes of existing classes and new literals of
+        existing enumerations, applies them to ``self.domain_model`` IN PLACE, and
         re-serialises an updated project export onto
         ``self._updated_project_export`` so the GitHub push writes
         ``buml/diagrams.json`` + ``buml/*.py`` from the UPDATED model.
@@ -1193,7 +1205,7 @@ class ModifyRunMixin:
 
         try:
             with self._traced_llm_call("model_deltas"):
-                new_classes = self._request_model_deltas(instructions)
+                deltas = self._request_model_deltas(instructions)
         except Exception as exc:
             logger.warning(
                 "modify: model-sync LLM call failed; proceeding without "
@@ -1203,20 +1215,19 @@ class ModifyRunMixin:
             self._model_sync = model_sync_record("failed", "llm_error", error_code=self._model_sync_error)
             return
 
-        if new_classes is None:
+        if deltas is None:
             logger.warning("modify: the model-sync answer called no tool; proceeding without model sync")
             self._model_sync = model_sync_record("failed", "no_answer")
             return
-        before = {c.name for c in self.domain_model.get_classes()}
-        added = self._apply_new_classes(new_classes) if new_classes else 0
-        if added == 0:
-            self._model_sync = model_sync_record("empty", "no_new_classes")
+        added_names = self._apply_model_deltas(deltas)
+        if not any(added_names.values()):
+            self._model_sync = model_sync_record("empty", "no_new_elements")
             return
-        self._model_sync_classes = new_classes
-        added_names = sorted({c.name for c in self.domain_model.get_classes()} - before)
+        self._model_sync_deltas = deltas
         self._model_sync = model_sync_record("synced", None, added_names)
 
-        logger.info("modify: model-sync added %d new class(es)", added)
+        logger.info("modify: model-sync added %s", "; ".join(
+            f"{key}: {', '.join(names)}" for key, names in added_names.items() if names))
 
         # Re-serialise the (now-mutated) model and slot it into the run's
         # original project export for the push path. A failure here still
@@ -1239,20 +1250,25 @@ class ModifyRunMixin:
             self._updated_project_export = None
             self._model_sync = model_sync_record("failed", "serialise_failed", added_names)
 
-    def _request_model_deltas(self, instructions: str) -> list[dict]:
-        """Structured LLM call returning ``new_classes`` implied by the edit.
+    def _request_model_deltas(self, instructions: str) -> dict | None:
+        """Structured LLM call returning the model elements the edit adds.
 
         Uses the same forced-tool structured-prediction infra as
-        ``_select_generator_structured``. Returns a (possibly empty) list
-        of ``{"name": str, "attributes": [{"name": str, "type": str}]}``,
-        or None when the answer called no tool.
+        ``_select_generator_structured``. Returns ``{"new_classes": [{"name",
+        "attributes": [{"name", "type"}]}], "new_attributes": [{"class", "name",
+        "type"}], "new_literals": [{"enumeration", "literals": [str]}]}`` (each list
+        possibly empty), or None when the answer called no tool.
         """
-        existing = sorted(c.name for c in self.domain_model.get_classes())
+        attribute = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "type": {"type": "string"}},
+            "required": ["name", "type"],
+        }
         delta_tool = {
             "name": "derive_model_deltas",
             "description": (
-                "Report genuinely-new domain entities the underlying data "
-                "MODEL should gain because of a modification request."
+                "Report the elements the underlying data MODEL should gain "
+                "because of a modification request."
             ),
             "input_schema": {
                 "type": "object",
@@ -1263,38 +1279,46 @@ class ModifyRunMixin:
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
-                                "attributes": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "name": {"type": "string"},
-                                            "type": {"type": "string"},
-                                        },
-                                        "required": ["name", "type"],
-                                    },
-                                },
+                                "attributes": {"type": "array", "items": attribute},
                             },
                             "required": ["name"],
                         },
                     },
+                    "new_attributes": {
+                        "type": "array",
+                        "description": "New attributes of EXISTING classes.",
+                        "items": {**attribute, "properties": {"class": {"type": "string"}, **attribute["properties"]},
+                                  "required": ["class", "name", "type"]},
+                    },
+                    "new_literals": {
+                        "type": "array",
+                        "description": "New values of EXISTING enumerations.",
+                        "items": {
+                            "type": "object",
+                            "properties": {"enumeration": {"type": "string"},
+                                           "literals": {"type": "array", "items": {"type": "string"}}},
+                            "required": ["enumeration", "literals"],
+                        },
+                    },
                 },
-                "required": ["new_classes"],
+                "required": ["new_classes", "new_attributes", "new_literals"],
             },
         }
         prompt = (
             "An existing app is being MODIFIED. The change is the user's newest message:\n\n"
             f"'{latest_user_message(instructions)}'\n\n"
             f"The conversation so far (context only):\n\n{user_request(instructions)}\n\n"
-            "The app's current domain model has these classes: "
-            f"{', '.join(existing) if existing else '(none)'}.\n\n"
-            "List ONLY genuinely NEW domain entities the MODEL should gain "
-            "because of this change — e.g. adding authentication implies a "
-            "User/Account entity with username/password/role. Do NOT repeat "
-            "entities that already exist. Return an EMPTY list if the change "
-            "is purely code-level (styling, responsiveness, routing, copy, "
-            "config, performance). An empty list is the common, expected "
-            "answer."
+            f"The app's current domain model:\n{self._model_sync_outline()}\n\n"
+            "Report ONLY what the MODEL must gain because of this change:\n"
+            "- new_classes: genuinely NEW domain entities, e.g. adding authentication "
+            "implies a User/Account entity with username/password/role. Do NOT repeat "
+            "classes that already exist.\n"
+            "- new_attributes: new attributes of EXISTING classes. type is one of str, int, "
+            "float, bool, date, datetime, time, or the name of an existing enumeration.\n"
+            "- new_literals: new values of EXISTING enumerations.\n"
+            "Leave every list EMPTY if the change is purely code-level (styling, "
+            "responsiveness, routing, copy, config, performance). Empty lists are the "
+            "common, expected answer."
         )
         planning_model = getattr(self.client, "planning_model", None)
         # The user's key may not reach the planning model: retry on the
@@ -1319,17 +1343,29 @@ class ModifyRunMixin:
             payload = getattr(block, "input", None) or (
                 block.get("input") if isinstance(block, dict) else None
             )
-            classes = (payload or {}).get("new_classes", [])
-            if isinstance(classes, list):
-                return classes
+            payload = payload if isinstance(payload, dict) else {}
+            if any(isinstance(payload.get(key), list) for key in _MODEL_SYNC_DELTAS):
+                return {key: payload[key] if isinstance(payload.get(key), list) else []
+                        for key in _MODEL_SYNC_DELTAS}
         return None
+
+    def _model_sync_outline(self) -> str:
+        """The class model as the model-sync prompt lists it: each class with its attributes,
+        each enumeration with its literals."""
+        classes = sorted(self.domain_model.get_classes(), key=lambda c: c.name)
+        enumerations = sorted(self.domain_model.get_enumerations(), key=lambda e: e.name)
+        lines = [f"- class {c.name}: {', '.join(sorted(a.name for a in c.attributes)) or '(no attributes)'}"
+                 for c in classes]
+        lines += [f"- enumeration {e.name}: {', '.join(sorted(lit.name for lit in e.literals))}"
+                  for e in enumerations]
+        return "\n".join(lines) or "(no classes)"
 
     def _model_deltas_call(self, prompt: str, tool: dict, model_override: str | None) -> dict:
         """The model-sync call, forcing ``tool``; asked again with ``tool_choice`` auto when the
         endpoint refuses a forced tool."""
         call = dict(
-            system=("You extract new domain-model entities implied by a code "
-                    "modification. Call derive_model_deltas with your answer."),
+            system=("You extract the domain-model elements a code modification "
+                    "adds. Call derive_model_deltas with your answer."),
             messages=[{"role": "user", "content": prompt}],
             tools=[tool],
             model_override=model_override,
@@ -1389,6 +1425,67 @@ class ModifyRunMixin:
                 continue
             existing_type_names.add(name)
             added += 1
+        return added
+
+    def _apply_model_deltas(self, deltas: dict) -> dict[str, list[str]]:
+        """Apply a model-sync answer to ``self.domain_model`` in place; the names added, by the
+        recipe key of ``model_sync``. Classes go first, so an attribute may name a new class."""
+        before = {c.name for c in self.domain_model.get_classes()}
+        self._apply_new_classes(deltas.get("new_classes") or [])
+        return {
+            "added_classes": sorted({c.name for c in self.domain_model.get_classes()} - before),
+            "added_attributes": self._apply_new_attributes(deltas.get("new_attributes") or []),
+            "added_literals": self._apply_new_literals(deltas.get("new_literals") or []),
+        }
+
+    def _apply_new_attributes(self, specs: list) -> list[str]:
+        """Add each ``{"class", "name", "type"}`` to its existing class; ``Class.attribute`` of each
+        added. One naming no class, or a name the class (or a parent) already holds as an
+        attribute or an association end, is skipped. ``type`` names a primitive or an enumeration."""
+        from besser.BUML.metamodel.structural import Enumeration, Property
+
+        added = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            cls = self.domain_model.get_class_by_name(spec.get("class"))
+            name = spec.get("name")
+            if cls is None or not self._is_valid_model_name(name):
+                continue
+            taken = {a.name for a in cls.all_attributes()} | {e.name for e in cls.all_association_ends()}
+            if name in taken:
+                continue
+            named = self.domain_model.get_type_by_name(spec.get("type"))
+            prop_type = named if isinstance(named, Enumeration) else self._resolve_primitive_type(spec.get("type"))
+            try:
+                cls.add_attribute(Property(name=name, type=prop_type))
+            except Exception:
+                logger.debug("modify: skipped invalid model delta %s.%r", cls.name, name, exc_info=True)
+                continue
+            added.append(f"{cls.name}.{name}")
+        return added
+
+    def _apply_new_literals(self, specs: list) -> list[str]:
+        """Add each ``{"enumeration", "literals"}`` to its existing enumeration;
+        ``Enumeration.LITERAL`` of each added. A literal it already has is skipped."""
+        from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
+
+        added = []
+        for spec in specs:
+            if not isinstance(spec, dict) or not isinstance(spec.get("literals"), list):
+                continue
+            enumeration = self.domain_model.get_type_by_name(spec.get("enumeration"))
+            if not isinstance(enumeration, Enumeration):
+                continue
+            for name in spec["literals"]:
+                if not self._is_valid_model_name(name) or name in {lit.name for lit in enumeration.literals}:
+                    continue
+                try:
+                    enumeration.add_literal(EnumerationLiteral(name=name))
+                except Exception:
+                    logger.debug("modify: skipped invalid literal %s.%r", enumeration.name, name, exc_info=True)
+                    continue
+                added.append(f"{enumeration.name}.{name}")
         return added
 
     def _build_updated_project_export(self, updated_class_json: dict):

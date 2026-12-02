@@ -803,11 +803,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the delta step is invoked ONLY from ``modify()`` — so from-scratch
         # generation is byte-identical. ``_source_project_export`` is the run's
         # original export (passed by the web runner); ``_updated_project_export``
-        # is ``None`` unless at least one new class was actually added.
+        # is ``None`` unless model sync actually added an element.
         self._source_project_export: dict | None = source_project_export
         self._updated_project_export: dict | None = None
-        # The classes model sync added (its LLM answer), so a resume replays them.
-        self._model_sync_classes: list[dict] = []
+        # The elements model sync added (its LLM answer, ``_request_model_deltas``), so a resume
+        # replays them; empty unless it added one.
+        self._model_sync_deltas: dict = {}
         # The modify run's regeneration of the generated files (#659).
         self._regeneration: Regeneration | None = None
         # The files the regeneration wrote, merged, moved (new path) or removed; kept across a resume.

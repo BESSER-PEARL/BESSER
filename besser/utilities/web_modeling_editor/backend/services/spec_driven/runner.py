@@ -488,7 +488,7 @@ def run_changes(recipe: dict) -> dict:
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
 # ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
-_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the list of classes",
+_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of model elements",
                         "serialise_failed": "the updated class diagram could not be written"}
 
 
@@ -605,10 +605,13 @@ def run_summary_markdown(
     sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
     if sync.get("status") == "failed":
         reason = MODEL_SYNC_ERRORS.get(sync.get("error_code")) or _MODEL_SYNC_FAILURES.get(sync.get("reason"))
-        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack classes this "
+        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack elements this "
                      "run's request implies")
-    elif sync.get("status") == "synced" and isinstance(sync.get("added_classes"), list):
-        lines.append(f"- Model sync: added {', '.join(map(one_line, sync['added_classes']))} to the class diagram")
+    elif sync.get("status") == "synced":
+        added = [name for key in ("added_classes", "added_attributes", "added_literals")
+                 if isinstance(sync.get(key), list) for name in sync[key]]
+        if added:
+            lines.append(f"- Model sync: added {', '.join(map(one_line, added))} to the class diagram")
     if readme:
         lines.append("- How to run it: see `README.md`")
     lines.append(

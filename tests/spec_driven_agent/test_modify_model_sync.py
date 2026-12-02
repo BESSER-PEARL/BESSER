@@ -68,13 +68,14 @@ class _DeltaClient:
     returns True (the structured path is taken).
     """
 
-    def __init__(self, new_classes):
+    def __init__(self, new_classes, **other_deltas):
         self._client = object()  # opens the hasattr(_client) gate
         self.model = "test-model"
         self.planning_model = None
         self.usage = _Usage()
         self.max_tokens = 4096
         self._new_classes = new_classes
+        self._other_deltas = other_deltas
         self.chat_calls = 0
 
     def chat(self, **kwargs):
@@ -86,7 +87,7 @@ class _DeltaClient:
                     "tool_use",
                     name="derive_model_deltas",
                     id="d1",
-                    input={"new_classes": self._new_classes},
+                    input={"new_classes": self._new_classes, **self._other_deltas},
                 )
             ],
         }
@@ -608,15 +609,16 @@ def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
                               source_export=_source_export())
     orch._derive_and_apply_model_deltas("add users")
     assert orch._model_sync == {"status": "synced", "reason": None, "added_classes": ["User"],
+                                "added_attributes": [], "added_literals": [],
                                 "not_covered": list(MODEL_SYNC_NOT_COVERED)}
 
     orch = _make_orchestrator(tmp_path, _DeltaClient([]))
     orch._derive_and_apply_model_deltas("make it blue")
-    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_classes")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_elements")
 
     orch = _make_orchestrator(tmp_path, _DeltaClient([{"name": "Book"}]))
     orch._derive_and_apply_model_deltas("add books")
-    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_classes")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_elements")
 
     class _Scripted:
         model, planning_model = "m", None
@@ -633,6 +635,7 @@ def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
     orch = _make_orchestrator(tmp_path, client)
     orch._derive_and_apply_model_deltas("add auth")
     assert orch._model_sync == {"status": "failed", "reason": "llm_error", "added_classes": [],
+                                "added_attributes": [], "added_literals": [],
                                 "not_covered": list(MODEL_SYNC_NOT_COVERED), "error_code": "request_rejected"}
 
 
@@ -673,8 +676,8 @@ def test_the_recipe_records_the_model_sync_of_every_run(tmp_path, monkeypatch):
 class _CountingClient(_DeltaClient):
     """Keeps each prompt."""
 
-    def __init__(self, new_classes):
-        super().__init__(new_classes)
+    def __init__(self, new_classes, **other_deltas):
+        super().__init__(new_classes, **other_deltas)
         self.prompts = []
 
     def chat(self, **kwargs):
@@ -716,6 +719,71 @@ def test_a_failed_model_sync_reaches_the_run_summary():
     summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
     assert "- Model sync: failed (The provider rejected the call.)" in summary
 
-    recipe = {"model_sync": model_sync_record("synced", None, ["User"])}
+    recipe = {"model_sync": model_sync_record("synced", None, {"added_classes": ["User"]})}
     summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
     assert "- Model sync: added `User` to the class diagram" in summary
+
+
+# ----------------------------------------------------------------------
+# (g) attributes of existing classes and literals of existing enumerations
+# ----------------------------------------------------------------------
+
+
+def _recommendations_domain() -> DomainModel:
+    from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
+
+    category = Enumeration(name="Category", literals={EnumerationLiteral(name=n) for n in ("Book", "Film")})
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name=n) for n in ("ToTry", "Done")})
+    recommendation = Class(name="Recommendation")
+    recommendation.attributes = {Property(name="title", type=PrimitiveDataType("str")),
+                                 Property(name="category", type=category)}
+    return DomainModel(name="Recommendations", types={recommendation, category, status})
+
+
+def test_model_sync_adds_attributes_and_literals_to_existing_elements(tmp_path):
+    """Run 519276c8 (2026-12-02) added a rating and three categories to the code; model sync
+    answered only new classes, so it recorded "no_new_classes" and buml/ kept neither."""
+    client = _CountingClient(
+        [],
+        new_attributes=[{"class": "Recommendation", "name": "rating", "type": "int"},
+                        {"class": "Recommendation", "name": "mood", "type": "Status"},
+                        {"class": "Recommendation", "name": "title", "type": "str"},  # exists
+                        {"class": "Ghost", "name": "x", "type": "str"}],              # no such class
+        new_literals=[{"enumeration": "Category", "literals": ["Podcast", "Game", "Book"]},
+                      {"enumeration": "Recommendation", "literals": ["X"]}])          # not an enumeration
+    orch = LLMOrchestrator(
+        llm_client=client, domain_model=_recommendations_domain(), output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        source_project_export=_source_export())
+
+    orch._derive_and_apply_model_deltas("Add Podcast and Game categories and a rating from 1 to 5")
+
+    [prompt] = client.prompts
+    assert "- class Recommendation: category, title" in prompt
+    assert "- enumeration Category: Book, Film" in prompt
+    recommendation = orch.domain_model.get_class_by_name("Recommendation")
+    types = {a.name: a.type.name for a in recommendation.attributes}
+    assert types == {"title": "str", "category": "Category", "rating": "int", "mood": "Status"}
+    category = orch.domain_model.get_type_by_name("Category")
+    assert {lit.name for lit in category.literals} == {"Book", "Film", "Podcast", "Game"}
+    assert orch._model_sync["status"] == "synced"
+    assert orch._model_sync["added_attributes"] == ["Recommendation.rating", "Recommendation.mood"]
+    assert orch._model_sync["added_literals"] == ["Category.Podcast", "Category.Game"]
+    assert "attributes_of_existing_classes" not in orch._model_sync["not_covered"]
+
+    # The push writes buml/ from the updated model.
+    exported = orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]["elements"]
+    assert {"rating", "Podcast", "Game"} <= {e.get("name") for e in exported.values()}
+
+
+def test_model_sync_of_existing_elements_reaches_the_run_summary():
+    from besser.spec_driven_agent.pipeline.modify_run import model_sync_record
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+        run_summary_markdown,
+    )
+
+    recipe = {"model_sync": model_sync_record("synced", None, {"added_attributes": ["Recommendation.rating"],
+                                                              "added_literals": ["Category.Podcast"]})}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
+    assert "- Model sync: added `Recommendation.rating`, `Category.Podcast` to the class diagram" in summary

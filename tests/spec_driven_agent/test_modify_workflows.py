@@ -247,3 +247,69 @@ def test_a_modify_run_replays_the_seeds_workflows_on_the_delivered_tree(tmp_path
     assert any(i.message.startswith("regression to confirm: api scenario add-book") for i in orch._validation_issues)
     # Not carried: the next run does not replay a workflow the change broke.
     assert load_workflows(str(tmp_path)) == []
+
+
+_NOT_FOUND = {"status": "failed", "boot": "ok", "responses": [], "assertion_failures": [
+    {"index": 0, "message": "expected HTTP 2xx, got 404"}, {"index": 1, "message": "expected HTTP 2xx, got 422"}]}
+
+
+def _model_change(**kwargs):
+    from besser.spec_driven_agent.planning.model_change import ModelChange
+    return ModelChange("small", "attributes", 0.0, kwargs.get("removed", ()), (), kwargs.get("renamed", ()))
+
+
+@pytest.mark.parametrize("change", [
+    {"renamed": (("Book.pages", "Book.pageCount"),)}, {"removed": ("Book",)}], ids=["attribute-renamed", "class-removed"])
+def test_a_workflow_about_what_the_model_change_removed_or_renamed_is_retired_by_the_request(
+        tmp_path, monkeypatch, change):
+    """A request that removed or renamed a part of the app reported the workflows of that part as
+    regressions, although failing was what the request asked for."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._model_change = _model_change(**change)
+    orch._seed_workflows = [_workflow("add-book")]
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == [] and orch._api_workflows_to_keep() == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["scenario_id"] == "add-book" and retired["retired_by"] == "request"
+
+
+def _with_removed_router(tmp_path, replaced):
+    router = tmp_path / "backend" / "routers" / "book.py"
+    router.parent.mkdir(parents=True)
+    router.write_text("router = None\n", encoding="utf-8")
+    orch = _orch(tmp_path)
+    router.unlink()
+    orch._modify_mode = True
+    orch._previous_verdicts = [{"id": 4, "text": "Books can be managed", "status": "implemented",
+                                "evidence": [{"path": "backend/routers/book.py", "line": "router = None"}]}]
+    orch._replaced_ids = replaced
+    orch._seed_workflows = [_workflow("add-book")]
+    return orch
+
+
+def test_a_workflow_on_the_route_of_a_file_a_replaced_requirement_cited_is_retired(tmp_path, monkeypatch):
+    orch = _with_removed_router(tmp_path, {4})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == [] and orch._retired_api_scenarios[0]["retired_by"] == "request"
+
+
+@pytest.mark.parametrize("change", [None, {"removed": ("Author",)}], ids=["no-change", "another-class"])
+def test_a_workflow_whose_file_went_without_a_request_for_it_stays_a_regression(tmp_path, monkeypatch, change):
+    """The file is gone but nothing the request replaced cited it, and the model change is elsewhere:
+    the failure may be a real regression, so it is still reported as one."""
+    orch = _with_removed_router(tmp_path, set())
+    orch._model_change = _model_change(**change) if change else None
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert orch._retired_api_scenarios == []

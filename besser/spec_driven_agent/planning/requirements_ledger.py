@@ -2881,6 +2881,9 @@ _LIFE_CYCLE_KEYS = (INTRODUCED_IN_RUN, LAST_JUDGED_IN_RUN, RETIRED_IN_RUN)
 _MAX_RUN_ID_CHARS = 64
 # Set with CHANGED_LATER on an unmet verdict a message of an earlier run changed or removed.
 CHANGED_EARLIER = "changed_by_earlier_message"
+# The findings of the unmet verdicts a message changed or removed: retired by the request, not unmet.
+CHANGED_EARLIER_PREFIX = "requirement changed by an earlier message:"
+CHANGED_LATER_PREFIX = "requirement changed by your newest message:"
 
 
 def _recorded_verdict(item) -> dict | None:
@@ -3038,11 +3041,11 @@ def ledger_issues(verdicts: list[dict]) -> list[str]:
             continue
         if v.get(CHANGED_EARLIER):
             # Unclassified prefix: a warning, never a blocker.
-            issues.append(f"requirement changed by an earlier message: {label} ({status}){note}")
+            issues.append(f"{CHANGED_EARLIER_PREFIX} {label} ({status}){note}")
             continue
         if v.get(CHANGED_LATER):
             # Unclassified prefix: a warning, never a blocker.
-            issues.append(f"requirement changed by your newest message: {label} ({status}){note}")
+            issues.append(f"{CHANGED_LATER_PREFIX} {label} ({status}){note}")
             continue
         if status == "out_of_scope":
             # Unclassified prefix: a warning, never a blocker.

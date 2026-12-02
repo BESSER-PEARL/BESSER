@@ -40,6 +40,7 @@ from besser.spec_driven_agent.planning.model_rules import (
     mark_rules_broken_by_model_change,
 )
 from besser.spec_driven_agent.planning.requirements_ledger import (
+    cited_paths,
     latest_user_message,
     ledger_issues,
     original_request,
@@ -519,6 +520,15 @@ class ModifyRunMixin:
             if report.get("status") == "passed" or report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
                 self._carried_seed_workflows.append(workflow)
                 continue
+            removed = self._removed_by_request(scenario["requests"], report)
+            if removed:
+                # Not a regression: the request removed or renamed what the workflow tests.
+                logger.info("Modify run: API workflow %r retired: this run's request removed or renamed %s",
+                            workflow["scenario_id"], removed)
+                self._retired_api_scenarios.append({
+                    "scenario_id": workflow["scenario_id"], "last_status": "failed", "retired_by": "request",
+                    "reason": f"this run's request removed or renamed {removed}, where it first fails"})
+                continue
             detail = report.get("error") or json.dumps({
                 "assertion_failures": report.get("assertion_failures", []),
                 "request_errors": [{"path": response.get("path"), "error": response["error"]}
@@ -529,6 +539,35 @@ class ModifyRunMixin:
             logger.warning("Modify run: %s", message[:300])
             self._validation_issues.append(ValidationIssue("warning", message))
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+
+    def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
+        """What this run's request removed or renamed that the first failing request of a replayed
+        workflow is about, or None: a class the model change removed or renamed named by a segment
+        of its path, an attribute of it by a key of its body, or a file the run removed, cited by a
+        requirement the request replaces, named by a segment of its path."""
+        failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
+        failing += [item.get("index") for item in report.get("responses") or []
+                    if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
+        first = min((index for index in failing if type(index) is int and 0 <= index < len(requests)), default=None)
+        if first is None:
+            return None
+        request = requests[first]
+        segments = {part.lower() for part in str(request.get("path") or "").split("?", 1)[0].split("/")
+                    if part and "{" not in part}
+        keys = {key.lower() for key in request.get("json") or {}} if isinstance(request.get("json"), dict) else set()
+        change = getattr(self, "_model_change", None)
+        gone = [*change.removed, *(old for old, _ in change.renamed)] if change is not None else []
+        for name in gone:
+            owner, _, attribute = name.partition(".")
+            if (attribute.lower() in keys) if attribute else (owner.lower() in segments):
+                return name
+        cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
+                 for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
+        for rel in sorted(cited & self._files_at_start):
+            stem = os.path.splitext(os.path.basename(rel))[0].lower()
+            if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):
+                return rel
+        return None
 
     def _api_workflows_to_keep(self) -> list[dict]:
         """This run's retained workflows, then the previous version's it carried."""

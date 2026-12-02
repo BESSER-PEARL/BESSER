@@ -71,7 +71,9 @@ from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.requirements_ledger import (
     ABSENCE_KIND,
+    CHANGED_EARLIER_PREFIX,
     CHANGED_LATER,
+    CHANGED_LATER_PREFIX,
     EVIDENCE_REFUTED,
     EXTRACTION_RETURNED_NOTHING,
     INHERITED,
@@ -836,9 +838,9 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         if id(verdict) in consumed:
             continue
         status = verdict.get("status")
-        # A newer message replaced it, and its new form is judged on its own: met, the old form
-        # is no result of this app. Unmet, it is still listed, marked as changed, below.
-        if status == "implemented" and verdict.get(RETIRED_IN_RUN):
+        # A newer message changed or removed it: its new form, if any, is judged on its own, and
+        # the old form is no result of this app, met or not.
+        if verdict.get(RETIRED_IN_RUN):
             continue
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
@@ -911,7 +913,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
     # Workflows the agent retired as replaced by another: not run at the end, so not evidence either way.
     # One that had failed says so: retiring it settled nothing.
     for retired in recipe.get("api_scenarios_retired") or []:
-        if isinstance(retired, dict):
+        # One the request retired tests what the request removed or renamed: no result of this app.
+        if isinstance(retired, dict) and retired.get("retired_by") != "request":
             ident = str(retired.get("scenario_id") or "")
             reason = retired.get("reason") or "no reason given"
             if retired.get("last_status") == "failed":
@@ -944,6 +947,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         message = str(issue.get("message") or "")
         # The message is written for the agent; the report says it in the user's words.
         skipped = _SKIPPED_CHECK_RE.match(message)
+        if message.startswith((CHANGED_LATER_PREFIX, CHANGED_EARLIER_PREFIX)):
+            continue  # retired by the request, as its verdict above
         if skipped:
             not_verified.append(_item(
                 "check", "", plain_check(skipped.group("check")),

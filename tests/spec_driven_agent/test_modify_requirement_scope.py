@@ -678,5 +678,31 @@ def test_a_met_requirement_a_newer_message_replaced_is_not_reported_as_implement
 
     assert [item.id for item in report.foundInCode] == ["R23"]
     assert report.counts.foundInCode == 1 and report.counts.verified == 0
-    [r3] = report.shippedUnenforced
-    assert r3.id == "R3" and r3.why.startswith("a newer message changes or removes it")
+
+
+def test_what_the_request_removed_or_renamed_is_retired_not_reported_as_not_met():
+    """A request that removed a part of the app reported each requirement and test workflow of that
+    part as checked and not met, as a regression and again among the findings seen."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import build_verification_report
+
+    recipe = {"requirements": [
+        {"id": 3, "text": "a report shows the monthly total", "status": "missing", "evidence": "",
+         ledger.RETIRED_IN_RUN: THIS_RUN, ledger.CHANGED_LATER: True},
+        {"id": 4, "text": "orders can be exported", "status": "missing", "evidence": "",
+         ledger.RETIRED_IN_RUN: EARLIER_RUN, ledger.CHANGED_LATER: True, ledger.CHANGED_EARLIER: True},
+        {"id": 5, "text": "a customer has a name", "status": "missing", "evidence": ""}],
+        "validation_issues": [
+            {"severity": "warning", "message": "requirement changed by your newest message: R3 — a report shows "
+                                               "the monthly total (missing)"},
+            {"severity": "warning", "message": "requirement changed by an earlier message: R4 — orders can be "
+                                               "exported (missing)"}],
+        "api_scenarios_retired": [
+            {"scenario_id": "report-flow", "last_status": "failed", "retired_by": "request",
+             "reason": "this run's request removed or renamed Report, where it first fails"},
+            {"scenario_id": "old-flow", "last_status": "passed", "reason": "replaced by new-flow"}]}
+
+    report = build_verification_report(recipe)
+
+    assert [item.id for item in report.shippedUnenforced] == ["R5"]
+    assert report.advisory == []
+    assert [item.id for item in report.notVerified if item.kind == "api_workflow"] == ["old-flow"]

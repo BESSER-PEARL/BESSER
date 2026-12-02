@@ -903,6 +903,11 @@ that passed on the previous version once on the delivered tree, unless the run
 kept one under the same id. One that fails now is ``regression to confirm: api
 scenario <id> passed on the previous version and fails now: ...``: not confirmed,
 never a blocker and never repaired, since the requested change may have meant it.
+One whose first failing request is about what this run's request removed or
+renamed is instead retired by the request (``api_scenarios_retired`` with
+``retired_by: request``) and left out of the report: a class the model change
+removed or renamed named in its path, an attribute of it in its body, or a file
+the run removed that a requirement the request replaces cited, named in its path.
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

@@ -4258,6 +4258,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     return True
         return False
 
+    def _has_script_frontend_files(self) -> bool:
+        """A ``package.json`` or a script or component source: what a single-page app is made of."""
+        for root, files in walk_app_tree(self.output_dir):
+            if os.path.relpath(root, self.output_dir).replace("\\", "/").startswith(".besser_"):
+                continue
+            if any(name == "package.json" or name.endswith(_SCRIPT_FRONTEND_EXTS) for name in files):
+                return True
+        return False
+
     _FRONTEND_CHECKLIST_TASK = (
         "Create the React frontend (none exists yet) — write these files "
         "with write_file: frontend/package.json (react, react-dom, "
@@ -4309,7 +4318,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            return {"text": self._frontend_task_text(), "verify": self._has_frontend_files}
+            # Server page templates are Django's pages, not a single-page app's.
+            return {"text": self._frontend_task_text(), "verify": self._has_frontend_files
+                    if self._scaffold_family() == "django" else self._has_script_frontend_files}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))
@@ -6705,6 +6716,8 @@ def _bounded_history_entry(entry: dict) -> dict:
 
 # Frontend source larger than this is a bundle, not a screen (frontend_contract's cap).
 _FRONTEND_SOURCE_MAX_BYTES = 1_000_000
+# Sources of a single-page app; a server's page templates are not among them.
+_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 
 # validate_app's marker for a static frontend warning: reported, never refused.
 _ADVISORY_PREFIX = "advisory, not a blocker: "

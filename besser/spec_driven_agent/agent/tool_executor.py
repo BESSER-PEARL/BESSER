@@ -1546,7 +1546,8 @@ class ToolExecutor:
         for t in self._tasks:
             if t["id"] != task_id:
                 continue
-            if t["done"]:
+            # An item the harness's own check closed may still be one the user did not ask for.
+            if t["done"] and (t.get("dropped") or t.get("verify") is None):
                 return {"error": f"Task {task_id} is already closed."}
             t["done"] = True
             t["dropped"] = reason

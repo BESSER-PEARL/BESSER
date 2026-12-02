@@ -248,7 +248,9 @@ def analyze_gaps_via_llm(
     cleaned = _note_dependent_rule_placement(cleaned, domain_model)
     cleaned = _note_model_only_tasks(cleaned, workspace_files or [])
     cleaned = _note_present_relationships(cleaned, domain_model)
-    cleaned = _dedupe(_note_action_placement(cleaned, action_endpoints or []))
+    # Only a handler still to implement: an implemented one is not where the task's work is.
+    stubs = [endpoint for endpoint in action_endpoints or [] if endpoint.stub_reason]
+    cleaned = _dedupe(_note_action_placement(cleaned, stubs))
     # Harness-owned, prepended: a spec-vs-model gap the planner may miss or
     # (worse) judge "nothing to do" — this must survive even an empty list,
     # since [] can short-circuit Phase 2 entirely (see the module docstring).

@@ -14,7 +14,9 @@ so the converters define the internal stash shape — see
 Design points:
 
 * **Identity is by object**: WME ids ride in ``element.layout`` so the converter
-  pair can round-trip them, but the metamodel itself stays id-free.
+  pair can round-trip them (and the generator can reuse them as XML ids).
+  Each element and flow also takes its WME id as ``Element.id``, the id a trace
+  refers to it by; the metamodel's own rules never read it.
 * **Layout is opaque**: ``BPMNElement.layout`` carries the WME position / size /
   points stash without the metamodel ever interpreting it.
 * **Validation is a separate concern**: this processor never calls
@@ -67,6 +69,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     absolute_bounds, edge_layout, node_data,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     reject_unreadable_model,
@@ -331,6 +334,8 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
     if not isinstance(edges, list):
         edges = []
 
+    editor_ids = EditorIds()
+
     # --- Pass 1: build node objects (no containment yet) -------------------
     raw_by_id: dict = {n.get("id"): n for n in nodes if n.get("id")}
     obj_by_id: dict = {}
@@ -348,6 +353,7 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
             logger.warning("BPMN node '%s' has unknown type '%s'; skipping.", node_id, node.get("type"))
             continue
         obj.layout = _layout_dict(node, raw_by_id)
+        editor_ids.assign(obj, node_id)
         obj_by_id[node_id] = obj
         if isinstance(obj, Participant):
             pools.append((node_id, obj))
@@ -457,6 +463,7 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
             continue
 
         flow.layout = _flow_layout_dict(edge)
+        editor_ids.assign(flow, edge_id)
 
         if isinstance(flow, MessageFlow):
             if collaboration is not None:

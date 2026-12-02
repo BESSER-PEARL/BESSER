@@ -62,7 +62,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
 ``repo_model.py``:
 
 - ``buml/diagrams.json``: the model, a V2 project export, and the file the
-  editor reads back. A repository an older editor saved has no
+  editor reads back. The backend that writes it sets ``besserVersion`` and,
+  on a stamped image, ``besserBuild`` (the commit it was built from); the
+  model merge ignores both. A repository an older editor saved has no
   ``buml/diagrams.json``: its ``besser-project.json`` or the old sidebar's
   ``<dir>/<project>.json`` is read instead, found by looking for a ``.json``
   file that holds a BESSER project. When a repository holds several, the
@@ -74,12 +76,64 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   Always written from ``diagrams.json``, never read. Only these names are
   BESSER's: another file under ``buml/`` (a ``seed_data.py``) is the
   repository's own and is merged like any code.
-- ``.besser/project.json``: which BESSER project the repository belongs to.
+- ``.besser/project.json``: which BESSER project the repository belongs to
+  (``name_is_default`` is ``true`` while the project keeps the editor's
+  default name, ``New_Project``), and each of its diagrams as ``{"type", "id", "title", "sha256",
+  "buml_source"}``: ``sha256`` is the hash a run records in
+  ``input_diagrams``, and ``buml_source`` the ``buml/`` file written from that
+  diagram, or ``null``. ``buml_sources_built`` says whether the B-UML sources
+  could be written; when they could not, ``buml_export_error`` names the
+  error's type. A Spec-Driven Agent push adds ``run_model``: ``{"run_id",
+  "source", "matches_run", "differing_diagrams"}``, where ``source`` is
+  ``run_export`` (the run's own model, after a modify run changed it, written
+  in the envelope the editor sent, with its trace, versions, assistant chat and
+  usage only when the editor sent them) or
+  ``editor_export`` (the editor's model at push time), and ``matches_run`` says
+  whether that model is the one the run built from (``null`` when the run
+  recorded no diagrams). For ``run_export`` that is the model the run ended
+  with: the diagrams it read, with the class diagram its model sync changed.
+- A push whose ``buml/diagrams.json`` differs from the repository's only in
+  ``exportedAt``, ``editorVersion``, ``besserVersion`` or ``besserBuild`` leaves that file as it
+  is, so a push with no other change makes no commit.
 - The ``besser`` topic on the repository, which is how the repo browser lists
   BESSER projects first.
 - Commits BESSER makes end with ``BESSER-Origin: editor`` or
   ``BESSER-Origin: spec-driven-agent``; the history uses it to tell them from a
   person's commits.
+- A deploy push (``/deploy-webapp``) records its generator as a run push
+  does: ``.besser_attribution.json`` and ``.agent-trace/<id>.json`` credit the
+  generated lines to the generator (``web_app`` or ``agent``) and the README to
+  ``besser_push``, and the record's run section is ``{"kind": "generate",
+  "run_id", "generator", "options", "besser_version", "at"}``. Its commit ends
+  with ``BESSER-Run: <id>`` and ``BESSER-Origin: editor``. A deploy to an
+  existing repository, which keeps the repository's other files, builds on the
+  repository's attribution state and ``.agent-trace/`` folder: the state keeps
+  the authors of the files the deploy does not write, and ``index.json`` lists
+  every record. When GitHub cannot return them, the deploy still goes through
+  but writes no record and no ``BESSER-Run`` trailer, leaving the repository's
+  records as they were.
+- A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
+  the model the run built from (``buml/`` and ``.besser/project.json``, as a
+  push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",
+  "packaged_at", "besser_version"}``) and ``.besser/COMMIT_MSG``, a commit
+  message with the run's trailers. A run seeded from the download leaves the
+  last two out.
+- A Spec-Driven Agent push also records how AI took part, as the
+  `AI commit headers <https://github.com/dspinellis/ai-commit-headers>`_
+  trailers just before ``BESSER-Origin``: ``AI-Tool``
+  (``besser-spec-driven-agent/<version>``), ``AI-Model`` (the model's public
+  label), ``AI-Role`` (``code-generation`` for a new app,
+  ``code-transformation`` for a run that modified one) and ``AI-Tokens``
+  (``input=…, cached=…, output=…, cache_write=…, api_calls=…``, the pushed run's;
+  ``input`` excludes the cache reads in ``cached`` and the cache writes in
+  ``cache_write``), then ``BESSER-Run`` (the
+  pushed run's id) and ``BESSER-Base-Run`` (the run it edited). A push that adds
+  the Agent Trace records of several runs (runs made one after the other and
+  pushed once) has one ``BESSER-Runs: <run id>`` line per added run, oldest
+  first; each run's tokens and cost are in its record (see
+  :ref:`spec-driven-agent-trace`). A trailer the run has no value for is
+  left out. The request's text is not written, since the repository may be
+  public.
 
 Agent credentials (LLM keys, bot tokens, database passwords in the agent
 diagram's config) are replaced with ``[REDACTED]`` before ``diagrams.json`` is
@@ -164,9 +218,11 @@ compares the run's files with GitHub's recursive tree of the base commit:
 - a repository path the run could not hold (build and dependency output,
   ``*.db``, BESSER's other ``.besser_*`` files, a scrubbed secret ``.env``) is
   never deleted. The records a run carries (``.besser_recipe.json``,
-  ``.besser_attribution.json``, ``.besser_generator_output.json``) are the run's
-  own: a seeded run deletes one it no longer has;
-- the push marks those three records ``linguist-generated`` in
+  ``.besser_attribution.json``, ``.besser_generator_output.json``,
+  ``.besser_api_workflows.json``) are the run's own: a seeded run deletes one it
+  no longer has;
+- the push marks those records, ``BESSER_GENERATION.md`` and the
+  ``.agent-trace/`` folder ``linguist-generated`` in
   ``.gitattributes``, so GitHub folds their diffs. The repository's own lines are
   kept, and a record a line already sets ``linguist-generated`` for keeps that
   setting;
@@ -312,7 +368,7 @@ Coming back to a repository
 ---------------------------
 
 A finished run lives on the server only for ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
-(30 minutes by default). The repository is what lasts, so that is what a later
+(3 hours by default; its download stays for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``). The repository is what lasts, so that is what a later
 request continues from.
 
 **The base of the next run.** When the project is linked to a repository and its

@@ -5,8 +5,10 @@ Handles all diagram validation endpoints for the BESSER web modeling editor back
 """
 
 import logging
+import re
 
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
@@ -44,14 +46,25 @@ from besser.utilities.web_modeling_editor.backend.constants.user_buml_model impo
 from besser.utilities.web_modeling_editor.backend.services.validators import (
     check_ocl_constraint,
 )
+from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
+    check_semantic_consistency,
+    generate_object_diagram,
+)
 
 # Centralized error handling
-from besser.utilities.web_modeling_editor.backend.dependencies import KgConsistencySlotsDep, SettingsDep
+from besser.utilities.web_modeling_editor.backend.dependencies import (
+    KgConsistencySlotsDep,
+    SemanticCheckSlotsDep,
+    SettingsDep,
+)
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
     handle_endpoint_errors,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
+)
+from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+    reinject_hidden_containers,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,6 +75,28 @@ OCL_SYNTAX_ONLY_WARNING = (
     "OCL invariants were checked for syntax only; evaluation is disabled on this server "
     "(BESSER_ENABLE_OCL_EVALUATION)."
 )
+
+
+def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
+    """Return unnamed User ids and those needing a name attribute row."""
+    elements = model.get("elements") or {}
+    unnamed, missing = [], []
+    for element_id, user in elements.items():
+        if not isinstance(user, dict) or user.get("type") != "UserModelName" or user.get("className") != "User":
+            continue
+        name_rows = []
+        for attr_id in user.get("attributes") or []:
+            attr = elements.get(attr_id)
+            if not isinstance(attr, dict) or attr.get("type") != "UserModelAttribute":
+                continue
+            parts = re.split(r"<=|>=|==|=|<|>", str(attr.get("name") or ""), maxsplit=1)
+            if parts[0].strip() == "name":
+                name_rows.append(parts[1].strip() if len(parts) > 1 else "")
+        if not name_rows or not any(name_rows):
+            unnamed.append(element_id)
+            if not name_rows:
+                missing.append(element_id)
+    return unnamed, missing
 
 
 @router.post("/validate-diagram", response_model=ValidationResponse)
@@ -79,6 +114,15 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     diagram_type = input_data.model.get("type") if input_data.model else None
     validation_errors = []
     validation_warnings = []
+    missing_user_name_fields = []
+    if diagram_type == "UserDiagram":
+        # A warning, not an error: profiles saved before User.name existed, and those the
+        # modeling agent builds, have none. The editor adds the missing rows.
+        unnamed, missing_user_name_fields = _unnamed_users(input_data.model)
+        if unnamed:
+            validation_warnings.append(
+                "One or more User profiles have no name. Enter a name for each User profile."
+            )
     buml_model = None
     object_model = None
 
@@ -140,7 +184,8 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
             # and the editor asks before generating from a model with warnings.
 
             if domain_validation.get("success", False):
-                object_model = process_object_diagram(input_data.model_dump(), buml_model)
+                preprocessed = reinject_hidden_containers(input_data.model_dump())
+                object_model = process_object_diagram(preprocessed, buml_model)
                 object_validation = object_model.validate(raise_exception=False)
                 validation_errors.extend(object_validation.get("errors", []))
                 validation_warnings.extend(object_validation.get("warnings", []))
@@ -283,6 +328,8 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         "warnings": validation_warnings,
         "message": "\u2705 Diagram is valid" if is_valid else "\u274c Validation failed"
     }
+    if missing_user_name_fields:
+        response["missing_user_name_fields"] = missing_user_name_fields
 
     # Add OCL-specific results if available
     if ocl_results:
@@ -303,3 +350,39 @@ async def check_ocl(input_data: DiagramInput, kg_slots: KgConsistencySlotsDep, s
     """
     logger.warning("/check-ocl is deprecated. Use /validate-diagram instead.")
     return await validate_diagram(input_data, kg_slots, settings)
+
+
+# Headers of the Server-Sent Events streams: no caching, and no buffering by proxies such as nginx
+_SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
+
+
+@router.post("/semantic-consistency-check", response_class=StreamingResponse)
+@handle_endpoint_errors("semantic_consistency_check")
+async def semantic_consistency_check(input_data: DiagramInput, slots: SemanticCheckSlotsDep) -> StreamingResponse:
+    """Searches for an instance of a class diagram and its OCL invariants with the Alloy Analyzer.
+
+    The search tries increasingly larger scopes (objects per class) and streams its progress as
+    Server-Sent Events. A search that finds nothing says in its ``message`` what it searched and
+    why it stopped: "No instance within N objects per class, integers in [a, b], ...", "Timed out
+    searching within ..." or "Too large to search within ...". While the Alloy Analyzer runs, SSE
+    comment lines are sent as heartbeats. Answers 503, without a stream, while
+    ``BESSER_ALLOY_MAX_CONCURRENT_CHECKS`` checks are running.
+    """
+    return StreamingResponse(
+        check_semantic_consistency(input_data, slots=slots), media_type="text/event-stream", headers=_SSE_HEADERS
+    )
+
+
+@router.post("/generate-object-diagram", response_class=StreamingResponse)
+@handle_endpoint_errors("generate_object_diagram")
+async def generate_object_diagram_endpoint(
+    input_data: DiagramInput, slots: SemanticCheckSlotsDep
+) -> StreamingResponse:
+    """Generates an object diagram of a class diagram that satisfies its OCL invariants.
+
+    Searches as ``/semantic-consistency-check`` does; the event of the instance found carries it
+    as an object diagram, in ``object_model``.
+    """
+    return StreamingResponse(
+        generate_object_diagram(input_data, slots=slots), media_type="text/event-stream", headers=_SSE_HEADERS
+    )

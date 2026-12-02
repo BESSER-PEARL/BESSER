@@ -1,5 +1,5 @@
 import React, { CSSProperties, useEffect, useMemo, useState } from "react";
-import axios from "axios";
+import { apiRequest } from "../../api/generated/client";
 import { BarChartComponent } from "../charts/BarChartComponent";
 import { LineChartComponent } from "../charts/LineChartComponent";
 import { PieChartComponent } from "../charts/PieChartComponent";
@@ -8,12 +8,13 @@ import { RadialBarChartComponent } from "../charts/RadialBarChartComponent";
 import { aggregate, normalizeAggregation } from "./aggregate";
 import {
   applyFilter,
-  buildFilteredUrl,
+  buildFilteredRequest,
   extractRows,
   getNestedValue,
   isNestedField,
   parseFilterExpression,
 } from "./bindingData";
+import { useDataVersion } from "./dataVersion";
 
 export interface ChartSeries {
   name?: string;
@@ -76,6 +77,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
   const [seriesData, setSeriesData] = useState<Record<string, any[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dataVersion = useDataVersion();
 
   const normalizedSeries = useMemo(() => {
     const parsed = parseSeries(series);
@@ -113,16 +115,15 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
       const parsedFilter = parseFilterExpression(s.filter);
       const needsDetailed =
         isNestedField(s.labelField) || isNestedField(s.dataField) || Boolean(parsedFilter?.hasNestedFields);
-      const url = buildFilteredUrl(endpoint, {
+      const { path, query } = buildFilteredRequest(endpoint, {
         detailed: needsDetailed,
         filter: parsedFilter,
         preferSearch: !!parsedFilter?.serverCompatible && !needsDetailed,
         custom: Boolean(s.customEndpoint),
       });
-      return axios
-        .get(url)
-        .then((res) => {
-          const data = applyFilter(extractRows(res.data), parsedFilter);
+      return apiRequest<unknown>("GET", path, { query })
+        .then((body) => {
+          const data = applyFilter(extractRows(body), parsedFilter);
           return { seriesName, data };
         })
         .catch(() => ({ seriesName, data: [] }));
@@ -137,7 +138,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         setSeriesData(dataMap);
       })
       .finally(() => setLoading(false));
-  }, [chartType, normalizedSeries]);
+  }, [chartType, normalizedSeries, dataVersion]);
 
   useEffect(() => {
     const endpoint = dataBinding?.endpoint;
@@ -151,17 +152,16 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
       isNestedField(dataBinding?.label_field) ||
       isNestedField(dataBinding?.data_field) ||
       Boolean(parsedFilter?.hasNestedFields);
-    const url = buildFilteredUrl(endpoint, {
+    const { path, query } = buildFilteredRequest(endpoint, {
       detailed: needsDetailed,
       filter: parsedFilter,
       preferSearch: !!parsedFilter?.serverCompatible && !needsDetailed,
       custom: Boolean(dataBinding?.custom_endpoint),
     });
 
-    axios
-      .get(url)
-      .then((res) => {
-        const data = applyFilter(extractRows(res.data), parsedFilter);
+    apiRequest<unknown>("GET", path, { query })
+      .then((body) => {
+        const data = applyFilter(extractRows(body), parsedFilter);
         setChartData(data);
       })
       .catch((err) => {
@@ -177,6 +177,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
     dataBinding?.filter_expression,
     dataBinding?.label_field,
     dataBinding?.data_field,
+    dataVersion,
   ]);
 
   const prepareChartDataFromSeries = (seriesConfig: ChartSeries[], seriesDataMap: Record<string, any[]>) => {
@@ -222,7 +223,8 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
     : defaultDataField;
   const finalChartData = hasSeries ? (seriesChartData.length > 0 ? seriesChartData : chartData) : chartData;
 
-  if (loading) return <div id={id} className={className}>Loading data...</div>;
+  // A reload keeps the chart on screen until the new rows arrive.
+  if (loading && finalChartData.length === 0) return <div id={id} className={className}>Loading data...</div>;
   if (error) return <div id={id} className={className}>{error}</div>;
 
   if (chartType === "bar-chart") {

@@ -51,7 +51,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.parsers.mu
     format_multiplicity_label,
 )
 from besser.utilities.utils import explicit_timestamp_iso, sort_by_timestamp
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    element_id_taker, generalization_layout_key, type_layout_key,
+)
 
 
 def _set_timestamp(target: dict, element, key: str = "timestamp") -> dict:
@@ -67,34 +69,6 @@ def _set_timestamp(target: dict, element, key: str = "timestamp") -> dict:
     return target
 
 
-def _make_id_taker():
-    """Return ``take(element)``: the element's own ``id`` while valid and unused, else a fresh uuid.
-
-    Reusing the id keeps it stable across round trips; the uniqueness check
-    keeps two elements that share an id (a copied element, a merged model)
-    from overwriting each other in the JSON maps.
-    """
-    used = set()
-
-    def take(element) -> str:
-        element_id = getattr(element, "id", None)
-        if element_id is not None:
-            if not is_valid_element_id(element_id):
-                reason = "invalid"
-            elif element_id in used:
-                reason = "duplicate"
-            else:
-                used.add(element_id)
-                return element_id
-            logger.warning("Replacing %s element id %.60r of %s %r with a new one.",
-                           reason, element_id, type(element).__name__, getattr(element, "name", ""))
-        element_id = str(uuid.uuid4())
-        used.add(element_id)
-        return element_id
-
-    return take
-
-
 def fresh_primitive_types() -> dict:
     """Per-load copies of the primitive types, so an upload never holds the shared singletons."""
     return {
@@ -107,6 +81,43 @@ def fresh_primitive_types() -> dict:
         "DateTimeType": PrimitiveDataType("datetime"),
         "TimeDeltaType": PrimitiveDataType("timedelta"),
         "AnyType": PrimitiveDataType("any"),
+    }
+
+
+def structural_allowed_names() -> dict:
+    """The names structural B-UML code may use, for ``safe_load_buml``; everything else is refused.
+
+    Shared with the loaders of sections that build on a structural model (a project's trace).
+    """
+    return {
+        "Class": Class,
+        "Property": Property,
+        "Method": Method,
+        "Parameter": StructuralParameter,
+        "PrimitiveDataType": PrimitiveDataType,
+        "BinaryAssociation": BinaryAssociation,
+        "Constraint": Constraint,
+        "Multiplicity": Multiplicity,
+        "UNLIMITED_MAX_MULTIPLICITY": UNLIMITED_MAX_MULTIPLICITY,
+        "Generalization": Generalization,
+        "Enumeration": Enumeration,
+        "EnumerationLiteral": EnumerationLiteral,
+        "DomainModel": DomainModel,
+        "AssociationClass": AssociationClass,
+        "Metadata": Metadata,
+        "MethodImplementationType": MethodImplementationType,
+        # Element timestamps: ``timestamp=datetime.datetime.fromisoformat(...)``.
+        "datetime": SAFE_DATETIME_MODULE,
+        "set": set,
+        "list": list,
+        "dict": dict,
+        "tuple": tuple,
+        **fresh_primitive_types(),
+        # No-op stub: project-exported files often end with a
+        # `project = Project(name=..., models=[domain_model], ...)` tail.
+        # The class converter only cares about the DomainModel; swallowing
+        # the Project(...) call with a stub keeps the sandbox import-tolerant.
+        "Project": lambda *args, **kwargs: None,
     }
 
 
@@ -150,81 +161,66 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
         # else is rejected by the safe AST-based loader (which also skips a
         # trailing ``if __name__ == "__main__":`` block).
         allowed_names = {
-            "Class": Class,
-            "Property": Property,
-            "Method": Method,
-            "Parameter": StructuralParameter,
-            "PrimitiveDataType": PrimitiveDataType,
+            **structural_allowed_names(),
             "BinaryAssociation": _repairing_binary_association(warnings),
-            "Constraint": Constraint,
-            "Multiplicity": Multiplicity,
-            "UNLIMITED_MAX_MULTIPLICITY": UNLIMITED_MAX_MULTIPLICITY,
-            "Generalization": Generalization,
-            "Enumeration": Enumeration,
-            "EnumerationLiteral": EnumerationLiteral,
-            "DomainModel": DomainModel,
-            "AssociationClass": AssociationClass,
-            "Metadata": Metadata,
-            "MethodImplementationType": MethodImplementationType,
-            # Element timestamps: ``timestamp=datetime.datetime.fromisoformat(...)``.
-            "datetime": SAFE_DATETIME_MODULE,
-            "set": set,
-            "list": list,
-            "dict": dict,
-            "tuple": tuple,
-            **fresh_primitive_types(),
-            # No-op stub: project-exported files often end with a
-            # `project = Project(name=..., models=[domain_model], ...)` tail.
-            # The class converter only cares about the DomainModel; swallowing
-            # the Project(...) call with a stub keeps the sandbox import-tolerant.
-            "Project": lambda *args, **kwargs: None,
         }
 
         if not isinstance(content, str):
             raise TypeError(f"Expected B-UML content as str or DomainModel, got {type(content)!r}")
 
-        # Only the model is loaded, not a generator run at the end of the file.
-        cleaned_content = "\n".join(
-            line for line in content.splitlines()
-            if not any(gen in line for gen in ["Generator(", ".generate("])
-        )
-
         # A class named ``Project`` is bound by the script itself; the stub
         # would make the loader treat it as a shared object it may not modify.
-        if re.search(r"^Project\s*(?::[^=\n]*)?=(?!=)", cleaned_content, re.MULTILINE):
+        if re.search(r"^Project\s*(?::[^=\n]*)?=(?!=)", content, re.MULTILINE):
             del allowed_names["Project"]
 
-        # Execute the cleaned B-UML content through the safe AST-based loader.
-        local_vars = safe_load_buml(cleaned_content, allowed_names)
+        # A generator run or a print at the end of the file is skipped by the
+        # loader (reported in ``warnings``); only the model is loaded.
+        local_vars = safe_load_buml(content, allowed_names, warnings=warnings)
 
         domain_name = "Imported_Domain_Model"
         domain_timestamp = None
-        for var_name, var_value in local_vars.items():
-            if isinstance(var_value, DomainModel):
-                domain_name = var_value.name
-                if var_value.has_explicit_timestamp:
-                    domain_timestamp = var_value.timestamp
+        built_models = [v for v in local_vars.values() if isinstance(v, DomainModel)]
+        if len(built_models) > 1:
+            # Building it twice (``m = build()`` and again under the main block)
+            # makes a second copy of every class.
+            warnings.append(
+                f"The file builds {len(built_models)} DomainModels; the last one, "
+                f"{built_models[-1].name!r}, was imported"
+            )
+            built_models = built_models[-1:]
+        for built in built_models:
+            domain_name = built.name
+            if built.has_explicit_timestamp:
+                domain_timestamp = built.timestamp
+
+        # Elements come from the variables the file set and from the DomainModel
+        # it built, which holds them when a helper function built the model.
+        elements = list(local_vars.values())
+        for built in built_models:
+            elements += [*built.types, *built.associations, *built.generalizations, *built.constraints]
 
         domain_model = DomainModel(domain_name, timestamp=domain_timestamp)
         # Method pre/post contracts are Constraint variables too, but they
         # belong to their method, not to the model's invariants.
         method_contracts = {
             id(c)
-            for value in local_vars.values() if isinstance(value, Class)
-            for method in value.methods
+            for element in elements if isinstance(element, Class)
+            for method in element.methods
             for c in list(method.pre) + list(method.post)
         }
-        for var_name, var_value in local_vars.items():
-            if isinstance(var_value, (Class, Enumeration)):
-                domain_model.types.add(var_value)
-            elif isinstance(var_value, Constraint) and id(var_value) not in method_contracts:
-                domain_model.constraints.add(var_value)
+        # First pass: Add all classes and enumerations
+        for element in elements:
+            if isinstance(element, (Class, Enumeration)):
+                domain_model.types.add(element)
+            elif isinstance(element, Constraint) and id(element) not in method_contracts:
+                domain_model.constraints.add(element)
 
-        for var_name, var_value in local_vars.items():
-            if isinstance(var_value, BinaryAssociation):
-                domain_model.associations.add(var_value)
-            elif isinstance(var_value, Generalization):
-                domain_model.generalizations.add(var_value)
+        # Second pass: Add associations and generalizations
+        for element in elements:
+            if isinstance(element, BinaryAssociation):
+                domain_model.associations.add(element)
+            elif isinstance(element, Generalization):
+                domain_model.generalizations.add(element)
 
         return domain_model
 
@@ -401,7 +397,7 @@ def class_buml_to_json(domain_model):
     # so cross-diagram references to them stay valid.
     known_ids = {cls.name: wid for wid, cls in (getattr(domain_model, "_wme_class_index", None) or {}).items()}
     # Element ids: the element's own id while valid and unused, else a fresh uuid.
-    take_id = _make_id_taker()
+    take_id = element_id_taker()
 
     # Emit class / abstract / interface / enumeration nodes.
     for type_obj in sorted(
@@ -414,7 +410,7 @@ def class_buml_to_json(domain_model):
         )
         class_id_map[type_obj] = node_id
 
-        saved_bounds = layout_positions.get(type_obj.name)
+        saved_bounds = layout_positions.get(type_layout_key(type_obj))
 
         attribute_rows: list = []
         method_rows: list = []
@@ -491,7 +487,7 @@ def class_buml_to_json(domain_model):
     # ``data.expression`` so the ingest side re-derives the context class
     # from the text itself (the link is purely visual).
     def _emit_constraint_node(c, anchor_class) -> None:
-        node_id = str(uuid.uuid4())
+        node_id = take_id(c)
         data = {
             "name": c.name,
             "expression": c.expression,
@@ -615,7 +611,7 @@ def class_buml_to_json(domain_model):
             or generalization.specific not in class_id_map
         ):
             continue
-        gen_key = f"gen_{generalization.specific.name}_{generalization.general.name}"
+        gen_key = generalization_layout_key(generalization.specific, generalization.general)
         saved_gen = layout_positions.get(gen_key) or {}
         edge = make_edge(
             edge_id=take_id(generalization),

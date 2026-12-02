@@ -7,7 +7,8 @@ inverse of ``json_to_buml.component_diagram_processor``.
 Wire shape: ``docs/source/migrations/uml-v4-shape.md`` (ComponentDiagram).
 """
 
-import uuid
+import logging
+from typing import Optional
 
 from besser.BUML.metamodel.uml_component import (
     AgentCategory,
@@ -15,6 +16,7 @@ from besser.BUML.metamodel.uml_component import (
     AgenticComponentModel,
     AgenticEdge,
     AgenticEdgeKind,
+    CollaborationDirection,
     Component,
     ComponentDependency,
     ComponentModel,
@@ -24,12 +26,13 @@ from besser.BUML.metamodel.uml_component import (
     InterfaceRequired,
     LLM,
     Locality,
-    Permission,
     RAG,
     Skill,
     Subsystem,
     Tool,
+    validate_agentic_edges,
 )
+from besser.BUML.metamodel.uml_component._stereotypes import tokenise_component_stereotype
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     COMPONENT_REQUIRED_INTERFACE_EDGE_TYPES,
@@ -45,14 +48,22 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.component_legacy import (
+    drop_legacy_reverse_collaborations,
+    legacy_edge_successor,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
 from besser.utilities.web_modeling_editor.backend.services.converters.stereotype_tokens import (
     format_agentic_edge_stereotype,
     format_component_stereotype,
     format_component_subtype_stereotype,
+    validate_component_role_tokens,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_SIZE = {
     "component": (160, 100),
@@ -76,12 +87,16 @@ def component_object_to_json(model: ComponentModel) -> dict:
             f"got {type(model).__name__}."
         )
 
+    errors = validate_agentic_edges(model, raise_exception=False)
+    if errors:
+        raise ConversionError("\n".join(errors))
+
     id_map: dict = {}
+    take_id = element_id_taker()
 
     def id_for(obj) -> str:
         if obj not in id_map:
-            stashed = (obj.layout or {}).get("id") if obj.layout else None
-            id_map[obj] = stashed or str(uuid.uuid4())
+            id_map[obj] = take_id(obj)
         return id_map[obj]
 
     # Every component, including those reachable only through a Subsystem.
@@ -126,9 +141,15 @@ def _component_node(component: Component, id_for) -> dict:
         return node_from_layout(component, id_for(component), "componentSubsystem", data, parent_id,
                                 _DEFAULT_SIZE["componentSubsystem"])
     # Skill/Tool/LLM/Database/RAG get the subtype-promotion token in front.
+    stereotype = format_component_subtype_stereotype(component)
+    if isinstance(component, AgenticComponent):
+        try:
+            validate_component_role_tokens(tokenise_component_stereotype(stereotype))
+        except ValueError as exc:
+            raise ConversionError(f"Component '{component.name}': {exc}") from exc
     data = {
         "name": component.name,
-        "stereotype": format_component_subtype_stereotype(component),
+        "stereotype": stereotype,
         "isComponentHeaderShown": header,
         "realizes": list(component.realizes),
         "processModelRefs": list(component.process_model_refs),
@@ -165,7 +186,7 @@ def _relationship_edge(rel, id_for) -> dict:
         stereotype = " ".join(rel.stereotypes)
     elif isinstance(rel, AgenticEdge):
         edge_type = "ComponentDependency"
-        stereotype = format_agentic_edge_stereotype(rel.kind, rel.permissions, list(rel.stereotypes))
+        stereotype = format_agentic_edge_stereotype(rel.kind, rel.stereotypes)
     elif isinstance(rel, ComponentDependency):
         edge_type = "ComponentDependency"
         stereotype = " ".join(rel.stereotypes)
@@ -173,26 +194,36 @@ def _relationship_edge(rel, id_for) -> dict:
         raise ConversionError(
             f"Component relationship class {type(rel).__name__} has no editor mapping."
         )
-    return stereotyped_edge(rel, id_for, edge_type, stereotype)
+    edge = stereotyped_edge(rel, id_for, edge_type, stereotype)
+    if isinstance(rel, AgenticEdge):
+        if rel.interface_binding is not None:
+            required, provided = rel.interface_binding
+            edge["data"]["interfaceBinding"] = {"required": id_for(required), "provided": id_for(provided)}
+        if rel.collaboration_direction is not None:
+            edge["data"]["collaborationDirection"] = rel.collaboration_direction.value
+    return edge
 
 
-def component_buml_to_json(content: str) -> dict:
+def component_buml_to_json(content: str, warnings: Optional[list] = None) -> dict:
     """Convert Component BUML source into a v4 WME Component diagram (JSON).
 
     Strip generated imports, then load the source with the restricted BUML
     loader and an explicit allowlist of Component metamodel names. Find the
     resulting ``ComponentModel`` and delegate to ``component_object_to_json``.
+    A file saved with the profile before 8.11 is read as the JSON importer
+    reads one (see ``_legacy_profile_names``); each change is reported in
+    ``warnings`` when given.
 
-    Syntax, name, type, and value errors, including rejected AST constructs,
+    Syntax, name, attribute, type, and value errors, including rejected AST constructs,
     become ``ConversionError``. Unexpected exceptions propagate to the
     endpoint's error handler.
     """
+    warnings = warnings if warnings is not None else []
     allowed_names = {
         "AgentCategory": AgentCategory,
         "AgenticComponent": AgenticComponent,
-        "AgenticComponentModel": AgenticComponentModel,
-        "AgenticEdge": AgenticEdge,
-        "AgenticEdgeKind": AgenticEdgeKind,
+        **_legacy_profile_names(warnings),
+        "CollaborationDirection": CollaborationDirection,
         "Component": Component,
         "ComponentDependency": ComponentDependency,
         "ComponentModel": ComponentModel,
@@ -202,7 +233,6 @@ def component_buml_to_json(content: str) -> dict:
         "InterfaceRequired": InterfaceRequired,
         "LLM": LLM,
         "Locality": Locality,
-        "Permission": Permission,
         "RAG": RAG,
         "Skill": Skill,
         "Subsystem": Subsystem,
@@ -213,7 +243,7 @@ def component_buml_to_json(content: str) -> dict:
             content,
             allowed_names,
         )
-    except (SyntaxError, NameError, TypeError, ValueError) as exc:
+    except (SyntaxError, NameError, AttributeError, TypeError, ValueError) as exc:
         raise ConversionError(
             f"Component BUML file failed to execute: {exc}"
         ) from exc
@@ -225,7 +255,81 @@ def component_buml_to_json(content: str) -> dict:
             "a top-level variable (`component_model = ComponentModel(...)` "
             "is the convention emitted by `component_model_to_code`)."
         )
+    relationships = sort_by_timestamp(model.relationships)
+    for dropped in set(relationships) - set(drop_legacy_reverse_collaborations(relationships, warnings)):
+        model.remove_relationship(dropped)
     return component_object_to_json(model)
+
+
+# Kinds of the profile before 8.11, written as ``AgenticEdgeKind.HAS`` and so on.
+_RETIRED_EDGE_KINDS = ("has", "delegates", "revises", "granted", "implements")
+_OLDER_PROFILE = "saved with an older Component profile"
+
+
+class _RetiredPermission:
+    """A ``Permission(...)`` of the profile before 8.11: accepted, never part of the model."""
+
+    def __init__(self, name: str = "", scope: str = "", **_ignored):
+        self.name = name or scope
+
+
+def _legacy_profile_names(warnings: list) -> dict:
+    """Loader names that read a Component file saved with the profile before 8.11.
+
+    ``AgenticEdgeKind`` also answers the retired kinds. ``AgenticEdge`` turns
+    one into its successor where the endpoints fit (``legacy_edge_successor``,
+    shared with the JSON importer), and otherwise into a plain
+    ``ComponentDependency`` that keeps the kind as its stereotype. Permissions
+    (``Permission(...)``, ``permissions=``, ``add_permission``) are dropped, as
+    is a GRANTED edge to one. Each change is logged and added to ``warnings``.
+    Current files load unchanged.
+    """
+    def report(message: str) -> None:
+        logger.warning("Component B-UML import: %s", message)
+        warnings.append(f"{message} ({_OLDER_PROFILE})")
+
+    def permission(*args, **kwargs) -> _RetiredPermission:
+        retired = _RetiredPermission(*args, **kwargs)
+        report(f"Dropped the permission {retired.name!r}: permissions were removed from the profile")
+        return retired
+
+    def agentic_edge(source, target, kind, *, permissions=None, **kwargs):
+        label = f"{source.name!r} -> {target.name!r}"
+        if permissions:
+            report(f"Dropped the permissions of the dependency {label}")
+        if kind not in _RETIRED_EDGE_KINDS:
+            return AgenticEdge(source, target, kind, **kwargs)
+        if isinstance(target, _RetiredPermission):
+            report(f"Dropped the {kind.upper()} dependency {label}: permissions were removed from the profile")
+            return target  # takes the edge's layout; add_relationship skips it
+        successor = legacy_edge_successor(kind, source, target)
+        if successor is not None:
+            report(f"Read the retired kind {kind.upper()} of {label} as {successor.name}")
+            return AgenticEdge(source, target, successor, **kwargs)
+        report(f"Kept the retired kind {kind.upper()} of {label} as a plain dependency «{kind}»")
+        stereotypes = [kind, *(kwargs.pop("stereotypes", None) or [])]
+        return ComponentDependency(source, target, stereotypes=stereotypes, **kwargs)
+
+    class LegacyAgenticComponentModel(AgenticComponentModel):
+        def __init__(self, *args, permissions=None, **kwargs):  # permissions: reported by Permission(...)
+            super().__init__(*args, **kwargs)
+
+        def add_permission(self, _permission) -> None:
+            """Reported when the Permission was built."""
+
+        def add_relationship(self, relationship) -> None:
+            if not isinstance(relationship, _RetiredPermission):
+                super().add_relationship(relationship)
+
+    edge_kinds = {kind.name: kind for kind in AgenticEdgeKind}
+    edge_kinds.update({kind.upper(): kind for kind in _RETIRED_EDGE_KINDS})
+    return {
+        "AgenticComponentModel": LegacyAgenticComponentModel,
+        "AgenticEdge": agentic_edge,
+        # A class, so an unknown kind still reads "type object 'AgenticEdgeKind' has no attribute ...".
+        "AgenticEdgeKind": type("AgenticEdgeKind", (), edge_kinds),
+        "Permission": permission,
+    }
 
 
 def _find_component_model(namespace: dict):

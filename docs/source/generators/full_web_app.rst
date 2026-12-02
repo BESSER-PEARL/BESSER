@@ -144,6 +144,21 @@ On the Python API side:
 The legacy scalar parameters ``agent_model=`` and ``agent_config=`` are still accepted as
 deprecated back-compat shims but map to a one-element list under the hood.
 
+``app_name=`` is the application's name as its users see it: the browser tab title, the
+README headings and the API title. The web editor passes the project's name. Without it, or
+when it is the editor's default (``New_Project``), the app is named after the domain model,
+and when that is an editor default too (``Class_Diagram_2``) it is ``Generated app``. The
+SQLite file keeps the model's name (``<model name>.db``), so regenerating an app never moves its data.
+
+The app shows a small "Built with BESSER" link at its foot; ``built_with_besser=False``
+leaves it out. ``frontend/index.html`` names the BESSER version in
+``<meta name="generator">``.
+
+``generate_model_output()`` writes only the output derived from the domain model alone,
+byte for byte as ``generate()`` writes it: ``backend/`` and the frontend's typed client
+``frontend/src/api/generated/``. It needs no GUI model; the Spec-Driven Agent regenerates
+that part of a web app after a model change.
+
 
 How It Works
 ------------
@@ -159,6 +174,7 @@ How It Works
    - ``/backend`` (FastAPI + SQLAlchemy)
    - ``/frontend`` (React)
    - ``docker-compose.yml``, ``backend/Dockerfile``, ``frontend/Dockerfile``
+   - ``README.md``: how to run the app with Docker Compose or without it
 
 4. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
 
@@ -176,10 +192,13 @@ Generated Output Structure
    │   ├── bal_stdlib.py        # B-UML Action Language helpers
    │   ├── pydantic_classes.py  # Data validation models
    │   ├── sql_alchemy.py       # Database ORM models
+   │   ├── api_contract.json    # Every route, its body keys and response shapes
+   │   ├── API.md               # The same, as a reference
    │   ├── Dockerfile           # Backend container
    │   └── requirements.txt     # Python dependencies
    ├── frontend/
    │   ├── src/
+   │   │   ├── api/generated/   # Typed API client of the backend
    │   │   ├── components/      # React components
    │   │   ├── contexts/        # React contexts
    │   │   └── pages/           # Page components
@@ -198,6 +217,7 @@ Generated Output Structure
    │       ├── readme.txt
    │       └── Dockerfile
    ├── docker-compose.yml       # Container orchestration
+   └── README.md                # How to run the app
 
 
 Features
@@ -381,3 +401,13 @@ Customization
 .. note::
    The Full Web App Generator saves time by automating repetitive tasks. 
    You can always customize and extend the generated code.
+
+Trace Links
+-----------
+
+The generator runs the React, backend and agent generators into its own output directory and merges their traces
+under the folder each one wrote to: after ``generate()``, ``generator.traced_files`` holds the React generator's
+traces under ``frontend/`` (``frontend/src/pages/<Page>.tsx``, ``frontend/src/App.tsx``), the backend's under
+``backend/`` and each agent's under ``agents/<name>/``, so every path is the one of the delivered project. See
+:doc:`react`, :doc:`backend` and :doc:`traceable_generator`. The ``docker-compose.yml`` and the Dockerfiles are
+file-level only.

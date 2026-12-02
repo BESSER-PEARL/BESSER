@@ -1,9 +1,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Set
+
+from jinja2 import DictLoader
+
+from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.provenance import BESSER_URL
+
+from .routes import page_route
+
+logger = logging.getLogger(__name__)
 
 # Inline SVG elements, by lowercase name, with the casing React needs.
 _SVG_TAGS = {name.lower(): name for name in (
@@ -13,6 +23,22 @@ _SVG_TAGS = {name.lower(): name for name in (
     "filter", "feGaussianBlur", "feOffset", "feDropShadow", "feFlood", "feComposite",
     "feColorMatrix", "feBlend", "feMerge", "feMergeNode",
 )}
+
+
+# Wraps text built in Python in the trace markers of the element it renders: the pages are built from strings
+# rather than templates, but their regions are recorded by the same tag.
+_TRACED_TEXT = traced_environment(
+    DictLoader({"page_builder.py": "{% trace element, label %}{{ text }}{% endtrace %}"})
+).get_template("page_builder.py")
+
+# A small link back to BESSER at the foot of every page.
+_BUILT_WITH_BESSER = (
+    "        <footer style={{ padding: \"12px 16px\", textAlign: \"center\", fontSize: \"12px\", opacity: 0.7 }}>\n"
+    f"          <a href=\"{BESSER_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" style={{{{ color: \"inherit\" }}}}>\n"
+    "            Built with BESSER\n"
+    "          </a>\n"
+    "        </footer>\n"
+)
 
 
 class _PageRenderContext:
@@ -88,12 +114,12 @@ class PageBuilderMixin:
                 + f"export default {component_name};\n"
             )
 
-            file_path = os.path.join(pages_dir, f"{component_name}.tsx")
-            with open(file_path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(file_contents)
+            self._write_traced(f"src/pages/{component_name}.tsx", file_contents,
+                               trace_source(self._element_of(page), "page_builder.py#screen"))
 
             page_infos.append(
                 {
+                    "element": self._element_of(page),
                     "component_name": component_name,
                     "file_name": f"./pages/{component_name}",
                     "route_path": page.get("route_path") or "/",
@@ -124,6 +150,8 @@ class PageBuilderMixin:
 
     def _build_page_imports(self, context: _PageRenderContext) -> str:
         imports: List[str] = []
+        if "ReadAloud" in context.imports:
+            imports.append('import { ReadAloud } from "../components/runtime/ReadAloud";')
         if "ChartBlock" in context.imports:
             imports.append("import { ChartBlock } from \"../components/runtime/ChartBlock\";")
         if "TableBlock" in context.imports:
@@ -142,6 +170,8 @@ class PageBuilderMixin:
             imports.append("import { FormBlock } from \"../components/runtime/FormBlock\";")
         if "CrudButton" in context.imports:
             imports.append("import { CrudButton } from \"../components/runtime/CrudButton\";")
+        if "LookupSelect" in context.imports:
+            imports.append("import { LookupSelect } from \"../components/runtime/LookupSelect\";")
 
         # Specialized input / alert components
         all_input_components: List[str] = sorted(context.input_components)
@@ -202,9 +232,18 @@ class PageBuilderMixin:
         rendered = []
         for component in components:
             rendered.append(
-                self._render_component(component, selector_style_map, context, indent)
+                self._traced_component(
+                    component, self._render_component(component, selector_style_map, context, indent)
+                )
             )
         return "\n".join([line for line in rendered if line])
+
+    def _traced_component(self, node: Dict[str, Any], jsx: str) -> str:
+        """``jsx`` inside the trace markers of the GUI element ``node`` was serialized from, if it has an id."""
+        element = self._element_of(node)
+        if element is None or not jsx:
+            return jsx
+        return _TRACED_TEXT.render(element=element, label="component", text=jsx)
 
     def _render_component(
         self,
@@ -227,6 +266,8 @@ class PageBuilderMixin:
             selector_style_map=selector_style_map,
             has_children=bool(children),
         )
+        if comp_type == "menu" or (node.get("tag") or "").lower() == "nav":
+            style = self._nav_style(style)
 
         indent_str = " " * indent
         # Continuation lines of a multi-line prop align under this component.
@@ -250,8 +291,39 @@ class PageBuilderMixin:
             tag = self._select_text_tag(node.get("tag"))
             content = node.get("content") or ""
             content_expr = f"{{{json.dumps(content, ensure_ascii=False)}}}"
+            attributes.pop("data-besser-audio", None)  # Ignore legacy backend cache references.
             props = self._build_element_props(component_id, class_list, style, attributes, None)
-            return f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
+            text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
+            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", False):
+                from besser.generators.gui.gui_audio import (
+                    ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
+                )
+                from besser.generators.gui.tts import create_text2speech
+                spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
+                if spoken_content:
+                    self.read_aloud_budget.spend(spoken_content)
+                    provider = getattr(self, "_gui_tts_provider", None)
+                    if provider is None:
+                        try:
+                            provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
+                        except ValueError as error:
+                            raise ReadAloudAudioError(
+                                "Read-aloud audio needs a text-to-speech service, but none is available "
+                                "(no OpenAI API key is configured)."
+                            ) from error
+                    language = attributes.get("lang")
+                    asset_id = audio_signature(spoken_content, language, provider.configuration)
+                    audio_dir = self.build_generation_path("public/audio")
+                    os.makedirs(audio_dir, exist_ok=True)
+                    audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
+                    if not os.path.isfile(audio_path):
+                        clip = synthesize_audio_text(spoken_content, provider, language=language)
+                        with open(audio_path, "wb") as stream:
+                            stream.write(clip)
+                    context.imports.add("ReadAloud")
+                    summary = "true" if attributes.get("data-besser-gui-summary") else "false"
+                    return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
+            return text_jsx
 
         # Button
         if comp_type in {"button", "action-button"}:
@@ -261,12 +333,12 @@ class PageBuilderMixin:
         if comp_type in {"link", "link-button"}:
             url = node.get("url") or ""
             target_path = self._resolve_target_path(node)
+            if not target_path and node.get("target") != "_blank":
+                target_path = self._page_route(url)
             on_click_expr = None
             if target_path and (not url or url == "#" or not str(url).startswith("http")):
                 context.needs_navigate = True
-                on_click_expr = (
-                    f"(e) => {{ e.preventDefault(); navigate({json.dumps(target_path)}); }}"
-                )
+                on_click_expr = self._router_click(target_path)
                 url = target_path
             if not url or url == "#":
                 url = target_path or "/"
@@ -329,7 +401,7 @@ class PageBuilderMixin:
             bound = bool(binding.get("endpoint") and fields)
             input_lines = []
             for field in inputs:
-                input_lines.append(self._render_form_field(field, indent_str + "  ", named=bound))
+                input_lines.append(self._render_form_field(field, indent_str + "  ", named=bound, context=context))
             inner = "\n".join(input_lines) if input_lines else ""
             if bound:
                 context.imports.add("FormBlock")
@@ -342,6 +414,7 @@ class PageBuilderMixin:
                         "entity": binding.get("entity"),
                         "fields": fields,
                         "submitLabel": submit_label,
+                        "submitClassName": node.get("submit_class"),
                     },
                 )
                 return (
@@ -353,10 +426,12 @@ class PageBuilderMixin:
             props = self._build_element_props(component_id, class_list, style, attributes, None)
             props += " onSubmit={" + on_submit_expr + "}"
             submit_expr = f"{{{json.dumps(submit_label, ensure_ascii=False)}}}"
+            submit_class = node.get("submit_class")
+            submit_props = f" className={json.dumps(submit_class)}" if submit_class else ""
             return (
                 f"{indent_str}<form{props}>\n"
                 + inner
-                + f"\n{indent_str}  <button type=\"submit\">{submit_expr}</button>\n"
+                + f"\n{indent_str}  <button type=\"submit\"{submit_props}>{submit_expr}</button>\n"
                 + f"{indent_str}</form>"
             )
 
@@ -380,10 +455,15 @@ class PageBuilderMixin:
                     url = self._page_path_map.get(label) or "/"
                 target = item.get("target")
                 rel = item.get("rel")
+                on_click = ""
+                if target != "_blank" and self._page_route(url):
+                    context.needs_navigate = True
+                    on_click = f" onClick={{{self._router_click(url)}}}"
                 label_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
                     f"<a href={json.dumps(url)}"
+                    + on_click
                     + (f" target={json.dumps(target)}" if target else "")
                     + (f" rel={json.dumps(rel)}" if rel else "")
                     + f">{label_expr}</a></li>"
@@ -553,6 +633,13 @@ class PageBuilderMixin:
         )
         return f"{indent_str}<AlertBlock{props} />"
 
+    # Look of a generated text input or select
+    _FORM_CONTROL_STYLE = {
+        "padding": "6px 10px", "border": "1px solid #cbd5e1",
+        "borderRadius": "4px", "fontFamily": "inherit",
+        "width": "100%", "boxSizing": "border-box",
+    }
+
     def _render_input(
         self,
         node: Dict[str, Any],
@@ -581,12 +668,7 @@ class PageBuilderMixin:
         def ep(**kw: Any) -> Dict[str, Any]:
             return {k: v for k, v in kw.items() if v is not None and v is not False and v != ""}
 
-        input_style: Dict[str, Any] = {
-            "padding": "6px 10px", "border": "1px solid #cbd5e1",
-            "borderRadius": "4px", "fontFamily": "inherit",
-            "width": "100%", "boxSizing": "border-box",
-            **style,
-        }
+        input_style: Dict[str, Any] = {**self._FORM_CONTROL_STYLE, **style}
 
         def with_label(inner_jsx: str) -> str:
             """Wrap input in label+div when a label is present."""
@@ -743,10 +825,12 @@ class PageBuilderMixin:
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
             lines = [f'{indent_str}<div role="radiogroup" id={json.dumps(component_id)} {grp_style}>']
+            radio_required = " required" if required else ""
             for o in options:
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="radio" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))} />'
+                    f'<input type="radio" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))}'
+                    f'{radio_required} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -876,7 +960,8 @@ class PageBuilderMixin:
         inner = f'{indent_str}<input type={json.dumps(html_type)}{props} />'
         return with_label(inner) if label else inner
 
-    def _render_form_field(self, field: Dict[str, Any], indent_str: str, named: bool = False) -> str:
+    def _render_form_field(self, field: Dict[str, Any], indent_str: str, named: bool = False,
+                           context: Optional[_PageRenderContext] = None) -> str:
         field_id = field.get("id") or ""
         label = field.get("label") or field_id
         field_type = field.get("type") or "Text"
@@ -910,9 +995,21 @@ class PageBuilderMixin:
             "multiple": multiple,
             "default_value": default_value,
         }
-        # A submitting form reads each control by its name (the field id)
-        field_attrs = {"name": field_id} if named and field_id else {}
-        input_jsx = self._render_input(field_node, field_id, [], {}, field_attrs, indent_str)
+        lookup = field.get("lookup")
+        if lookup and named and context is not None:
+            # A related record is chosen from the records of its class
+            context.imports.add("LookupSelect")
+            props = self._build_component_props(
+                component_id=field_id,
+                class_list=[],
+                style=self._FORM_CONTROL_STYLE,
+                extra_props={"name": field_id, **lookup, "required": required or None},
+            )
+            input_jsx = f"{indent_str}<LookupSelect{props} />"
+        else:
+            # A submitting form reads each control by its name (the field id)
+            field_attrs = {"name": field_id} if named and field_id else {}
+            input_jsx = self._render_input(field_node, field_id, [], {}, field_attrs, indent_str)
 
         return (
             f"{indent_str}<div {wrapper_style}>\n"
@@ -1026,6 +1123,11 @@ class PageBuilderMixin:
 
         props = self._build_element_props(component_id, class_list, style, attributes, on_click_expr)
         label = node.get("label") or node.get("name") or "Button"
+        if not target_path:
+            logger.warning(
+                "Button %r (%s) has no action, method or target page: it is generated as a button "
+                "that does nothing.", label, component_id,
+            )
         content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         return f"{indent_str}<button{props}>{content_expr}</button>"
 
@@ -1123,6 +1225,23 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # Style helpers for page rendering
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _nav_style(style: Dict[str, Any]) -> Dict[str, Any]:
+        """A navigation bar's fixed height becomes its minimum height, so the bar
+        grows when its items wrap on a narrow screen (``src/index.css``) instead
+        of spilling over the page. A bar that scrolls inside its height, is laid
+        out against the viewport (fixed, absolute) or is collapsed (0) keeps it."""
+        height = str(style.get("height", "")).strip()
+        if not height or height == "auto" or "minHeight" in style or re.fullmatch(r"0(\.0*)?[a-z%]*", height):
+            return style
+        if str(style.get("position", "")).strip() in ("fixed", "absolute"):
+            return style
+        if any(str(style.get(key, "visible")).strip() != "visible" for key in ("overflow", "overflowX", "overflowY")):
+            return style
+        style = {key: value for key, value in style.items() if key != "height"}
+        style["minHeight"] = height
+        return style
+
     def _compute_style(
         self,
         component_id: str,
@@ -1187,10 +1306,23 @@ class PageBuilderMixin:
         return None
 
     @staticmethod
+    def _router_click(path: str) -> str:
+        """The click handler of an anchor that opens ``path`` through the router; a
+        modified or middle click is left to the browser (new tab or window)."""
+        return (
+            "(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; "
+            f"e.preventDefault(); navigate({json.dumps(path)}); }}"
+        )
+
+    def _page_route(self, url: Optional[str]) -> Optional[str]:
+        """``url`` when it is the route of one of the app's own pages."""
+        return url if url and url in getattr(self, "_page_path_map", {}).values() else None
+
+    @staticmethod
     def _path_from_name(name: Optional[str]) -> Optional[str]:
         if not name:
             return None
-        return "/" + str(name).strip().lower().replace(" ", "-")
+        return page_route(name)
 
     # ------------------------------------------------------------------ #
     # Tag helpers
@@ -1216,11 +1348,24 @@ class PageBuilderMixin:
             return tag_value
         return _SVG_TAGS.get(tag_value, "div")
 
-    @staticmethod
-    def _select_text_tag(tag: Optional[str]) -> str:
-        valid_tags = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "div", "strong", "em", "li", "text", "tspan"}
+    # Tags a text element keeps (``label`` stays a ``p``: its ``for`` is not a React prop)
+    _TEXT_ELEMENT_TAGS = {
+        "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "div", "li", "text", "tspan",
+        "strong", "em", "b", "i", "u", "s", "strike", "small", "mark", "del", "ins", "sub", "sup",
+        "code", "kbd", "samp", "var", "abbr", "cite", "q", "dfn", "time",
+        "blockquote", "pre", "figcaption", "summary", "dt", "dd", "address",
+    }
+
+    @classmethod
+    def _select_text_tag(cls, tag: Optional[str]) -> str:
+        """The tag of a text element: its own, else the one a container of that tag
+        gets (``nav`` stays, ``td`` becomes ``div``); ``p`` when it has none."""
         tag_value = (tag or "").lower()
-        return tag_value if tag_value in valid_tags else "p"
+        if not tag_value or tag_value == "label":
+            return "p"
+        if tag_value in cls._TEXT_ELEMENT_TAGS:
+            return tag_value
+        return cls._select_container_tag(tag_value)
 
     @staticmethod
     def _react_svg_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
@@ -1271,13 +1416,19 @@ class PageBuilderMixin:
         import_lines = []
         for page in page_infos:
             import_lines.append(
-                f"import {page['component_name']} from \"{page['file_name']}\";"
+                _TRACED_TEXT.render(
+                    element=page.get("element"), label="import",
+                    text=f"import {page['component_name']} from \"{page['file_name']}\";",
+                )
             )
         imports = "\n".join(import_lines)
 
         routes = "\n".join(
             [
-                f"            <Route path={json.dumps(p['route_path'])} element={{<{p['component_name']} />}} />"
+                _TRACED_TEXT.render(
+                    element=p.get("element"), label="route",
+                    text=f"            <Route path={json.dumps(p['route_path'])} element={{<{p['component_name']} />}} />",
+                )
                 for p in page_infos
             ]
         )
@@ -1300,16 +1451,15 @@ class PageBuilderMixin:
             f"            <Route path=\"*\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
             "          </Routes>\n"
             "        </main>\n"
-            "      </div>\n"
+            + (_BUILT_WITH_BESSER if self.built_with_besser else "")
+            + "      </div>\n"
             "    </TableProvider>\n"
             "  );\n"
             "}\n"
             "export default App;\n"
         )
 
-        app_path = self.build_generation_path("src/App.tsx")
-        with open(app_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(app_contents)
+        self._write_traced("src/App.tsx", app_contents)
     # --------------------------------------------------------------------- #
     # Context builders
     # --------------------------------------------------------------------- #

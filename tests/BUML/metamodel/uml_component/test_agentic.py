@@ -1,24 +1,11 @@
-"""Tests for the UML Component agentic extension
-(``besser.BUML.metamodel.uml_component.agentic``).
-
-Covers the agentic-swarm profile extracted from the base metamodel by the
-Base/agentic split: ``AgenticComponent`` / ``Skill`` / ``Tool`` / ``Permission`` /
-``AgenticEdge`` / ``AgenticComponentModel``.
-
-Groups:
-
-1. Construction validation -- agentic setters raise on bad input.
-2. AgenticEdge per-kind endpoint type rules (construction-time TypeError).
-3. AgenticComponentModel.validate() -- agentic rules (E5-E12) + warnings (W1-W3).
-4. Re-export -- the package __init__ exposes both base and extension names.
-"""
+"""Construction, validation and navigation of agentic Component models."""
 
 import pytest
 
 from besser.BUML.metamodel.uml_component import (
     AgentCategory, AgenticComponent, AgenticComponentModel, AgenticEdge,
-    AgenticEdgeKind, Component, ComponentDependency, ComponentModel, Interface,
-    Locality, Permission, Skill, Tool,
+    AgenticEdgeKind, CollaborationDirection, Component, ComponentDependency, ComponentModel, Interface,
+    InterfaceProvided, InterfaceRequired, Locality, Skill, Tool,
 )
 
 
@@ -31,7 +18,7 @@ def test_agentic_subtypes_instantiate():
     assert isinstance(Skill(), Component)
     assert isinstance(Tool(), Component)
     assert isinstance(
-        AgenticEdge(AgenticComponent(), Skill(), kind=AgenticEdgeKind.HAS),
+        AgenticEdge(AgenticComponent(), Skill(), kind=AgenticEdgeKind.KNOWS),
         ComponentDependency,
     )
     assert isinstance(AgenticComponentModel("m"), ComponentModel)
@@ -69,95 +56,60 @@ def test_process_model_refs_must_be_list_of_str():
         AgenticComponent("c", process_model_refs=[None])
 
 
-def test_permission_scope_must_be_str():
-    assert Permission("p", scope="repo:read").scope == "repo:read"
-    with pytest.raises(TypeError):
-        Permission("p", scope=123)
+def test_complete_profile_vocabulary():
+    assert {kind.value for kind in AgenticEdgeKind} == {
+        "knows", "uses", "supervises", "submits", "collaborates",
+    }
 
 
-def test_permission_default_scope_is_empty_str():
-    """Empty scope is allowed construction-time; ``validate()`` flags it E12."""
-    assert Permission("p").scope == ""
-
-
-# ---------------------------------------------------------------------------
-# Group 2 -- AgenticEdge per-kind endpoint construction-time rules
-# ---------------------------------------------------------------------------
-
-def test_agentic_edge_has_requires_agent_source_skill_target():
+def test_agentic_edge_knows_requires_agent_source_skill_target():
+    kind = AgenticEdgeKind.KNOWS
     agent = AgenticComponent("a", agent_category=AgentCategory.SOLUTION)
-    AgenticEdge(agent, Skill("s"), kind=AgenticEdgeKind.HAS)
+    AgenticEdge(agent, Skill("s"), kind=kind)
     with pytest.raises(TypeError):
-        AgenticEdge(agent, Tool("t"), kind=AgenticEdgeKind.HAS)
+        AgenticEdge(agent, Tool("t"), kind=kind)
     with pytest.raises(TypeError):
-        # plain Component is not an agent
-        AgenticEdge(Component("plain"), Skill("s"), kind=AgenticEdgeKind.HAS)
+        AgenticEdge(Component("plain"), Skill("s"), kind=kind)
 
 
-def test_agentic_edge_uses_requires_agent_source_tool_target():
+def test_agentic_edge_uses_requires_agent_source_resource_target():
     agent = AgenticComponent("a", agent_category=AgentCategory.SOLUTION)
     AgenticEdge(agent, Tool("t"), kind=AgenticEdgeKind.USES)
+    AgenticEdge(agent, Component("service"), kind=AgenticEdgeKind.USES)
     with pytest.raises(TypeError):
         AgenticEdge(agent, Skill("s"), kind=AgenticEdgeKind.USES)
-
-
-def test_agentic_edge_granted_requires_permission_target():
-    agent = AgenticComponent("a", agent_category=AgentCategory.SOLUTION)
-    AgenticEdge(agent, Permission("p", scope="repo:read"),
-                kind=AgenticEdgeKind.GRANTED)
     with pytest.raises(TypeError):
-        AgenticEdge(agent, Tool("t"), kind=AgenticEdgeKind.GRANTED)
-
-
-def test_agentic_edge_implements_tool_to_skill():
-    tool, skill = Tool("t"), Skill("s")
-    AgenticEdge(tool, skill, kind=AgenticEdgeKind.IMPLEMENTS)
-    with pytest.raises(TypeError):
-        AgenticEdge(Skill("s2"), skill, kind=AgenticEdgeKind.IMPLEMENTS)
-    with pytest.raises(TypeError):
-        AgenticEdge(tool, Tool("t2"), kind=AgenticEdgeKind.IMPLEMENTS)
+        AgenticEdge(agent, AgenticComponent("peer"), kind=AgenticEdgeKind.USES)
 
 
 def test_agentic_edge_agent_to_agent_requires_agentic_components():
     a = AgenticComponent("a", agent_category=AgentCategory.SOLUTION)
     b = AgenticComponent("b", agent_category=AgentCategory.SUPERVISION)
-    AgenticEdge(a, b, kind=AgenticEdgeKind.DELEGATES)
     AgenticEdge(a, b, kind=AgenticEdgeKind.SUPERVISES)
-    AgenticEdge(a, b, kind=AgenticEdgeKind.REVISES)
+    AgenticEdge(a, b, kind=AgenticEdgeKind.SUBMITS)
     AgenticEdge(a, b, kind=AgenticEdgeKind.COLLABORATES)
-    # A plain Component is not an agent -- rejected at construction (subsumes
-    # the old runtime agentic-state check E5).
     with pytest.raises(TypeError):
-        AgenticEdge(Component("plain"), b, kind=AgenticEdgeKind.DELEGATES)
+        AgenticEdge(Component("plain"), b, kind=AgenticEdgeKind.SUBMITS)
     with pytest.raises(TypeError):
-        AgenticEdge(a, Interface("i"), kind=AgenticEdgeKind.DELEGATES)
+        AgenticEdge(a, Interface("i"), kind=AgenticEdgeKind.SUBMITS)
 
 
 def test_agentic_edge_kind_must_be_enum():
     a = AgenticComponent("a")
     b = AgenticComponent("b")
     with pytest.raises(TypeError):
-        AgenticEdge(a, b, kind="delegates")
-
-
-def test_agentic_edge_permissions_type_checked():
-    a, b = AgenticComponent("a"), AgenticComponent("b")
-    perm = Permission("p", scope="x")
-    e = AgenticEdge(a, b, kind=AgenticEdgeKind.DELEGATES, permissions=[perm])
-    assert e.permissions == [perm]
-    with pytest.raises(TypeError):
-        AgenticEdge(a, b, kind=AgenticEdgeKind.DELEGATES, permissions=["x"])
+        AgenticEdge(a, b, kind="submits")
 
 
 def test_agentic_edge_kind_setter_rechecks_endpoints():
     agent = AgenticComponent("a", agent_category=AgentCategory.SOLUTION)
     skill = Skill("s")
-    edge = AgenticEdge(agent, skill, kind=AgenticEdgeKind.HAS)
-    # Switching to USES requires target to be Tool, but it's a Skill -> error.
+    edge = AgenticEdge(agent, skill, kind=AgenticEdgeKind.KNOWS)
+    # A skill is a KNOWS target.
     with pytest.raises(TypeError):
         edge.kind = AgenticEdgeKind.USES
     # Kind unchanged after the failed setter.
-    assert edge.kind == AgenticEdgeKind.HAS
+    assert edge.kind == AgenticEdgeKind.KNOWS
 
 
 # ---------------------------------------------------------------------------
@@ -170,25 +122,178 @@ def test_validate_passes_for_well_formed_swarm(agent_swarm_model):
     assert result["errors"] == []
 
 
-def test_e10_dangling_permission_reference():
-    agent = AgenticComponent("agent", agent_category=AgentCategory.SOLUTION,
-                             process_model_refs=["p"])
-    delegate = AgenticComponent("delegate", process_model_refs=["p"])
-    rogue_perm = Permission("rogue", scope="x")  # NOT in model.permissions
-    edge = AgenticEdge(agent, delegate, kind=AgenticEdgeKind.DELEGATES,
-                       permissions=[rogue_perm], name="d")
+@pytest.mark.parametrize(("kind", "source_role", "target_role", "valid"), [
+    ("SUPERVISES", AgentCategory.SUPERVISION, AgentCategory.SOLUTION, True),
+    ("SUPERVISES", AgentCategory.SOLUTION, AgentCategory.SUPERVISION, False),
+    ("SUBMITS", AgentCategory.SOLUTION, AgentCategory.SUPERVISION, True),
+    ("SUBMITS", AgentCategory.SUPERVISION, AgentCategory.SOLUTION, False),
+    ("SUPERVISES", AgentCategory.NONE, AgentCategory.SOLUTION, False),
+    ("SUPERVISES", AgentCategory.SUPERVISION, AgentCategory.NONE, False),
+    ("SUBMITS", AgentCategory.NONE, AgentCategory.SUPERVISION, False),
+    ("SUBMITS", AgentCategory.SOLUTION, AgentCategory.NONE, False),
+])
+def test_agentic_edge_roles(kind, source_role, target_role, valid):
+    source = AgenticComponent("Source", agent_category=source_role)
+    target = AgenticComponent("Target", agent_category=target_role)
+    edge = AgenticEdge(source, target, AgenticEdgeKind[kind])
+    model = AgenticComponentModel("m", components={source, target}, relationships={edge})
+    result = model.validate(raise_exception=False)
+    assert result["success"] is valid
+    if not valid:
+        assert f"AgenticEdge[{kind}]" in result["errors"][0]
+
+
+@pytest.mark.parametrize("source_role", list(AgentCategory))
+@pytest.mark.parametrize("target_role", list(AgentCategory))
+def test_collaboration_requires_equal_roles(source_role, target_role):
+    source = AgenticComponent("Source", agent_category=source_role)
+    target = AgenticComponent("Target", agent_category=target_role)
+    edge = AgenticEdge(source, target, AgenticEdgeKind.COLLABORATES, name="peers")
+    model = AgenticComponentModel("m", components={source, target}, relationships={edge})
+
+    if source_role is target_role:
+        assert model.validate()["success"]
+    else:
+        with pytest.raises(ValueError, match=r"AgenticEdge\[COLLABORATES\] 'peers'.*same role"):
+            model.validate()
+
+
+@pytest.mark.parametrize("role", list(AgentCategory))
+def test_collaboration_rejects_self_links(role):
+    agent = AgenticComponent("Agent", agent_category=role)
+    edge = AgenticEdge(agent, agent, AgenticEdgeKind.COLLABORATES)
+    model = AgenticComponentModel("m", components={agent}, relationships={edge})
+
+    with pytest.raises(ValueError, match="two distinct agents"):
+        model.validate()
+
+
+@pytest.mark.parametrize("direction", [None, *CollaborationDirection])
+def test_collaboration_lookup_respects_direction(direction):
+    a = AgenticComponent("A", agent_category=AgentCategory.SOLUTION)
+    b = AgenticComponent("B", agent_category=AgentCategory.SOLUTION)
+    collaboration = AgenticEdge(a, b, AgenticEdgeKind.COLLABORATES, collaboration_direction=direction)
+    provider = Tool("T")
+    uses = AgenticEdge(a, provider, AgenticEdgeKind.USES)
+    model = AgenticComponentModel("m", components={a, b, provider}, relationships={collaboration, uses})
+    reverse_matches = set() if direction is CollaborationDirection.DIRECTED else {collaboration}
+    assert model.agentic_edges(source=a, target=b) == {collaboration}
+    assert model.agentic_edges(source=a) == {collaboration, uses}
+    assert model.agentic_edges(target=b) == {collaboration}
+    assert model.agentic_edges(source=b, target=a) == reverse_matches
+    assert model.agentic_edges(source=b) == reverse_matches
+    assert model.agentic_edges(target=a) == reverse_matches
+    assert model.agentic_edges(source=provider) == set()
+    assert model.validate()["success"]
+
+
+@pytest.mark.parametrize("direction", [None, *CollaborationDirection])
+def test_collaboration_is_unique_per_unordered_pair(direction):
+    a, b = AgenticComponent("A"), AgenticComponent("B")
+    model = AgenticComponentModel("m", components={a, b}, relationships={
+        AgenticEdge(a, b, AgenticEdgeKind.COLLABORATES, collaboration_direction=direction),
+        AgenticEdge(b, a, AgenticEdgeKind.COLLABORATES, collaboration_direction=CollaborationDirection.DIRECTED),
+    })
+    with pytest.raises(ValueError, match="Duplicate COLLABORATES"):
+        model.validate()
+
+
+def test_collaboration_direction_requires_enum_and_collaboration_kind():
+    a, b = AgenticComponent("A"), AgenticComponent("B")
+    edge = AgenticEdge(a, b, AgenticEdgeKind.COLLABORATES, collaboration_direction=CollaborationDirection.DIRECTED)
+    with pytest.raises(TypeError, match="CollaborationDirection"):
+        edge.collaboration_direction = "reciprocal"
+    with pytest.raises(ValueError, match="collaboration_direction.*COLLABORATES"):
+        edge.kind = AgenticEdgeKind.SUBMITS
+    assert edge.kind is AgenticEdgeKind.COLLABORATES
+    assert edge.collaboration_direction is CollaborationDirection.DIRECTED
+
+    edge.collaboration_direction = None
+    edge.kind = AgenticEdgeKind.SUBMITS
+    with pytest.raises(ValueError, match="collaboration_direction.*COLLABORATES"):
+        edge.collaboration_direction = CollaborationDirection.RECIPROCAL
+    assert edge.collaboration_direction is None
+
+
+@pytest.mark.parametrize(("kind", "provider_type"), [("KNOWS", Skill), ("USES", Tool)])
+def test_capability_interface_binding(kind, provider_type):
+    agent = AgenticComponent("Agent")
+    provider = provider_type("Provider")
+    required, provided, other = Interface("Required"), Interface("Provided"), Interface("Other")
+    edge = AgenticEdge(agent, provider, AgenticEdgeKind[kind])
     model = AgenticComponentModel(
-        "m", components={agent, delegate}, relationships={edge},
+        "m", components={agent, provider}, interfaces={required, provided, other}, relationships={edge},
     )
+    assert model.resolve_interface_binding(edge) is None
+    assert model.validate()["success"]
+    model.add_relationship(InterfaceProvided(provider, provided))
+    assert model.resolve_interface_binding(edge) == (provided, provided)
+    result = model.validate()
+    assert result["success"]
+    assert not any("no outgoing" in warning for warning in result["warnings"])
+
+    assert edge.interface_binding is None
+    assert not any(isinstance(rel, InterfaceRequired) for rel in model.relationships)
+    model.add_relationship(InterfaceProvided(provider, other))
     result = model.validate(raise_exception=False)
-    assert any("not in the model" in e for e in result["errors"])
+    assert "explicit interface binding" in result["errors"][0]
+
+    requires = InterfaceRequired(agent, required)
+    model.add_relationship(requires)
+    edge.interface_binding = (required, provided)
+    assert model.resolve_interface_binding(edge) == (required, provided)
+    assert model.validate()["success"]
+
+    edge.interface_binding = (provided, required)
+    result = model.validate(raise_exception=False)
+    assert "required by 'Agent'" in result["errors"][0]
+    assert "provided by 'Provider'" in result["errors"][0]
+
+    edge.interface_binding = (required, provided)
+    model.remove_interface(required)
+    with pytest.raises(ValueError, match="required interface.*model"):
+        model.resolve_interface_binding(edge)
 
 
-def test_e12_empty_permission_scope():
-    perm = Permission("p")  # scope defaults to ""
-    model = AgenticComponentModel("m", permissions={perm})
-    result = model.validate(raise_exception=False)
-    assert any("empty scope" in e for e in result["errors"])
+@pytest.mark.parametrize(("kind", "provider_type"), [(AgenticEdgeKind.USES, Tool), (AgenticEdgeKind.KNOWS, Skill)])
+def test_adding_second_provision_preserves_each_consumers_binding(kind, provider_type):
+    provider = provider_type("Repository")
+    a, b = AgenticComponent("A"), AgenticComponent("B")
+    read, write, client = Interface("Read"), Interface("Write"), Interface("Client")
+    first, second = AgenticEdge(a, provider, kind), AgenticEdge(b, provider, kind)
+    explicit = AgenticEdge(b, provider, kind, interface_binding=(client, read))
+    existing = InterfaceRequired(a, read)
+    model = AgenticComponentModel("Team", components={a, b, provider}, interfaces={read, client},
+                                  relationships={first, second, explicit, existing, InterfaceRequired(b, client)})
+
+    model.add_provided_interface(provider, read)
+    model.add_provided_interface(provider, read)
+    assert first.interface_binding is second.interface_binding is None
+    model.add_provided_interface(provider, write)
+    model.add_provided_interface(provider, write)
+
+    assert first.interface_binding == second.interface_binding == (read, read)
+    assert explicit.interface_binding == (client, read)
+    assert model.agentic_edges() == {first, second, explicit}
+    assert model.interfaces == {client, read, write}
+    required = [r for r in model.relationships if isinstance(r, InterfaceRequired) and r.target is read]
+    assert existing in required
+    assert len(required) == 2
+    assert {r.source for r in required} == {a, b}
+    assert len([r for r in model.relationships if isinstance(r, InterfaceProvided)]) == 2
+    assert model.validate()["success"]
+
+
+def test_edit_does_not_guess_for_an_already_ambiguous_snapshot():
+    agent, tool = AgenticComponent("A"), Tool("T")
+    read, write = Interface("Read"), Interface("Write")
+    edge = AgenticEdge(agent, tool, AgenticEdgeKind.USES)
+    model = AgenticComponentModel("Team", components={agent, tool}, interfaces={read, write},
+                                  relationships={edge, InterfaceProvided(tool, read), InterfaceProvided(tool, write)})
+    model.add_provided_interface(tool, Interface("Search"))
+    assert edge.interface_binding is None
+    with pytest.raises(ValueError, match="explicit interface binding"):
+        model.validate()
 
 
 def test_validate_agentic_endpoint_types_second_line():
@@ -196,7 +301,7 @@ def test_validate_agentic_endpoint_types_second_line():
     defence against a model wired through the private slots."""
     a = AgenticComponent("a", agent_category=AgentCategory.SOLUTION)
     b = AgenticComponent("b", agent_category=AgentCategory.SUPERVISION)
-    edge = AgenticEdge(a, b, kind=AgenticEdgeKind.DELEGATES, name="d")
+    edge = AgenticEdge(a, b, kind=AgenticEdgeKind.SUBMITS, name="d")
     plain = Component("plain")
     # Bypass the setter (which would reject) by writing the private slot.
     edge._ComponentRelationship__source = plain
@@ -204,41 +309,26 @@ def test_validate_agentic_endpoint_types_second_line():
         "m", components={plain, b}, relationships={edge},
     )
     result = model.validate(raise_exception=False)
-    assert any("two AgenticComponents" in e for e in result["errors"])
+    assert any("source must have type AgenticComponent" in e for e in result["errors"])
 
 
-def test_w1_agent_with_no_capabilities():
+def test_agent_with_no_capabilities_has_no_warning():
     agent = AgenticComponent("agent", agent_category=AgentCategory.SOLUTION,
                              process_model_refs=["p"])
     model = AgenticComponentModel("m", components={agent})
     result = model.validate(raise_exception=False)
-    assert any("no outgoing" in w for w in result["warnings"])
+    assert result["warnings"] == []
 
 
 def test_w2_agent_with_no_process_refs():
     skill = Skill("s")
     agent = AgenticComponent("agent", agent_category=AgentCategory.SOLUTION)
-    has_skill = AgenticEdge(agent, skill, kind=AgenticEdgeKind.HAS, name="h")
+    knows_skill = AgenticEdge(agent, skill, kind=AgenticEdgeKind.KNOWS, name="h")
     model = AgenticComponentModel(
-        "m", components={agent, skill}, relationships={has_skill},
+        "m", components={agent, skill}, relationships={knows_skill},
     )
     result = model.validate(raise_exception=False)
     assert any("process_model_refs is empty" in w for w in result["warnings"])
-
-
-def test_w3_permissions_on_non_agent_to_agent_kind():
-    agent = AgenticComponent("agent", agent_category=AgentCategory.SOLUTION,
-                             process_model_refs=["p"])
-    tool = Tool("t")
-    perm = Permission("p1", scope="x")
-    edge = AgenticEdge(agent, tool, kind=AgenticEdgeKind.USES,
-                       permissions=[perm], name="bad")
-    model = AgenticComponentModel(
-        "m", components={agent, tool}, permissions={perm},
-        relationships={edge},
-    )
-    result = model.validate(raise_exception=False)
-    assert any("meaningful only on agent" in w for w in result["warnings"])
 
 
 def test_agentic_component_model_runs_base_checks_too(minimal_component_model):
@@ -262,29 +352,18 @@ def test_agentic_edges_helper(agent_swarm_model):
     assert len(edges) == 5
 
 
-def test_agentic_model_permission_helpers():
-    model = AgenticComponentModel("m")
-    perm = Permission("p", scope="x")
-    model.add_permission(perm)
-    assert perm in model.permissions
-    model.remove_permission(perm)
-    assert perm not in model.permissions
-    with pytest.raises(TypeError):
-        model.add_permission(Component("c"))
+def test_profile_has_no_permission_model():
+    from besser.BUML.metamodel import uml_component
 
-
-def test_agentic_repr():
-    assert "Skill" in repr(Skill("s"))
-    assert "Permission" in repr(Permission("p", scope="x"))
-    model = AgenticComponentModel("m", permissions={Permission("p", scope="x")})
-    assert "AgenticComponentModel" in repr(model)
-    assert "permissions=1" in repr(model)
+    assert not hasattr(uml_component, "Permission")
+    assert not hasattr(AgenticComponentModel("m"), "permissions")
+    assert not hasattr(AgenticEdge(AgenticComponent("a"), Skill("s"), AgenticEdgeKind.KNOWS), "permissions")
 
 
 def test_extension_names_are_re_exported():
     """The package __init__ re-exports both base and extension names."""
     from besser.BUML.metamodel import uml_component as pkg
-    for name in ("AgenticComponent", "Skill", "Tool", "Permission",
+    for name in ("AgenticComponent", "Skill", "Tool",
                  "AgenticEdge", "AgenticComponentModel", "AgentCategory",
                  "AgenticEdgeKind", "Component", "ComponentModel", "Locality"):
         assert hasattr(pkg, name), f"{name} not re-exported"

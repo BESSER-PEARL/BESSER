@@ -1,8 +1,9 @@
 import React, { CSSProperties, useEffect, useState } from "react";
-import axios from "axios";
+import { apiRequest } from "../../api/generated/client";
 import { MetricCardComponent } from "../charts/MetricCardComponent";
 import { aggregate, normalizeAggregation } from "./aggregate";
-import { applyFilter, backendUrl, extractRows, parseFilterExpression } from "./bindingData";
+import { applyFilter, extractRows, parseFilterExpression } from "./bindingData";
+import { useDataVersion } from "./dataVersion";
 
 export interface MetricCardBlockProps {
   id: string;
@@ -27,25 +28,22 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
   className,
 }) => {
   const [value, setValue] = useState<number>(metric?.value ?? 0);
-  const [loading, setLoading] = useState(false);
+  const dataVersion = useDataVersion();
 
   useEffect(() => {
     const endpoint = dataBinding?.endpoint;
     if (!endpoint) return;
-    setLoading(true);
     // The filter applies to the rows the endpoint returns, as on a chart.
     const parsedFilter = parseFilterExpression(dataBinding?.filter_expression || dataBinding?.filter);
 
-    axios
-      .get(backendUrl(endpoint))
-      .then((res) => {
-        const data = applyFilter(extractRows(res.data), parsedFilter);
+    apiRequest<unknown>("GET", endpoint)
+      .then((body) => {
+        const data = applyFilter(extractRows(body), parsedFilter);
         setValue(metricValue(data, dataBinding?.data_field, dataBinding?.aggregation));
       })
       .catch(() => {
         setValue(metric?.value ?? 0);
-      })
-      .finally(() => setLoading(false));
+      });
   }, [
     dataBinding?.endpoint,
     dataBinding?.filter,
@@ -53,6 +51,7 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
     dataBinding?.data_field,
     dataBinding?.aggregation,
     metric?.value,
+    dataVersion,
   ]);
 
   return (
@@ -62,11 +61,7 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
       format={metric?.format}
       value-color={metric?.valueColor}
       value-size={metric?.valueSize}
-      show-trend={metric?.showTrend}
-      positive-color={metric?.positiveColor}
-      negative-color={metric?.negativeColor}
-      value={loading ? metric?.value ?? 0 : value}
-      trend={metric?.trend ?? 0}
+      value={value}
       data_binding={dataBinding}
       styles={styles}
       className={className}

@@ -23,10 +23,12 @@ from besser.spec_driven_agent.model_serializer import (
     serialize_object_model,
     serialize_quantum_circuit,
     serialize_state_machines,
+    to_prompt_json,
 )
 from besser.spec_driven_agent.agent.runbook import runbook_section
-from besser.spec_driven_agent.planning.model_rules import is_dropped_by_model_change
-from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section
+from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
+from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
+from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
 from besser.utilities.workspace_fs import walk_plain
 from besser.spec_driven_agent.planning.target import OTHER, Target
 
@@ -34,36 +36,9 @@ logger = logging.getLogger(__name__)
 
 
 
-# A run needs a frontend when the scaffold has one or the user asks for one.
-# ``requests_frontend`` is also the orchestrator's frontend gate.
+# Without a decided target a run needs a frontend when the scaffold has one.
 _FRONTEND_FILE_RE = re.compile(r"\.(?:jsx?|tsx?|html|vue|svelte)\b|package\.json")
-_FRONTEND_ASK_RE = re.compile(
-    r"\b(web[ -]?app(?:lication)?s?|front[ -]?end|web ?site|"
-    r"web ?interface|single[ -]page app(?:lication)?s?|ui|"
-    r"user interface|dashboard|portal)\b")
-# A bare "app" is a UI ask too ("I want a todo app") unless the request
-# is headless or names a backend kind of app.
-_APP_ASK_RE = re.compile(r"\bapp(?:lication)?s?\b")
-_BACKEND_APP_RE = re.compile(
-    r"\brest(?:ful)? api\b|\b(?:api|fastapi|backend|back[ -]end|server|cli|"
-    r"command[ -]line|console|terminal)[ -]app(?:lication)?s?\b")
-_NO_FRONTEND_RE = re.compile(
-    r"\b(?:api|backend|back[ -]end|server)[ -]only\b|"
-    r"\b(?:only|just) (?:an? |the )?(?:rest(?:ful)? )?(?:api|backend)\b|\bheadless\b|"
-    r"\b(?:no|without(?: an?| the)?) (?:frontend|front[ -]end|ui|gui|user interface)\b")
 
-
-def requests_frontend(instructions: str | None, *, bare_app: bool = True) -> bool:
-    """True when the request asks for something users interact with.
-
-    ``bare_app=False`` for modify runs, where "the app" names the existing project.
-    """
-    low = (instructions or "").lower()
-    if _NO_FRONTEND_RE.search(low):
-        return False
-    if _FRONTEND_ASK_RE.search(low):
-        return True
-    return bare_app and bool(_APP_ASK_RE.search(low)) and not _BACKEND_APP_RE.search(low)
 
 def _other_target_rule(target: Target) -> str:
     """Rule 15 for a target that is not a web app (planning/target.py)."""
@@ -88,28 +63,11 @@ DROPPED_RULES_NOTE = (
     "just removed from the model: do not re-implement them and do not add back "
     "what they used."
 )
-
-# The model-query tools exist only with a domain model (tools._TOOL_MODEL_REQUIREMENTS).
-_MODEL_TOOLS_SECTION = """\
-## Tools for deeper model inspection
-
-When the JSON below is not enough — large model, need a single class in
-detail, or want to filter classes by a predicate — use these tools rather
-than re-reading or guessing:
-
-- **`query_class(name)`** — full definition of one class: attributes,
-  methods, parents, association ends, abstract flag. Use this when you
-  need details that don't fit in the summary.
-- **`list_classes_with(predicate)`** — find classes matching a simple
-  rule. Predicates: `is_abstract`, `is_root`, `has_constraint`,
-  `has_attribute:<name>`, `has_method:<name>`, `extends:<parent_name>`.
-  Use this for "every class with an OCL constraint" or "every leaf in
-  the hierarchy" queries.
-- **`get_constraints_for(class_name)`** — OCL constraint expressions
-  scoped to a class. **Translate these into runtime validators** in the
-  target language (Pydantic field validators, Zod schemas, SQL CHECK
-  constraints, etc.) — the generator does not enforce them for you.
-"""
+# In place of the runtime runbook in a modify run whose tasks are all frontend work.
+RUNBOOK_POINTER = (
+    "\n\nvalidate_app checks the app: call it after your edits. Boot the app yourself "
+    "only if you change the backend.\n"
+)
 
 def build_system_prompt(
     domain_model,
@@ -135,6 +93,9 @@ def build_system_prompt(
     design_system: str = "",
     target: Target | None = None,
     previous_target: Target | None = None,
+    routed_stack: str | None = None,
+    scaffold_family: str | None = None,
+    runbook_in_scope: bool = True,
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -166,7 +127,7 @@ def build_system_prompt(
             "quantum". Used to
             frame the LLM's task (e.g. "this is a state-machine-driven
             run — emit the transition code").
-        allow_shell: Whether ``run_command`` / ``install_dependencies`` are
+        allow_shell: Whether ``run_command`` is
             in this run's tool list. Only then is the runtime-verification
             runbook rendered — a procedure built on commands the model
             cannot issue is worse than no procedure at all.
@@ -186,6 +147,14 @@ def build_system_prompt(
             the pre-target rules.
         previous_target: The seed's target when a modify run builds another
             kind of software; it lifts the keep-the-stack constraint.
+        routed_stack: The routing answer's ``unsupported_stack``, ``None``
+            without one; picks the idiom block and a frontend framework other
+            than React.
+        scaffold_family: The generated scaffold's family (``"fastapi"``,
+            ``"django"``), ``None`` without one.
+        runbook_in_scope: False when a modify run's work does not reach the
+            backend: the runbook is replaced by ``RUNBOOK_POINTER``. Ignored
+            outside a modify run.
 
     Returns:
         The full system prompt string.
@@ -196,7 +165,7 @@ def build_system_prompt(
             "## Domain Model",
             "",
             "```json",
-            json.dumps(serialize_domain_model(domain_model), indent=2),
+            to_prompt_json(serialize_domain_model(domain_model)),
             "```",
         ])
         issues = getattr(domain_model, "conversion_issues", None) or []
@@ -242,7 +211,8 @@ def build_system_prompt(
             gui_framing = (
                 "A rough UI sketch from the editor — often auto-generated and "
                 "incomplete. Treat it as a LOOSE HINT for which screens and "
-                "fields matter, NOT a spec to reproduce literally. The domain "
+                "fields matter, NOT a spec to reproduce literally. Screens the "
+                "request names come first; then the domain "
                 "model and good UX take priority: freely restructure, merge, "
                 "add, drop, or relayout screens and components to produce a "
                 "clean app. Do NOT degrade the result just to mirror this "
@@ -255,7 +225,7 @@ def build_system_prompt(
             gui_framing,
             "",
             "```json",
-            json.dumps(gui_json, indent=2),
+            to_prompt_json(gui_json),
             "```",
         ])
 
@@ -268,7 +238,7 @@ def build_system_prompt(
             "Conversational agent states and intents. Drives chatbot wiring.",
             "",
             "```json",
-            json.dumps(agent_json, indent=2),
+            to_prompt_json(agent_json),
             "```",
         ])
 
@@ -278,11 +248,10 @@ def build_system_prompt(
             "",
             "## Object Model (instance data)",
             "",
-            "Concrete instances of domain classes. Use these as seed data, test "
-            "fixtures, or example payloads — they represent real expected values.",
+            "Concrete instances of domain classes - real expected values (Rule 5).",
             "",
             "```json",
-            json.dumps(object_json, indent=2),
+            to_prompt_json(object_json),
             "```",
         ])
 
@@ -292,12 +261,10 @@ def build_system_prompt(
             "",
             "## State Machines",
             "",
-            "Behavioural spec for domain entities. When a class is governed by a "
-            "state machine, generate a state field + transition guards + event "
-            "handlers that respect these transitions.",
+            "Behavioural spec for domain entities (Rule 4).",
             "",
             "```json",
-            json.dumps(sm_json, indent=2),
+            to_prompt_json(sm_json),
             "```",
         ])
 
@@ -310,7 +277,7 @@ def build_system_prompt(
             "Quantum circuit definition for Qiskit / Cirq code generation.",
             "",
             "```json",
-            json.dumps(q_json, indent=2),
+            to_prompt_json(q_json),
             "```",
         ])
 
@@ -324,7 +291,7 @@ def build_system_prompt(
             "semantics, events, lanes, and message flows in the implementation.",
             "",
             "```json",
-            json.dumps(bpmn_json, indent=2),
+            to_prompt_json(bpmn_json),
             "```",
         ])
 
@@ -338,7 +305,7 @@ def build_system_prompt(
             "configuration. Preserve declared dimensions and module inputs.",
             "",
             "```json",
-            json.dumps(nn_json, indent=2),
+            to_prompt_json(nn_json),
             "```",
         ])
 
@@ -359,16 +326,15 @@ def build_system_prompt(
             "hints about which code should cross-reference which model.",
             "",
             "```json",
-            json.dumps(cross_links, indent=2),
+            to_prompt_json(cross_links),
             "```",
         ])
 
     models_block = "\n".join(model_sections)
 
     # Model-derived data contract — the hard rules a weak model breaks
-    # first (id types, server-owned fields, honest 501s). Derived only
-    # from the domain model, so it is constant across turns and lives in
-    # the cached region with the serialized models.
+    # first (id types, server-owned fields, honest 501s). Per project, like
+    # the serialized models.
     contract_section = _data_contract_section(domain_model)
 
     # Build inventory section
@@ -382,7 +348,7 @@ def build_system_prompt(
     endpoint_section = ""
     if endpoint_manifest:
         endpoint_section = (
-            "\n## Backend REST API — the EXACT routes your frontend must call\n\n"
+            "\n## Backend REST API — the EXACT routes the generated backend serves\n\n"
             f"{endpoint_manifest}\n"
         )
 
@@ -433,7 +399,9 @@ def build_system_prompt(
     # the end of the variable tail, where the last substantive instruction
     # before "summarize what you changed" is the one about verifying first.
     runbook_block = ""
-    if allow_shell and output_dir:
+    if allow_shell and output_dir and modify_mode and not runbook_in_scope:
+        runbook_block = RUNBOOK_POINTER
+    elif allow_shell and output_dir:
         try:
             runbook_block = runbook_section(output_dir)
         except Exception:
@@ -443,13 +411,11 @@ def build_system_prompt(
     # Cache strategy
     # ------------------------------------------------------------------
     # Anthropic prompt caching keys on byte-identical prefixes. Everything
-    # BEFORE the ``## Variable context`` marker is stable across turns and
-    # across runs for the same diagram — so we keep role, rules, tool
-    # guidance, and the serialized models up top where they benefit from
-    # ephemeral caching. The variable tail (inventory, user request, gap
-    # tasks, Phase 1 issues) changes per run and never gets cached; mixing
-    # variable content into the middle would invalidate the cache on every
-    # new request.
+    # BEFORE the ``SYSTEM_CACHE_SPLIT`` marker depends only on the run's
+    # configuration (scaffold or not, frontend or not, design or not, target
+    # kind, primary kind), so llm_client caches it as its own block shared by
+    # every run of that configuration. Anything per project or per request
+    # (models, data contract, design, idioms, inventory, request) goes after it.
     # Primary-kind banner. When the user drove the run from anything
     # other than a ClassDiagram, we tell the LLM up front so it doesn't
     # default to "build a CRUD app". Omitted for class-diagram-driven
@@ -467,17 +433,11 @@ def build_system_prompt(
         }.get(primary_kind, f"Primary model kind: {primary_kind}")
         primary_banner = f"\n> Primary input: {friendly}\n"
 
-    # Stack-specific idiom reminders. ``instructions`` is constant
-    # across every turn of a single Phase 2 run, so — like ``primary_banner``
-    # above — placing this in the cached stable_header doesn't cost any
-    # turn-to-turn cache hits; it only varies between runs, same as the
-    # rest of this header already does via primary_kind. See
-    # stack_metadata.idiom_guidance_section for the detection + content.
+    # Stack-specific idiom reminders, keyed on the routed stack (per run).
+    # See stack_metadata.idiom_guidance_section for the detection + content.
     # The idiom blocks assume a web / server project.
     builds_other = target is not None and target.kind == OTHER
-    idiom_section = "" if builds_other else idiom_guidance_section(instructions)
-    # Named only when offered: tools.py withholds these without a domain model.
-    model_tools_section = _MODEL_TOOLS_SECTION if domain_model is not None else ""
+    idiom_section = "" if builds_other else idiom_guidance_section(routed_stack)
 
     # The HARD-CONSTRAINTS header below is deliberately forceful: weaker
     # models (e.g. the free qwen tier) ignore softer wording and delete the
@@ -513,19 +473,16 @@ def build_system_prompt(
     if design_system:
         write_back = (
             "   file, then `write_file` it back with your change applied (a designed page:\n"
-            "   `replace_file_lines` on the block instead). Do not keep\n"
+            "   `replace_file_lines` on the block instead). Never\n"
         )
-        rewrite_scope = (
-            "   in full, except a designed page (see Design system): rewrite the whole\n"
-            "   file when you have just read it in full. This is\n"
-        )
+        rewrite_scope = "   in full, except a designed page (see Design system). Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER - through the design\n"
             "    system.** Restyle by overriding `--ds-*` values (and adding rules if\n"
             "    needed) in `src/design-overrides.css`, so every designed page picks the\n"
-            "    change up; never hard-code colours in pages. Map informal colour names\n"
-            "    to hex: rose → `#f43f5e`, pink → `#ec4899`, amber/yellow → `#f59e0b` /\n"
-            "    `#eab308`, teal → `#14b8a6`, indigo → `#6366f1`, emerald → `#10b981`.\n"
+            "    change up; never hard-code colours in pages. A colour name that is not a\n"
+            "    CSS keyword (rose, amber, teal, indigo, emerald) takes its hex value:\n"
+            "    `color: rose` renders nothing, rose → `#f43f5e`.\n"
             "    A theme that's only mentioned in a comment but not visibly applied is\n"
             "    a failure."
         )
@@ -534,88 +491,119 @@ def build_system_prompt(
             "      no second stylesheet, no unstyled browser-default HTML."
         )
     else:
-        write_back = "   file, then `write_file` it back with your change applied. Do not keep\n"
-        rewrite_scope = (
-            "   in full: rewrite the whole file when you have just read it in full. This is\n"
-        )
+        write_back = "   file, then `write_file` it back with your change applied. Never\n"
+        rewrite_scope = "   in full. Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER.** When the user names\n"
             "    colours or a visual theme, define them as concrete CSS — real hex\n"
             "    values or CSS variables — and apply them consistently across the UI\n"
             "    (backgrounds, buttons, headers, links, accents), not just one element.\n"
-            "    Map informal colour names to hex: rose → `#f43f5e`, pink → `#ec4899`,\n"
-            "    amber/yellow → `#f59e0b` / `#eab308`, teal → `#14b8a6`, indigo →\n"
-            "    `#6366f1`, emerald → `#10b981`. `rose`, `amber`, `teal`, `indigo` and\n"
-            "    `emerald` are not CSS colour keywords, so `color: rose` renders nothing;\n"
-            "    use the hex. A theme that's only mentioned in a comment\n"
+            "    `rose`, `amber`, `teal`, `indigo` and `emerald` are not CSS colour\n"
+            "    keywords, so `color: rose` renders nothing; use the hex value (rose →\n"
+            "    `#f43f5e`). A theme that's only mentioned in a comment\n"
             "    but not visibly applied is a failure. Aim for a clean, modern,\n"
             "    cohesive look (consistent spacing, a primary + accent colour, readable\n"
             "    contrast)."
         )
         stylesheet_bullet = (
             "    - One shared stylesheet applied across the whole app (cards or clean tables,\n"
-            "      consistent spacing, a primary + accent colour, readable contrast) — a\n"
-            "      cohesive modern look, not unstyled browser-default HTML."
+            "      the look Rule 13 aims for), not unstyled browser-default HTML."
         )
-    # Rule 15 orders a React CRUD frontend; a backend-only run (no GUI, no
-    # frontend in the scaffold, none asked for) must not be told to build one.
+    # Rule 15 orders a CRUD frontend; a backend-only run (no GUI, no frontend in
+    # the scaffold, no web_app target) must not be told to build one.
     if target is not None:
         needs_frontend = target.is_web_app
     else:
         needs_frontend = (
             gui_model is not None or bool(design_system)
             or bool(_FRONTEND_FILE_RE.search(f"{inventory}\n{scaffold_snapshot}"))
-            or requests_frontend(instructions, bare_app=not modify_mode)
         )
-    crud_rule = f"""\
-15. **A domain-model app needs a COMPLETE, NAVIGABLE CRUD frontend** — unless
-    the UI is already specified by GUI screens. Read-only lists are NOT
-    enough. For the React frontend, build:
-    - A home route (`"/"`) AND a persistent navigation bar/header linking every
-      entity's page. The app must NEVER render blank on load — if you use a
-      router, give it a landing page and wire the nav links to the routes.
-    - Per entity: a list/table view PLUS working **Create** (a real form),
-      **Edit** (a pre-filled form), and **Delete** — each wired to the backend's
-      POST / PUT / DELETE endpoints, not just the GET list. A page that can only
-      read is half-built (rule 12).
-    - Loading, empty, and error states on every data fetch.
-{stylesheet_bullet}
+    # React unless the routed stack names another frontend framework or a Django
+    # scaffold renders the pages.
+    frontend = "Django" if scaffold_family == "django" else routed_frontend_framework(routed_stack) or "React"
+    react_bullet = """\
+    - With Vite and JSX files that do not import React: `vite.config` without
+      `plugins: [react()]` from `@vitejs/plugin-react`. Every page then dies
+      with "React is not defined".
+""" if frontend == "React" else ""
+    # Server-rendered Django pages have no package.json, JSON API client or URL joining.
+    spa = frontend != "Django"
+    manifest_bullet = """\
     - Internal consistency: `package.json` dependencies match the imports, each
       with a concrete semver range (`"^18.3.1"`, never `"latest"` or `"*"`); the
       dev/build scripts actually run the app.
-    - Request/form consistency: when a field becomes server-owned, remove its
-      writable controls and client validation too, while keeping its read-only
-      display. Update shared entity/form metadata, not only a page's payload.
+""" if spa else ""
+    typed_form_bullet = """\
     - Create/Edit forms follow the create-request schema: one control per
-      writable field, typed by the field. int/float -> `<input type="number">`
+      writable field, typed by the field - never every field as an untyped text
+      box, nor a raw-JSON textarea as the form: the backend answers 422 to text
+      in a number, date, email or id field, so no record could ever be created
+      from the UI. int/float -> `<input type="number">`
       sent as a number; bool -> checkbox; date -> `type="date"`; datetime ->
       `type="datetime-local"`; email -> `type="email"`; enum -> a `<select>` of
       its literals; a reference to another entity -> a `<select>` filled from
       that entity's list route, sending the chosen id.
-    AVOID these exact dead-frontend failures (all are bugs, not shortcuts):
-    - An empty or no-op form submit handler (an onSubmit that does nothing).
-      A form's submit MUST call the backend (create -> POST, edit -> PUT)
-      through the API layer, then refresh the list or navigate back. A form
-      that collects input but submits nowhere is worse than no form.
-    - A Router/Routes with no root "/" route -> the app renders BLANK on load.
-      Always add a "/" landing page and a nav/header (links or a menu) to
-      every entity's list and its "new" page, present on every screen.
-    - A list with no Delete control. Each row needs Edit + Delete wired to
-      PUT / DELETE.
-    - Every field as an untyped text box, or a raw-JSON textarea as the form.
-      The backend answers 422 to text in a number, date, email or id field,
-      so no record can ever be created from the UI.
+""" if spa else ""
+    shared_handler_bullet = """\
     - Create and Edit sharing one handler keyed on a placeholder (`?edit=new`,
       an empty id): Create MUST POST to the collection route; only an existing
       record's id may reach PUT.
-    - A "New"/"Create" link to a path the router does not declare: it renders
-      blank. Put the form on the list page or declare that route.
+""" if spa else ""
+    url_join_bullet = """\
     - URLs joined without exactly one "/": every API path starts with "/", so
-      `${{base}}${{path}}` is a valid URL (a missing slash fails before any request).
-    - With Vite and JSX files that do not import React: `vite.config` without
-      `plugins: [react()]` from `@vitejs/plugin-react`. Every page then dies
-      with "React is not defined".
-""" if needs_frontend else ""
+      `${base}${path}` is a valid URL (a missing slash fails before any request).
+""" if spa else ""
+    # Django pages are wired by views and URL patterns, not by API calls and a client router.
+    if spa:
+        home_wiring = """\
+      wired to the routes. The app must NEVER render blank on load: a
+      Router/Routes with no root "/" route does."""
+        crud_wiring = """\
+      each wired to the backend's POST / PUT / DELETE endpoints, not just the GET
+      list."""
+        fetch_states = "Loading, empty, and error states on every data fetch."
+        dead_submit = """\
+    - An empty or no-op form submit handler (an onSubmit that does nothing).
+      A form's submit MUST call the backend (create -> POST, edit -> PUT)
+      through the API layer, then refresh the list or navigate back."""
+        dead_link = """\
+    - A "New"/"Create" link to a path the router does not declare: it renders
+      blank. Put the form on the list page or declare that route."""
+    else:
+        home_wiring = """\
+      wired to the URL patterns. The app must NEVER answer 404 on load: a
+      urls.py with no pattern for "/" does."""
+        crud_wiring = """\
+      each handled by a view: a form view that validates and saves the POSTed
+      form, and a delete view."""
+        fetch_states = "An empty state on every list, and form errors shown on the page."
+        dead_submit = """\
+    - A view that ignores the POSTed form. It MUST validate and save the
+      submitted form (create and edit), then redirect to the list."""
+        dead_link = """\
+    - A "New"/"Create" link to a URL no pattern matches: it answers 404.
+      Declare that pattern or put the form on the list page."""
+    crud_rule = f"""\
+15. **A domain-model app needs a COMPLETE, NAVIGABLE CRUD frontend** — unless
+    GUI screens specify the UI, or the request scopes the UI to the screens it
+    names: then build those. Read-only lists are NOT enough.
+    For the {frontend} frontend, build:
+    - A home route (`"/"`, a landing page) AND a nav bar/header (links or a menu)
+      present on every screen, linking every entity's list and its "new" page,
+{home_wiring}
+    - Per entity: a list/table view PLUS working **Create** (a real form),
+      **Edit** (a pre-filled form), and **Delete** — Edit + Delete on each row —
+{crud_wiring} A page that can only read is half-built (rule 12).
+    - {fetch_states}
+{stylesheet_bullet}
+{manifest_bullet}    - Request/form consistency: when a field becomes server-owned, remove its
+      writable controls and client validation too, while keeping its read-only
+      display. Update shared entity/form metadata, not only a page's payload.
+{typed_form_bullet}    AVOID these exact dead-frontend failures (all are bugs, not shortcuts):
+{dead_submit} A form
+      that collects input but submits nowhere is worse than no form.
+{shared_handler_bullet}{dead_link}
+{url_join_bullet}{react_bullet}""" if needs_frontend else ""
     if builds_other:
         crud_rule = _other_target_rule(target)
     if has_scaffold:
@@ -643,10 +631,7 @@ starting point, not proof that the application satisfies the specification.
   `delete_file` on any file shown below, and do NOT overwrite a generated file
   with a from-scratch rewrite in a different design. Edit files in place; add
   new files only for genuinely new functionality.
-- **Only ADD what the user asked for**, on top of what already exists.
-
-Read the generated code before changing it and keep changes tightly scoped to the user's request.
-Make surgical modifications, not from-scratch rewrites."""
+- **Only ADD what the user asked for**, on top of what already exists."""
         plan_first_step = "What does the user request imply on top of the generated scaffold?"
     else:
         role = """\
@@ -655,6 +640,31 @@ request: you write the whole project, in the stack the user asked for, from the
 specification and the models below. Verify its actual behavior; a file that
 exists is not proof that the software satisfies the specification."""
         plan_first_step = "What does the user request need, and in which stack and project layout?"
+    # Rules 4 and 5, and Rule 6's OCL part, only for models the run has; the
+    # numbers stay as they are, so references to a rule hold.
+    model_rules = [
+        """\
+4. **State machines drive code.** When a state machine governs a class
+   (see Cross-model links), generate a state field + transition guards +
+   event handlers that respect the declared transitions. Do not invent
+   states or transitions.""" if sm_json else "",
+        """\
+5. **Object instances are seed data.** Treat the Object Model as concrete
+   examples — emit them as fixtures, seeders, or example payloads in the
+   generated code, not as new domain rules.""" if object_json else "",
+        ("""\
+6. **OCL constraints must run.** For every constraint listed under the
+   class, emit a runtime check in the language idiomatic to the target
+   (Pydantic `@field_validator`, Zod refine, or a valid local SQL CHECK).
+""" if domain_model is not None and converted_rule_fingerprints(domain_model)
+            else "6. **Rules must run.**\n") + """\
+   Cross-record/relationship invariants need shared transactional enforcement
+   across every mutation path that can break them: create, update, link/unlink,
+   related-entity edits and deletion. SQLite CHECK constraints cannot contain
+   subqueries or refer to another table's columns. Reject invalid changes
+   atomically; do not partially persist an aggregate before validation succeeds.""",
+    ]
+    model_rules = "\n".join(rule for rule in model_rules if rule)
     stable_header = f"""\
 {role}{primary_banner}
 
@@ -663,7 +673,8 @@ exists is not proof that the software satisfies the specification."""
 State your plan ONCE, in your first turn, then execute it. Do not restate it
 before later edits - every preamble is a turn:
 1. {plan_first_step}
-2. Which generated files/components must change, and which new files are needed?
+2. Which generated files/components must change, and which new files and packages
+   are needed?
 3. In what order, to avoid broken imports or circular dependencies?
 4. Which model elements (classes, attributes, relationships, OCL constraints) must
    be reflected in the result?
@@ -675,16 +686,14 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 1. **Keep changes scoped to the user request.** Don't rewrite generated files
    or add features the user didn't ask for.
 2. **Pick the right write tool.** Start with `modify_file` for small changes to an
-   existing file. Several targeted edits to one file in the SAME turn are fine —
-   and are the fastest way to finish — as long as every `old_text` comes from your
-   most recent read of that file. Once an edit is refused, go back to one edit per
-   turn until one lands: a batch built on a stale view fails as a batch.
+   existing file. Several targeted edits to one file in the SAME turn are fine as
+   long as every `old_text` comes from your most recent read of that file. Once an
+   edit is refused, go back to one edit per turn until one lands: a batch built on
+   a stale view fails as a batch.
    After two refused edits on one file, switch strategy: `read_file` the WHOLE
-{write_back}   re-quoting old code; never repeat a rejected edit or treat a refused edit as
-   done.
+{write_back}   repeat a rejected edit or treat a refused edit as done.
    Use `write_file` for new files, and to replace any file you have just read
-{rewrite_scope}   preferred over a chain of refused targeted edits. Do not rewrite a file you
-   have not read this run.
+{rewrite_scope}   you have not read this run.
 3. **The user's original specification is the behavior authority.** The models
    define the existing structure, names and relationships; inspect them instead
    of guessing. Preserve that structure unless completing an explicit requirement
@@ -696,32 +705,15 @@ Keep the plan short (a few lines), then proceed with surgical edits.
    the generated code (never by editing the model — no tool does that), and
    say so in your plan: name the model element and the spec text that decided
    it. Do not silently ship the model's version and do not leave it open.
-4. **State machines drive code.** When a state machine governs a class
-   (see Cross-model links), generate a state field + transition guards +
-   event handlers that respect the declared transitions. Do not invent
-   states or transitions.
-5. **Object instances are seed data.** Treat the Object Model as concrete
-   examples — emit them as fixtures, seeders, or example payloads in the
-   generated code, not as new domain rules.
-6. **OCL constraints must run.** For every constraint listed under the
-   class, emit a runtime check in the language idiomatic to the target
-   (Pydantic `@field_validator`, Zod refine, or a valid local SQL CHECK).
-   Cross-record/relationship invariants need shared transactional enforcement
-   across every mutation path that can break them: create, update, link/unlink,
-   related-entity edits and deletion. SQLite CHECK constraints cannot contain
-   subqueries or refer to another table's columns. Reject invalid changes
-   atomically; do not partially persist an aggregate before validation succeeds.
+{model_rules}
 {hygiene_rule}
-8. **Read before modify.** Read the WHOLE function or class you intend to
-   change in one call. Paginate only above the read cap, and then in large
-   slices - crawling a file in small windows spends a turn per window.
+8. **Read before modify** - the WHOLE function or class you intend to change, in
+   one call; a file read without offset and limit comes back whole.
 9. **Be efficient. Batch tool calls in one turn.** Issue every
    independent tool call you can in the SAME turn — read multiple files
-   in one turn, edit multiple files in one turn. When a single file
-   needs several changes, issue the `modify_file` calls together in
-   one turn. Each turn is a separate LLM round-trip, so
-   sequential single edits multiply cost; the runner executes batched
-   tool calls in parallel.
+   in one turn, edit multiple files in one turn. Each turn is a separate
+   LLM round-trip, so sequential single edits multiply cost; the runner
+   executes batched tool calls in parallel.
 10. **Re-read only when it matters.** Don't re-read a file you have not
     changed since you read it. After you edit a file, or after your history
     was compacted, read it again before quoting from it - the copy in your
@@ -754,28 +746,26 @@ Keep the plan short (a few lines), then proceed with surgical edits.
     input validation to make a check or test pass: when one fails on a
     security path, find the cause (dependency, configuration, test input)
     and fix that.
-{crud_rule}{design_system}
-{idiom_section}{model_tools_section}"""
+{crud_rule}
+"""
 
+    # What the scaffold holds is listed above; naming parts here claimed some a generator never makes.
     request_intro = (
-        "The generator handled the base app (CRUD, ORM, schemas, pages). Your job is to\n"
-        "implement what the user asked for, on top of the generator output:"
+        "The generator output above is your starting point. Your job is to\n"
+        "implement what the user asked for, on top of it:"
         if has_scaffold else
         "No generator ran. Build what the user asked for, from the specification and the models:"
     )
-    variable_tail = f"""\
-
-## Variable context (per-run — not cached below this line)
-{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
+    idiom_block = f"\n{idiom_section}" if idiom_section else ""
+    models_part = f"\n{models_block}\n" if models_block else ""
+    variable_tail = f"""{SYSTEM_CACHE_SPLIT} (per run)
+{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
 ## User request
 
 {request_intro}
 
 > {instructions.strip()}
-{_render_gap_section(gap_tasks)}
-Plan your own work from the request — pick the right files to edit, the
-right packages to add, the right order. Do NOT exceed the request scope.
-{issues_section}{runbook_block}
+{_render_gap_section(gap_tasks)}{issues_section}{runbook_block}
 When done, briefly summarize what you changed.
 """
 
@@ -790,12 +780,10 @@ When done, briefly summarize what you changed.
             "that already works; make the smallest change that satisfies the "
             "request; prefer `modify_file` over `write_file`; do NOT "
             "regenerate untouched files. `write_file` on an existing file "
-            "is REJECTED in this run until you have tried two targeted "
-            "`modify_file` edits on it — read the file, edit it in place, "
-            "and treat a full rewrite as the last resort.\n\n"
+            "is refused when the rewrite drops code the file has.\n\n"
         )
 
-    return f"{modify_directive}{stable_header}\n{models_block}\n{contract_section}{variable_tail}"
+    return f"{modify_directive}{stable_header}{variable_tail}"
 
 
 # Wire-type mapping for the contract table: model type -> TypeScript type.
@@ -857,14 +845,15 @@ def _data_contract_section(domain_model) -> str:
    `parseInt()`/`Number()` on a string id, never declare an `int` path
    param for a string id, and a ForeignKey column uses the SAME type as
    the primary key it references.
-2. **Server-owned fields.** `id`, `createdAt`/`created_at`,
-   `updatedAt`/`updated_at`, and **every attribute the model marks
-   `"is_derived": true`** are assigned or computed by the backend. They
-   NEVER appear in create-request schemas or create forms, and the client
-   never sends them. A derived attribute must be COMPUTED — from the
-   values the request does carry — not accepted. (A declared domain
-   identifier with another name — e.g. `isbn` — IS client-supplied and
-   belongs in the create form.)
+2. **Server-owned fields.** A surrogate `id` (on a class with no declared
+   id attribute), `createdAt`/`created_at`, `updatedAt`/`updated_at`, and
+   **every attribute the model marks `is_derived`** are assigned or
+   computed by the backend. They NEVER appear in create-request schemas or
+   create forms, and the client never sends them. A derived attribute must
+   be COMPUTED — from the values the request does carry — not accepted. (A
+   declared identifier attribute, whatever its name — `isbn`, `code`, or
+   `id` itself — IS client-supplied and belongs in the create schema and
+   the create form.)
 3. **No fake success.** A modeled method you did not implement must
    return HTTP 501 (Not Implemented) with a clear message — NEVER a fake
    `{{"status": "executed"}}` or a silent 200. A button wired to an
@@ -893,17 +882,11 @@ def _render_gap_section(gap_tasks: list[str] | None) -> str:
     bullets = "\n".join(items)
     return (
         "\n\n### Focused checklist (from gap analysis)\n"
-        "This list is loaded into the `task_list` tool. Work through it "
-        "and mark each item done with task_list(action='done', id=N) as "
-        "you complete it — include evidence=[{id, path, quote}] from successful "
-        "writes when no verifier is attached. Write evidence is not behavioral "
-        "verification. The run does NOT finish while items are open. "
-        "If an item is wrong or out of scope for the user request, close "
-        "it with task_list(action='drop', id=N, reason=...) - never mark "
-        "undone work done. For required work you cannot finish or verify, use "
-        "task_list(action='blocked', id=N, reason=...) so it remains unresolved. "
-        "Track newly discovered work with "
-        "task_list(action='add').\n\n"
+        "This list is loaded into the `task_list` tool (its description covers "
+        "done, blocked and add). Work through it, marking each item "
+        "done as you complete it. If an item is wrong or out of scope for the user "
+        "request, close it with task_list(drop=[{id, reason}]) - never "
+        "mark undone work done.\n\n"
         f"{bullets}\n"
     )
 
@@ -970,7 +953,19 @@ _SNAPSHOT_SKIP_EXTENSIONS = {
     ".woff", ".woff2", ".ttf", ".eot", ".pyc", ".db", ".sqlite",
     ".lock",
 }
-_SNAPSHOT_SKIP_NAMES = {"package-lock.json", "yarn.lock", "poetry.lock", "Cargo.lock"}
+_SNAPSHOT_SKIP_NAMES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock"}
+# Minified bundles and source maps: one line can hold 100k chars of build output.
+_SNAPSHOT_SKIP_SUFFIXES = (".min.js", ".min.css", ".map")
+
+
+def is_bulk_file(fname: str) -> bool:
+    """Lock files, minified bundles, source maps and binaries: written by
+    tools, never by the model, and not worth inlining or searching."""
+    lower = fname.lower()
+    return (fname in _SNAPSHOT_SKIP_NAMES or lower.endswith(_SNAPSHOT_SKIP_SUFFIXES)
+            or os.path.splitext(lower)[1] in _SNAPSHOT_SKIP_EXTENSIONS)
+
+
 _SNAPSHOT_SKIP_DIRS = {
     ".besser_snapshot", "node_modules", "target", "__pycache__", ".git",
     "dist", "build", ".next", ".gradle", "venv", ".venv",
@@ -1005,8 +1000,8 @@ def _norm_path(*parts: str) -> str:
     Whitespace is collapsed and the result capped because these paths come
     from a regex over workspace source, matched with DOTALL: a route literal
     containing real newlines would otherwise render as its own lines inside
-    the endpoint manifest, a system-prompt block framed as "the only routes
-    that exist - copy them verbatim". A URL path has no legitimate newline.
+    the endpoint manifest, a system-prompt block framed as the only routes
+    that exist, to be called verbatim. A URL path has no legitimate newline.
     """
     joined = "/".join(p.strip("/") for p in parts if p and p.strip("/"))
     path = "/" + joined
@@ -1016,7 +1011,9 @@ def _norm_path(*parts: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"/{2,}", "/", path)).strip()[:200]
 
 
-def build_endpoint_manifest(output_dir: str, max_routes: int = 250) -> str:
+def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
+                            response_model=None, mutation_coverage: bool = True,
+                            use_client: bool = False) -> str:
     """List the EXACT HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
@@ -1028,6 +1025,13 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250) -> str:
     Parsed STATICALLY from the generated FastAPI routers (no import / no code
     execution). Returns ``""`` when no HTTP routes are found (non-backend runs),
     so the caller can omit the section.
+
+    ``response_model``: the domain model the routers were generated from by
+    ``router.py.j2``; adds what create/update return. ``mutation_coverage``:
+    False keeps only the request shapes of the mutation inventory.
+    ``use_client``: with a generated typed client in the workspace, the section
+    leads with its functions (``api_client_section``) and lists only the
+    routes they do not cover; the checks that parse the routes leave it off.
     """
     port = None
     app_prefix_by_module: dict[str, str] = {}
@@ -1081,6 +1085,32 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250) -> str:
     if not methods_by_path:
         return ""
 
+    base_url = f"http://localhost:{port or 8000}"
+    client = api_client_section(output_dir) if use_client else None
+    if client is not None:
+        client_text, covered = client
+        for path, methods in list(methods_by_path.items()):
+            methods.difference_update(m for m in list(methods) if (m, path) in covered)
+            if not methods:
+                del methods_by_path[path]
+        if methods_by_path:
+            header = (
+                f"{client_text}\n\nOther routes the backend serves (base URL {base_url}), not in the client: "
+                "call them with apiRequest. test_api takes the client's routes above and these."
+            )
+        else:
+            header = (
+                f"{client_text}\n\nThe backend serves no other routes (base URL {base_url}); "
+                "call a route you add with apiRequest. test_api takes the client's routes above."
+            )
+    else:
+        header = (
+            "The FastAPI backend is ALREADY generated and serves only the routes below "
+            f"(base URL {base_url}); a request to any other path will 404. Call them "
+            "from the frontend verbatim: do NOT add an `/api` prefix, do NOT "
+            "pluralize entity names, and keep the trailing slash."
+        )
+
     def _group_key(path: str) -> str:
         segs = [s for s in path.split("/") if s and not s.startswith("{")]
         return segs[0] if segs else path
@@ -1103,19 +1133,234 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250) -> str:
         methods = sorted(methods_by_path[path], key=lambda x: _METHOD_ORDER.get(x, 99))
         lines.append(f"  {', '.join(methods):<20} {path}")
 
-    base_url = f"http://localhost:{port or 8000}"
-    header = (
-        "The FastAPI backend is ALREADY generated and serves the routes below "
-        f"(base URL {base_url}). Call these paths from the frontend EXACTLY as "
-        "written - copy them verbatim. Do NOT add an `/api` prefix, do NOT "
-        "pluralize entity names, and keep the trailing slash. These are the only "
-        "routes that exist; a request to any other path will 404."
-    )
     body = "\n".join(lines)
     if truncated:
         body += f"\n\n  ... and {truncated} more routes (same conventions)."
-    mutations = build_mutation_manifest(output_dir)
-    return f"{header}\n\n{body}" + (f"\n\n{mutations}" if mutations else "")
+    shapes = _response_shape_note(response_model) if response_model is not None else ""
+    mutations = build_mutation_manifest(output_dir, coverage=mutation_coverage)
+    return "\n\n".join(part for part in (header, body, shapes, mutations) if part)
+
+
+# The typed client the React generator writes, and its listing's share of the prompt.
+_API_CLIENT_FILE = "api/generated/client.ts"
+API_CLIENT_SECTION_CHARS = 4_000
+# The CRUD functions of a class's client object, with the route of each relative to its path P.
+_CRUD_FUNCTIONS = {
+    "list": ("list()", "GET", ""), "listDetailed": ("listDetailed()", "GET", ""),
+    "create": ("create(body)", "POST", ""), "get": ("get(id)", "GET", "{id}/"),
+    "update": ("update(id, body)", "PUT", "{id}/"), "delete": ("delete(id)", "DELETE", "{id}/"),
+    "count": ("count()", "GET", "count/"), "page": ("page({skip, limit})", "GET", "paginated/"),
+    "search": ("search(filters)", "GET", "search/"), "bulkCreate": ("bulkCreate(items)", "POST", "bulk/"),
+    "bulkDelete": ("bulkDelete(ids)", "DELETE", "bulk/"),
+}
+_ID_WORD = re.compile(r"\bid\b")
+_CRUD_LEGEND = (
+    "CRUD(id) at P: list() listDetailed() GET P; create(body) POST P; get(id) update(id, body) delete(id) "
+    "GET, PUT, DELETE P{id}/; count() GET Pcount/; page({skip, limit}) GET Ppaginated/; search(filters) "
+    "GET Psearch/; bulkCreate(items) POST and bulkDelete(ids) DELETE Pbulk/."
+)
+
+
+def _find_file(output_dir: str, suffix: str) -> str | None:
+    """The first file, in sorted walk order, whose workspace path ends with ``suffix``."""
+    for root, dirs, files in walk_plain(output_dir):
+        dirs[:] = sorted(d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS)
+        for fname in sorted(files):
+            rel = os.path.relpath(os.path.join(root, fname), output_dir).replace("\\", "/")
+            if rel == suffix or rel.endswith("/" + suffix):
+                return rel
+    return None
+
+
+def api_client_section(output_dir: str, max_chars: int = API_CLIENT_SECTION_CHARS):
+    """The generated typed client, for the prompt: where it is, the rule to call the
+    backend through it, and its functions per class, read from the ``api_contract.json``
+    it was rendered from.
+
+    Returns ``(text, covered)``, ``covered`` being the ``(method, path)`` routes the listed
+    functions call; None without a client or a readable contract. Classes past
+    ``max_chars`` are counted, not listed, and their routes are not covered.
+    """
+    from besser.generators.react.api_client import client_functions, type_names
+
+    client = _find_file(output_dir, _API_CLIENT_FILE)
+    contract_path = _find_file(output_dir, "api_contract.json") if client else None
+    if contract_path is None:
+        return None
+    try:
+        with open(os.path.join(output_dir, contract_path), encoding="utf-8") as handle:
+            contract = json.load(handle)
+        functions = client_functions(contract)
+        names = type_names(contract)
+        paths = {entity["name"]: entity["path"] for entity in contract["entities"]}
+        system = [route for route in contract["routes"] if route["group"] == "system"]
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.debug("api_contract.json not readable for the client section", exc_info=True)
+        return None
+    by_api: dict[str, dict[str, dict]] = {}
+    for call, route in functions.items():
+        api, function = call.split(".", 1)
+        by_api.setdefault(api, {"entity": route["entity"], "functions": {}})["functions"][function] = route
+    lines, covered, uses_crud = [], set(), False
+    for api in sorted(by_api):
+        entity, calls = by_api[api]["entity"], by_api[api]["functions"]
+        line, routes, crud = _client_line(api, entity, paths.get(entity, ""), names.get(entity, {}), calls)
+        if sum(len(item) + 1 for item in lines) + len(line) + 1 > max_chars:
+            lines.append(f"... and {len(by_api) - len(lines)} more classes, each a `<class>Api` "
+                         "object of the same shape (read client.ts).")
+            break
+        lines.append(line)
+        covered |= routes
+        uses_crud |= crud
+    if system:
+        # The client's apiSystem object calls the contract's system routes.
+        lines.append("- apiSystem: " + "; ".join(f"{r['op']}() {r['method']} {r['path']}" for r in system))
+        covered |= {(route["method"], route["path"]) for route in system}
+    folder = client.rsplit("/", 1)[0]
+    text = (
+        f"`{client}` is the frontend's typed API client, with the record and body types in "
+        f"`{folder}/types.ts`, both rendered from `{contract_path}`. Frontend code calls the backend "
+        "only through it (from `src/pages/`: `import { <class>Api, ApiError } from \"../api/generated/client\"`). "
+        "Each function returns the plain record, list or count (the response wrappers below never reach "
+        "the caller) and throws an ApiError with `status`, `message` and `fields`. Call a route you add "
+        "yourself with `apiRequest(method, path, { query, body })` from the same file; a fetch or axios "
+        "call to a route the client covers is reported. Never edit these generated files: regenerating "
+        "rewrites them.\n\n" + "\n".join(lines)
+    )
+    return (text + ("\n" + _CRUD_LEGEND if uses_crud else "")), covered
+
+
+def _client_line(api: str, entity: str, path: str, names: dict, calls: dict) -> tuple[str, set, bool]:
+    """One class's client functions: CRUD shorthand when every CRUD function sits at its usual route."""
+    crud = {function: route for function, route in calls.items() if function in _CRUD_FUNCTIONS}
+    key = next((route["path_params"] for route in crud.values() if route["path_params"]), [])
+    params = ", ".join(param["name"] for param in key)
+    id_path = "/".join("{" + param["name"] + "}" for param in key)
+    usual = bool(path) and set(crud) >= set(_CRUD_FUNCTIONS) - {"listDetailed"} and all(
+        (route["method"], route["path"]) == (method, path + suffix.replace("{id}", id_path))
+        for function, route in crud.items() for _, method, suffix in [_CRUD_FUNCTIONS[function]])
+    parts = []
+    if usual:
+        parts.append(f"CRUD({params}) at {path}")
+    else:
+        parts.extend(" ".join((_ID_WORD.sub(params or "id", _CRUD_FUNCTIONS[function][0]), route["method"],
+                               route["path"])) for function, route in crud.items())
+    # The other functions by owner (``relations.tags``, ``methods``), then by route path.
+    grouped: dict[str, dict[str, list[str]]] = {}
+    for function, route in calls.items():
+        if function in crud:
+            continue
+        owner, name = function.rsplit(".", 1)
+        args = [param["name"] for param in route["path_params"]]
+        if route["group"] == "method" and route.get("parameters"):
+            args.append("{" + ", ".join(f"{p['name']}?" for p in route["parameters"]) + "}")
+        grouped.setdefault(owner, {}).setdefault(route["path"], []).append(
+            f"{name}({', '.join(args)}) {route['method']}")
+    for owner, by_path in grouped.items():
+        parts.append(f"{owner}: " + " | ".join(f"{', '.join(fns)} {p}" for p, fns in by_path.items()))
+    body = names.get("create")
+    line = f"- {api} ({names.get('record', entity)}{f', body {body}' if body else ''}): " + "; ".join(parts)
+    return line, {(route["method"], route["path"]) for route in calls.values()}, usual
+
+
+# Generators whose FastAPI routers come from besser/generators/backend/templates/router.py.j2.
+ROUTER_TEMPLATE_GENERATORS = frozenset({"generate_fastapi_backend", "generate_web_app"})
+
+def mutation_coverage_applies(domain_model, requirements: list[dict] | None) -> bool:
+    """Whether the relationship-mutation coverage block is rendered.
+
+    ``requirements`` is the ledger plus the rejected model rules, or None when it is
+    not known (extraction failed, was not attempted, or ran before a resume). Any
+    requirement keeps the block: the extractor's ``kind`` label varies between runs
+    of one request, so it cannot decide. With a ledger known to be empty, the model
+    decides: a constraint, a rejected constraint, or a lower bound on a to-many end.
+    """
+    if requirements is None or requirements:
+        return True
+    if domain_model is None:
+        return False
+    if list(getattr(domain_model, "constraints", None) or []) or getattr(domain_model, "conversion_issues", None):
+        return True
+    return any(end.multiplicity.min > 0 and end.multiplicity.max > 1
+               for association in domain_model.associations for end in association.ends)
+
+
+def create_response_keys(domain_model) -> dict[str, list[str]]:
+    """Per class, the top-level keys of its generated create/update response; ``[]`` for the bare record.
+
+    Mirrors ``router.py.j2``: a class (or a parent) with a navigable binary end to
+    many, or a link through an association class, returns ``{"<class lowercased>":
+    record, ...id lists}``. The id lists are keyed ``<other class lowercased>_ids``
+    for an N:M end, ``<other end>_ids`` for a 1:N end or an association-class link,
+    in that order. An N:M end is keyed by its own name instead when the class links
+    to itself (both ends are listed) or has several N:M links to the same class.
+    An association class itself returns the bare record.
+    """
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    by_association = {cls.association.name for cls in domain_model.get_classes()
+                      if isinstance(cls, AssociationClass)}
+    keys: dict[str, list[str]] = {}
+    for cls in domain_model.get_classes():
+        many_to_many, linked, one_to_many = [], [], []
+        if not isinstance(cls, AssociationClass):
+            for owner in [cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)]:
+                for association in sorted(owner.associations, key=lambda association: association.name):
+                    ends = sorted(association.ends, key=lambda end: end.name)
+                    if len(ends) != 2:
+                        continue
+                    is_self = ends[0].type.name == ends[1].type.name
+                    if is_self:
+                        # The far end of a self-association is its collection end.
+                        own, other = (ends[1], ends[0]) if ends[0].multiplicity.max > 1 else (ends[0], ends[1])
+                    else:
+                        own, other = (ends[0], ends[1]) if ends[0].type.name == owner.name else (ends[1], ends[0])
+                    if not other.is_navigable:
+                        continue
+                    if association.name in by_association:
+                        linked.append(f"{other.name}_ids")
+                    elif own.multiplicity.max > 1 and other.multiplicity.max > 1:
+                        many_to_many.append(other)
+                        if is_self and own.is_navigable:
+                            many_to_many.append(own)
+                    elif own.multiplicity.max == 1 and other.multiplicity.max > 1:
+                        one_to_many.append(f"{other.name}_ids")
+        targets = [end.type.name for end in many_to_many]
+        many_to_many = [
+            f"{end.name}_ids" if end.type.name == cls.name or targets.count(end.type.name) > 1
+            else f"{end.type.name.lower()}_ids"
+            for end in many_to_many]
+        id_lists = list(dict.fromkeys(many_to_many + linked + one_to_many))
+        keys[cls.name] = [cls.name.lower(), *id_lists] if id_lists else []
+    return keys
+
+
+def _response_shape_note(domain_model) -> str:
+    """What the generated routers return: the actual top-level keys of each wrapped entity."""
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    try:
+        keys = create_response_keys(domain_model)
+        association_classes = {cls.name for cls in domain_model.get_classes() if isinstance(cls, AssociationClass)}
+    except Exception:
+        logger.debug("Response shape derivation failed", exc_info=True)
+        return ""
+    if not keys:
+        return ""
+    wrapped = sorted(name for name, names in keys.items() if names)
+    if wrapped:
+        listed = "; ".join(f"{name} {{{', '.join(keys[name])}}}" for name in wrapped)
+        create = (f"POST and PUT return these top-level keys for {listed} - a created {wrapped[0]}'s id is "
+                  f"{{{{N.{keys[wrapped[0]][0]}.id}}}} in test_api; every other entity's POST and PUT return "
+                  "the bare record ({{N.id}}).")
+    else:
+        create = "POST and PUT return the bare record ({{N.id}} in test_api)."
+    bare = sorted(name for name, names in keys.items() if not names and name not in association_classes)
+    example = (f" (GET /{bare[0].lower()}/1/ -> {{\"{bare[0].lower()}\": {{...}}}})" if bare else "")
+    return (f"Response shapes (generated routers): {create} GET /<entity>/{{id}}/ wraps EVERY entity except an "
+            "association class under its lowercased name, also one whose POST is bare"
+            f"{example}, with the same _ids lists. List rows are flat, with an `<end>_id` column per to-one "
+            "end; ?detailed=true nests related objects.")
 
 
 def build_scaffold_snapshot(
@@ -1139,9 +1384,7 @@ def build_scaffold_snapshot(
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
         for fname in files:
-            if fname.startswith(".besser_") or fname in _SNAPSHOT_SKIP_NAMES:
-                continue
-            if os.path.splitext(fname)[1].lower() in _SNAPSHOT_SKIP_EXTENSIONS:
+            if fname.startswith(".besser_") or is_bulk_file(fname):
                 continue
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, output_dir).replace("\\", "/")
@@ -1187,10 +1430,22 @@ _SYMBOL_PATTERNS = {
     ".js": re.compile(
         r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|const|class|let)\s+(\w+)", re.M
     ),
+    ".ts": re.compile(
+        r"^export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?"
+        r"(?:function|const\s+enum|const|class|let|interface|type|enum)\s+(\w+)", re.M
+    ),
 }
-for _ext in (".jsx", ".ts", ".tsx", ".mjs"):
-    _SYMBOL_PATTERNS[_ext] = _SYMBOL_PATTERNS[".js"]
+_SYMBOL_PATTERNS[".jsx"] = _SYMBOL_PATTERNS[".mjs"] = _SYMBOL_PATTERNS[".js"]
+_SYMBOL_PATTERNS[".tsx"] = _SYMBOL_PATTERNS[".ts"]
 _SYMBOL_CAP = 10
+# Listed after the functions, constants and classes, so the cap drops types first.
+_TYPE_ONLY_KEYWORDS = ("interface", "type")
+# A component's configuration surface: the fields of its ``...Props`` / ``...Options``
+# interfaces, so a generated component is configured, not read whole or patched.
+_PROPS_INTERFACE_RE = re.compile(
+    r"^(?:export\s+)?interface\s+(\w*(?:Props|Options))\b[^{\n]*\{\n(.*?)^\}", re.M | re.S)
+_PROPS_FIELD_RE = re.compile(r"^([ \t]+)(\w+)(\?)?\s*:", re.M)
+_PROPS_CARD_CHARS = 400
 
 # Inventory hygiene: an alphabetical path cap otherwise fills with .besser_*
 # records, __pycache__/*.pyc and .db files and drops real source. Junk is
@@ -1212,13 +1467,29 @@ def _symbol_map(path: str) -> str:
             text = fh.read()
     except OSError:
         return ""
-    found = [
-        f"{m.group(1)}@{text.count(chr(10), 0, m.start()) + 1}"
-        for m in pattern.finditer(text)
-    ]
+    matches = sorted(pattern.finditer(text), key=lambda m: m.group(0).split()[-2] in _TYPE_ONLY_KEYWORDS)
+    found = [f"{m.group(1)}@{text.count(chr(10), 0, m.start()) + 1}" for m in matches]
     if len(found) > _SYMBOL_CAP:
-        return ", ".join(found[:_SYMBOL_CAP]) + f" (+{len(found) - _SYMBOL_CAP} more)"
-    return ", ".join(found)
+        symbols = ", ".join(found[:_SYMBOL_CAP]) + f" (+{len(found) - _SYMBOL_CAP} more)"
+    else:
+        symbols = ", ".join(found)
+    cards = "; ".join(_props_cards(text)) if path.lower().endswith((".ts", ".tsx")) else ""
+    if len(cards) > _PROPS_CARD_CHARS:
+        cards = cards[:_PROPS_CARD_CHARS].rsplit(",", 1)[0] + ", ...}"
+    return " | ".join(part for part in (symbols, cards) if part)
+
+
+def _props_cards(text: str) -> list[str]:
+    """``Name{field, optional?}`` for each props or options interface: its top-level fields only."""
+    cards = []
+    for match in _PROPS_INTERFACE_RE.finditer(text):
+        fields = _PROPS_FIELD_RE.findall(match.group(2))
+        if not fields:
+            continue
+        indent = min(len(spaces) for spaces, _, _ in fields)
+        names = [name + optional for spaces, name, optional in fields if len(spaces) == indent]
+        cards.append(f"{match.group(1)}{{{', '.join(names)}}}")
+    return cards
 
 
 def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
@@ -1270,8 +1541,9 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
 
     if domain_model is not None:
         try:
-            class_names = [c.name for c in domain_model.get_classes()]
-            enum_names = [e.name for e in domain_model.get_enumerations()]
+            # Sorted: both are sets of id-hashed elements, so their order changes between runs.
+            class_names = sorted(c.name for c in domain_model.get_classes())
+            enum_names = sorted(e.name for e in domain_model.get_enumerations())
             lines.append(f"\nEntities with full CRUD: {', '.join(class_names)}")
             if enum_names:
                 lines.append(f"Enumerations: {', '.join(enum_names)}")
@@ -1285,6 +1557,9 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
     if generator_name == "generate_web_app":
         lines.append("\nBackend: FastAPI with SQLAlchemy ORM + Pydantic schemas")
         lines.append("Frontend: React + TypeScript + Vite + Tailwind CSS")
+        lines.append("Generated components (src/components/): configure them through the props and options "
+                     "listed above (a TableBlock's `options` are TableComponent's TableOptions); edit their "
+                     "source only to fix a defect in it.")
         lines.append("Docker: docker-compose.yml + Dockerfiles")
         # List frontend pages
         pages = []

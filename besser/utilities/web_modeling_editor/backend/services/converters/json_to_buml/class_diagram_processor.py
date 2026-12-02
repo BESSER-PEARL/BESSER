@@ -11,6 +11,9 @@ import logging
 from typing import Any, Callable, Optional, Union
 
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    generalization_layout_key, type_layout_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +225,7 @@ def _process_enumerations(
         except ValueError as e:
             raise ConversionError(str(e))
 
-        layout_positions[element_name] = _node_layout(node, nodes_by_id)
+        layout_positions[type_layout_key(enum)] = _node_layout(node, nodes_by_id)
 
 
 def _process_classes(
@@ -274,7 +277,7 @@ def _process_classes(
         except ValueError as e:
             raise ConversionError(str(e))
         class_id_to_class[node_id] = cls
-        layout_positions[class_name] = _node_layout(node, nodes_by_id)
+        layout_positions[type_layout_key(cls)] = _node_layout(node, nodes_by_id)
 
     # Rebuild lookup so class-typed cross-references resolve in pass 2.
     type_lookup = _build_type_lookup(domain_model)
@@ -289,7 +292,8 @@ def _process_classes(
 
         data = node_data(node)
         class_name = (data.get("name") or "").strip()
-        cls = domain_model.get_class_by_name(class_name)
+        # By id, not by name: several placeholder classes ("...") share a name.
+        cls = class_id_to_class.get(node.get("id"))
         if not cls:
             continue
 
@@ -536,6 +540,7 @@ def _process_relationships(
     nodes: list[dict],
     edges: list[dict],
     domain_model: DomainModel,
+    class_id_to_class: dict[str, Class],
     layout_positions: dict[str, Any],
     comment_elements: dict[str, str],
     comment_links: dict[str, list[str]],
@@ -593,8 +598,9 @@ def _process_relationships(
             all_warnings.append(f"Skipped relationship '{rel_id}': source or target node not found.")
             continue
 
-        source_class = domain_model.get_class_by_name(node_data(source_node).get("name", ""))
-        target_class = domain_model.get_class_by_name(node_data(target_node).get("name", ""))
+        # By id, not by name: several placeholder classes ("...") share a name.
+        source_class = class_id_to_class.get(source_id)
+        target_class = class_id_to_class.get(target_id)
         if not source_class or not target_class:
             logger.warning("Skipping relationship %s: classes not found in domain model.", rel_id)
             all_warnings.append(f"Skipped relationship '{rel_id}': source or target class not in domain model.")
@@ -727,7 +733,7 @@ def _process_relationships(
             if edge.get("targetHandle"):
                 gen_layout["target_direction"] = edge["targetHandle"]
             if gen_layout:
-                layout_positions[f"gen_{source_class.name}_{target_class.name}"] = gen_layout
+                layout_positions[generalization_layout_key(source_class, target_class)] = gen_layout
 
     return association_class_candidates, association_by_id
 
@@ -737,6 +743,7 @@ def _process_association_classes(
     association_by_id: dict[str, BinaryAssociation],
     nodes: list[dict],
     domain_model: DomainModel,
+    class_id_to_class: dict[str, Class],
     all_warnings: list[str],
 ) -> None:
     """Promote regular classes to association classes where linked."""
@@ -746,7 +753,7 @@ def _process_association_classes(
         if not node:
             continue
         class_name = node_data(node).get("name", "")
-        class_obj = domain_model.get_class_by_name(class_name)
+        class_obj = class_id_to_class.get(class_id)
         if not class_obj:
             continue
 
@@ -1048,10 +1055,12 @@ def _process_constraints(
             continue
         all_warnings.extend(warnings)
         # A box holding a single constraint is that constraint, so it carries
-        # the box's timestamp; split boxes keep their own creation times.
+        # the box's id and timestamp; split boxes keep their own creation times and no id.
         box_timestamp = parse_iso_timestamp(row.get("timestamp"))
-        if box_timestamp is not None and len(routing) == 1:
-            routing[0][1].timestamp = box_timestamp
+        if len(routing) == 1:
+            routing[0][1].id = row.get("id")
+            if box_timestamp is not None:
+                routing[0][1].timestamp = box_timestamp
         for issue in parser_issues:
             conversion_issues.append({
                 **provenance(row, owner_class, issue),
@@ -1136,13 +1145,13 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
     type_lookup = _build_type_lookup(domain_model)
 
     association_class_candidates, association_by_id = _process_relationships(
-        nodes, edges, domain_model, layout_positions,
+        nodes, edges, domain_model, class_id_to_class, layout_positions,
         comment_elements, comment_links, all_warnings,
     )
 
     _process_association_classes(
         association_class_candidates, association_by_id,
-        nodes, domain_model, all_warnings,
+        nodes, domain_model, class_id_to_class, all_warnings,
     )
 
     _process_constraints(

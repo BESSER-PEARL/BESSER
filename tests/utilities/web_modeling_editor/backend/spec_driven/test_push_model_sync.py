@@ -192,3 +192,86 @@ def test_push_falls_back_to_request_export_when_no_delta(monkeypatch):
     assert fake.pushed_diagrams_json is not None
     assert fake.pushed_diagrams_json["name"] == "REQUEST_PROJECT"
     assert r.json()["project_export"] is None  # the editor already holds this model
+
+
+def test_push_keeps_the_chat_when_writing_the_run_export(monkeypatch):
+    """BESSER#853: the run's export is built from the generation payload, which
+    leaves the assistant conversation out. Pushing it must keep the chat the
+    editor sent, or a project opened from the repo on another device has none."""
+    run_id = "c" * 32
+    _seed_run(run_id, updated_export=_export("UPDATED_PROJECT"))
+    fake = _CapturingGitHubService()
+    _install(monkeypatch, fake)
+
+    conversation = {"turns": [{"role": "user", "content": "Build a library app"}]}
+    request_project = {**_export("REQUEST_PROJECT"), "assistantConversation": conversation}
+    body = {
+        "run_id": run_id,
+        # The editor sends a V2 envelope.
+        "projectExport": {"project": request_project, "version": "2.0.0"},
+        "deploy_config": {"repo_name": "my-generated-app"},
+    }
+    r = _post(body, headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200
+    assert fake.pushed_diagrams_json["project"]["name"] == "UPDATED_PROJECT"
+    assert fake.pushed_diagrams_json["project"]["assistantConversation"] == conversation
+    assert r.json()["project_export"]["project"]["assistantConversation"] == conversation
+
+
+def _envelope(project: dict, **envelope) -> dict:
+    """The V2 envelope the editor's buildGitHubExportEnvelope sends."""
+    return {"project": project, "exportedAt": "2026-12-01T10:00:00.000Z", "version": "2.0.0", **envelope}
+
+
+def test_push_of_the_run_export_keeps_the_editors_envelope(monkeypatch):
+    """A model-synced modify push writes the run's model inside the envelope the editor
+    sent: its trace and editor version, and the project's assistant usage (per local copy)."""
+    run_id = "e" * 32
+    _seed_run(run_id, updated_export=_export("UPDATED_PROJECT"))
+    fake = _CapturingGitHubService()
+    _install(monkeypatch, fake)
+
+    conversation = {"turns": [{"role": "user", "content": "Build a library app"}]}
+    usage = {"local-1": {"turns": 2, "inputTokens": 400, "outputTokens": 90, "cachedTokens": 100,
+                         "costUsd": 0.01, "unpricedTurns": 0, "byModel": {}, "updatedAt": "2026-12-01"}}
+    trace = {"version": 1, "operations": [{"id": "o1"}]}
+    request_project = {**_export("REQUEST_PROJECT"), "assistantConversation": conversation,
+                       "assistantUsage": usage}
+    body = {
+        "run_id": run_id,
+        "projectExport": _envelope(request_project, trace=trace, besserVersion="8.10.0",
+                                   editorVersion="4.2.0"),
+        "deploy_config": {"repo_name": "my-generated-app"},
+    }
+    r = _post(body, headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200
+    pushed = fake.pushed_diagrams_json
+    assert pushed["project"]["name"] == "UPDATED_PROJECT"
+    assert pushed["trace"] == trace
+    assert pushed["editorVersion"] == "4.2.0"
+    assert pushed["besserVersion"]  # stamped by the writer
+    assert pushed["project"]["assistantUsage"] == usage
+    assert pushed["project"]["assistantConversation"] == conversation
+    returned = r.json()["project_export"]
+    assert returned["project"]["name"] == "UPDATED_PROJECT" and returned["trace"] == trace
+
+
+def test_push_of_the_run_export_respects_the_editors_opt_out(monkeypatch):
+    """The user left the chat (and so the trace) out of the push: the run's own copy of the
+    trace, from the generation request, must not bring it back."""
+    run_id = "f" * 32
+    _seed_run(run_id, updated_export={**_export("UPDATED_PROJECT"), "trace": {"operations": [{"id": "o1"}]}})
+    fake = _CapturingGitHubService()
+    _install(monkeypatch, fake)
+
+    body = {
+        "run_id": run_id,
+        "projectExport": _envelope(_export("REQUEST_PROJECT"), editorVersion="4.2.0"),
+        "deploy_config": {"repo_name": "my-generated-app"},
+    }
+    r = _post(body, headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200
+    pushed = fake.pushed_diagrams_json
+    assert pushed["project"]["name"] == "UPDATED_PROJECT"
+    assert "trace" not in pushed and "trace" not in pushed["project"]
+    assert "assistantConversation" not in pushed["project"]

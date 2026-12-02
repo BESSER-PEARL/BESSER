@@ -309,7 +309,7 @@ def test_api_fk_validation_and_assignment(relationship_model, tmpdir):
     sensor_section = sensor_code[sensor_post_idx:sensor_put_idx]
 
     assert "if sensor_data.dt is not None:" in sensor_section
-    assert "db_dt = database.query(DigitalTwin)" in sensor_section
+    assert "related_dt = database.query(DigitalTwin)" in sensor_section
     assert "DigitalTwin ID is required" in sensor_section
     assert "dt_id=sensor_data.dt" in sensor_section  # Should assign FK field, not object
 
@@ -320,7 +320,7 @@ def test_api_fk_validation_and_assignment(relationship_model, tmpdir):
     digitaltwin_section = digitaltwin_code[digitaltwin_post_idx:digitaltwin_put_idx]
 
     assert "if digitaltwin_data.p_asset is not None:" in digitaltwin_section
-    assert "db_p_asset = database.query(PhysicalAsset)" in digitaltwin_section
+    assert "related_p_asset = database.query(PhysicalAsset)" in digitaltwin_section
     assert "PhysicalAsset ID is required" in digitaltwin_section
     assert "p_asset_id=digitaltwin_data.p_asset" in digitaltwin_section  # Should assign FK field
 
@@ -539,3 +539,27 @@ def test_rest_api_inherited_constructor_args(tmpdir):
     assert "class B(" in sqlalchemy_code
     assert "class C(" in sqlalchemy_code
     assert "class C(B):" in sqlalchemy_code
+
+
+def test_a_model_named_after_an_editor_default_names_no_api_or_database(tmp_path):
+    """quizapplication@57f1cea: the class diagram's tab title "Class Diagram 3" became 'Class_Diagram_3 API'
+    and the SQLite file Class_Diagram_3.db."""
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    BackendGenerator(model=DomainModel(name="Class_Diagram_3", types={book}), output_dir=str(tmp_path)).generate()
+
+    def read(name):
+        with open(os.path.join(tmp_path, name), encoding="utf-8") as handle:
+            return handle.read()
+
+    assert "title='Generated app API'," in read("main_api.py")
+    assert "Class_Diagram" not in read("main_api.py")
+
+
+def test_the_database_file_keeps_the_models_name_whatever_it_is(tmp_path):
+    """Review of 18cf3dfc2: './data/Class_Diagram.db' became './data/app.db', so regenerating an existing
+    app moved its SQLite file and a deployed app started on an empty database."""
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    BackendGenerator(model=DomainModel(name="Class_Diagram", types={book}), output_dir=str(tmp_path)).generate()
+    for name in ("database.py", "sql_alchemy.py"):
+        with open(os.path.join(tmp_path, name), encoding="utf-8") as handle:
+            assert "sqlite:///./data/Class_Diagram.db" in handle.read(), name

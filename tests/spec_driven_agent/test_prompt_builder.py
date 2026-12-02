@@ -96,8 +96,8 @@ def test_state_machine_and_cross_links_included():
     assert "OrderFSM" in prompt
     # Cross-model link should bind OrderFSM → Order (class name in SM name).
     assert "## Cross-model links" in prompt
-    assert '"governs_class": "Order"' in prompt
-    assert '"state_machine": "OrderFSM"' in prompt
+    assert '"governs_class":"Order"' in prompt
+    assert '"state_machine":"OrderFSM"' in prompt
 
 
 def test_user_instructions_rendered_verbatim():
@@ -143,7 +143,7 @@ def test_inventory_included_when_non_empty():
 
 
 def test_idiom_guidance_included_for_spring_boot():
-    """#4b: naming a recognised stack must inject its idiom block."""
+    """#4b: a routed stack must inject its idiom block."""
     prompt = build_system_prompt(
         domain_model=_make_minimal_domain(),
         gui_model=None,
@@ -151,6 +151,7 @@ def test_idiom_guidance_included_for_spring_boot():
         inventory="",
         instructions="Build a Spring Boot backend for order management",
         max_turns=20,
+        routed_stack="Spring Boot",
     )
     assert "## Idiomatic conventions for Spring Boot" in prompt
     assert "ResponseStatusException" in prompt
@@ -165,6 +166,7 @@ def test_idiom_guidance_included_for_flask_and_rust():
         inventory="",
         instructions="Build a Flask API for orders",
         max_turns=20,
+        routed_stack="Flask",
     )
     assert "## Idiomatic conventions for Flask / FastAPI (Python)" in flask_prompt
     assert "Decimal" in flask_prompt
@@ -176,6 +178,7 @@ def test_idiom_guidance_included_for_flask_and_rust():
         inventory="",
         instructions="Build a Rust axum backend for orders",
         max_turns=20,
+        routed_stack="Rust + Axum",
     )
     assert "## Idiomatic conventions for Rust (axum)" in rust_prompt
     assert "Option<T>" in rust_prompt
@@ -264,7 +267,7 @@ def test_bpmn_and_nn_models_are_serialized_into_agent_context():
     assert "start-to-review" in prompt
     assert "## Neural Network Model" in prompt
     assert "Risk classifier" in prompt
-    assert '"out_features": 4' in prompt
+    assert '"out_features":4' in prompt
 
 
 def _make_domain_with_conversion_issue() -> DomainModel:

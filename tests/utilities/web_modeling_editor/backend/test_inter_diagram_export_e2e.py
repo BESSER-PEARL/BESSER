@@ -81,9 +81,28 @@ def _isolate_artifacts(tmp_path, monkeypatch):
 # Wire-shape fixtures (mirror the converter unit-test fixtures)
 # ---------------------------------------------------------------------------
 
+def _by_id(items: list) -> dict:
+    return {item["id"]: item for item in items}
+
+
+def _data_of(model: dict, item_id: str) -> dict:
+    """The ``data`` of the node or edge ``item_id`` of a v4 model."""
+    return {**_by_id(model["nodes"]), **_by_id(model["edges"])}[item_id]["data"]
+
+
+def _interface(node_id: str) -> dict:
+    return {"id": node_id, "type": "componentInterface", "position": {"x": 700, "y": 100},
+            "width": 20, "height": 20, "data": {"name": node_id}}
+
+
+def _component_edge(edge_id: str, edge_type: str, source: str, target: str, **data) -> dict:
+    return {"id": edge_id, "type": edge_type, "source": source, "target": target,
+            "data": {"name": "", "points": [], **data}}
+
+
 def _component_diagram() -> dict:
     """Agentic Component diagram: a Subsystem holding two agents, a `solution`
-    agent delegating (with a permission suffix) to a `collaboration` agent."""
+    agent submitting to a `supervision` agent."""
     return {
         "title": "Component Diagram",
         "model": {
@@ -106,7 +125,7 @@ def _component_diagram() -> dict:
                 {
                     "id": "worker", "type": "component", "parentId": "grp",
                     "position": {"x": 320, "y": 80}, "width": 160, "height": 80,
-                    "data": {"name": "WorkerAgent", "stereotype": "collaboration",
+                    "data": {"name": "WorkerAgent", "stereotype": "supervision",
                              "isComponentHeaderShown": True},
                 },
             ],
@@ -116,9 +135,9 @@ def _component_diagram() -> dict:
                     "source": "orch", "target": "worker",
                     "sourceHandle": "right", "targetHandle": "left",
                     "data": {
-                        "name": "", "isManuallyLayouted": False,
+                        "name": "", "label": "", "isManuallyLayouted": False,
                         "points": [{"x": 300, "y": 220}, {"x": 420, "y": 220}],
-                        "stereotype": "delegates {permission: repo:merge:approve}",
+                        "stereotype": "submits",
                     },
                 },
             ],
@@ -244,6 +263,24 @@ def _project_payload() -> dict:
 # Single-diagram /export-buml
 # ---------------------------------------------------------------------------
 
+def test_validation_collects_role_and_ambiguous_binding_errors():
+    diagram = _component_diagram()
+    model = diagram["model"]
+    _data_of(model, "rel")["stereotype"] = "supervises"
+    model["nodes"].append({"id": "tool", "type": "component", "position": {"x": 700, "y": 300},
+                           "width": 160, "height": 80, "data": {"name": "Search", "stereotype": "tool"}})
+    model["edges"].append(_component_edge("uses", "ComponentDependency", "orch", "tool", stereotype="uses"))
+    for iface in ("query", "index"):
+        model["nodes"].append(_interface(iface))
+        model["edges"].append(_component_edge("provides-" + iface, "ComponentProvidedInterface", "tool", iface))
+    response = _post(f"{API}/validate-diagram", json=diagram)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert not result["isValid"]
+    assert any("SUPERVISES" in error for error in result["errors"])
+    assert any("explicit interface binding" in error for error in result["errors"])
+
+
 class TestExportBumlSingleDiagram:
     @pytest.mark.parametrize("diagram_type, element_type", [
         ("ComponentDiagram", "Component"),
@@ -263,6 +300,69 @@ class TestExportBumlSingleDiagram:
         assert resp.status_code == 400
         assert "legacy v3 editor format" in resp.json()["detail"]
 
+    @pytest.mark.parametrize("direction", [None, "directed", "reciprocal"], ids=["legacy", "directed", "reciprocal"])
+    def test_collaboration_retains_one_relationship_and_its_id_through_buml(self, direction):
+        diagram = _component_diagram()
+        model = diagram["model"]
+        _data_of(model, "worker")["stereotype"] = "solution"
+        edge = _data_of(model, "rel")
+        edge["stereotype"] = "collaborates"
+        if direction is not None:
+            edge["collaborationDirection"] = direction
+
+        validation = _post(f"{API}/validate-diagram", json=diagram)
+        assert validation.status_code == 200, validation.text
+        assert validation.json()["isValid"], validation.text
+
+        export = _post(f"{API}/export-buml", json=diagram)
+        assert export.status_code == 200, export.text
+        assert "AgenticEdgeKind.COLLABORATES" in export.text
+
+        imported = _post(
+            f"{API}/get-json-model",
+            files={"buml_file": ("component.py", export.content, "text/x-python")},
+        )
+        assert imported.status_code == 200, imported.text
+        result = imported.json()
+        assert result["diagramType"] == "ComponentDiagram"
+        rebuilt = result["model"]
+        assert _data_of(rebuilt, "orch")["stereotype"] == "solution"
+        assert _data_of(rebuilt, "worker")["stereotype"] == "solution"
+        assert _by_id(rebuilt["edges"]) == _by_id(model["edges"])
+
+    def test_reverse_collaboration_duplicate_is_rejected_by_validation_and_export(self):
+        diagram = _component_diagram()
+        model = diagram["model"]
+        _data_of(model, "worker")["stereotype"] = "solution"
+        edge = _by_id(model["edges"])["rel"]
+        edge["data"].update(stereotype="collaborates", collaborationDirection="directed")
+        model["edges"].append({
+            **edge, "id": "reverse", "source": edge["target"], "target": edge["source"],
+            "data": {**edge["data"], "collaborationDirection": "reciprocal"},
+        })
+
+        validation = _post(f"{API}/validate-diagram", json=diagram)
+        assert validation.status_code == 200, validation.text
+        result = validation.json()
+        assert not result["isValid"]
+        assert len(result["errors"]) == 1
+        assert "Duplicate COLLABORATES" in result["errors"][0]
+
+        export = _post(f"{API}/export-buml", json=diagram)
+        assert export.status_code == 400, export.text
+        assert "Duplicate COLLABORATES" in export.text
+
+    def test_missing_agentic_endpoint_is_reported_by_validation_and_export(self):
+        diagram = _component_diagram()
+        _by_id(diagram["model"]["edges"])["rel"]["target"] = "missing-worker"
+        validation = _post(f"{API}/validate-diagram", json=diagram)
+        assert validation.status_code == 200, validation.text
+        assert not validation.json()["isValid"]
+        assert any("missing-worker" in error for error in validation.json()["errors"])
+        export = _post(f"{API}/export-buml", json=diagram)
+        assert export.status_code == 400, export.text
+        assert "missing-worker" in export.text
+
     def test_component_exports_and_reconstructs(self):
         resp = _post(f"{API}/export-buml", json=_component_diagram())
         assert resp.status_code == 200, resp.text
@@ -272,7 +372,8 @@ class TestExportBumlSingleDiagram:
         assert "AgenticComponent" in source
         assert "AgentCategory" in source
         assert "AgenticEdge" in source
-        assert "repo:merge:approve" in source  # the permission scope
+        assert "AgenticEdgeKind.SUBMITS" in source
+        assert "permission" not in source.lower()
 
         ns = _exec_buml(source)
         models = _models_of(ns, ComponentModel)
@@ -311,7 +412,17 @@ class TestExportBumlSingleDiagram:
 
 class TestExportProjectAllThree:
     def test_project_with_three_diagram_families_reconstructs(self):
-        resp = _post(f"{API}/export-project-as-buml", json=_project_payload())
+        project = _project_payload()
+        component = project["diagrams"]["ComponentDiagram"][0]["model"]
+        binding = {"required": "query", "provided": "read"}
+        for node in ("query", "read", "write"):
+            component["nodes"].append(_interface(node))
+        for iface, owner, kind in (("query", "orch", "Required"), ("read", "grp", "Provided"),
+                                   ("write", "grp", "Provided")):
+            component["edges"].append(_component_edge("owner-" + iface, f"Component{kind}Interface", owner, iface))
+        component["edges"].append(_component_edge("use-group", "ComponentDependency", "orch", "grp",
+                                                  stereotype="uses", interfaceBinding=binding))
+        resp = _post(f"{API}/export-project-as-buml", json=project)
         assert resp.status_code == 200, resp.text
         source = resp.text
 
@@ -339,4 +450,16 @@ class TestExportProjectAllThree:
         assert component_model["type"] == "ComponentDiagram"
         assert deployment_model["type"] == "DeploymentDiagram"
         assert component_model["nodes"]
+        assert _by_id(component_model["edges"])["use-group"]["data"]["interfaceBinding"] == binding
         assert deployment_model["nodes"]
+
+    def test_role_violation_names_its_agents_in_the_project_export_error(self):
+        # Diagrams drawn before the role rules can hold «supervises» between two solution agents.
+        project = _project_payload()
+        component = project["diagrams"]["ComponentDiagram"][0]["model"]
+        _data_of(component, "worker")["stereotype"] = "solution"
+        _data_of(component, "rel")["stereotype"] = "supervises"
+
+        resp = _post(f"{API}/export-project-as-buml", json=project)
+        assert resp.status_code == 400, resp.text
+        assert "'OrchestratorAgent' -> 'WorkerAgent'" in resp.json()["detail"]

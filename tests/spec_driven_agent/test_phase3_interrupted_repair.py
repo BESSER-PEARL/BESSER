@@ -83,8 +83,8 @@ def _drive(orch, second_attempt, state=None):
     return state
 
 
-@pytest.mark.parametrize("interruption", [_provider_error, _runtime_cap, _cost_cap],
-                         ids=["provider-error", "runtime-cap", "cost-cap"])
+@pytest.mark.parametrize("interruption", [_provider_error, _runtime_cap],
+                         ids=["provider-error", "runtime-cap"])
 def test_an_interrupted_attempt_is_replaced_by_the_best_validated_tree(orchestrator, interruption):
     state = _drive(orchestrator, interruption)
 
@@ -97,6 +97,19 @@ def test_an_interrupted_attempt_is_replaced_by_the_best_validated_tree(orchestra
         "the findings must describe the tree that ships - the best validated one"
     note = [i.message for i in orchestrator._validation_issues if "interrupted" in i.message]
     assert len(note) == 1 and "attempt 2" in note[0] and "discarded" in note[0]
+
+
+def test_an_attempt_cut_by_the_cost_cap_is_checked_not_discarded(orchestrator):
+    """The checks are free: a spent cap stops the repair turns, not the validation of
+    what the attempt wrote. It is kept or rolled back by its own findings."""
+    state = _drive(orchestrator, _cost_cap)
+
+    assert state["collects"] > 2, "attempt 2 was never checked"
+    state["restore"].assert_called_once()   # it retired nothing, so the best tree is restored
+    assert any("attempt 2 was rolled back" in i.message for i in orchestrator._validation_issues)
+    blockers = [i.message for i in orchestrator._validation_issues if i.severity == "blocker"]
+    assert sorted(blockers) == sorted(i.message for i in _blockers(20))
+    assert not [i for i in orchestrator._validation_issues if "interrupted" in i.message]
 
 
 def test_an_interruption_that_wrote_nothing_keeps_the_tree(orchestrator):
@@ -123,6 +136,69 @@ def test_an_interruption_that_wrote_nothing_keeps_the_tree(orchestrator):
 
     restore.assert_not_called()
     assert orchestrator._phase3_rolled_back is False
+
+
+def test_the_discard_keeps_the_rewrites_entry_validation_made(orchestrator, tmp_path):
+    """Entry validation rewrites files itself (npm ci -> npm install, dependency
+    pins). Discarding attempt 1 must restore that validated tree, not the one
+    snapshotted before validation: the reported findings describe the former."""
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("RUN npm ci\n", encoding="utf-8")
+    orchestrator._create_snapshot()  # where run(), modify() and resume() take it
+
+    def collect():
+        dockerfile.write_text("RUN npm install\n", encoding="utf-8")
+        return _blockers(3)
+
+    def fix(blockers, is_first_attempt):
+        (tmp_path / "unvalidated.py").write_text("x = 1\n", encoding="utf-8")
+        _provider_error(orchestrator)
+        return 1
+
+    with patch.object(orchestrator, "_collect_validation_issues", side_effect=collect), \
+            patch.object(orchestrator, "_invoke_phase3_fix_loop", side_effect=fix):
+        orchestrator._run_phase3_validation()
+
+    assert orchestrator._phase3_rolled_back is True
+    assert not (tmp_path / "unvalidated.py").exists()
+    assert dockerfile.read_text(encoding="utf-8") == "RUN npm install\n"
+
+
+def test_a_failed_best_tree_snapshot_keeps_the_findings_of_the_tree_it_holds(orchestrator, tmp_path):
+    """Attempt 1 reaches a better tree but its snapshot copy fails (disk full).
+    The rollback target would still be the entry tree, so no attempt 2 runs:
+    attempt 1's validated tree ships with its own findings."""
+    app = tmp_path / "app.py"
+    app.write_text("v = 0\n", encoding="utf-8")
+    state = {"attempts": 0}
+    real_create_snapshot = orchestrator._create_snapshot
+
+    def create_snapshot():
+        if state["attempts"] == 0:
+            return real_create_snapshot()
+        with patch("shutil.copy2", side_effect=OSError(28, "No space left on device")):
+            return real_create_snapshot()
+
+    def collect():
+        return _blockers(39) if state["attempts"] == 0 else _blockers(20)
+
+    def fix(blockers, is_first_attempt):
+        state["attempts"] += 1
+        app.write_text(f"v = {state['attempts']}\n", encoding="utf-8")
+        if state["attempts"] == 2:
+            _provider_error(orchestrator)
+        return 1
+
+    with patch.object(orchestrator, "_collect_validation_issues", side_effect=collect), \
+            patch.object(orchestrator, "_create_snapshot", side_effect=create_snapshot), \
+            patch.object(orchestrator, "_invoke_phase3_fix_loop", side_effect=fix):
+        orchestrator._run_phase3_validation()
+
+    assert state["attempts"] == 1
+    assert orchestrator._phase3_exit_reason == "attempt 1 kept, but its tree could not be snapshotted"
+    assert app.read_text(encoding="utf-8") == "v = 1\n"
+    blockers = [i.message for i in orchestrator._validation_issues if i.severity == "blocker"]
+    assert sorted(blockers) == sorted(i.message for i in _blockers(20))
 
 
 def test_an_attempt_that_raises_is_discarded_and_the_error_still_propagates(orchestrator):

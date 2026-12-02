@@ -36,6 +36,7 @@ from besser.utilities.buml_code_builder.nn_explicit_attrs import mark_explicit
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import (
     sanitize_name,
 )
@@ -560,6 +561,9 @@ def process_nn_diagram(json_data):
         nodes = []
     if not isinstance(edges, list):
         edges = []
+    # Networks (containers), layers, tensor ops and datasets take the id of the editor element they
+    # are built from: the id a trace refers to them by.
+    editor_ids = EditorIds()
 
     # Step 1: identify all NNContainer nodes, with their optional
     # ``data.input_var`` / ``data.return_vars`` (the NN's forward signature).
@@ -634,6 +638,7 @@ def process_nn_diagram(json_data):
             tensor_op = create_tensor_op(node)
 
         if parent_id and parent_id in containers:
+            editor_ids.assign(layer or tensor_op, node_id)
             if layer:
                 layers_by_container[parent_id][node_id] = layer
             if tensor_op:
@@ -694,6 +699,7 @@ def process_nn_diagram(json_data):
     for container_id, container_name in container_order:
         input_var, return_vars = container_io.get(container_id, (None, None))
         nn = NN(name=container_name, input_var=input_var, return_vars=return_vars)
+        editor_ids.assign(nn, container_id)
         nn_by_name[container_name] = nn
 
         container_layers = layers_by_container[container_id]
@@ -782,10 +788,11 @@ def process_nn_diagram(json_data):
             f"NN diagram contains {len(test_nodes)} TestDataset elements; "
             f"only one is supported per NN model"
         )
-    if train_nodes:
-        main_nn.add_train_data(create_dataset(train_nodes[0]))
-    if test_nodes:
-        main_nn.add_test_data(create_dataset(test_nodes[0]))
+    for nodes_of_kind, add in ((train_nodes, main_nn.add_train_data), (test_nodes, main_nn.add_test_data)):
+        if nodes_of_kind:
+            dataset = create_dataset(nodes_of_kind[0])
+            editor_ids.assign(dataset, nodes_of_kind[0].get('id'))
+            add(dataset)
 
     main_nn.validate(raise_exception=True)
     return main_nn

@@ -19,7 +19,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     make_edge,
     make_node,
 )
-
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
 
 _NN_JSON_NAMESPACE = uuid.UUID('7a1a0c7e-0e9d-4e1c-a0e6-6e5b4e0c7e00')
 
@@ -27,7 +27,21 @@ _id_state = threading.local()
 
 
 def _reset_id_state() -> None:
+    """Reset the deterministic-ID counter (and the element ids kept) for a fresh conversion."""
     _id_state.counter = 0
+    _id_state.kept = set()
+
+
+def _element_id(element) -> str:
+    """The id of ``element``'s editor element: its own ``id`` (the editor's, for a network converted
+    from the editor) while valid and unused in this conversion, else the next deterministic id."""
+    element_id = getattr(element, 'id', None)
+    kept = getattr(_id_state, 'kept', set())
+    if is_valid_element_id(element_id) and element_id not in kept:
+        kept.add(element_id)
+        _id_state.kept = kept
+        return element_id
+    return _new_id()
 
 
 def _new_id(hint: str = '') -> str:
@@ -511,7 +525,7 @@ def _emit_module_node(module, parent_id: str, x: int, y: int, nodes: list) -> st
         raise ValueError(
             f"Cannot emit module of type {cls!r}: no mapping to v4 node type."
         )
-    node_id = _new_id()
+    node_id = _element_id(module)
     attrs = _attrs_dict(_module_fields(module), layer_kind=parent_type)
     nodes.append(make_node(
         node_id=node_id,
@@ -527,8 +541,9 @@ def _emit_module_node(module, parent_id: str, x: int, y: int, nodes: list) -> st
 
 def _emit_container_node(name: str, x: int, y: int, width: int, height: int, nodes: list,
                          input_var: str | None = None,
-                         return_vars: list[str] | None = None) -> str:
-    container_id = _new_id()
+                         return_vars: list[str] | None = None,
+                         nn: NN | None = None) -> str:
+    container_id = _element_id(nn)
     data: dict[str, Any] = {"name": name}
     # The NN's forward signature (NN.input_var / NN.return_vars) lives on the
     # container node: ``data.input_var`` (str), ``data.return_vars`` (list).
@@ -600,7 +615,7 @@ def _emit_configuration_node(config: Configuration, x: int, y: int, nodes: list)
 
 
 def _emit_dataset_node(dataset: Dataset, parent_type: str, x: int, y: int, nodes: list) -> str:
-    node_id = _new_id()
+    node_id = _element_id(dataset)
     attrs = _attrs_dict(_dataset_fields(dataset))
     nodes.append(make_node(
         node_id=node_id,
@@ -628,6 +643,7 @@ def _emit_nn_container(nn: NN, y_base: int, nodes: list, edges: list,
         nn.name, container_x, y_base, width, 250, nodes,
         input_var=nn.input_var or None,
         return_vars=return_vars_list,
+        nn=nn,
     )
 
     prev_id: str | None = None

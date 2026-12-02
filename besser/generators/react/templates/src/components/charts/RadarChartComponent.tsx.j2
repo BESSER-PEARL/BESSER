@@ -12,6 +12,8 @@ import {
 
 interface SeriesConfig {
   name: string;
+  // Shown in the legend and tooltip; `name` is the data key
+  label?: string;
   color?: string;
 }
 
@@ -143,7 +145,7 @@ export const RadarChartComponent: React.FC<Props> = ({
   };
 
   return (
-    <div id={id} className={className} style={containerStyle}>
+    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
       {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
       <ResponsiveContainer width="100%" height={360}>
         <RadarChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
@@ -156,7 +158,7 @@ export const RadarChartComponent: React.FC<Props> = ({
             (s, index) => (
               <Radar
                 key={s.name || index}
-                name={s.name || actualDataField}
+                name={s.label || s.name || actualDataField}
                 dataKey={s.name || actualDataField}
                 stroke={s.color || pickColor(color, options, styles) || defaultSeriesColors[index % defaultSeriesColors.length]}
                 fill={s.color || pickColor(color, options, styles) || defaultSeriesColors[index % defaultSeriesColors.length]}

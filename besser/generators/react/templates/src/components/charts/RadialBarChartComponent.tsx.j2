@@ -10,6 +10,8 @@ import {
 
 interface SeriesConfig {
   name: string;
+  // Shown in the legend and tooltip; `name` is the data key
+  label?: string;
   color?: string;
 }
 
@@ -102,7 +104,7 @@ export const RadialBarChartComponent: React.FC<Props> = ({
   const showTooltip = options?.showTooltip ?? true;
 
   return (
-    <div id={id} className={className} style={containerStyle}>
+    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
       {title && <h3 style={{ textAlign: "center" }}>{title}</h3>}
       <ResponsiveContainer width="100%" height="80%">
         <RadialBarChart
@@ -119,7 +121,7 @@ export const RadialBarChartComponent: React.FC<Props> = ({
               key={s.name || index}
               background
               dataKey={s.name || actualDataField}
-              name={s.name || actualDataField}
+              name={s.label || s.name || actualDataField}
               fill={
                 s.color ||
                 resolveFill(color, options, styles) ||

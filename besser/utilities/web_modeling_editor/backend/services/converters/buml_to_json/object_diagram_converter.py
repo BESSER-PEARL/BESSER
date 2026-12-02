@@ -9,6 +9,7 @@ import logging
 import uuid
 from typing import Dict, Any, List
 
+from besser.utilities.buml_code_builder.common import safe_class_name
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
     make_node, make_edge, grid_layout,
 )
@@ -62,6 +63,8 @@ def _resolve_class_index(domain_json: Dict[str, Any]):
         if stereotype in ("interface", "enumeration", "oclconstraint"):
             continue
         class_name_to_id[data.get("name", "")] = node.get("id")
+        # The code names a class as object_model_to_code does: Class_ for Class
+        class_name_to_id.setdefault(safe_class_name(data.get("name", "")), node.get("id"))
         attrs: dict = {}
         for attr in data.get("attributes") or []:
             attrs[attr.get("name", "")] = {

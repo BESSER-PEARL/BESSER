@@ -10,7 +10,6 @@ Wire shape: ``docs/source/migrations/uml-v4-shape.md`` (DeploymentDiagram).
 """
 
 import logging
-import uuid
 
 from besser.BUML.metamodel.structural import (
     Multiplicity,
@@ -52,6 +51,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.stereotype
     format_artifact_stereotype,
     format_node_stereotype,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
@@ -83,10 +83,11 @@ def deployment_object_to_json(model: DeploymentModel) -> dict:
 
     id_map: dict = {}
 
+    take_id = element_id_taker()
+
     def id_for(obj) -> str:
         if obj not in id_map:
-            stashed = (obj.layout or {}).get("id") if obj.layout else None
-            id_map[obj] = stashed or str(uuid.uuid4())
+            id_map[obj] = take_id(obj)
         return id_map[obj]
 
     all_nodes = sort_by_timestamp(model.all_nodes())

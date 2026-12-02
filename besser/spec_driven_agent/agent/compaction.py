@@ -18,6 +18,7 @@ import os
 import urllib.request
 from typing import Any
 from besser.utilities.workspace_fs import walk_plain
+from besser.spec_driven_agent.pipeline.constants import _RECIPE_EXCLUDED_DIRS
 from besser.spec_driven_agent.settings import AgentSettings
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,8 @@ _MIN_WORKABLE_THRESHOLD = 16_500
 # and never allowed to fail a run: this runs inside the generation loop, so a
 # dead endpoint costs one short timeout and then the fall-through.
 _CATALOG_TIMEOUT_S = 3.0
+# Cloudflare refuses Python's default urllib agent (403, error 1010).
+_CATALOG_USER_AGENT = "BESSER (+https://github.com/BESSER-PEARL/BESSER)"
 _CATALOG: dict[str, int] | None = None
 _CATALOG_LOADED = False
 
@@ -159,7 +162,8 @@ MAX_COMPACT_THRESHOLD = AgentSettings().llm_max_compact_threshold
 
 def _fetch_models(base_url: str, token: str) -> dict[str, int]:
     """``{model id: context_length}`` from one endpoint's GET /models."""
-    request = urllib.request.Request(base_url.rstrip("/") + "/models")
+    request = urllib.request.Request(base_url.rstrip("/") + "/models",
+                                     headers={"User-Agent": _CATALOG_USER_AGENT})
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=_CATALOG_TIMEOUT_S) as response:
@@ -169,7 +173,9 @@ def _fetch_models(base_url: str, token: str) -> dict[str, int]:
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
-        model_id, window = entry.get("id"), entry.get("context_length")
+        # Mistral names the field max_context_length.
+        model_id = entry.get("id")
+        window = entry.get("context_length") or entry.get("max_context_length")
         if isinstance(model_id, str) and isinstance(window, int) and window > 0:
             windows[model_id] = window
     return windows
@@ -184,6 +190,7 @@ def _fetch_catalog() -> dict[str, int]:
     settings = AgentSettings()
     endpoints: list[tuple[str, str]] = []
     for base_url, token in ((settings.free_llm_base_url, settings.free_llm_token),
+                            (settings.free_llm_secondary_base_url, settings.free_llm_secondary_token),
                             (settings.sponsored_llm_base_url, settings.sponsored_llm_token)):
         base_url = base_url.strip()
         if base_url and base_url not in (b for b, _ in endpoints):
@@ -220,20 +227,19 @@ def effective_threshold(
 ) -> int:
     """Resolve the compaction threshold for ``model``.
 
-    Most trusted source first:
-
     1. ``_SMALL_CONTEXT_WINDOWS`` - measured on the deployment we call.
        Always wins, even over a larger advertised figure: ``window -
        reserve``, never above ``threshold``.
-    2. The keyless tier's catalog ``context_length`` for the exact model id.
-    3. ``_KNOWN_CONTEXT_WINDOWS`` by family substring.
-    4. The unchanged ``threshold`` for anything else (unknown names are
-       assumed frontier-sized - wrongly clamping a big model would compact
-       constantly).
+    2. ``_KNOWN_CONTEXT_WINDOWS`` by family substring, else the unchanged
+       ``threshold`` (unknown names are assumed frontier-sized - wrongly
+       clamping a big model would compact constantly).
+    3. The tiers' catalog ``context_length`` for the exact model id may
+       lower that result, never raise it: a window is what the provider
+       serves, not a budget, and a raise multiplies every turn's prompt.
 
-    An advertised window (2, 3) yields ``(window - reserve) * fraction``,
-    capped at ``MAX_COMPACT_THRESHOLD`` and, when BESSER_LLM_COMPACT_THRESHOLD
-    is set explicitly, at that value too.
+    A window yields ``(window - reserve) * fraction``, capped at
+    ``MAX_COMPACT_THRESHOLD`` and, when BESSER_LLM_COMPACT_THRESHOLD is set
+    explicitly, at that value too.
 
     ``reserve`` should be the live ``client.max_tokens`` when the caller
     has raised it above the default, so the headroom actually matches the
@@ -253,20 +259,19 @@ def effective_threshold(
         for marker, window in _SMALL_CONTEXT_WINDOWS:
             if marker in low:
                 return _guard_floor(model, min(threshold, window - reserve), window, reserve)
-    window = _advertised_window(model)
-    if window is None:
-        for marker, known in _KNOWN_CONTEXT_WINDOWS:
-            if marker in low:
-                window = known
-                break
-    if window:
-        effective = min(
-            MAX_COMPACT_THRESHOLD, int((window - reserve) * _USABLE_WINDOW_FRACTION)
-        )
-        if _OPERATOR_CAP is not None:
-            effective = min(effective, _OPERATOR_CAP)
-        return _guard_floor(model, effective, window, reserve)
-    return threshold
+    known = next((window for marker, window in _KNOWN_CONTEXT_WINDOWS if marker in low), None)
+    advertised = _advertised_window(model)
+    if not (known or advertised):
+        return threshold
+    effective = threshold if not known else _from_window(known, reserve)
+    if advertised:
+        effective = min(effective, _from_window(advertised, reserve))
+    return _guard_floor(model, effective, min(w for w in (known, advertised) if w), reserve)
+
+
+def _from_window(window: int, reserve: int) -> int:
+    effective = min(MAX_COMPACT_THRESHOLD, int((window - reserve) * _USABLE_WINDOW_FRACTION))
+    return effective if _OPERATOR_CAP is None else min(effective, _OPERATOR_CAP)
 
 
 def _guard_floor(model: str, effective: int, window: int, reserve: int) -> int:
@@ -483,6 +488,17 @@ def maybe_compact(
             {"role": "assistant", "content": [{"type": "text", "text": "Continuing."}]}
         )
     compacted.extend(to_preserve)
+    if _estimate_tokens(compacted) >= est_tokens:
+        # Everything in front of the kept tail costs less than its summary
+        # (the newest turn alone fills the budget). Applying it would grow the
+        # history, rewrite message 0 (a full prompt-cache miss), drop every
+        # thinking block, and fire again next turn.
+        logger.warning(
+            "Compaction frees nothing (~%d tokens over a %d threshold, the kept "
+            "tail alone is ~%d): sending the history as it is",
+            est_tokens, threshold, _estimate_tokens(to_preserve),
+        )
+        return messages, False
     return compacted, True
 
 
@@ -549,7 +565,10 @@ def _summarize_messages(
         )
     try:
         files = []
-        for root, _, fnames in walk_plain(output_dir):
+        for root, dirs, fnames in walk_plain(output_dir):
+            # The delivered files only: after an install an unpruned walk is
+            # all node_modules, and the cap below then shows nothing else.
+            dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
             for f in fnames:
                 if not f.startswith(".besser_"):
                     files.append(

@@ -13,6 +13,7 @@ from besser.BUML.metamodel.state_machine.state_machine import (
 )
 from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.buml_code_builder.common import _sanitize_identifier
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
@@ -42,6 +43,9 @@ def process_state_machine(json_data):
         sm_name = sm_name.replace(' ', '_')
 
     sm = StateMachine(name=sm_name)
+    # States, transitions and code-block bodies take the id of the editor element they are built
+    # from: the id a trace refers to them by.
+    editor_ids = EditorIds()
 
     model_data = json_data.get('model')
     if not model_data:
@@ -123,6 +127,7 @@ def process_state_machine(json_data):
         cleaned_code = "\n".join(line for line in code_content.splitlines() if line.strip())
         if name in body_names:
             body = Body(name=name, actions=[CustomCodeAction(source=cleaned_code)])
+            editor_ids.assign(body, node.get("id"))
             body_objects[name] = body
         if name in event_names:
             event = Event(name=name)
@@ -162,6 +167,7 @@ def process_state_machine(json_data):
             state = sm.new_state(name=raw_name, initial=is_initial, final=is_final)
         except ValueError as e:
             raise ConversionError(str(e)) from e
+        editor_ids.assign(state, node_id)
         states_by_id[node_id] = state
 
     # Assign bodies / fallback bodies.
@@ -201,6 +207,7 @@ def process_state_machine(json_data):
             )
             continue
 
+        transitions_before = len(source_state.transitions)
         edge_data = edge.get("data") or {}
         event_name = edge_data.get("name", "")
         params = edge_data.get("params")
@@ -236,6 +243,9 @@ def process_state_machine(json_data):
                 source_state.when_condition(guard_condition).go_to(target_state)
             except ValueError as e:
                 raise ConversionError(str(e)) from e
+
+        if len(source_state.transitions) == transitions_before + 1:
+            editor_ids.assign(source_state.transitions[-1], edge.get("id"))
 
     # Apply comments.
     for comment_id, comment_text in comment_nodes.items():

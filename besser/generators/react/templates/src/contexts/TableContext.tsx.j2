@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useRef, useState } from "react";
+import { notifyDataChanged } from "../components/runtime/dataVersion";
 
 // Record actions a table performs with its own dialog and endpoint; a
 // CrudButton on the page asks the bound table to run one.
@@ -14,22 +15,27 @@ interface TableContextValue {
   selectedRows: Record<string, any>;
   setSelectedRow: (tableId: string, row: any) => void;
   getSelectedRow: (tableId: string) => any;
+  /** @deprecated Every data-bound component reloads after a write; call notifyDataChanged(). */
   refreshTable: (tableId: string) => void;
+  /** @deprecated Generated tables reload by themselves; a function registered here runs on refreshTable. */
   registerTableRefresh: (tableId: string, refreshFn: () => void) => void;
   registerTableActions: (tableId: string, actions: TableActions) => () => void;
   // Runs the action on the table (update/delete on its selected row) and
   // returns why it could not, or null. With `whenMounted` a table that is not
   // on screen yet runs it once it mounts (a create button on another page).
-  runTableAction: (tableId: string, action: TableActionName, whenMounted?: boolean) => string | null;
+  // `confirm` is asked only once the action can run; false cancels it.
+  runTableAction: (
+    tableId: string, action: TableActionName, whenMounted?: boolean, confirm?: () => boolean,
+  ) => string | null;
 }
 
 const TableContext = createContext<TableContextValue | undefined>(undefined);
 
 export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [selectedRows, setSelectedRows] = useState<Record<string, any>>({});
-  const [tableRefreshFunctions, setTableRefreshFunctions] = useState<Record<string, () => void>>({});
   const tableActions = useRef<Record<string, TableActions>>({});
   const pendingActions = useRef<Record<string, TableActionName>>({});
+  const refreshFunctions = useRef<Record<string, () => void>>({});
 
   const setSelectedRow = useCallback((tableId: string, row: any) => {
     setSelectedRows((prev) => prev[tableId] === row ? prev : ({
@@ -42,22 +48,14 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return selectedRows[tableId];
   };
 
-  const registerTableRefresh = (tableId: string, refreshFn: () => void) => {
-    setTableRefreshFunctions((prev) => ({
-      ...prev,
-      [tableId]: refreshFn,
-    }));
-  };
+  const registerTableRefresh = useCallback((tableId: string, refreshFn: () => void) => {
+    refreshFunctions.current[tableId] = refreshFn;
+  }, []);
 
-  const refreshTable = (tableId: string) => {
-    const refreshFn = tableRefreshFunctions[tableId];
-    if (refreshFn) {
-      console.log(`[TableContext] Refreshing table: ${tableId}`);
-      refreshFn();
-    } else {
-      console.warn(`[TableContext] No refresh function registered for table: ${tableId}`);
-    }
-  };
+  const refreshTable = useCallback((tableId: string) => {
+    notifyDataChanged();
+    refreshFunctions.current[tableId]?.();
+  }, []);
 
   const registerTableActions = useCallback((tableId: string, actions: TableActions) => {
     tableActions.current[tableId] = actions;
@@ -72,7 +70,9 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  const runTableAction = (tableId: string, action: TableActionName, whenMounted = false): string | null => {
+  const runTableAction = (
+    tableId: string, action: TableActionName, whenMounted = false, confirm?: () => boolean,
+  ): string | null => {
     const actions = tableActions.current[tableId];
     if (!actions) {
       if (whenMounted && action === "create") {
@@ -81,15 +81,16 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return "The table for this action is not on this page.";
     }
-    if (action === "create") {
-      actions.create();
-      return null;
-    }
     const row = selectedRows[tableId];
-    if (!row) {
+    if (action !== "create" && !row) {
       return "Select a row in the table first.";
     }
-    if (action === "update") {
+    if (confirm && !confirm()) {
+      return null;
+    }
+    if (action === "create") {
+      actions.create();
+    } else if (action === "update") {
       actions.edit(row);
     } else {
       actions.remove(row);
@@ -98,7 +99,10 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   return (
-    <TableContext.Provider value={{ selectedRows, setSelectedRow, getSelectedRow, refreshTable, registerTableRefresh, registerTableActions, runTableAction }}>
+    <TableContext.Provider value={{
+      selectedRows, setSelectedRow, getSelectedRow, refreshTable, registerTableRefresh, registerTableActions,
+      runTableAction,
+    }}>
       {children}
     </TableContext.Provider>
   );

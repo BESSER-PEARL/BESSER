@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ import zipfile
 import zlib
 from collections import Counter
 from dataclasses import dataclass, replace as dataclass_replace
+from datetime import datetime, timezone
 from itertools import chain, zip_longest
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable, Optional
 
@@ -64,6 +66,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     INSTALLED_AND_BUILT_DIRS,
     is_excluded_output_file as _is_excluded_output_file,
 )
+from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.requirements_ledger import (
@@ -76,7 +79,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
-from besser.spec_driven_agent.run_recap import NO_RULES_STATED
+from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
@@ -136,6 +139,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace
     MAX_RUN_RECORD_BYTES,
     read_run_json,
 )
+from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
@@ -192,6 +196,9 @@ GITHUB_SOURCE_FILENAME = ".besser_github_source.json"
 # GitHub push: the recipe (generator, history), the line attribution, the
 # generator's stored output (the base a model change is merged against), and
 # the API workflows a later modify run replays.
+# In a download zip: which run it is, and the commit message that keeps the run's trailers on a hand push.
+DELIVERY_FILE = ".besser/delivery.json"
+COMMIT_MESSAGE_FILE = ".besser/COMMIT_MSG"
 CARRIED_RUN_FILES = (RECIPE_FILENAME, agent_trace.ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME,
                      WORKFLOWS_FILENAME)
 _MAX_DOWNLOAD_MANIFEST_BYTES = 16 * 1024
@@ -480,14 +487,77 @@ def run_changes(recipe: dict) -> dict:
 
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
+# ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
+_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the list of classes",
+                        "serialise_failed": "the updated class diagram could not be written"}
+
+
+# Paths ``excluded_from_delivery`` lists; ``count`` has them all.
+_MAX_EXCLUDED_PATHS = 50
+
+
+def _excluded_from_delivery(result_path: str) -> dict:
+    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files."""
+    paths: list[str] = []
+    for root, dirs, files in walk_plain(result_path):
+        rel = os.path.relpath(root, result_path).replace(os.sep, "/")
+        prefix = "" if rel == "." else rel + "/"
+        excluded = [d for d in dirs if not d.startswith(".besser_") and _is_excluded_output_file(d)]
+        dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d != agent_trace.TRACE_DIRNAME]
+        paths += [f"{prefix}{d}/" for d in sorted(excluded)]
+        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)]
+    return {"paths": paths[:_MAX_EXCLUDED_PATHS], "count": len(paths)}
+
+
+def _without_workspace_paths(value: Any, roots: tuple) -> Any:
+    """``value`` with the run workspace's absolute paths in its strings made relative to it."""
+    prefixes = sorted({p for root in roots if root for p in (root, os.path.realpath(root))}, key=len, reverse=True)
+
+    def strip(item: Any) -> Any:
+        if isinstance(item, str):
+            for prefix in prefixes:
+                item = item.replace(prefix + os.sep, "").replace(prefix, ".")
+            return item
+        if isinstance(item, list):
+            return [strip(entry) for entry in item]
+        if isinstance(item, dict):
+            return {key: strip(entry) for key, entry in item.items()}
+        return item
+
+    return strip(value)
 
 
 def redact_recipe_models(recipe: dict, provider: str) -> None:
-    """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes."""
+    """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes.
+
+    ``usage.by_model`` entries whose models share a label are summed; a rate they disagree on is dropped.
+    """
     usage = recipe.get("usage")
-    for holder, key in ((recipe, "llm_model"), (usage if isinstance(usage, dict) else {}, "model")):
+    usage = usage if isinstance(usage, dict) else {}
+    for holder, key in ((recipe, "llm_model"), (usage, "model")):
         if key in holder:
             holder[key] = agent_trace.normalize_model_id(provider, holder[key])
+    for hop in usage.get("model_hops") or ():
+        if isinstance(hop, dict):
+            hop["model"] = agent_trace.normalize_model_id(provider, hop.get("model"))
+    by_model = usage.get("by_model")
+    if isinstance(by_model, dict):
+        merged: dict = {}
+        for model, entry in by_model.items():
+            if not isinstance(entry, dict):
+                continue
+            label = agent_trace.normalize_model_id(provider, model) or provider
+            if label not in merged:
+                merged[label] = dict(entry)
+                continue
+            into = merged[label]
+            for key, value in entry.items():
+                if key == "pricing":
+                    if into.get("pricing") != value:
+                        into["pricing"] = None
+                elif isinstance(value, (int, float)) and isinstance(into.get(key), (int, float)):
+                    into[key] = round(into[key] + value, 4) if isinstance(value, float) else into[key] + value
+        usage["by_model"] = merged
 
 
 def run_summary_markdown(
@@ -517,8 +587,14 @@ def run_summary_markdown(
         lines.append(f"- Run: {run.get('mode')}, {run.get('mode_reason')}; ended: {run.get('stopped_by')}")
         if run.get("models"):
             lines.append(f"- Model: {', '.join(map(one_line, run['models']))} ({run.get('key_tier')})")
-        if run.get("outcome") == "completed_unverified" and run.get("stop_message"):
-            lines.append(f"- Not verified: {one_line(run['stop_message'])}")
+        unverified = "completed_unverified" in (run.get("outcome"), run.get("outcome_before_no_change"))
+        why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
+        if unverified and why:
+            lines.append(f"- Not verified: {one_line(why)}")
+        if run.get("outcome") == run_record.NO_CHANGE:
+            lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
+        if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
+            lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
         if run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
             lines.append(f"- Not checked: the app's runtime ({one_line(RUNTIME_NOT_CHECKABLE)})")
@@ -526,6 +602,13 @@ def run_summary_markdown(
         if off:
             lines.append("- Checks off on this server: " + "; ".join(
                 f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") == "failed":
+        reason = MODEL_SYNC_ERRORS.get(sync.get("error_code")) or _MODEL_SYNC_FAILURES.get(sync.get("reason"))
+        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack classes this "
+                     "run's request implies")
+    elif sync.get("status") == "synced" and isinstance(sync.get("added_classes"), list):
+        lines.append(f"- Model sync: added {', '.join(map(one_line, sync['added_classes']))} to the class diagram")
     if readme:
         lines.append("- How to run it: see `README.md`")
     lines.append(
@@ -607,7 +690,18 @@ def _summary_finding(item: VerificationItem, findings: dict) -> Finding:
 
 
 def build_verification_report(recipe: dict, run_id: Optional[str] = None) -> VerificationReport:
-    """Split the recipe's own evidence into the four states a count hides.
+    """The verification report of ``recipe`` (:func:`verification_states`)."""
+    return _verification_report(verification_states(recipe, run_id))
+
+
+def _verification_report(states: dict[str, list[VerificationItem]]) -> VerificationReport:
+    """The report of ``states``: lists capped, counts true."""
+    return VerificationReport(**{state: _capped(items) for state, items in states.items()},
+                              counts=VerificationCounts(**{state: len(items) for state, items in states.items()}))
+
+
+def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str, list[VerificationItem]]:
+    """Split the recipe's own evidence into the four states a count hides, uncapped, by report field.
 
     "we ran it and it works", "we found it in the code but did not run it",
     "we could not check" and "we checked and it is missing" are different results. A run that scored 11/11 and passed its
@@ -826,22 +920,61 @@ def build_verification_report(recipe: dict, run_id: Optional[str] = None) -> Ver
                 ))
                 break
 
-    return VerificationReport(
-        verified=_capped(verified),
-        foundInCode=_capped(found_in_code),
-        notVerified=_capped(not_verified),
-        shippedUnenforced=_capped(unenforced),
-        failed=_capped(failed),
-        advisory=_capped(advisory),
-        counts=VerificationCounts(
-            verified=len(verified),
-            foundInCode=len(found_in_code),
-            notVerified=len(not_verified),
-            shippedUnenforced=len(unenforced),
-            failed=len(failed),
-            advisory=len(advisory),
-        ),
-    )
+    return {"verified": verified, "foundInCode": found_in_code, "notVerified": not_verified,
+            "shippedUnenforced": unenforced, "failed": failed, "advisory": advisory}
+
+
+# The ``open_items`` state of each open verification state, and of a blocker the report does not list.
+_OPEN_STATES = {"shippedUnenforced": "not_met", "failed": "failed", "notVerified": "not_confirmed",
+                "blockers": "blocker"}
+# Entries ``open_items`` keeps (open ones first, then the most recently closed) and characters per ``what``.
+_MAX_OPEN_ITEMS_KEPT = 100
+_MAX_OPEN_ITEM_CHARS = 200
+_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run")
+
+
+def _recipe_open_items(workspace: str) -> Any:
+    recipe = read_run_json(os.path.join(workspace, RECIPE_FILENAME))
+    return recipe.get("open_items") if isinstance(recipe, dict) else None
+
+
+def _unlisted_blockers(recipe: dict) -> list[VerificationItem]:
+    """The recipe's blockers the verification report has no item for."""
+    listed = ("requirement", "api scenario:", *_UNENFORCED_PREFIXES)
+    return [_item("check", "", user_sentence(str(issue.get("message") or "")))
+            for issue in recipe.get("validation_issues") or [] if isinstance(issue, dict)
+            and issue.get("severity") == "blocker" and not str(issue.get("message") or "").startswith(listed)]
+
+
+def _open_item_id(kind: str, what: str) -> str:
+    return "oi-" + hashlib.sha256(f"{kind}\0{what}".encode("utf-8")).hexdigest()[:12]
+
+
+def open_items_ledger(states: dict, previous: Any, run_id: Optional[str]) -> list[dict]:
+    """The recipe's ``open_items``: each open item of this run (``states``, by report field, plus
+    ``blockers``) under an id from its kind and text, with the run it was first and last seen in,
+    then the items of ``previous`` (the seed's ledger) this run no longer has, ``closed`` in this
+    run unless they already were."""
+    # The seed's ledger can come from a repository anyone edited: its known string fields only, bounded.
+    before = {entry["id"]: {key: entry[key][:_MAX_OPEN_ITEM_CHARS] for key in _OPEN_ITEM_FIELDS
+                            if isinstance(entry.get(key), str)}
+              for entry in previous[:_MAX_OPEN_ITEMS_KEPT] if isinstance(entry, dict)
+              and isinstance(entry.get("id"), str)} if isinstance(previous, list) else {}
+    current: dict[str, dict] = {}
+    for field_name, state in _OPEN_STATES.items():
+        for item in states.get(field_name) or ():
+            what = _clip(item.what, _MAX_OPEN_ITEM_CHARS)
+            ident = _open_item_id(item.kind, what)
+            if ident in current:
+                continue
+            earlier = before.get(ident, {})
+            current[ident] = {"id": ident, "kind": item.kind, "state": state, "what": what,
+                              "first_seen_run": earlier.get("first_seen_run") or run_id, "last_seen_run": run_id}
+    gone = [entry for ident, entry in before.items() if ident not in current]
+    closed_now = [{**entry, "state": "closed", "closed_in_run": run_id} for entry in gone
+                  if entry.get("state") != "closed"]
+    closed_before = [entry for entry in gone if entry.get("state") == "closed"]
+    return [*current.values(), *closed_now, *closed_before][:_MAX_OPEN_ITEMS_KEPT]
 
 
 class _EmptyGenerationError(Exception):
@@ -1328,6 +1461,8 @@ class SmartGenerationRunner:
         # False once seeding the line attribution failed: the run then ships
         # no Agent Trace record (a person's edits would read as the AI's).
         self._attribution_ok = True
+        # The seed recipe's ``open_items``, which this run's recipe carries on.
+        self._seed_open_items: Any = None
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
@@ -1337,7 +1472,7 @@ class SmartGenerationRunner:
         self._packaged_workspace: Optional[str] = None
         # What the run's recipe section and log lines report; see run_record.
         self._facts = run_record.RunFacts(
-            mode=mode, base_run_id=base_run_id,
+            mode=mode, base_run_id=base_run_id, run_id=self.run_id,
             mode_reason=run_record.RESUMED if resume_run_id else run_record.FRESH,
         )
 
@@ -1609,13 +1744,13 @@ class SmartGenerationRunner:
                                 _seed_workspace_from_archive, base_archive, self.temp_dir, base_entry.packaged)
                         self._seeded = True
                         self._facts.mode_reason = run_record.EDIT
+                        self._facts.seed_source = self._seed_source(base_entry, base_dir)
+                        self._seed_open_items = await self._runtime.run_blocking(_recipe_open_items, self.temp_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
-                        self._attribution_ok = await self._runtime.run_blocking(
-                            agent_trace.seed_attribution,
-                            self.temp_dir,
-                            _EXCLUDED_OUTPUT_DIRS,
-                        )
+                        status = await self._runtime.run_blocking(self._seed_attribution)
+                        self._attribution_ok = status["status"] != "failed"
+                        self._facts.attribution = status
                         logger.info(
                             "smart-modify run %s seeded from base %s",
                             self.run_id, self._base_run_id,
@@ -1727,6 +1862,8 @@ class SmartGenerationRunner:
             yield self._sse(PhaseEvent(phase="select", message="Loading your app"))
         else:
             yield self._sse(PhaseEvent(phase="select", message="Selecting generator"))
+        if getattr(assembled, "gui_left_out", None):
+            yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.GUI_LEFT_OUT_MESSAGE))
         if assembly_issues:
             yield self._sse(PhaseUpdateEvent(
                 phase="select", details=json.dumps(assembled.summary(), ensure_ascii=True),
@@ -2014,6 +2151,7 @@ class SmartGenerationRunner:
             bpmn_model=assembled.bpmn_model,
             nn_model=assembled.nn_model,
             assembly_issues=assembly_issues,
+            gui_left_out=bool(getattr(assembled, "gui_left_out", None)),
             output_dir=self.temp_dir,
             max_cost_usd=self.request.max_cost_usd,
             max_runtime_seconds=self.request.max_runtime_seconds,
@@ -2793,24 +2931,31 @@ class SmartGenerationRunner:
             recipe, rewritable = copy.deepcopy(saved), True
         else:
             recipe, rewritable = self._read_recipe(result_path)
+            if rewritable:
+                # Its top-level fields are those of the run that wrote it, the last in its history.
+                history = recipe.get("history")
+                last = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
+                recipe.setdefault("record_run_id", last.get("run_id"))
         recipe["secret_findings"] = scrub.findings
+        # Where and what kind, never a value; the count above is kept for older readers.
+        recipe["secret_findings_detail"] = {
+            "count": scrub.findings, "removed_files": list(scrub.removed_files),
+            "redacted_files": list(scrub.redacted_files), "kinds": list(scrub.kinds),
+        }
         recipe.update(runtime_files)
 
         # Agent Trace record (.agent-trace/<run id>.json): who wrote each line
         # of the delivered files. Built after the scrub, so a redacted line
         # is attributed to the redaction and the line numbers match the
-        # files that ship. Best-effort: never blocks the download.
-        ai_share = None
-        if attribution_ok:
-            ai_share = self._write_agent_trace(result_path, recipe)
-        if ai_share is None:
-            # No record: drop the state too, so a GitHub push or a modify
-            # seed never carries hashes taken before the scrub, or a state
-            # that misses someone's lines. The next run starts as "unknown".
-            agent_trace.discard_attribution(result_path)
+        # files that ship; written once the run section exists, which it keeps.
+        # Best-effort: never blocks the download.
+        trace_record = self._build_agent_trace(result_path, recipe) if attribution_ok else None
+        if trace_record is None and self._facts.attribution["status"] != "failed":
+            self._attribution_failed("building the Agent Trace record failed")
+        states: Optional[dict] = None
         try:
-            verification = build_verification_report(
-                recipe, self.run_id if self.request.traceabilityEnabled else None)
+            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None)
+            verification = _verification_report(states)
         except Exception:
             # Never block the download on the report. An empty report would
             # read as "nothing to verify", so say the report itself failed.
@@ -2825,12 +2970,34 @@ class SmartGenerationRunner:
             recipe["usage"] = usage.summary()
         recipe["run"] = run_record.run_section(
             self._facts, self._t_orchestrator, provider=self.request.provider,
-            models=[getattr(self._t_client, "model", None), getattr(usage, "served_model", None)],
-            request_chars=len(self.request.instructions),
+            models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
+            request_chars=len(self.request.instructions), request=self.request.instructions,
+            diagrams=self._trace_diagrams,
         )
+        recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
         redact_recipe_models(recipe, self.request.provider)
+        ai_share = self._write_agent_trace(result_path, trace_record, recipe) if trace_record else None
+        if ai_share is None:
+            # No record: drop the state too, so a GitHub push or a modify
+            # seed never carries hashes taken before the scrub, or a state
+            # that misses someone's lines. The next run starts as "unknown".
+            agent_trace.discard_attribution(result_path)
+            recipe["run"]["lines"] = self._facts.lines = None
+            if self._facts.attribution["status"] != "failed":
+                self._attribution_failed("writing the Agent Trace record failed")
+            recipe["run"]["attribution"] = dict(self._facts.attribution)
+        else:
+            agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
+        # Without the report's states nothing is known closed: the seed's ledger stays as it was.
+        recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
+                                                  self._seed_open_items, self.run_id)
+                                if states is not None else self._seed_open_items)
         recipe["besser_version"] = get_besser_version()
+        # The in-memory recipe missed the scrub of the files above: redact it here, the
+        # last step before it is written, and keep the server's paths out of it.
+        recipe, recipe_redactions = self._redacted_record(recipe, result_path)
+        recipe["secret_findings_detail"]["recipe_redactions"] = recipe_redactions
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
         if rewritable and is_plain_file(recipe_path, root=result_path):
             try:
@@ -2842,6 +3009,10 @@ class SmartGenerationRunner:
         # file, so a single-file run still downloads as that one file.
         provenance_path = write_generation_provenance(result_path, "spec_driven_agent", {
             "base_generator": recipe.get("generator_used"),
+            "base_generator_id": recipe["run"].get("generator_id"),
+            "generator_calls": "; ".join(
+                f"{call['generator_id']} {json.dumps(call['options'], sort_keys=True)}"
+                for call in recipe["run"].get("generators") or ()),
             "llm_model": recipe.get("llm_model"),
         }, run_summary_markdown(recipe, verification, (self.request.resolved_api_key(),),
                                 readme=os.path.isfile(os.path.join(result_path, "README.md"))))
@@ -2905,10 +3076,15 @@ class SmartGenerationRunner:
             download_dir = run_download_dir(self.temp_dir)
             os.makedirs(download_dir, exist_ok=True)
             zip_path = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
+            delivery = self._delivery_files(recipe)
             with open_plain_write(zip_path, "wb", root=download_dir) as handle, \
                     zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as zf:
                 for path in user_files:
-                    _zip_plain_file(zf, path, os.path.relpath(path, result_path), result_path)
+                    arcname = os.path.relpath(path, result_path)
+                    if arcname.replace(os.sep, "/") not in delivery:  # a seed's model files are stale
+                        _zip_plain_file(zf, path, arcname, result_path)
+                for arcname, content in delivery.items():
+                    zf.writestr(arcname, content)
                 _zip_plain_file(zf, provenance_path, PROVENANCE_FILENAME, result_path)
                 trace_model_path = os.path.join(result_path, TRACE_MODEL_FILENAME)
                 if trace is not None and is_plain_entry(trace_model_path):
@@ -2961,6 +3137,26 @@ class SmartGenerationRunner:
             **run_changes(recipe),
         )
         return event, entry
+
+    def _delivery_files(self, recipe: dict) -> dict[str, bytes]:
+        """What a hand push of the download needs to keep the run's record, by zip path: the model the
+        run built from, as a push writes it, a delivery marker and a commit message with the run's trailers."""
+        files: dict[str, bytes] = {}
+        try:
+            updated = getattr(self._t_orchestrator, "_updated_project_export", None)
+            project = updated if isinstance(updated, dict) else self.request.project.model_dump(mode="json")
+            files.update(repo_model.model_files({"project": project}))
+        except Exception:
+            logger.warning("Run %s: the download carries no model files", self.run_id, exc_info=True)
+        files[DELIVERY_FILE] = json.dumps({
+            "run_id": self.run_id, "delivered_as": "zip",
+            "packaged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "besser_version": get_besser_version(),
+        }, indent=2).encode("utf-8")
+        files[COMMIT_MESSAGE_FILE] = repo_model.with_origin(
+            run_record.RUN_COMMIT_MESSAGE, repo_model.ORIGIN_AGENT, run_record.commit_trailers(recipe, self.run_id),
+        ).encode("utf-8")
+        return files
 
     def _write_trace_model(self, result_path: str) -> Optional[dict]:
         """Build the run's trace, write it as ``TRACE_MODEL_FILENAME`` and return its JSON; None
@@ -3022,16 +3218,22 @@ class SmartGenerationRunner:
             return True
         except Exception:
             logger.exception("Line attribution failed for run %s", self.run_id)
+            self._attribution_failed("attributing the run's lines failed")
             return False
 
-    def _write_agent_trace(self, result_path: str, recipe: dict) -> Optional[dict]:
-        """Write this run's Agent Trace record; returns the AI-written share."""
+    def _attribution_failed(self, reason: str) -> None:
+        """Record that the run ships no Agent Trace record, and why; the next run's lines start as unknown."""
+        self._facts.attribution = {**self._facts.attribution, "status": "failed", "reason": reason}
+
+    def _build_agent_trace(self, result_path: str, recipe: dict) -> Optional[tuple[dict, dict]]:
+        """This run's Agent Trace record and its AI-written share, or None when attribution failed."""
         try:
             state = agent_trace.reconcile_workspace(
                 result_path,
                 agent_trace.generator_contributor("secret_redaction", get_besser_version()),
                 _EXCLUDED_OUTPUT_DIRS,
             )
+            before = agent_trace.load_start_state(result_path)
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
@@ -3039,16 +3241,43 @@ class SmartGenerationRunner:
                 besser_version=get_besser_version(),
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
+                excluded=_EXCLUDED_OUTPUT_DIRS,
+                creators=agent_trace.creators_from_output_files(recipe.get("output_files")),
+                before=before,
             )
-            path = agent_trace.write_trace_record(result_path, record, self.run_id)
             share = agent_trace.ai_share(state, self.run_id)
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
-            share["tracePath"] = os.path.relpath(path, result_path).replace(os.sep, "/")
-            return share
+            churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]
+            # A binary or over-size file has no lines to diff: compare its bytes with the run's start.
+            self._facts.changed_files = (churn["files_added"] + churn["files_deleted"] + churn["files_modified"]
+                                         + agent_trace.unattributed_changes(result_path, before, state,
+                                                                            _EXCLUDED_OUTPUT_DIRS))
+            return record, share
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)
             return None
+
+    def _redacted_record(self, value: Any, result_path: str) -> tuple[Any, int]:
+        """``value`` as the run's records keep it: workspace paths relative, the user's key, the
+        server's tokens and token-shaped values redacted. Not the .env name heuristic, which would
+        rewrite request text such as ``PASSWORD_MIN_LENGTH=8``."""
+        return redact_data(_without_workspace_paths(value, (result_path, self.temp_dir)), self._secrets(),
+                           env_style=False)
+
+    def _write_agent_trace(self, result_path: str, built: tuple[dict, dict], recipe: dict) -> Optional[dict]:
+        """Write this run's Agent Trace record with its run section and usage, which only this
+        file keeps once a later run rewrites the recipe; returns the AI-written share."""
+        record, share = built
+        copied, _ = self._redacted_record({"run": recipe.get("run"), "usage": recipe.get("usage")}, result_path)
+        record["metadata"][agent_trace.METADATA_KEY].update(copied)
+        try:
+            path = agent_trace.write_trace_record(result_path, record, self.run_id)
+        except Exception:
+            logger.exception("Agent Trace record failed for run %s", self.run_id)
+            return None
+        share["tracePath"] = os.path.relpath(path, result_path).replace(os.sep, "/")
+        return share
 
     def _read_recipe(self, result_path: str) -> tuple[dict, bool]:
         """The recipe on disk, and whether packaging may rewrite it.
@@ -3075,6 +3304,31 @@ class SmartGenerationRunner:
             return data, True
         logger.warning("Ignoring unreadable .besser_recipe.json for run %s; the file is kept unchanged", self.run_id)
         return {"warning": "it is not a JSON object"}, False
+
+    def _seed_source(self, base_entry: SmartRunEntry, base_dir: Optional[str]) -> dict:
+        """What the run was seeded from, for its run section; a GitHub import names its commit."""
+        imported = base_entry.file_name == GITHUB_SOURCE_FILENAME
+        source = read_run_json(os.path.join(self.temp_dir, GITHUB_SOURCE_FILENAME)) if imported else None
+        sha = source.get("commitSha") if isinstance(source, dict) else None
+        return {"kind": "github" if imported else "workspace" if base_dir is not None else "download",
+                "run_id": self._base_run_id,
+                "commit_sha": sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None}
+
+    def _seed_attribution(self) -> dict:
+        """Seed the line attribution, crediting what the commits since the base run's push changed
+        to their authors (a GitHub import lists them in the recipe), and say how it went."""
+        recipe = read_run_json(os.path.join(self.temp_dir, RECIPE_FILENAME))
+        recipe = recipe if isinstance(recipe, dict) else {}
+        status = agent_trace.seed_attribution_status(
+            self.temp_dir, _EXCLUDED_OUTPUT_DIRS, agent_trace.authors_from_commits(recipe.get(COMMITS_SINCE_RUN)))
+        base_run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+        base_attribution = base_run.get("attribution") if isinstance(base_run.get("attribution"), dict) else {}
+        if status["status"] == "reset_unknown" and base_attribution.get("status") == "failed":
+            base_id = base_run.get("run_id")
+            if not (isinstance(base_id, str) and re.fullmatch(r"[0-9a-f]{32}", base_id)):
+                base_id = None
+            status.update(reason="the base run's attribution failed", previous_state_run_id=base_id)
+        return status
 
     def _reset_temp_dir_after_failed_seed(self) -> None:
         """Wipe a partially-seeded temp dir and re-allocate a clean one.

@@ -51,6 +51,8 @@ from besser.generators.structural_utils import (
     is_server_owned_attribute,
 )
 from besser.utilities import sort_by_timestamp
+from besser.utilities.app_name import resolve_app_name
+from besser.utilities.provenance import get_besser_version
 
 from .routes import page_route
 
@@ -102,7 +104,8 @@ class GuiSerializationMixin:
             "module_name": meta.get("module_name"),
             "all_table_fields": all_table_fields,
             "used_components": used_component_types,
-            "app_title": self._humanize(self.app_name) or "BESSER App",
+            "app_title": resolve_app_name(self.app_name, getattr(self.model, "name", None))[0],
+            "besser_version": get_besser_version(),
             "font_stylesheets": font_stylesheets,
         }
 

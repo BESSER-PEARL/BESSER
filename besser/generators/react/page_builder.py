@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set
 from jinja2 import DictLoader
 
 from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.provenance import BESSER_URL
 
 from .routes import page_route
 
@@ -29,6 +30,15 @@ _SVG_TAGS = {name.lower(): name for name in (
 _TRACED_TEXT = traced_environment(
     DictLoader({"page_builder.py": "{% trace element, label %}{{ text }}{% endtrace %}"})
 ).get_template("page_builder.py")
+
+# A small link back to BESSER at the foot of every page.
+_BUILT_WITH_BESSER = (
+    "        <footer style={{ padding: \"12px 16px\", textAlign: \"center\", fontSize: \"12px\", opacity: 0.7 }}>\n"
+    f"          <a href=\"{BESSER_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" style={{{{ color: \"inherit\" }}}}>\n"
+    "            Built with BESSER\n"
+    "          </a>\n"
+    "        </footer>\n"
+)
 
 
 class _PageRenderContext:
@@ -1441,7 +1451,8 @@ class PageBuilderMixin:
             f"            <Route path=\"*\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
             "          </Routes>\n"
             "        </main>\n"
-            "      </div>\n"
+            + (_BUILT_WITH_BESSER if self.built_with_besser else "")
+            + "      </div>\n"
             "    </TableProvider>\n"
             "  );\n"
             "}\n"

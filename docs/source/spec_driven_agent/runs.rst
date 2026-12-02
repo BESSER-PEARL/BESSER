@@ -488,16 +488,52 @@ lists each text file of the delivered tree with line ranges and who wrote them:
        scaffold repair, secret redaction) are attributed the same way, under
        the name of the step that wrote them, and so is a package manager's lock
        file (``package-lock.json``, ``yarn.lock``, ``poetry.lock``, ...)
-       whoever ran the install (``package_manager``).
+       whoever ran the install (``package_manager``), and the lines a GitHub
+       push writes (the README title of a new repository, ``.gitattributes``
+       entries; ``besser_push``). The contributor also carries
+       ``"org.besser-pearl": {"kind": "generator", "generator", "besser_version"}``:
+       Agent Trace 0.1 has no generator type, so ``unknown`` with a generator
+       is deterministic generator output, not unknown code.
    * - ``human``
      - On a run that continues from a previous run or a GitHub import: lines a
-       person changed in between.
+       person changed in between. When the run continues from a GitHub import,
+       a file changed by the commits of one person since the last run names
+       them under ``org.besser-pearl`` (``login``, ``commit_sha`` of the latest
+       such commit, ``committed_at``); a file two people changed stays anonymous.
+   * - ``ai`` with ``org.besser-pearl`` kind ``ai_external``
+     - Lines a commit made with another AI coding tool changed, named by its
+       ``AI-Tool`` trailer or the ``Co-authored-by`` address of a known tool
+       (``tool``: ``claude``, ``cursor``, ``copilot``, ...).
    * - ``unknown`` (no generator)
      - Code carried over from a repository pushed before attribution existed.
 
+A contributor restored from an earlier record (below) also carries
+``matched_from_trace``, the run whose record it came from.
+
 Ranges refer to the files as delivered and carry a ``content_hash``
 (``sha256:``) so moved code can be found again. ``metadata["org.besser-pearl"]``
-holds the run id, the base generator, the model id and line counts per kind.
+holds the run id, the base generator, the model id, and per author
+(``generator``, ``ai``, ``human``, ``unknown``, ``package_manager`` for lock
+files, which no other count includes, and ``ai_external``): ``lines``,
+``bytes`` (each line with its line ending) and ``files`` (plus ``mixed`` for a
+file with several authors). ``not_attributed`` lists the files that have no
+line ranges, ``{"path", "bytes", "reason": "binary"|"too_large", "creator"}``,
+the creator taken from the recipe's ``output_files`` (their bytes and files
+count under it): ``package_manager`` for a lock file, ``unknown`` for a file
+the run found in its workspace and did not write (``seeded`` in
+``output_files``). ``churn`` is what this run changed since it started (after its
+seed): lines ``added`` per new author, lines ``removed_from`` per old author,
+and ``files_added``, ``files_deleted`` and ``files_modified``. A file entry
+carries ``moved_from`` when its lines were carried over from another path. Then
+the run's ledger: ``run`` (a copy of the recipe's run section, see
+:ref:`spec-driven-run-record`) and ``usage`` (the recipe's ``usage``), both
+redacted as the recipe is. The
+recipe describes the latest run only, so these records are where each earlier
+run's tokens, cost, models, mode, base run and outcome stay, also when several
+runs go out in one push or one download; no record is ever removed.
+``.agent-trace/index.json`` lists the folder's records as ``{"run_id",
+"timestamp", "file"}``, oldest first, so a reader finds every run without
+opening each record.
 The ``done`` event carries the AI-written share (``aiShare``): AI lines overall
 and for this run, and per file.
 
@@ -510,7 +546,20 @@ file was edited, as long as the line itself is unchanged. The record holds
 hashes only, never content, and goes into the GitHub push and the download ZIP
 beside the recipe, so a continue-from-GitHub run can tell a person's edits from
 the AI's. Binary files
-and files over 2 MB are not attributed. In files longer than 5,000 lines only
+and files over 2 MB are not attributed by line (see ``not_attributed``).
+A file that reappears at another path with the same content (a move or rename,
+by the agent or by hand between runs) keeps its lines' contributors. On a seed,
+a changed line whose range in an earlier record of ``.agent-trace/`` still has
+the same ``content_hash`` at the same lines keeps that record's author, the
+newest record first: agent output that came back through a hand push stays the
+agent's even when the state lost the file.
+
+The state file, as delivered, is anchored to the tree it describes:
+``run_id`` (the run that wrote it), ``base_commit_sha`` (the commit a GitHub
+push parented it on; ``null`` in a download), ``files_sha256`` (``path ->``
+sha256 of the whole file) and ``line_hash`` (the scheme of the per-line hashes:
+sha256 of the UTF-8 line without its line ending, first 12 hex digits). A
+reader can tell which files changed after it without BESSER. In files longer than 5,000 lines only
 the unchanged lines at the start and the end keep their contributor: a change
 in the middle gives every line from the first change to the last one to the
 new contributor (a full line diff of such files is too slow).
@@ -519,7 +568,11 @@ When attribution cannot be trusted (the state file is unreadable, or a
 generator's update failed), the run ships without a record and without
 ``.besser_attribution.json``, rather than with a record that credits someone
 else's lines to the AI; the next run on that code then starts from
-``unknown``. The record carries no ``vcs`` revision:
+``unknown``. The run section's ``attribution`` says how it went:
+``{"status": "ok"|"reset_unknown"|"untrusted_state"|"failed", "reason",
+"previous_state_run_id"}``: ``reset_unknown`` for a seed with no state
+(``reason`` says when the base run's own attribution failed), ``untrusted_state``
+for one it could not trust. The record carries no ``vcs`` revision:
 it is part of the commit it would have to name. Older traces in the repository
 are kept, and their ranges refer to the revision they were written for.
 
@@ -572,17 +625,51 @@ keys, always in this order:
 - ``target`` (the selector's kind: ``web_app``, ``backend`` or ``other``, or
   ``null``), ``target_decided_by`` (``selector``, ``approved plan`` or ``not
   decided``), ``frontend_requested`` (whether the run had to ship a web
-  frontend, from the target or, without one, from the request's wording) and
-  ``generator``.
-- ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key) and
-  ``models``: the public model labels of the models that ran, by the rule the
-  recipe's ``llm_model`` follows (the route name for the keyless tiers and the
-  gateways).
+  frontend, from the target or, without one, from the request's wording),
+  ``generator`` (the Phase 1 scaffold's tool, ``generate_fastapi_backend``) and
+  ``generator_id`` (its id in ``besser/generators/registry.py``, ``backend``).
+  ``target`` is the kind of app requested, not the scaffold's: a ``web_app``
+  target can start from a backend scaffold whose frontend the LLM then writes.
+- ``generators``: each generator call that succeeded, as ``{"tool",
+  "generator_id", "options", "turn"}``; ``options`` are the arguments it was
+  called with, as the tool log records them (redacted, each value at most 500
+  characters), and turn 0 is the Phase 1 scaffold, run with its defaults.
+  ``BESSER_GENERATION.md`` lists the same calls under ``generator_calls``.
+- ``input_diagrams``: the diagrams the run read its models from, as
+  ``{"diagram_type", "diagram_id", "title", "sha256"}``; ``sha256`` is
+  ``sha256:<hex>`` of the diagram's ``model`` JSON with its credentials
+  redacted, sorted keys, no whitespace and UTF-8, so it can be matched against
+  ``buml/diagrams.json``, which stores the diagram redacted.
+  A GUI diagram that names no class diagram and binds its screens, by element
+  id, only to another class diagram than the one the run reads is left out of
+  the run (and so of this list). The run card shows it as a warning, which
+  is also in ``warnings`` and a *Left out* line of ``BESSER_GENERATION.md``;
+  it does not make the run unverified. The
+  project's agent diagram is then part of the app only when the run targets
+  the agent, as next to a GUI whose screens use no agent.
+- ``app_name``: ``{"name", "source"}``, the name the generators gave the app.
+  ``source`` is ``project`` (the project's name), ``model`` (the domain model's,
+  when the project keeps the editor's default ``New_Project``) or ``default``
+  (``Generated app``, when both are editor defaults such as ``Class_Diagram_3``).
+- ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
+  ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
+  ``org`` for the keyless tiers, ``none`` when the estimate is 0) and
+  ``models``: the public model labels of the models that served a call (the
+  name the provider reported for it, else the model billed), in the
+  order they first did, by the rule the recipe's ``llm_model`` follows:
+  ``vendor/model`` for anthropic, openai, mistral and nebius; ``<route>/<model>``
+  for any other route (``free``, ``sponsored``, ``pia``, a gateway, ``local``)
+  when the server already shows that model for it (the key dialog's model list
+  in the model catalog, or a free-tier choice of ``/spec-driven/config``; an
+  aggregator's spelling such as ``vendor/m:free`` maps to the listed one), else
+  the bare route name. The bare route name stays beside a named model: it stands
+  for a model the route does not show.
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
   ``output limit`` or ``handed off to validation``), ``stop_message`` (the run
-  card's sentence for that ending, without its variable parts) and ``outcome``.
+  card's sentence for that ending, without its variable parts), ``outcome`` and
+  ``outcome_before_no_change`` (see ``changed_files``).
   ``turn limit`` means the customization loop made every tool call of the
   budget (auto-fix off, so no share was kept) or reached the runaway guard on
   turns; ``time limit`` and ``cost limit`` mean the cap itself, never only
@@ -605,6 +692,17 @@ keys, always in this order:
   agent left undone counts here, not in ``blockers``). A finished run whose only
   findings are not confirmed ends ``completed``, and its ``stop_message`` says how
   many could not be confirmed.
+- ``changed_files``: the files whose content differs from what the run started
+  from (added, deleted or modified), from the Agent Trace record's ``churn``, not
+  from the tool calls; ``null`` when the run has no record. A run that would end
+  ``completed`` or ``completed_unverified`` with 0 changed files ends
+  ``no_change`` instead: its ``stop_message`` starts ``The run changed no file``,
+  ``outcome_before_no_change`` keeps the outcome it would otherwise have (``null``
+  for any other outcome), and ``BESSER_GENERATION.md`` says the verification is of
+  the app as it was when the run started, and still says what was not verified.
+  A file attribution leaves out (binary or too large) has no lines to compare: it
+  counts when its bytes differ from the run's start (added, changed or deleted),
+  whoever the recipe says wrote it.
 - ``not_verified``: each class of checks that left no evidence on the delivered
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never
@@ -621,18 +719,107 @@ keys, always in this order:
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
-  Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``, and
-  ``ai_this_run`` (the part of ``ai`` this run wrote). ``null`` when the run has
+  Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``,
+  ``package_manager``, ``ai_external``, and ``ai_this_run`` (the part of ``ai``
+  this run wrote). ``null`` when the run has
   no Agent Trace record.
-- ``besser_version``, ``besser_build`` and ``request_chars`` (the request itself
-  is ``instructions``).
+- ``attribution``: how line attribution went (see :ref:`spec-driven-agent-trace`).
+- ``besser_version``, ``besser_build``, ``request_chars`` and ``request_sha256``
+  (``sha256:<hex>`` of the request; the request itself is ``instructions``).
+- ``run_id``; ``started_at`` and ``ended_at``, the run's wall-clock start and
+  packaging time in UTC (ISO 8601; a commit's date is when it was pushed); and
+  ``seed_source``, what a modify run was seeded from: ``{"kind", "run_id",
+  "commit_sha"}`` with ``kind`` ``workspace`` (the base run's kept workspace),
+  ``download`` (its download, once the workspace was gone) or ``github`` (a
+  GitHub import, whose run id is minted at import and has no record of its own;
+  ``commit_sha`` is the imported commit). ``null`` for a run not seeded.
+- ``excluded_from_delivery``: what the download and a GitHub push leave out by
+  name (dependency and build folders, caches such as ``.ruff_cache`` and
+  ``.mypy_cache``, ``.coverage``, databases, logs, archives), as
+  ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
+  ``count`` has them all. Files the app wrote while it was test-run are listed
+  apart, in the recipe's ``runtime_files_removed``.
 
 The section is built from the run's own counters, never from a recipe on disk: a
 modify run that fails before writing its recipe still has the seeded base's,
-so packaging also replaces the recipe's ``usage`` with this run's. The section
+so packaging also replaces the recipe's ``usage`` with this run's. The recipe's
+``record_run_id`` names the run that wrote its other top-level fields
+(``instructions``, ``history``, ``tool_calls``, ``llm_model``): this run's id, or
+the base run's when this run failed before writing its own. A resumed run's
+``usage`` has ``seeded_cost_usd``: the cost of the attempts before the resume,
+which ``estimated_cost_usd`` includes and the token counts do not.
+
+The recipe's ``open_items`` follows what each run left open across runs. Each
+entry is ``{"id", "kind", "state", "what", "first_seen_run", "last_seen_run"}``:
+``id`` is ``oi-`` and 12 hex digits of the sha256 of its kind and text, so the same
+item keeps its id from run to run; ``kind`` is the verification report's
+(``requirement``, ``check``, ``api_workflow``); ``state`` is ``not_met``,
+``failed`` or ``not_confirmed`` (the report's checked-and-not-met, ran-and-failed
+and not-confirmed items, uncapped), ``blocker`` (a blocker the report lists no item
+for) or ``closed``. A modify run carries its seed's entries on: one it no longer
+has is ``closed`` with ``closed_in_run``, and one that comes back is open again
+and keeps its ``first_seen_run``. Open entries come first, then the ones closed
+by this run, then older closed ones, at most 100 in all, each ``what`` at most 200
+characters. ``BESSER_GENERATION.md`` and ``AGENTS.md`` still list each run's own.
+
+The recipe's ``secret_findings`` is the number of secrets packaging redacted or
+removed; ``secret_findings_detail`` says where and what kind, never the values:
+``{"count", "removed_files", "redacted_files", "kinds", "recipe_redactions"}``.
+``kinds`` names each kind found (``env_file`` for a removed ``.env``,
+``own_api_key``, ``env_assignment``, ``provider_token``, ``private_key``,
+``database_password``, or a gitleaks rule id), and ``recipe_redactions`` counts
+what was redacted in the recipe itself, which is redacted as the last step
+before it is written: the user's key, the server's tokens and token-shaped
+values, but not the ``.env`` name rule, so a request line such as
+``PASSWORD_MIN_LENGTH=8`` stays as it was. The run workspace's absolute path
+never appears in the recipe: paths under it are written relative to it.
+
+The recipe's ``usage`` also says how its cost was reached. ``token_basis``:
+``input_tokens`` excludes cache reads (``cache_read_tokens``) and cache writes
+(``cache_creation_tokens``), and ``total_tokens`` is the sum of the four.
+``cost_kind`` is ``estimate`` (tokens times the rates below). ``pricing`` is the
+rate of ``model``: ``input``, ``output``, ``cache_write`` and ``cache_read`` in
+``currency`` (``USD``) per ``per_tokens`` (1,000,000) tokens, and ``source``:
+``route_prices`` (the gateway's rate in the model catalog), ``free_local`` ($0),
+``catalog`` (a rate the deployment's catalog sets), ``published`` (the vendored
+public price table), ``builtin_table`` or ``default`` (the gpt-4o rate of a
+model nobody priced). ``table_sha256`` names the version of the table the rate
+was read from: the vendored table, the catalog's rates, or the built-in table
+(for ``builtin_table`` and ``default``); a ``free_local`` rate has none. Only when they apply:
+``by_model``, when another model was billed (a fallback or a per-call planning
+model), with each model's ``api_calls``, token counts, ``pricing`` and
+``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
+``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
+"reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
+``key_rejected`` or ``unavailable``; and ``provider_reported_cost_usd`` with
+``provider_reported_api_calls``, the sum of the costs the provider's responses
+carried (an aggregator's ``usage.cost``); and ``estimated_token_api_calls``,
+the calls the endpoint reported no usage for, whose tokens were guessed from
+the characters sent and received. Model names in ``usage`` follow the
+``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows
 its mode, end and model in the *This run* section.
+
+A repository can hold three usage records whose input tokens are counted on
+different bases, so they cannot be added or compared as they are:
+
+- A run's ``usage`` (the recipe, and the copy in its Agent Trace record):
+  ``input_tokens`` excludes cache reads and cache writes, which are
+  ``cache_read_tokens`` and ``cache_creation_tokens``, as ``token_basis`` says.
+- The modeling assistant's usage, which the editor keeps in
+  ``buml/diagrams.json`` as ``project.assistantUsage`` (one total per copy of
+  the project, summed from each turn's ``llmUsage``): ``inputTokens`` includes
+  the cache reads, and ``cachedTokens`` is the part of ``inputTokens`` read from
+  a prompt cache. It has no ``token_basis`` field.
+- The run trace (``.besser_trace_model.json``, only with traceability on): an
+  LLM ``ToolCall``'s ``input_tokens`` is every token the call read, fresh input
+  plus cache reads and cache writes.
+
+To put them on one basis, use ``input_tokens + cache_read_tokens`` for a run, or
+``inputTokens - cachedTokens`` for the assistant; a run trace call's
+``input_tokens`` matches a run's ``input_tokens + cache_read_tokens +
+cache_creation_tokens``.
 
 The worker logs one line when a run starts and one when it ends, with the same
 names: ``spec-driven run start run_id=... mode=... base_run_id=... key_tier=...
@@ -645,9 +832,10 @@ lines_generator=... lines_ai=... lines_human=... lines_unknown=...
 lines_ai_this_run=... archive_written=...``: the token counts under the recipe's
 ``usage`` names, the line counts as in ``lines``, and ``-`` for a value the run
 does not have (``not_verified`` and ``checks_off`` list classes, comma-separated).
-``outcome`` is ``completed``, ``completed_unverified``, ``completed_with_blockers``, ``cancelled``,
-``budget_stop`` or ``failed``. The ``done`` event carries the same ``outcome``; the run's stored
-status and its telemetry ``run_summary`` derive from it. Neither line carries the request or the key.
+``outcome`` is ``completed``, ``completed_unverified``, ``completed_with_blockers``, ``no_change``,
+``cancelled``, ``budget_stop`` or ``failed``. The ``done`` event carries the same ``outcome``, except
+that a ``no_change`` run's is the outcome it would otherwise have (its ``changedFileCount`` is 0);
+the run's stored status and its telemetry ``run_summary`` derive from it. Neither line carries the request or the key.
 They are written by the ``besser.spec_driven.runs`` logger, which the backend
 gives a handler of its own at startup: its other ``INFO`` records have none.
 

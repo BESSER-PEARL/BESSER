@@ -417,3 +417,14 @@ def test_native_ui_markup_reaches_the_judge(tmp_path):
     assert {"MainWindow.xaml", "Views/Main.axaml", "qml/Main.qml",
             "app/src/main/res/layout/activity_main.xml", "app/src/main/res/layout-land/row.xml"} <= seen
     assert "app/src/main/AndroidManifest.xml" not in seen and "pom.xml" not in seen
+
+
+def test_an_agent_next_to_a_gui_of_another_class_diagram_gets_no_task(tmp_path):
+    """quizapplication@57f1cea: the GUI bound to another class diagram is left out of the run; the
+    unrelated Library_Agent must not become the app's agent because the run then has no GUI model."""
+    orch = LLMOrchestrator(llm_client=_OfflineClient(), domain_model=_model(), agent_model=_agent(),
+                           output_dir=str(tmp_path), gui_left_out=True)
+    assert not _agent_task(orch)
+    assert not _agent_requirement(orch)
+    orch.primary_kind = "agent"
+    assert _agent_task(orch)

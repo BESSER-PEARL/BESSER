@@ -2867,6 +2867,15 @@ INHERITED = "open_since_previous_run"
 # reported as such, neither a regression nor work for the fix loop.
 CHANGED_LATER = "changed_by_newer_message"
 UNMET_STATUSES = ("partial", "missing", "unverified")
+# A verdict's life cycle, by run id: the run that first recorded the requirement in this ledger,
+# the run whose judge produced the verdict, and the run whose messages changed, restated or removed it.
+INTRODUCED_IN_RUN = "introduced_in_run"
+LAST_JUDGED_IN_RUN = "last_judged_in_run"
+RETIRED_IN_RUN = "retired_in_run"
+_LIFE_CYCLE_KEYS = (INTRODUCED_IN_RUN, LAST_JUDGED_IN_RUN, RETIRED_IN_RUN)
+_MAX_RUN_ID_CHARS = 64
+# Set with CHANGED_LATER on an unmet verdict a message of an earlier run changed or removed.
+CHANGED_EARLIER = "changed_by_earlier_message"
 
 
 def _recorded_verdict(item) -> dict | None:
@@ -2890,7 +2899,28 @@ def _recorded_verdict(item) -> dict | None:
         verdict["ref"] = item["ref"]
     if item.get(MET_BY_FIELD) in MET_BY:
         verdict[MET_BY_FIELD] = item[MET_BY_FIELD]
+    verdict.update({key: item[key] for key in _LIFE_CYCLE_KEYS
+                    if isinstance(item.get(key), str) and len(item[key]) <= _MAX_RUN_ID_CHARS})
     return verdict
+
+
+def with_life_cycle(verdicts: list[dict], previous: list[dict] | None, run_id: str | None,
+                    retired_now: set[int] | frozenset[int]) -> list[dict]:
+    """``verdicts`` with their life cycle (:data:`INTRODUCED_IN_RUN`, :data:`LAST_JUDGED_IN_RUN`,
+    :data:`RETIRED_IN_RUN`). ``previous`` are the previous run's verdicts under this run's ids
+    (None when the ledger was not carried over); ``retired_now`` the ids this run's messages replace.
+    A verdict the judge gave in this run carries no life cycle yet; a kept one carries its own."""
+    before = {item["id"]: item for item in previous or []}
+    recorded = []
+    for verdict in verdicts:
+        earlier = before.get(verdict["id"], {})
+        life = {INTRODUCED_IN_RUN: earlier.get(INTRODUCED_IN_RUN) if earlier else run_id,
+                LAST_JUDGED_IN_RUN: verdict.get(LAST_JUDGED_IN_RUN) or run_id}
+        retired = earlier.get(RETIRED_IN_RUN) or (run_id if verdict["id"] in retired_now else None)
+        if retired:
+            life[RETIRED_IN_RUN] = retired
+        recorded.append({**verdict, **life})
+    return recorded
 
 
 def previous_run_verdicts(recorded: list, output_dir: str) -> list[dict]:
@@ -2925,11 +2955,16 @@ def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool 
     marked :data:`CHANGED_LATER`, each other unmet one whose ``previous`` verdict (by id) was
     unmet too marked :data:`INHERITED` (unless ``inherit`` is off), and each unmet one whose
     previous verdict was implemented noted so, a regression unless it is in ``changed``.
-    Only the ids in ``previous`` are compared."""
+    An unmet one a message of an earlier run retired (:data:`RETIRED_IN_RUN` on its previous
+    verdict) is marked :data:`CHANGED_EARLIER` too. Only the ids in ``previous`` are compared."""
     before = {item["id"]: item.get("status") for item in previous}
+    retired = {item["id"] for item in previous if item.get(RETIRED_IN_RUN)}
     marked = []
     for verdict in verdicts:
         status, earlier = verdict.get("status"), before.get(verdict["id"])
+        if status in UNMET_STATUSES and verdict["id"] in retired:
+            marked.append({**verdict, CHANGED_LATER: True, CHANGED_EARLIER: True})
+            continue
         if status in UNMET_STATUSES and earlier == "implemented":
             verdict = {**verdict, "note": " ".join(
                 f"{verdict.get('note') or ''} It was implemented when the previous run ended.".split())}
@@ -2995,6 +3030,10 @@ def ledger_issues(verdicts: list[dict]) -> list[str]:
         if v.get(INHERITED):
             # Unclassified prefix: a warning, never a blocker.
             issues.append(f"requirement still open from the previous run: {label} ({status}){note}")
+            continue
+        if v.get(CHANGED_EARLIER):
+            # Unclassified prefix: a warning, never a blocker.
+            issues.append(f"requirement changed by an earlier message: {label} ({status}){note}")
             continue
         if v.get(CHANGED_LATER):
             # Unclassified prefix: a warning, never a blocker.

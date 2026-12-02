@@ -60,7 +60,8 @@ def test_untouched_scaffold_lines_stay_with_the_generator_and_edits_go_to_the_ai
     ]
     assert _ranges(record, "app/extra.py") == [(1, 2, "ai", "openai/gpt-4o")]
     meta = record["metadata"][at.METADATA_KEY]
-    assert meta["lines"] == {"generator": 3, "ai": 5, "human": 0, "unknown": 0}
+    assert meta["lines"] == {"generator": 3, "ai": 5, "human": 0, "unknown": 0, "package_manager": 0,
+                             "ai_external": 0}
     assert meta["run_id"] == "run1" and meta["base_generator"] == "django"
     # Generator ranges name the generator; AI ranges name the run.
     models = next(f for f in record["files"] if f["path"] == "app/models.py")

@@ -6,15 +6,18 @@ it, or what stopped it; and the worker logged no line when a run started or
 ended, so a user's runs could only be found from their download URLs.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.validation.issues import ValidationIssue
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
@@ -117,9 +120,10 @@ def test_the_section_counts_the_delivered_lines_by_author(orchestrator):
     run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
 
     lines = run["lines"]
-    assert list(lines) == ["total", "generator", "ai", "human", "unknown", "ai_this_run"]
+    assert list(lines) == ["total", "generator", "ai", "human", "unknown", "package_manager", "ai_external",
+                           "ai_this_run"]
     assert lines["total"] > 0
-    assert lines["total"] == lines["generator"] + lines["ai"] + lines["human"] + lines["unknown"]
+    assert lines["total"] == sum(lines[kind] for kind in list(lines)[1:-1])
     assert 0 < lines["ai_this_run"] <= lines["ai"]
 
 
@@ -275,6 +279,20 @@ def test_a_free_run_publishes_its_route_not_the_served_model(monkeypatch, orches
     assert section["key_tier"] == "free" and section["models"] == ["free"]
 
 
+def test_the_section_says_who_pays_for_the_estimate(orchestrator):
+    """teachvideo@664bc14 (free tier, $2.1872 on org credits) and rectracker@2f30c28 (own key, $0.1276)
+    told the payer apart only through billed_to_user, which a sponsored run also leaves true."""
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["payer"] == "user" and list(run).index("payer") == list(run).index("key_tier") + 1
+
+    def section(provider, cost):
+        facts = run_record.RunFacts()
+        facts.estimated_cost_usd = cost
+        return run_record.run_section(facts, None, provider=provider, models=[], request_chars=1)["payer"]
+
+    assert (section("free", 2.1872), section("sponsored", 0.5), section("local", 0.0)) == ("org", "org", "none")
+
+
 def test_the_log_says_when_a_run_starts_and_ends_without_its_request(orchestrator, caplog):
     caplog.set_level(logging.INFO, logger=run_record.run_log.name)
     runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
@@ -289,7 +307,7 @@ def test_the_log_says_when_a_run_starts_and_ends_without_its_request(orchestrato
     assert "estimated_cost_usd=0.0100" in end and "blockers=0" in end
     assert "input_tokens=1200 output_tokens=340 cache_creation_tokens=5000 cache_read_tokens=42000" in end
     assert re.search(r"lines_total=[1-9]\d* lines_generator=\d+ lines_ai=[1-9]\d* lines_human=0 lines_unknown=\d+ "
-                     r"lines_ai_this_run=[1-9]\d* ", end), end
+                     r"lines_package_manager=\d+ lines_ai_external=0 lines_ai_this_run=[1-9]\d* ", end), end
     for line in (start, end):
         assert REQUEST not in line and KEY not in line
 
@@ -389,3 +407,355 @@ def test_the_backend_enables_the_run_log_at_startup():
     from besser.utilities.web_modeling_editor.backend import backend
 
     assert "enable_run_log()" in inspect.getsource(backend.lifespan)
+
+
+# ---- Each run's own record: identity, wall-clock times and the per-run ledger ----
+
+def _trace(workspace, run_id):
+    path = os.path.join(workspace, agent_trace.TRACE_DIRNAME, f"{run_id}.json")
+    return json.load(open(path, encoding="utf-8"))["metadata"][agent_trace.METADATA_KEY]
+
+
+def test_the_section_names_its_run_and_when_it_ran(orchestrator):
+    """rectracker 5a070bc..4f22b98: 8 commits pushed at 14:44-14:47 UTC for runs that ended
+    12:37-14:32 UTC; the section had a duration but no start, no end and no run id."""
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    run = _run(runner)
+
+    started, ended = (datetime.fromisoformat(run[key]) for key in ("started_at", "ended_at"))
+    assert run["run_id"] == runner.run_id and run["seed_source"] is None
+    assert started.utcoffset() == ended.utcoffset() == timedelta(0) and started <= ended
+    assert run["request_sha256"] == "sha256:" + hashlib.sha256(REQUEST.encode("utf-8")).hexdigest()
+
+
+def test_each_run_keeps_its_cost_tokens_and_models_in_its_own_trace_record(orchestrator):
+    """quizapplication@8a840f4 folds runs d227c631, a9fcc47f and 553d63f2 into one push, and its
+    recipe holds one cost (0.1993): the other runs' spend was overwritten."""
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    frames = asyncio.run(seed._collect_frames(runner))
+    recipe = _parse(frames[-1])["recipe"]
+
+    ledger = _trace(runner.temp_dir, runner.run_id)
+    assert ledger["run"] == recipe["run"] and ledger["usage"] == recipe["usage"]
+    assert ledger["run"]["estimated_cost_usd"] == 0.01 and ledger["run"]["models"] == ["anthropic/claude-sonnet-4-5"]
+
+
+def test_a_modify_run_records_its_seed_and_leaves_the_base_runs_record_as_it_was(tmp_path, orchestrator):
+    """quizapplication@989fde5 names base run 4660bea2, which no history entry or trace explains."""
+    base_dir, base_id = _make_base_dir(tmp_path), "a" * 32
+    base_record = {"timestamp": "2026-11-20T12:00:00+00:00",
+                   "metadata": {agent_trace.METADATA_KEY: {"run_id": base_id, "run": {"estimated_cost_usd": 0.2}}}}
+    os.makedirs(os.path.join(base_dir, agent_trace.TRACE_DIRNAME))
+    with open(os.path.join(base_dir, agent_trace.TRACE_DIRNAME, f"{base_id}.json"), "w", encoding="utf-8") as fh:
+        json.dump(base_record, fh)
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                   runtime=current_runtime(), base_run_id=base_id, mode="modify")
+    run = _run(runner)
+
+    assert run["seed_source"] == {"kind": "workspace", "run_id": base_id, "commit_sha": None}
+    trace_dir = os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME)
+    assert json.load(open(os.path.join(trace_dir, f"{base_id}.json"), encoding="utf-8")) == base_record
+    index = json.load(open(os.path.join(trace_dir, agent_trace.TRACE_INDEX_FILENAME), encoding="utf-8"))
+    assert [entry["run_id"] for entry in index] == [base_id, runner.run_id]
+
+
+def test_a_run_seeded_from_a_github_import_names_the_commit(tmp_path, orchestrator):
+    """A GitHub import mints a run id that has no trace and no spend (github_sync._import_repo_as_run)."""
+    base_dir, base_id, sha = _make_base_dir(tmp_path), "c" * 32, "d" * 40
+    with open(os.path.join(base_dir, runner_module.GITHUB_SOURCE_FILENAME), "w", encoding="utf-8") as fh:
+        json.dump({"owner": "me", "repo": "app", "commitSha": sha, "paths": {}}, fh)
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, runner_module.GITHUB_SOURCE_FILENAME),
+        file_name=runner_module.GITHUB_SOURCE_FILENAME, is_zip=False, temp_dir=base_dir, created_at=time.time())))
+    run = _run(SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                     runtime=current_runtime(), base_run_id=base_id, mode="modify"))
+
+    assert run["seed_source"] == {"kind": "github", "run_id": base_id, "commit_sha": sha}
+
+
+def test_a_failed_run_says_its_recipe_was_written_by_the_base_run(tmp_path, monkeypatch, orchestrator):
+    """runner._package_result ships the base's recipe when this run failed before writing its own:
+    instructions and history are the base's, the run section is this run's."""
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _FailingModify)
+    base_id = _base_with_recipe(tmp_path)
+    base_dir = asyncio.run(current_runtime().registry.get(base_id)).temp_dir
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["history"] = [{"instructions": "build it", "mode": "create", "run_id": base_id}]
+    json.dump(recipe, open(recipe_path, "w", encoding="utf-8"))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id), runtime=current_runtime(),
+                                   base_run_id=base_id, mode="modify")
+    recipe = _parse(asyncio.run(seed._collect_frames(runner))[-1])["recipe"]
+
+    assert recipe["record_run_id"] == base_id and recipe["run"]["run_id"] == runner.run_id
+
+
+# ---- Authorship: status, anchor, churn and named authors ----
+
+def _modify_from(tmp_path, base_dir, base_id="a" * 32):
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                   runtime=current_runtime(), base_run_id=base_id, mode="modify")
+    return runner, _run(runner)
+
+
+def test_the_section_says_how_attribution_went(tmp_path, orchestrator, monkeypatch):
+    """runner._package_result discarded the state when attribution failed, and a seed with no or an
+    untrusted state reset every line to unknown: no field said so, or why."""
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["attribution"] == {"status": "ok", "reason": None, "previous_state_run_id": None}
+
+    _, run = _modify_from(tmp_path, _make_base_dir(tmp_path))       # a base with no state
+    assert run["attribution"]["status"] == "reset_unknown"
+    assert run["attribution"]["reason"] == "the seed has no attribution state"
+
+    failed_base = _make_base_dir(tmp_path / "failed")
+    recipe_path = os.path.join(failed_base, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["run"] = {"run_id": "b" * 32, "attribution": {"status": "failed", "reason": "x"}}
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    _, run = _modify_from(tmp_path, failed_base, "b" * 32)
+    assert run["attribution"] == {"status": "reset_unknown", "reason": "the base run's attribution failed",
+                                  "previous_state_run_id": "b" * 32}
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(agent_trace, "reconcile_workspace", boom)
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["attribution"]["status"] == "failed" and run["lines"] is None
+    assert run["attribution"]["reason"] == "attributing the run's lines failed"
+
+
+def test_the_delivered_state_names_its_run_and_file_hashes(orchestrator):
+    """rectracker@9fd6ba6: .besser_attribution.json held no run id and no file hash to tell which tree it described."""
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    _run(runner)
+    with open(os.path.join(runner.temp_dir, agent_trace.ATTRIBUTION_FILENAME), encoding="utf-8") as fh:
+        state = json.load(fh)
+    assert state["run_id"] == runner.run_id and state["base_commit_sha"] is None
+    with open(os.path.join(runner.temp_dir, "NEW.md"), "rb") as fh:
+        assert state["files_sha256"]["NEW.md"] == hashlib.sha256(fh.read()).hexdigest()
+
+
+def test_each_run_records_its_churn_and_bytes_by_author(tmp_path, orchestrator):
+    """A run's trace held only the surviving lines per author, so what it rewrote or deleted was lost."""
+    base_dir = _make_base_dir(tmp_path)
+    agent_trace.record_generated_files(base_dir, ["app/main.py"], "backend")
+    runner, _ = _modify_from(tmp_path, base_dir)
+    meta = _trace(runner.temp_dir, runner.run_id)
+    assert meta["churn"]["files_added"] == 1 and meta["churn"]["added"]["ai"] == 1
+    assert meta["churn"]["removed_from"]["generator"] == 0 and meta["churn"]["files_deleted"] == 0
+    assert meta["bytes"]["generator"] == len("print('base app')\n") and meta["files"]["generator"] == 1
+
+
+def test_lines_changed_in_a_named_commit_since_the_last_run_go_to_its_author(tmp_path, orchestrator):
+    """The import fetched commits_since_run (sha, author) for the recap only; the seed credited
+    every changed line to one anonymous {kind: human}."""
+    base_dir = _make_base_dir(tmp_path)
+    agent_trace.record_generated_files(base_dir, ["app/main.py"], "backend")
+    with open(os.path.join(base_dir, "app", "main.py"), "a", encoding="utf-8") as fh:
+        fh.write("print('by hand')\n")
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["commits_since_run"] = [{"sha": "1" * 40, "message": "tweak", "author": "Ana",
+                                    "committed_at": "2026-11-01T10:00:00Z",
+                                    "contributor": {"kind": "human", "login": "ana"}, "files": ["app/main.py"]}]
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    runner, _ = _modify_from(tmp_path, base_dir)
+    state = agent_trace.AttributionState.load(runner.temp_dir)
+    owners = [state.contributors[i] for i in state.files["app/main.py"][1]]
+    assert owners[1] == {"kind": "human", "login": "ana", "commit_sha": "1" * 40,
+                         "committed_at": "2026-11-01T10:00:00Z"}
+
+
+# ---- A run that changed nothing ----
+
+def test_a_run_that_left_every_file_as_seeded_is_recorded_as_no_change(tmp_path, orchestrator):
+    """rectracker@2f30c28 and @4695c47: counts files_written 0 and files_edited 0, outcome "completed",
+    and BESSER_GENERATION.md "Verification: 3 checked and working" for a run that changed nothing."""
+    base_dir = _make_base_dir(tmp_path)
+    with open(os.path.join(base_dir, "NEW.md"), "w", encoding="utf-8") as fh:
+        fh.write("# added by stub\n")  # what the stub writes: the run leaves it as it was
+    runner, run = _modify_from(tmp_path, base_dir)
+
+    assert run["changed_files"] == 0
+    assert run["outcome"] == "no_change"
+    assert run["stop_message"].startswith("The run changed no file")
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        summary = fh.read()
+    assert "- Changed: nothing" in summary
+
+
+def test_a_run_that_changed_a_file_counts_it_from_the_attribution(tmp_path, orchestrator):
+    """The tool log counted 1 written and 1 edited file here, of which only NEW.md exists: the count of
+    changed files comes from the seed's state and the delivered tree, not from tool calls."""
+    _, run = _modify_from(tmp_path, _make_base_dir(tmp_path))
+
+    assert run["changed_files"] == 1
+    assert run["outcome"] == "completed"
+
+
+@pytest.mark.parametrize("logo_bytes, logo_entry, changed", [
+    (b"\x89PNG\x00new", {"source": "llm"}, True),
+    (None, {"source": "llm"}, True),                    # the run deleted it
+    (b"\x89PNG\x00old", {"source": "llm", "seeded": True}, False),
+    # A modify run replays the seed's generator files into the recipe without ``seeded``, written or not
+    # (e.g. the React generator's agent_back.png): the untouched file is not a change.
+    (b"\x89PNG\x00old", {"source": "generator"}, False),
+])
+def test_a_run_that_only_changed_a_binary_file_changed_a_file(tmp_path, orchestrator, monkeypatch,
+                                                              logo_bytes, logo_entry, changed):
+    """Review of #858: a binary or over-size file has no lines to diff, so a modify run that only
+    rewrote one was recorded as no_change and BESSER_GENERATION.md said "Changed: nothing"; counting
+    it by its recipe source instead made a run that changed nothing completed."""
+    base_dir = _make_base_dir(tmp_path)
+    with open(os.path.join(base_dir, "NEW.md"), "w", encoding="utf-8") as fh:
+        fh.write("# added by stub\n")
+    with open(os.path.join(base_dir, "logo.png"), "wb") as fh:
+        fh.write(b"\x89PNG\x00old")
+
+    class _TouchesTheLogo(_Orchestrator):
+        def _finish(self, method):
+            out = super()._finish(method)
+            if logo_bytes is None:
+                os.remove(os.path.join(out, "logo.png"))
+            else:
+                with open(os.path.join(out, "logo.png"), "wb") as fh:
+                    fh.write(logo_bytes)
+            recipe_path = os.path.join(out, ".besser_recipe.json")
+            recipe = json.load(open(recipe_path, encoding="utf-8"))
+            recipe["output_files"] = [{"path": "NEW.md", "source": "llm", "seeded": True},
+                                      {"path": "logo.png", **logo_entry}]
+            with open(recipe_path, "w", encoding="utf-8") as fh:
+                json.dump(recipe, fh)
+            return out
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _TouchesTheLogo)
+    runner, run = _modify_from(tmp_path, base_dir)
+
+    assert run["changed_files"] == (1 if changed else 0)
+    assert run["outcome"] == ("completed" if changed else "no_change")
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        assert ("- Changed: nothing" in fh.read()) is not changed
+
+
+# ---- Open items across runs ----
+
+def test_open_items_keep_their_id_and_record_when_they_opened_and_closed():
+    """runner._capped and _SUMMARY_ITEMS_PER_STATE rebuilt every run's lists from its own recipe:
+    whether a blocker was fixed, carried over or dropped could not be told from the repo."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import VerificationItem
+
+    def item(kind, what):
+        return VerificationItem(kind=kind, what=what)
+
+    r1, r2 = "1" * 32, "2" * 32
+    first = runner_module.open_items_ledger(
+        {"shippedUnenforced": [item("requirement", "Six cards"), item("requirement", "Pie chart")],
+         "notVerified": [item("check", "runtime behaviour of the delivered app")]}, [], r1)
+    assert [(i["state"], i["first_seen_run"], i["last_seen_run"]) for i in first] == [("not_met", r1, r1)] * 2 + [
+        ("not_confirmed", r1, r1)]
+    assert len({i["id"] for i in first}) == 3
+
+    second = runner_module.open_items_ledger(
+        {"shippedUnenforced": [item("requirement", "Six cards")],
+         "failed": [item("api_workflow", "Test workflow 'orders'")]}, first, r2)
+    by_what = {i["what"]: i for i in second}
+    assert by_what["Six cards"]["id"] == first[0]["id"]
+    assert (by_what["Six cards"]["first_seen_run"], by_what["Six cards"]["last_seen_run"]) == (r1, r2)
+    assert by_what["Test workflow 'orders'"]["state"] == "failed"
+    assert (by_what["Pie chart"]["state"], by_what["Pie chart"]["closed_in_run"]) == ("closed", r2)
+    assert by_what["Pie chart"]["last_seen_run"] == r1
+
+    third = runner_module.open_items_ledger({"shippedUnenforced": [item("requirement", "Pie chart")]}, second, "3" * 32)
+    reopened = next(i for i in third if i["what"] == "Pie chart")
+    assert reopened["state"] == "not_met" and "closed_in_run" not in reopened and reopened["first_seen_run"] == r1
+
+
+def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator):
+    base_dir = _make_base_dir(tmp_path)
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    recipe["open_items"] = [{"id": "oi-0123456789ab", "kind": "requirement", "state": "not_met",
+                             "what": "Six cards", "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    runner, _ = _modify_from(tmp_path, base_dir)
+
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        [carried] = json.load(fh)["open_items"]
+    assert carried["id"] == "oi-0123456789ab"
+    assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.run_id)
+
+
+def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(tmp_path, orchestrator):
+    """Review of 66d22b100: completed_unverified with 0 changed files became no_change, and
+    BESSER_GENERATION.md lost its '- Not verified:' line."""
+    _Orchestrator.stop_reason = "validation_required"
+    base_dir = _make_base_dir(tmp_path)
+    with open(os.path.join(base_dir, "NEW.md"), "w", encoding="utf-8") as fh:
+        fh.write("# added by stub\n")
+    runner, run = _modify_from(tmp_path, base_dir)
+
+    assert run["outcome"] == "no_change" and run["outcome_before_no_change"] == "completed_unverified"
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        summary = fh.read()
+    assert "- Not verified:" in summary and "- Changed: nothing" in summary
+
+
+def test_a_gui_left_out_for_another_class_diagram_is_a_warning_of_the_run(monkeypatch, orchestrator):
+    """Review of 5688c2137: a GUI bound to another class diagram left the run with only a log line,
+    so the user's GUI vanished from the app with no word in the run card, the recipe or the summary."""
+    import dataclasses
+
+    assemble = runner_module.assemble_models_from_project
+    monkeypatch.setattr(runner_module, "assemble_models_from_project",
+                        lambda *args: dataclasses.replace(assemble(*args), gui_left_out="gui1"))
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    frames = [_parse(frame) for frame in asyncio.run(seed._collect_frames(runner))]
+    run = frames[-1]["recipe"]["run"]
+
+    assert any(frame["event"] == "error" and frame["code"] == "INCOMPLETE" and "GUI" in frame["message"]
+               for frame in frames)
+    assert run_record.GUI_LEFT_OUT_WARNING in run["warnings"]
+    assert run["outcome"] == "completed"  # a warning, not a blocker
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        assert run_record.GUI_LEFT_OUT_WARNING in fh.read()
+
+
+def test_the_recipe_keeps_ordinary_text_that_looks_like_an_env_line(monkeypatch, orchestrator):
+    """Review of G43: the recipe went through the .env name heuristic, which rewrote a request line
+    such as PASSWORD_MIN_LENGTH=8 that the next modify run matches requirements against."""
+    request_text = "Add a signup form.\nPASSWORD_MIN_LENGTH=8\nTOKEN_BUDGET=50000"
+    monkeypatch.setitem(globals(), "REQUEST", request_text)  # what the stub orchestrator records
+    runner = SmartGenerationRunner(_build_request(instructions=request_text), runtime=current_runtime())
+    _run(runner)
+
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        recipe = json.load(fh)
+    assert recipe["instructions"] == request_text
+
+
+def test_the_trace_records_copy_of_the_run_is_redacted_like_the_recipe(orchestrator):
+    """Review: .agent-trace/<run>.json took the run section before the recipe's last redaction, so a
+    diagram titled with the user's own key (no known prefix) stayed in the pushed trace record."""
+    key = "plainkey0123456789abcdefNOPREFIX"
+    request = _build_request(api_key=key)
+    request.project.diagrams["ClassDiagram"][0].title = f"Library {key}"
+    runner = SmartGenerationRunner(request, runtime=current_runtime())
+    run = _run(runner)
+
+    assert key not in json.dumps(run)
+    with open(os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME, f"{runner.run_id}.json"),
+              encoding="utf-8") as fh:
+        record = fh.read()
+    assert "Library" in record and key not in record
+

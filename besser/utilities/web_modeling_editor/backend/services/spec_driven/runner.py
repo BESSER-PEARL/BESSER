@@ -969,6 +969,19 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
             (not_verified if not_checked(message) else exposed if exposes_accounts(message) else advisory).append(
                 _item("check", "", user_sentence(message)))
 
+    # 4b. What the class diagram still has that the code no longer has (model sync adds, never
+    #     removes or renames): the delivered model and the code disagree on it.
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    not_in_code = drift.get("not_in_code") if isinstance(drift.get("not_in_code"), dict) else {}
+    gone = [f"{prefix}{name}" for key, prefix in (("classes", "class "), ("attributes", ""),
+                                                  ("associations", "association "))
+            if isinstance(not_in_code.get(key), list) for name in not_in_code[key] if isinstance(name, str)]
+    if gone:
+        more = f" and {len(gone) - _MAX_DRIFT_NAMES} more" if len(gone) > _MAX_DRIFT_NAMES else ""
+        advisory.append(_item("check", "", f"The class diagram has {', '.join(gone[:_MAX_DRIFT_NAMES])}{more}, "
+                                           "which the code does not have, so the delivered model and the code "
+                                           "differ there"))
+
     # 5. The requirements ledger can fail before producing a single verdict
     #    (extraction failed, verification budget exhausted). Its finding then
     #    lives only in validation_issues, and an empty requirements list would

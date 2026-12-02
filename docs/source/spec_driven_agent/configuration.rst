@@ -357,8 +357,12 @@ and the polymorphic discriminator, and enumerations) with the class model:
 (``Enumeration.LITERAL``), and on the other two a ``reason``
 (``no_sqlalchemy_models`` for another stack, ``failed``, ``no_class_diagram``).
 Drift that was found is a warning in the server log and a line of the *This run*
-section of ``BESSER_GENERATION.md``. Elements the model has and the code lacks
-are not drift: the model conformance check of a modify run reports those.
+section of ``BESSER_GENERATION.md``. The other direction is ``not_in_code`` (on
+``found`` and ``none``): the ``classes``, ``attributes`` (``Class.attribute``) and
+``associations`` (by name) the class model still has and the code no longer has,
+since model sync never removes or renames an element. Found, it is a server-log
+warning and a *seen, not blocking* item of the verification report, in the
+``done`` event and in ``BESSER_GENERATION.md``.
 
 Storage and lifecycle
 ---------------------

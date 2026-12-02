@@ -160,7 +160,7 @@ from besser.spec_driven_agent.validation.docker_context import (
     missing_copy_manifests,
 )
 from besser.spec_driven_agent.validation.frontend_build import install_markers
-from besser.spec_driven_agent.validation.model_conformance import model_drift
+from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
     _import_smoke_issues,
@@ -6471,21 +6471,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _model_drift(self) -> dict:
         """The recipe's ``model_drift``: what the delivered ORM code has that the run's class model
-        (after model sync) lacks, by element. ``status``: ``found``, ``none``, ``not_checked`` or
-        ``not_applicable``."""
+        (after model sync) lacks, by element, and under ``not_in_code`` what the model has that the
+        code no longer has. ``status``: ``found``, ``none``, ``not_checked`` or ``not_applicable``."""
         if self.domain_model is None:
             return {"status": "not_applicable", "reason": "no_class_diagram"}
         try:
             drift = model_drift(self.output_dir, self.domain_model)
+            not_in_code = model_elements_not_in_code(self.output_dir, self.domain_model)
         except Exception:
             logger.warning("Model drift not compared: the comparison failed", exc_info=True)
             return {"status": "not_checked", "reason": "failed"}
-        if drift is None:
+        if drift is None or not_in_code is None:
             return {"status": "not_checked", "reason": "no_sqlalchemy_models"}
         if any(drift.values()):
             logger.warning("Model drift: the code has %s, which the class model lacks",
                            ", ".join(name for names in drift.values() for name in names))
-        return {"status": "found" if any(drift.values()) else "none", **drift}
+        if any(not_in_code.values()):
+            logger.warning("Model drift: the class model has %s, which the code no longer has",
+                           ", ".join(name for names in not_in_code.values() for name in names))
+        found = any(drift.values()) or any(not_in_code.values())
+        return {"status": "found" if found else "none", **drift, "not_in_code": not_in_code}
 
     def _save_recipe(self, instructions: str, elapsed: float) -> None:
         runtime_files = self.remove_app_runtime_files()

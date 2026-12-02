@@ -417,6 +417,38 @@ def model_drift(workspace: str, domain_model) -> dict | None:
     return {key: sorted(names) for key, names in drift.items()} if checked else None
 
 
+def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
+    """What ``domain_model`` has that the app's ORM code (``sql_alchemy.py``) no longer has, by
+    element: ``classes``, ``attributes`` (``Class.attribute``, of a class the code has) and
+    ``associations`` (by name, between classes the code has, when no end of it is reachable in the
+    code from the class at its other end), each sorted. ``None`` as for :func:`model_drift`."""
+    modules = [module for module in map(lambda path: _parse(path, workspace), _files(workspace, _ORM_FILE))
+               if module is not None]
+    if not modules:
+        return None
+
+    def defines(cls: str, attr: str) -> bool:
+        return any(cls in module.fields and module.defines(cls, attr) for module in modules)
+
+    in_code = {cls for module in modules for cls in module.fields}
+    missing = {"classes": set(), "attributes": set(), "associations": set()}
+    for cls in domain_model.get_classes():
+        if cls.name not in in_code:
+            missing["classes"].add(cls.name)
+            continue
+        missing["attributes"].update(f"{cls.name}.{attr.name}" for attr in cls.attributes
+                                     if not defines(cls.name, attr.name))
+    for association in domain_model.associations:
+        ends = list(association.ends)
+        if len(ends) != 2 or not all(end.type.name in in_code for end in ends):
+            continue
+        # Each end is reached from the class at the other end: as a relationship or its key column.
+        if not any(defines(other.type.name, end.name) or defines(other.type.name, f"{end.name}_id")
+                   for end, other in (ends, ends[::-1])):
+            missing["associations"].add(association.name)
+    return {key: sorted(names) for key, names in missing.items()}
+
+
 def model_conformance_issues(workspace: str, base: dict, new: dict) -> list[str] | None:
     """Findings for the attribute changes between two ``model_summary`` dicts.
 

@@ -99,6 +99,25 @@ def test_a_stale_type_property_does_not_sink_the_whole_diagram():
 
 
 @pytest.mark.parametrize("field", ["returnType", "attributeType"])
+@pytest.mark.parametrize("stale", ["Book", "int): any"])
+def test_an_unresolvable_return_type_is_ignored_with_a_warning(field, stale, caplog):
+    """A method returning a class that was later deleted or renamed keeps the
+    old name in ``returnType``. Development ignores such a type with a warning
+    instead of failing every generate and validate call on the diagram."""
+    with caplog.at_level("WARNING"):
+        method = _only_method(_diagram({"name": "renew", field: stale}))
+
+    assert method.type is None
+    assert any("Ignoring unresolvable return type" in r.getMessage() for r in caplog.records)
+
+
+def test_an_unresolvable_return_type_keeps_the_signature_type():
+    method = _only_method(_diagram({"name": "renew(): date", "returnType": "Book"}))
+
+    assert getattr(method.type, "name", method.type) == "date"
+
+
+@pytest.mark.parametrize("field", ["returnType", "attributeType"])
 def test_the_any_placeholder_means_untyped(field):
     """``any`` is the v4 editor's "no explicit return type" placeholder.
 

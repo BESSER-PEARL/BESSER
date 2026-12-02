@@ -376,30 +376,27 @@ def _process_classes(
             # rows carry the return type *only* on ``attributeType``
             # (versionConverter's ``parseLegacyNameFormat`` path), so
             # consult it as a last resort — but only when neither
-            # ``returnType`` nor the legacy ``: type`` name suffix yielded
-            # one, and only when it resolves to a known type (older clients
-            # stored garbage like ``"int): any"`` in this field).
+            # ``returnType`` nor the legacy ``: type`` name suffix yielded one.
             structured_return = method.get("returnType")
             if not (isinstance(structured_return, str) and structured_return.strip()):
                 fallback_return = method.get("attributeType")
-                if (
-                    not return_type
-                    and isinstance(fallback_return, str)
-                    and (
-                        fallback_return.strip() in type_lookup
-                        or fallback_return.strip().lower() in VALID_PRIMITIVE_TYPES
-                    )
-                ):
-                    structured_return = fallback_return
+                structured_return = fallback_return if not return_type else None
             if isinstance(structured_return, str) and structured_return.strip():
                 normalized_return = structured_return.strip()
                 # ``any`` is the frontend's "no explicit return type"
                 # default — treat it like the absent legacy ``: type``
                 # suffix so generators don't grow spurious annotations.
                 if normalized_return.lower() != "any":
-                    return_type = VALID_PRIMITIVE_TYPES.get(
-                        normalized_return.lower(), normalized_return,
-                    )
+                    declared = VALID_PRIMITIVE_TYPES.get(normalized_return.lower(), normalized_return)
+                    # A deleted class or an old signature fragment ("int): any")
+                    # must not fail the whole diagram, as on development.
+                    try:
+                        _resolve_type(declared, type_lookup)
+                        return_type = declared
+                    except ConversionError:
+                        logger.warning(
+                            "Ignoring unresolvable return type %r on method %r", normalized_return, name,
+                        )
 
             method_code = method.get("code", "")
             method_name_is_malformed = (

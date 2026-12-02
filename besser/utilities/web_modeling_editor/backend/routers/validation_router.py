@@ -77,27 +77,6 @@ OCL_SYNTAX_ONLY_WARNING = (
 )
 
 
-def _user_name_attribute_errors(model: dict) -> list:
-    """Errors for user-diagram elements whose ``name`` attribute contains whitespace."""
-    elements = (model or {}).get("elements") or {}
-    errors = []
-    for element in elements.values():
-        if not isinstance(element, dict):
-            continue
-        for attr_id in element.get("attributes") or []:
-            attr = elements.get(attr_id)
-            label = attr.get("name") if isinstance(attr, dict) else None
-            if not isinstance(label, str) or "==" not in label:
-                continue
-            attr_name, value = (part.strip() for part in label.split("==", 1))
-            if attr_name == "name" and any(ch.isspace() for ch in value):
-                errors.append(
-                    f"The name attribute of element '{element.get('name', '?')}' should not contain "
-                    f"spaces (found '{value}'). Use underscores or camel case instead."
-                )
-    return errors
-
-
 def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
     """Return unnamed User ids and those needing a name attribute row."""
     elements = model.get("elements") or {}
@@ -200,13 +179,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
             # The reference model is BESSER's, not the user's: its warnings are not theirs to fix,
             # and the editor asks before generating from a model with warnings.
 
-            # The `name` attribute is used to build identifiers, so it cannot contain
-            # spaces. Report it per element instead of the cryptic generated-name
-            # error the BUML conversion would raise.
-            name_errors = _user_name_attribute_errors(input_data.model)
-            validation_errors.extend(name_errors)
-
-            if domain_validation.get("success", False) and not name_errors:
+            if domain_validation.get("success", False):
                 preprocessed = reinject_hidden_containers(input_data.model_dump())
                 object_model = process_object_diagram(preprocessed, buml_model)
                 object_validation = object_model.validate(raise_exception=False)

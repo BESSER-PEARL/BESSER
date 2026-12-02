@@ -76,8 +76,10 @@ calls with no change to the app the model is reminded, once per stretch, with
 its open checklist items, to close the finished ones, that ``validate_app`` is
 the check, and that the run moves on to its final checks if it changes nothing
 more. After 24 such calls Phase 2 hands off (``stop_detail`` starts ``edit
-handoff``); Phase 3 still builds, boots and checks the app. A run still reading
-before its first change, and a create run, are not counted.
+handoff``); Phase 3 still builds, boots and checks the app. A file's first read
+since the last change to the app prepares the next edit and is not counted; a
+repeat read is. A run still reading before its first change, and a create run,
+are not counted.
 
 The model is told what is left. When half, three quarters and nine tenths of
 Phase 2's share (of the tool calls, the time or the spend, whichever is

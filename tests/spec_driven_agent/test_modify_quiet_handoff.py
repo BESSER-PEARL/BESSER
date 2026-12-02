@@ -148,12 +148,13 @@ def test_a_run_that_only_tests_its_finished_edits_is_reminded_then_handed_off(
 
     orch, calls, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
-    assert calls == last_edit_turn + 24
+    # One call more than 24: the tail's first read of a page is not counted.
+    assert calls == last_edit_turn + 25
     assert orch._phase2_stop_reason == "validation_required"
     assert orch._phase2_stop_detail == "edit handoff (no change to the app for 24 tool calls)"
-    # Sent once, after the twelfth call without a change to the app, before the thirteenth.
+    # Sent once, after the twelfth counted call without a change to the app, before the thirteenth.
     [(turns_before, text)] = reminders
-    assert turns_before == last_edit_turn + 12
+    assert turns_before == last_edit_turn + 13
     assert "The last 12 tool calls" in text and all(page in text for page in PAGES)
     assert "task_list" in text and "validate_app" in text
 
@@ -270,3 +271,26 @@ def test_only_a_path_reaches_a_new_file(tmp_path):
     assert reached == {"backend/billing.py", "backend/routers/pricing.py", "backend/services/tax_rules.py",
                        "backend/services/__init__.py", "frontend/src/main.js", "frontend/src/theme.css",
                        "frontend/src/components/Card.jsx"}
+
+
+def test_first_reads_for_the_next_task_are_not_counted(simple_library_book_model, tmp_path, monkeypatch):
+    """After one edit the model reads 24 files it has not read since, eight a turn, then makes the next edit."""
+    notes = [f"frontend/src/notes/n{n}.md" for n in range(24)]
+    turns = _edits() + [[_read(path) for path in notes[i:i + 8]] for i in (0, 8, 16)] + [[_edit(PAGES[0], 99)]]
+
+    orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
+
+    assert "/*edit99*/" in (tmp_path / PAGES[0]).read_text()
+    assert not reminders and orch._phase2_stop_reason == "completed"
+
+
+def test_reading_the_same_files_again_is_counted(simple_library_book_model, tmp_path, monkeypatch):
+    # Scratch writes between the reads keep the inspection rule, which repeat reads feed, from firing first.
+    turns = _edits() + [[_read(PAGES[n % 3])] if n % 2 else
+                        [("write_file", {"path": f"frontend/td{n}.mjs", "content": "// probe\n"})] for n in range(60)]
+
+    orch, calls, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
+
+    # The first read of each of the three pages is not counted; every later one is.
+    assert calls == len(_edits()) + 3 + 24 and orch._phase2_stop_detail.startswith("edit handoff")
+    assert len(reminders) == 1

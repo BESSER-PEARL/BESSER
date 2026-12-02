@@ -2226,6 +2226,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Modify runs: calls since the last change to the app (None before the first).
         quiet_calls: int | None = None
         quiet_reminded = False
+        quiet_read: set[str] = set()  # files read since the last change to the app
         self._phase2_inspection_handoff = ""
         call_limit = self._phase2_call_limit()
         phase2_seconds = self.deadline.work_remaining()
@@ -2418,10 +2419,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                            else no_information_progress + len(tool_blocks))
                 last_progress_revision = revision
                 if self._modify_mode:
-                    if self._changed_app(self.tool_calls_log[calls_before:], shell_changes):
+                    turn_calls = self.tool_calls_log[calls_before:]
+                    if self._changed_app(turn_calls, shell_changes):
                         quiet_calls, quiet_reminded = 0, False
+                        quiet_read.clear()
                     elif quiet_calls is not None:
-                        quiet_calls += len(tool_blocks)
+                        # A file's first read since the last change prepares the next edit; a repeat does not.
+                        read = {posixpath.normpath(call["input"]["path"].replace("\\", "/")) for call in turn_calls
+                                if call["tool"] == "read_file" and call["success"]
+                                and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+                        quiet_calls += len(tool_blocks) - len(read - quiet_read)
+                        quiet_read |= read
                 stagnant = no_information_progress >= self._PHASE2_STAGNANT_CALLS
                 # The reminder is always delivered before a handoff: one turn after it, at the earliest.
                 handoff = stagnant and inspection_nudged

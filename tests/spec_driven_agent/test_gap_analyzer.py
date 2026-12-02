@@ -1105,6 +1105,41 @@ async def execute_order_approve(order_id):
     assert merged[0]["planning_notes"] == handler_work
 
 
+def test_only_a_stub_action_handler_gets_the_placement_note(tmp_path):
+    """The note points at a handler still to implement. On an implemented one it
+    named the backend router in a frontend task, so the run looked like backend work."""
+    from besser.spec_driven_agent.planning.action_inventory import collect_action_endpoints
+
+    (tmp_path / "order_methods.py").write_text('''\
+@router.post("/order/{order_id}/methods/approve/")
+async def execute_order_approve(order_id):
+    raise HTTPException(status_code=501)
+
+
+@router.post("/order/{order_id}/methods/archive/")
+async def execute_order_archive(order_id):
+    order = load(order_id)
+    order.archived = True
+    return order
+''', encoding="utf-8")
+    endpoints = collect_action_endpoints(tmp_path)
+
+    class Planner(_CapturingClient):
+        def chat(self, system, messages, tools):
+            return {"content": [{"type": "text", "text": json.dumps([
+                "Style the Archive button on the order page.",
+                "Style the Approve button on the order page.",
+            ])}]}
+
+    archive, approve = analyze_gaps_via_llm(
+        instructions="Make the order page nicer.", generator_used="generate_web_app",
+        domain_model=None, inventory="order_methods.py", llm_client=Planner(),
+        workspace_files=["order_methods.py"], action_endpoints=endpoints,
+    )
+    assert archive == "Style the Archive button on the order page."
+    assert "ACTION HANDOFF" in approve and "execute_order_approve" in approve
+
+
 def test_action_task_names_the_instrument_rather_than_only_saying_verify(tmp_path):
     """Measured over 211 completed runs: 1,189 of 2,985 checklist
     items say "verif*" and NOT ONE names a tool (``write_file`` is the only

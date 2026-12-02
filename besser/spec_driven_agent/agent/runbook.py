@@ -29,6 +29,7 @@ traceback.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import logging
@@ -44,7 +45,9 @@ from besser.spec_driven_agent.pipeline.constants import (
     WORKSPACE_SKIP_DIRS,
     is_excluded_output_file,
 )
+from besser.spec_driven_agent.pipeline.repair_scope import _JS_MANIFESTS, _PYTHON_MANIFESTS
 from besser.spec_driven_agent.settings import AgentSettings
+from besser.spec_driven_agent.state.agent_trace import _LOCK_FILES
 from besser.spec_driven_agent.validation import route_returns
 from besser.utilities.workspace_fs import is_plain_relpath, open_plain, open_plain_write, remove_plain, walk_plain
 
@@ -388,6 +391,131 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str],
                 logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
         kept.append(rel)
     return tuple(removed), tuple(kept)
+
+
+# Changed by an install, whoever runs it: never reported as a source edit.
+_INSTALL_FILES = _LOCK_FILES | frozenset(_PYTHON_MANIFESTS + _JS_MANIFESTS)
+
+
+def _source_files(root: str) -> dict[str, list[int]] | None:
+    """``{path: [size, mtime_ns]}`` of the files the output delivers, install files and files
+    over ``_MAX_SCRATCH_SCAN_BYTES`` aside; None past ``_MAX_COMMAND_LISTING`` files."""
+    found: dict[str, list[int]] = {}
+    for folder, dirs, names in walk_plain(root):
+        dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS and not d.startswith(".")]
+        for name in names:
+            if name.startswith(".besser_") or is_excluded_output_file(name) or name in _INSTALL_FILES:
+                continue
+            try:
+                info = os.lstat(os.path.join(folder, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_size <= _MAX_SCRATCH_SCAN_BYTES:
+                if len(found) >= _MAX_COMMAND_LISTING:
+                    return None
+                found[os.path.relpath(os.path.join(folder, name), root).replace(os.sep, "/")] = [
+                    info.st_size, info.st_mtime_ns]
+    return found
+
+
+def _file_digest(root: str, rel: str) -> str | None:
+    try:
+        with open_plain(os.path.join(root, *rel.split("/")), "rb", root=root) as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+class ShellEdits:
+    """The delivered files a shell command changed, against every content a recorded writer
+    gave them: the content before the first command, and after each landed tool write."""
+
+    def __init__(self, workspace: str):
+        self.root = os.path.realpath(workspace)
+        self._known: dict[str, set[str]] | None = None
+        self._changed: list[str] = []  # each command's changed files, in order
+
+    def before_command(self) -> dict[str, list[int]] | None:
+        listing = _source_files(self.root)
+        if self._known is None and listing is not None:
+            self._known = {rel: {digest} for rel in listing if (digest := _file_digest(self.root, rel))}
+        return listing
+
+    def after_command(self, before: dict[str, list[int]] | None) -> None:
+        after = _source_files(self.root)
+        if before is not None and after is not None:
+            self._changed.extend(sorted(rel for rel, seen in after.items() if rel in before and before[rel] != seen))
+
+    def change_count(self) -> int:
+        """How many file changes the commands so far made; ``edited(since=...)`` takes it."""
+        return len(self._changed)
+
+    def note_write(self, rel: str) -> None:
+        """A write tool landed on ``rel``; before any command the first listing records it."""
+        digest = _file_digest(self.root, rel)
+        if self._known is not None and digest:
+            self._known.setdefault(rel, set()).add(digest)
+
+    def edited(self, since: int = 0) -> list[str]:
+        """Changed by a command (one after the first ``since`` changes) and now holding content
+        no recorded writer gave them."""
+        return [rel for rel in sorted(set(self._changed[since:]))
+                if (digest := _file_digest(self.root, rel)) and digest not in (self._known or {}).get(rel, ())]
+
+
+def unreferenced_new_files(output_dir: str, earlier: Iterable[str], named: Iterable[str]) -> list[str]:
+    """The delivered files not in ``earlier`` (there at the start, or a generator's) that no
+    task names (``named``) and no other delivered file names, by file name or, as an import
+    does, by name without its suffix (a Python module also as the last part of a dotted import)."""
+    root = os.path.realpath(output_dir)
+    files = _source_files(root) or {}
+    texts = {rel: _read_small_text(root, rel) or "" for rel in files}
+    unused = []
+    for rel in sorted(set(files) - set(earlier) - set(named)):
+        name = rel.rsplit("/", 1)[-1]
+        if name.startswith("."):  # tool configuration (.gitignore, .env.example): read by name by no file
+            continue
+        if name in ("__init__.py", "conftest.py"):  # loaded by their folder, named by no file
+            continue
+        stem = re.escape(name.rsplit(".", 1)[0])
+        used = re.compile(rf"(?<![\w.-])(?:{re.escape(name)}|{stem})(?![\w-])"
+                          + (rf"|(?:from|import)\s+[\w.]*\.{stem}(?!\w)" if name.endswith(".py") else ""))
+        if not any(used.search(text) for other, text in texts.items() if other != rel):
+            unused.append(rel)
+    return unused
+
+
+def reached_new_files(output_dir: str, earlier: Iterable[str], named: Iterable[str]) -> set[str] | None:
+    """The delivered files not in ``earlier`` or ``named`` that a path names, from a file in either
+    or from a new file reached so: a quoted path ending in ``/<name without suffix>``, a Python
+    import of the module, or the file name with its suffix. A bare word, as prose carries, does not.
+    None when the workspace is too large to list."""
+    root = os.path.realpath(output_dir)
+    files = _source_files(root)
+    if files is None:
+        return None
+    texts = {rel: _read_small_text(root, rel) or "" for rel in files}
+    reached = set(files) & (set(earlier) | set(named))
+    pending = {}
+    for rel in set(files) - reached:
+        name = rel.rsplit("/", 1)[-1]
+        if name.startswith(".") or name in ("__init__.py", "conftest.py"):  # as in unreferenced_new_files
+            reached.add(rel)
+            continue
+        stem = re.escape(name.rsplit(".", 1)[0])
+        pending[rel] = re.compile(
+            rf"(?<![\w.-]){re.escape(name)}(?![\w-])|['\"`][^'\"`\s]*/{stem}['\"`]"
+            + (rf"|(?:from|import)\s+(?:[\w.]*\.)?{stem}(?!\w)|from\s+[\w.]+\s+import\s+[\w\s,(]*?\b{stem}\b"
+               if name.endswith(".py") else ""))
+    sources = set(reached)
+    while sources and pending:
+        found = {rel for rel, path in pending.items()
+                 if any(path.search(texts[source]) for source in sources if source != rel)}
+        for rel in found:
+            del pending[rel]
+        reached |= found
+        sources = found
+    return reached - set(earlier) - set(named)
 
 
 def runbook_section(output_dir: str) -> str:

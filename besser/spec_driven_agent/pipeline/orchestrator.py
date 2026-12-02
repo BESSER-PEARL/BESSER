@@ -94,7 +94,7 @@ from besser.spec_driven_agent.errors import (
     InvalidApiKeyError,
 )
 from besser.spec_driven_agent.planning.gap_analyzer import (
-    _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
+    _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks, task_paths,
 )
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints, action_gap_tasks, action_implementation_issues, merge_action_tasks,
@@ -144,7 +144,9 @@ from besser.spec_driven_agent.planning.stack_metadata import (
 from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
     remove_app_runtime_files,
+    reached_new_files,
     remove_run_folder_bound_files,
+    unreferenced_new_files,
 )
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, ends_shell_session
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS, dumps_for_model
@@ -359,6 +361,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # hands off, and with no source change before it is reminded to implement.
     _PHASE2_STAGNANT_CALLS = 20
     _PHASE2_INSPECTION_CALLS = 40
+    # Calls without a change to the app after which a modify run is reminded to close its checklist.
+    _MODIFY_QUIET_REMINDER_CALLS = 12
+    # ...and hands off: Phase 3 builds, boots and checks the app, so verifying is left to it.
+    _MODIFY_QUIET_HANDOFF_CALLS = 24
 
     def __init__(
         self,
@@ -2217,6 +2223,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         observed_results: set[str] = set()
         shown_blocker_report: tuple | None = None
         inspection_nudged = False
+        # Modify runs: calls since the last change to the app (None before the first).
+        quiet_calls: int | None = None
+        quiet_reminded = False
+        quiet_read: set[str] = set()  # files read since the last change to the app
         self._phase2_inspection_handoff = ""
         call_limit = self._phase2_call_limit()
         phase2_seconds = self.deadline.work_remaining()
@@ -2388,6 +2398,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 messages.append({"role": "assistant", "content": response["content"]})
 
                 tool_blocks = _tool_use_blocks(response["content"])
+                calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
                 tool_results = self._execute_tool_blocks(tool_blocks, turn)
                 messages.append({"role": "user", "content": tool_results})
                 revision = self._workspace_revision()
@@ -2407,9 +2418,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 no_information_progress = (0 if source_changed or novel_inspection or novel_result or novel_plan
                                            else no_information_progress + len(tool_blocks))
                 last_progress_revision = revision
+                if self._modify_mode:
+                    turn_calls = self.tool_calls_log[calls_before:]
+                    if self._changed_app(turn_calls, shell_changes):
+                        quiet_calls, quiet_reminded = 0, False
+                        quiet_read.clear()
+                    elif quiet_calls is not None:
+                        # A file's first read since the last change prepares the next edit; a repeat does not.
+                        read = {posixpath.normpath(call["input"]["path"].replace("\\", "/")) for call in turn_calls
+                                if call["tool"] == "read_file" and call["success"]
+                                and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+                        quiet_calls += len(tool_blocks) - len(read - quiet_read)
+                        quiet_read |= read
                 stagnant = no_information_progress >= self._PHASE2_STAGNANT_CALLS
                 # The reminder is always delivered before a handoff: one turn after it, at the earliest.
                 handoff = stagnant and inspection_nudged
+                quiet_handoff = quiet_reminded and quiet_calls >= self._MODIFY_QUIET_HANDOFF_CALLS
+                if quiet_calls is not None and quiet_calls >= self._MODIFY_QUIET_REMINDER_CALLS and not quiet_reminded:
+                    quiet_reminded = True
+                    messages.append(self._quiet_reminder(quiet_calls))
                 if not inspection_nudged and (stagnant or no_source_progress >= self._PHASE2_INSPECTION_CALLS):
                     inspection_nudged = True
                     open_items = self.executor.open_tasks()
@@ -2444,6 +2471,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         "concrete diagnostics to implement or verify the next unresolved behavior; avoid restarting a full-file tour."
                     )
                     logger.warning("Phase 2: bounded inspection/no-progress limit; switching to diagnostic-led repair")
+                elif quiet_handoff:
+                    handoff = True
+                    self._phase2_stop_reason = "validation_required"
+                    self._phase2_stop_detail = f"edit handoff (no change to the app for {quiet_calls} tool calls)"
+                    logger.warning("Phase 2: %s", self._phase2_stop_detail)
                 if not handoff:
                     budget_announced, reminder = self._budget_reminder(call_limit, phase2_seconds, budget_announced)
                     if reminder:
@@ -2624,6 +2656,45 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "off — re-state only what you still need to write."
             ),
         }]}
+
+    def _changed_app(self, calls: list[dict], shell_changes: int) -> bool:
+        """Whether ``calls`` landed a write tool on, or a shell command edited (after the first
+        ``shell_changes`` command changes), a file of the app: one there at the start or a
+        generator's, one a task names, or a new file the app names by path. A new file nothing
+        names by path, such as a check script the run wrote for itself, is not one."""
+        paths = {posixpath.normpath(call["input"]["path"].replace("\\", "/")) for call in calls
+                 if call["tool"] in _WRITE_TOOLS_ON_RECORD and call["success"]
+                 and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+        paths.update(self.executor.shell_edits.edited(since=shell_changes))
+        earlier, named = self._files_at_start | self.executor._generator_files, self._task_named_paths()
+        new = paths - earlier - named
+        if paths - new:
+            return True
+        reached = reached_new_files(self.output_dir, earlier, named) if new else set()
+        return any(os.path.isfile(os.path.join(self.output_dir, path)) and (reached is None or path in reached)
+                   for path in new)
+
+    def _task_named_paths(self) -> set[str]:
+        return {path for task in self.executor.task_snapshot() for path in task_paths(task["text"])}
+
+    def _scratch_files(self) -> list[str]:
+        """New files no task and no other delivered file names."""
+        return unreferenced_new_files(self.output_dir, self._files_at_start | self.executor._generator_files,
+                                      self._task_named_paths())
+
+    def _quiet_reminder(self, calls: int) -> dict:
+        """Sent once a modify run has gone ``calls`` tool calls without changing the app."""
+        open_items = self.executor.open_tasks()
+        return {"role": "user", "content": [{"type": "text", "text": (
+            f"<system-reminder>The last {calls} tool calls changed no file of the app."
+            + ("\nThese checklist items are still OPEN:\n"
+               + "\n".join(f"  {t['id']}. {t['text']}" for t in open_items)
+               + "\nClose each one that is finished with task_list(done=[...]), record one you cannot "
+               "finish as blocked with its reason, and drop one the user did not ask for."
+               if open_items else "")
+            + "\nvalidate_app is the check for this change. If you make no further change to the app, "
+            "the run moves on to its final checks.</system-reminder>"
+        )}]}
 
     @staticmethod
     def _record_novel_results(tool_blocks, tool_results, seen) -> bool:
@@ -2976,6 +3047,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
         if execution.succeeded and tool_name in _WRITE_TOOLS_ON_RECORD:
+            if isinstance(block.input, dict) and isinstance(block.input.get("path"), str):
+                self.executor.shell_edits.note_write(posixpath.normpath(block.input["path"].replace("\\", "/")))
             closed = self.executor.autoclose_verified_tasks()
             if closed:
                 execution.payload["checklist_closed"] = closed
@@ -5573,6 +5646,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Without both, the runtime-verification runbook never renders.
             allow_shell=self.allow_shell_tools,
             output_dir=self.output_dir,
+            runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
         )
 
     def _maybe_compact(self, messages: list[dict]) -> list[dict]:
@@ -6211,6 +6285,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Kept: part of the app or used by it, but they name that temporary folder.
             "temporary_path_files": list(temporary_paths),
             "temporary_path_files_count": len(bound),
+            # Advisory: changed by a shell command, not by a write tool.
+            "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
+            # Advisory: new in a modify run, used by no other file and named by no task.
+            "unreferenced_new_files": (
+                self._scratch_files()[:self._MAX_RECIPE_RUNTIME_FILES] if self._modify_mode else []),
         }
 
     def _save_recipe(self, instructions: str, elapsed: float) -> None:

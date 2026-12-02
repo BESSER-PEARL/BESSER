@@ -551,7 +551,12 @@ What it does not:
 
 When shell tools are on and the workspace holds a generated FastAPI backend,
 Phase 2's system prompt gains a *runtime verification* runbook, and a probe
-script, ``.besser_probe.py``, is written to the workspace root. Its
+script, ``.besser_probe.py``, is written to the workspace root. A modify run
+goes without them only when every checklist item is known to be frontend
+work: it names files only under the frontend folder (or, naming no file, the
+frontend folder itself) and never the backend folder, and the run is not a
+fix run, has no model change and opens with no blocker. Its prompt then has
+one line pointing to ``validate_app`` instead. The probe's
 subcommands (``up``, ``routes``, ``req``, ``log``, ``down``) boot the server
 detached, list its routes and send requests, so the agent can run the app
 rather than only read it. The runbook has the agent create every entity and
@@ -643,6 +648,18 @@ Python file, a script in a folder, a README, a test) is kept and listed under
 ``temporary_path_files``. ``BESSER_GENERATION.md`` names both. A workspace
 folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
+
+Two more lists are advisory, never a blocker, and change nothing in the output.
+``shell_edited_files`` names the delivered files a ``run_command`` changed and
+that now hold content no write tool gave them and that they did not have before
+the run's first command (debugging lines patched in from the shell, say). Lock
+files and dependency manifests, which an install changes, and files over 1 MB
+are left out. In a modify run, ``unreferenced_new_files`` names the new files
+(not there at the start, not a generator's, no dot-file, ``__init__.py`` or
+``conftest.py``) that no checklist item names and no other delivered file
+names, by file name or by name without its suffix as an import does (a Python
+module also as the last part of a dotted import): a check script the agent
+wrote for itself, for instance.
 
 Where no sandbox applies, treat "enable shell tools" as "I am willing to run
 model-authored commands on this machine, as this user". That is acceptable on

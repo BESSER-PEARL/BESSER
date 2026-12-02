@@ -1,4 +1,5 @@
 """Several classes named "..." (hidden elements of the editor's diagram) get a variable each in the code."""
+import datetime
 import runpy
 
 import pytest
@@ -128,3 +129,24 @@ def test_placeholder_variables_are_readable(tmp_path):
 
     assert 'placeholder_6eae3a = Class(name="...")' in code
     assert 'placeholder_1_1b0b83 = Class(name="...")' in code
+
+
+def test_placeholders_with_the_same_timestamp_are_written_the_same_way_every_time(tmp_path):
+    # Two "..." classes with one timestamp (from the editor JSON) were ordered by set order, so their
+    # variables could swap between two exports of the same model.
+    timestamp = datetime.datetime(2026, 1, 1)
+    codes = set()
+    for attempt in range(20):
+        animal, dog = Class(name="Animal"), Class(name="Dog")
+        first = Class(name=PLACEHOLDER_NAME, timestamp=timestamp, id="hidden-1")
+        second = Class(name=PLACEHOLDER_NAME, timestamp=timestamp, id="hidden-2")
+        model = DomainModel(name="Zoo", types={animal, dog, first, second},
+                            generalizations={Generalization(general=animal, specific=first),
+                                             Generalization(general=dog, specific=second)})
+        path = tmp_path / f"zoo{attempt}.py"
+        domain_model_to_code(model, str(path))
+        codes.add(path.read_text())
+
+    [code] = codes
+    assert "Generalization(general=Animal, specific=placeholder_6eae3a" in code
+    assert "Generalization(general=Dog, specific=placeholder_1_1b0b83" in code

@@ -1,6 +1,8 @@
+import os
+
 import pytest
 
-from besser.utilities.path_utils import normalize_relative_path
+from besser.utilities.path_utils import normalize_relative_path, safe_join
 
 
 @pytest.mark.parametrize(
@@ -30,3 +32,27 @@ def test_normalize_relative_path_rejects_parent_segments(raw):
 def test_normalize_relative_path_rejects_empty_result(raw):
     with pytest.raises(ValueError, match="relative path segment"):
         normalize_relative_path(raw)
+
+
+@pytest.mark.parametrize("name", ["a.py", "agent_model_helper.py", "s-1_x.jsonl", "nested/dir/f.txt", "./a.py",
+                                  "a/../b.py", "agent_model_...py", "\u00fcml.py"])
+def test_safe_join_resolves_a_name_inside_the_base(tmp_path, name):
+    path = safe_join(str(tmp_path), name)
+    assert path == os.path.realpath(os.path.join(tmp_path, name))
+    assert path.startswith(os.path.realpath(tmp_path) + os.sep)
+
+
+@pytest.mark.parametrize("name", ["../escape.py", "a/../../escape.py", "..", ".", "", os.path.abspath(os.sep + "etc")])
+def test_safe_join_refuses_a_name_that_leaves_the_base(tmp_path, name):
+    with pytest.raises(ValueError, match="resolves outside"):
+        safe_join(str(tmp_path / "base"), name)
+
+
+def test_safe_join_refuses_a_link_that_leads_out(tmp_path):
+    (tmp_path / "base").mkdir()
+    try:
+        os.symlink(tmp_path, tmp_path / "base" / "up")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    with pytest.raises(ValueError, match="resolves outside"):
+        safe_join(str(tmp_path / "base"), "up/escape.py")

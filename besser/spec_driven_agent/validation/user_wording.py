@@ -57,6 +57,8 @@ GROUP_SENTENCES = {
     "screens_unchecked": "Part of the app's screens could not be checked in a browser ({n} findings); the run's "
                          "detailed report says what was not covered.",
     "no_create_screen": "The user interface offers no way to create: {subjects}.",
+    "create_unresolved": "Whether the user interface can create these could not be resolved, because their pages "
+                         "create through a shared component the check could not trace: {subjects}.",
     "operation_missing": "{n} operations of the model are not implemented: {subjects}.",
     "record_not_shown": "For {n} kinds of record created through the app's API, the record's text was not found "
                         "in the page text or form fields of any screen that was opened: {subjects}.",
@@ -345,6 +347,10 @@ def user_finding(message: str) -> Finding:
                        "so they are not covered.")
     if acceptance := _ACCEPTANCE.match(text):
         entity = acceptance.group("entity")
+        if acceptance.group("detail").startswith("create path not resolved"):
+            return Finding(f"Whether the user interface can create a {entity} could not be resolved: its page "
+                           "creates through a shared component the check could not trace.", "create_unresolved",
+                           entity)
         if "create" in acceptance.group("detail"):
             return Finding(f"The user interface offers no way to create a {entity}.", "no_create_screen", entity)
         return Finding(f"{entity} has no screen or route of its own in the app.")
@@ -381,7 +387,9 @@ def user_finding(message: str) -> Finding:
 def not_checked(message: str) -> bool:
     """A screen-check note saying what it could not look at, as opposed to what it saw."""
     text = " ".join(str(message or "").split())
-    return bool(_SCREEN_COVERAGE.match(text) or _SCREENS_NOT_RUN.match(text))
+    acceptance = _ACCEPTANCE.match(text)
+    return bool(_SCREEN_COVERAGE.match(text) or _SCREENS_NOT_RUN.match(text)
+                or acceptance and acceptance.group("detail").startswith("create path not resolved"))
 
 
 def exposes_accounts(message: str) -> bool:

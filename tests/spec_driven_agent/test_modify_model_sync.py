@@ -759,7 +759,7 @@ def test_model_sync_adds_attributes_and_literals_to_existing_elements(tmp_path):
     orch._derive_and_apply_model_deltas("Add Podcast and Game categories and a rating from 1 to 5")
 
     [prompt] = client.prompts
-    assert "- class Recommendation: category, title" in prompt
+    assert "- class Recommendation: category: Category, title: str" in prompt
     assert "- enumeration Category: Book, Film" in prompt
     recommendation = orch.domain_model.get_class_by_name("Recommendation")
     types = {a.name: a.type.name for a in recommendation.attributes}
@@ -814,3 +814,63 @@ def test_model_sync_skips_a_new_attribute_of_a_type_the_model_cannot_hold(tmp_pa
     assert types == {"title": "str", "category": "Category", "price": "float", "rating": "int", "mood": "Status"}
     assert orch._model_sync["added_attributes"] == ["Recommendation.price", "Recommendation.rating",
                                                     "Recommendation.mood"]
+
+
+# ----------------------------------------------------------------------
+# (h) a concept the model already holds is not a new class
+# ----------------------------------------------------------------------
+
+
+def _categorised_domain() -> DomainModel:
+    """The app of run b1f7be99 (2026-12-02): categories held as an enumeration attribute."""
+    from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
+
+    category = Enumeration(name="RecommendationCategory",
+                           literals={EnumerationLiteral(name=n) for n in ("Book", "Film")})
+    recommendation = Class(name="Recommendation")
+    recommendation.attributes = {Property(name="title", type=PrimitiveDataType("str")),
+                                 Property(name="category", type=category)}
+    return DomainModel(name="Recommendations", types={recommendation, category})
+
+
+def _sync(tmp_path, client, domain) -> LLMOrchestrator:
+    orch = LLMOrchestrator(
+        llm_client=client, domain_model=domain, output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        source_project_export=_source_export())
+    orch._derive_and_apply_model_deltas("Make sure a recommendation can have one of ten categories")
+    return orch
+
+
+def test_model_sync_prompt_shows_which_enumeration_an_attribute_holds(tmp_path):
+    """Run b1f7be99 (2026-12-02): asked for "ten categories" of an app whose Recommendation.category
+    already held the enumeration RecommendationCategory, model sync added a class Category (id, name)
+    and regeneration wrote a category table and router. The prompt listed the attribute without its
+    type and never said that a concept the model holds as an attribute or enumeration is not new."""
+    client = _CountingClient([])
+    _sync(tmp_path, client, _categorised_domain())
+
+    [prompt] = client.prompts
+    assert "- class Recommendation: category: RecommendationCategory, title: str" in prompt
+    assert "- enumeration RecommendationCategory: Book, Film" in prompt
+    assert "a concept it holds as a class, an attribute or an enumeration is NOT new" in prompt
+    assert "a fixed set of named values is an enumeration's literals, never a class" in prompt
+
+
+def test_model_sync_skips_a_new_class_whose_name_differs_from_a_type_only_in_case(tmp_path):
+    """The metamodel accepts ``book`` beside ``Book``, but the generated app names tables, routes
+    (``/book/``) and router files by the lower-cased name, so the two collide."""
+    from besser.BUML.metamodel.structural import Enumeration
+
+    domain = _categorised_domain()
+    domain.types = domain.types | {Class(name="Book")}
+    client = _CountingClient([{"name": "book"}, {"name": "RECOMMENDATIONCATEGORY"},
+                              {"name": "Category", "attributes": [{"name": "name", "type": "str"}]}])
+    orch = _sync(tmp_path, client, domain)
+
+    # A legitimate class whose name is only part of an existing type's name is kept: there is no
+    # sound rule that tells it from a duplicate (a Role class next to an enumeration UserRole).
+    assert _class_names(orch.domain_model) == ["Book", "Category", "Recommendation"]
+    assert isinstance(orch.domain_model.get_type_by_name("RecommendationCategory"), Enumeration)
+    assert orch._model_sync["added_classes"] == ["Category"]
+

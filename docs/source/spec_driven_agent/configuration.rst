@@ -329,7 +329,11 @@ existing classes and the new literals of existing enumerations the newest messag
 implies, before Phase 2, so the regenerated files and the pushed ``buml/`` folder
 carry them. A new attribute whose type is neither a primitive nor an existing
 enumeration (a class, ``list[str]``) is left out, with a warning in the server
-log. Every recipe says how it went, in ``model_sync``: ``status``
+log, and so is a new class whose name an existing class or enumeration already has,
+ignoring case (the generated app names tables, routes and files by the lower-cased
+name). The prompt lists each class with its typed attributes and each enumeration
+with its literals, and tells the model that a concept the class diagram already
+holds, as a class, an attribute or an enumeration, is not new. Every recipe says how it went, in ``model_sync``: ``status``
 (``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
 ``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
 ``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed``;

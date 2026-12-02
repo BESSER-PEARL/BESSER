@@ -1309,17 +1309,21 @@ class ModifyRunMixin:
             f"'{latest_user_message(instructions)}'\n\n"
             f"The conversation so far (context only):\n\n{user_request(instructions)}\n\n"
             f"The app's current domain model:\n{self._model_sync_outline()}\n\n"
-            "Report ONLY what the MODEL must gain because of this change:\n"
+            "Report ONLY what the MODEL must gain because of this change. The model above is what "
+            "the app already holds: a concept it holds as a class, an attribute or an enumeration is "
+            "NOT new, whatever name the request gives it; extend it below or leave it out.\n"
             "- new_classes: genuinely NEW domain entities, e.g. adding authentication "
             "implies a User/Account entity with username/password/role. Do NOT repeat "
-            "classes that already exist.\n"
+            "classes that already exist, and a fixed set of named values is an enumeration's "
+            "literals, never a class (a new enumeration is not yours to add: leave it out).\n"
             "- new_attributes: new attributes of EXISTING classes. type is one of str, int, "
             "float, bool, date, datetime, time, or the name of an existing enumeration; leave "
             "out a field of any other type (a link to a class is an association, not an attribute).\n"
-            "- new_literals: new values of EXISTING enumerations.\n"
+            "- new_literals: new values of EXISTING enumerations, only values the conversation "
+            "names; never invent one to reach a count.\n"
             "Leave every list EMPTY if the change is purely code-level (styling, "
-            "responsiveness, routing, copy, config, performance). Empty lists are the "
-            "common, expected answer."
+            "responsiveness, routing, copy, config, performance) or asks for what the model "
+            "already holds. Empty lists are the common, expected answer."
         )
         planning_model = getattr(self.client, "planning_model", None)
         # The user's key may not reach the planning model: retry on the
@@ -1351,11 +1355,12 @@ class ModifyRunMixin:
         return None
 
     def _model_sync_outline(self) -> str:
-        """The class model as the model-sync prompt lists it: each class with its attributes,
-        each enumeration with its literals."""
+        """The class model as the model-sync prompt lists it: each class with its typed attributes
+        (so an attribute holding an enumeration is visible), each enumeration with its literals."""
         classes = sorted(self.domain_model.get_classes(), key=lambda c: c.name)
         enumerations = sorted(self.domain_model.get_enumerations(), key=lambda e: e.name)
-        lines = [f"- class {c.name}: {', '.join(sorted(a.name for a in c.attributes)) or '(no attributes)'}"
+        lines = [f"- class {c.name}: "
+                 + (', '.join(sorted(f"{a.name}: {a.type.name}" for a in c.attributes)) or '(no attributes)')
                  for c in classes]
         lines += [f"- enumeration {e.name}: {', '.join(sorted(lit.name for lit in e.literals))}"
                   for e in enumerations]
@@ -1384,15 +1389,15 @@ class ModifyRunMixin:
         """Apply ``new_classes`` to ``self.domain_model`` in place.
 
         Returns the number of classes actually added. Duplicates (name
-        collides with an existing type) and invalid names are skipped
-        silently; the model set setter also raises on duplicates, which
-        the per-class try/except absorbs.
+        collides with an existing type, ignoring case: the generated app
+        names tables, routes and files by the lower-cased name) are skipped
+        with a warning, invalid names silently; the model set setter also raises on
+        duplicates, which the per-class try/except absorbs.
         """
         from besser.BUML.metamodel.structural import Class, Property
 
-        # Existing type names (classes + enums + primitives) — adding a
-        # type whose name already exists raises in the ``types`` setter.
-        existing_type_names = {t.name for t in self.domain_model.types}
+        # Existing type names (classes + enums + primitives), lower-cased.
+        existing_type_names = {t.name.lower() for t in self.domain_model.types}
         added = 0
         for spec in new_classes:
             if not isinstance(spec, dict):
@@ -1400,8 +1405,10 @@ class ModifyRunMixin:
             name = spec.get("name")
             if not self._is_valid_model_name(name):
                 continue
-            if name in existing_type_names:
-                continue  # skip duplicates silently
+            if name.lower() in existing_type_names:
+                logger.warning("modify: model sync left out the class %s: the model already has a type of "
+                               "that name", name)
+                continue
             try:
                 new_cls = Class(name=name)
                 for attr in spec.get("attributes") or []:
@@ -1424,7 +1431,7 @@ class ModifyRunMixin:
                     "modify: skipped invalid model delta %r", name, exc_info=True,
                 )
                 continue
-            existing_type_names.add(name)
+            existing_type_names.add(name.lower())
             added += 1
         return added
 

@@ -4941,7 +4941,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         Only a verified "implemented" replaces a verdict as it is: the focused digest omits
         most of the app, so a missing/partial from it proves no absence, except about a
-        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole. Otherwise the
+        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial about
+        a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
+        outlive an answer that is unverified or an uncited implemented. Otherwise the
         CHECKED first verdict keeps its status and takes the re-judge's citation (when it
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
@@ -4977,16 +4979,28 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 if rid in valid_ids:
                     replacements[rid] = item
                     continue
+                gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
                 base = {key: value for key, value in first[rid].items()
                         if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS, _requirements_ledger.EVIDENCE_UNLOCATED,
-                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED)}
+                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
+                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE)}
                 cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
                 # Its own "implemented" is kept and re-checked, so the reason is about its citation.
-                # Its missing or partial settles a refuted citation, whose file it was shown whole.
+                # Its missing or partial settles a refuted citation, whose file it was shown whole;
+                # its partial settles a first partial that showed no gap. An uncited "implemented"
+                # or an "unverified" replaces a first partial: the later round does not confirm it.
                 status = ("implemented" if item.get("status") == "implemented" and cited
                           else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
                           and item.get("status") in ("missing", "partial")
+                          else "partial" if gap_not_shown and item.get("status") == "partial"
+                          else "unverified" if (base["status"] == "partial" or gap_not_shown)
+                          and item.get("status") in ("unverified", "implemented")
                           else base["status"])
+                from_answer = status in ("missing", "partial") and (
+                    gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
+                counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
+                if counterexample and status in ("missing", "partial"):
+                    base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
                 # Without a citation of its own the first one stays, and so does why it failed.
                 reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
                 replacements[rid] = {**base, "status": status,

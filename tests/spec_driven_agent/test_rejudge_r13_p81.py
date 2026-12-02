@@ -226,7 +226,8 @@ def _r9(issues):
 @pytest.mark.parametrize("answer, prefix", [
     pytest.param({**REFERENCE_RULE, "status": "missing", "evidence": [], "note": "nothing checks the code"},
                  "requirement: ", id="missing"),
-    pytest.param({**REFERENCE_RULE, "status": "partial", "evidence": [], "note": "only the type is declared"},
+    pytest.param({**REFERENCE_RULE, "status": "partial", "evidence": [], "note": "only the type is declared",
+                  "counterexample": {"operation": SCHEMA, "outcome": "accepts any reference"}},
                  "requirement partial: ", id="partial"),
 ])
 def test_a_refuted_verdict_takes_the_rejudges_missing_or_partial(refuted, monkeypatch, answer, prefix):

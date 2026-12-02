@@ -37,6 +37,7 @@ from besser.spec_driven_agent.planning.gap_analyzer import _chat_supports_kwargs
 from besser.spec_driven_agent.planning.requested_routes import _ANY_VERB as _ROUTE_ANY_VERB
 from besser.spec_driven_agent.planning.requested_routes import _PARAM_RE as _ROUTE_PARAM_RE
 from besser.spec_driven_agent.planning.requested_routes import _VERBS as _ROUTE_VERBS
+from besser.spec_driven_agent.planning.requested_routes import _WITH_METHOD_RE as _METHOD_AND_PATH_RE
 from besser.spec_driven_agent.planning.requested_routes import _literal as _route_literal
 from besser.spec_driven_agent.planning.requested_routes import _methods as _route_methods
 from besser.spec_driven_agent.planning.specification import MAX_REQUIREMENTS, validate_specification
@@ -72,6 +73,12 @@ ABSENCE_KIND = "absence"
 PRESERVATION_KIND = "preservation"
 # The status it gives besides "missing": reported, never a blocker.
 NOT_PROVABLE = "not_provable"
+# A partial or missing verdict's ``{"operation", "outcome"}``: the route or file that shows
+# the gap, and what it does wrong or lacks.
+COUNTEREXAMPLE = "counterexample"
+# Set on an unverified verdict the judge answered partial without a counterexample naming a
+# route or a file of the app: no gap is shown, so it is not confirmed, never a blocker.
+GAP_NOT_SHOWN = "gap_not_shown"
 
 # The kinds of a requirement the editor sends that the judge checks against the
 # code. An entity existing (data) is the model, already generated; the stack
@@ -576,8 +583,8 @@ _JUDGE_SYSTEM_PROMPT = (
     "- Judge observable behavior, not one preferred implementation strategy. "
     "Enforcement at any effective layer is sufficient: for example, a database "
     "unique constraint with graceful rejection/rollback needs no redundant route "
-    "duplicate query. For a partial/missing verdict, identify a publicly reachable "
-    "operation and the outcome that violates THIS requirement. Arbitrary internal "
+    "duplicate query. For a partial/missing verdict, the counterexample names a publicly "
+    "reachable operation (a route, or a file) and the outcome that violates THIS requirement. Arbitrary internal "
     "ORM writes, direct database tampering or a different requirement's defect "
     "are not counterexamples unless the original specification puts them in scope. "
     "Releasing/deactivating an allocation can be implemented by a state change "
@@ -609,8 +616,8 @@ _JUDGE_SYSTEM_PROMPT = (
     "does not implement a default, transition or computation. A validator that "
     "only returns its input does not enforce a rule. Overwritten declarations, "
     "nonexistent enum members and invalid database constraints do not count.\n"
-    "- partial: some of it is there; quote what is there and say in the "
-    "note what is missing. Missing excerpts are NOT a partial implementation: "
+    "- partial: some of it is there; quote what is there; the counterexample "
+    "shows what is missing. Missing excerpts are NOT a partial implementation: "
     "use unverified and inspection_paths when the relevant code was not shown.\n"
     "- missing: nothing in the code does it; say in the note what you looked "
     "for.\n"
@@ -662,6 +669,21 @@ _SUBMIT_VERDICTS_TOOL = {
                             ),
                         },
                         "note": {"type": "string", "description": "Explanation; never in a citation."},
+                        # Required for partial and missing by the description only: strict tool use and
+                        # several OpenAI-compatible APIs refuse conditional (if/then) schemas.
+                        COUNTEREXAMPLE: {
+                            "type": "object",
+                            "properties": {
+                                "operation": {"type": "string", "maxLength": 500,
+                                              "description": "A route the app serves (e.g. 'PUT /orders/{id}') "
+                                                             "or a source file's path as listed."},
+                                "outcome": {"type": "string", "maxLength": 1000,
+                                            "description": "What it does that violates the requirement, "
+                                                           "or the behaviour it lacks."},
+                            },
+                            "required": ["operation", "outcome"],
+                            "description": "Required when status is partial or missing.",
+                        },
                         "inspection_paths": {
                             "type": "array", "maxItems": 5,
                             "items": {"type": "string", "maxLength": 500},
@@ -1425,7 +1447,49 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
                                  if isinstance(path, str)][:5]
             if isinstance(item.get("inspection_paths"), list) else [],
         }
+        counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
+        if counterexample and status in ("partial", "missing"):
+            verdicts[rid][COUNTEREXAMPLE] = counterexample
     return verdicts
+
+
+def _parse_counterexample(value) -> dict | None:
+    """``{"operation", "outcome"}`` from the tool's counterexample; a string is its outcome.
+    None when it says nothing."""
+    if isinstance(value, str):
+        value = {"operation": "", "outcome": value}
+    if not isinstance(value, dict):
+        return None
+    parsed = {key: str(value.get(key) or "").strip()[:limit] for key, limit in (("operation", 500), ("outcome", 1000))}
+    return parsed if any(parsed.values()) else None
+
+
+def render_counterexample(counterexample) -> str:
+    """A counterexample as ``operation: outcome``; "" when there is none."""
+    parsed = _parse_counterexample(counterexample)
+    return ": ".join(part for part in (parsed["operation"], parsed["outcome"]) if part) if parsed else ""
+
+
+def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: Callable[[], set]) -> bool:
+    """The counterexample names something checkable in the app: a source file it has, or a
+    route it declares (``routes``: every Python route; an app that declares none cannot be
+    checked, so a named route is taken as it is)."""
+    text = render_counterexample(counterexample)
+    for token in _FILE_TOKEN_RE.findall(text):
+        rel = token.replace("\\", "/").removeprefix("./")
+        if (rel in files or any(path.endswith("/" + rel) for path in files)
+                or (".." not in rel.split("/") and not os.path.isabs(rel)
+                    and os.path.isfile(os.path.join(output_dir, rel)))):
+            return True
+    named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
+    if named:
+        declared = routes()
+        return not declared or any(_route_called(declared, method, path) for method, path in named)
+    return False
+
+
+# A file path or name in a counterexample: segments, a dot and an extension.
+_FILE_TOKEN_RE = re.compile(r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z]{1,5})(?![\w/\\])")
 
 
 def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
@@ -2352,7 +2416,8 @@ def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex 
     own text, so an invented part can never supply the proof. Never search a different
     file or the run's own recipe to rescue a bad citation. A declaration alone
     cannot prove enforcement or behaviour. Failed evidence is ``unverified``:
-    it does not prove that no implementation exists elsewhere. A verified
+    it does not prove that no implementation exists elsewhere. So is a partial whose
+    counterexample names no route or file of the app (:data:`GAP_NOT_SHOWN`). A verified
     verdict records ``cited_file_hashes`` ({path: sha256}) of the files it cites
     and ``dependency_file_hashes`` of the files those rest on (:meth:`ImportIndex.dependencies`).
     ``imports`` is an index of this same tree a caller reuses across calls; one is built
@@ -2364,13 +2429,27 @@ def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex 
     parsed: dict[str, _Source] = {}
     quote_cache: dict = {}
     checked: list[dict] = []
+    declared: list[set] = []
+
+    def routes() -> set:
+        if not declared:
+            declared.append({route for rel, full in files.items() if rel.endswith(".py")
+                             for route in _declared_routes(full)})
+        return declared[0]
+
     for verdict in verdicts:
         item = dict(verdict)
-        for key in (*VERDICT_FINGERPRINT_KEYS, EVIDENCE_UNLOCATED, CITED_FRAGMENT_LINES, EVIDENCE_REFUTED):
+        for key in (*VERDICT_FINGERPRINT_KEYS, EVIDENCE_UNLOCATED, CITED_FRAGMENT_LINES, EVIDENCE_REFUTED,
+                    GAP_NOT_SHOWN):
             item.pop(key, None)
         if item.get("kind") == "verification":
             item.update(status="unverified", evidence="",
                         note="requirement extraction completeness has not been established")
+            checked.append(item)
+            continue
+        if item.get("status") == "partial" and not _shows_gap(item.get(COUNTEREXAMPLE), output_dir, files, routes):
+            # Only an observed gap blocks: a partial that names none is not confirmed.
+            item.update(status="unverified", **{GAP_NOT_SHOWN: True})
             checked.append(item)
             continue
         if item.get("status") != "implemented":
@@ -2907,6 +2986,9 @@ def _recorded_verdict(item) -> dict | None:
         verdict["ref"] = item["ref"]
     if item.get(MET_BY_FIELD) in MET_BY:
         verdict[MET_BY_FIELD] = item[MET_BY_FIELD]
+    counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
+    if counterexample:
+        verdict[COUNTEREXAMPLE] = counterexample
     verdict.update({key: item[key] for key in _LIFE_CYCLE_KEYS
                     if isinstance(item.get(key), str) and len(item[key]) <= _MAX_RUN_ID_CHARS})
     return verdict
@@ -3063,10 +3145,15 @@ def ledger_issues(verdicts: list[dict]) -> list[str]:
                 # Unclassified prefix: a warning, like the web acceptance matrix.
                 issues.append(f"entity coverage: {v['text']} ({status}){note}")
             continue
+        shown = render_counterexample(v.get(COUNTEREXAMPLE))
+        shown = f" — counterexample: {shown}" if shown else ""
         if status == "missing":
-            issues.append(f"requirement: {label} is not implemented{note}")
+            issues.append(f"requirement: {label} is not implemented{shown}{note}")
         elif status == "partial":
-            issues.append(f"requirement partial: {label}{note}; inspect and complete the missing behaviour")
+            issues.append(f"requirement partial: {label}{shown}{note}; inspect and complete the missing behaviour")
+        elif status == "unverified" and v.get(GAP_NOT_SHOWN):
+            issues.append(f"requirement unverified: {label} — judged partial, but no counterexample names a route "
+                          f"or file of the app that shows the gap{note}")
         elif status == "unverified" and v.get(EVIDENCE_REFUTED):
             what = ("names a file the app does not have" if v[EVIDENCE_REFUTED] == REFUTED_MISSING_FILE
                     else "is not an implementation of it")

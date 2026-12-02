@@ -433,6 +433,10 @@ def _state_rows(diagram_model, state_name, key="bodies"):
     return state["data"][key]
 
 
+def _edge(diagram, edge_id):
+    return next(e for e in diagram["model"]["edges"] if e["id"] == edge_id)
+
+
 def _to_code(agent, tmp_path, name="agent.py"):
     code_path = os.path.join(str(tmp_path), name)
     agent_model_to_code(agent, code_path)
@@ -607,17 +611,17 @@ def test_gui_reply_without_agent_gui_is_rejected():
 
 def test_intent_matched_transition_without_intent_is_rejected():
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-intent"]["predefined"]["intentName"] = ""
+    _edge(diagram, "r-intent")["data"]["predefined"]["intentName"] = ""
     with pytest.raises(ValueError, match="names no intent"):
         process_agent_diagram(diagram)
 
 
 def test_state_with_two_auto_transitions_is_rejected():
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-auto2"] = _transition(
-        "r-auto2", "s-think", "s-ask", transitionType="predefined", predefined={"predefinedType": "auto"})
-    diagram["model"]["relationships"]["r-auto3"] = _transition(
-        "r-auto3", "s-think", "s-files", transitionType="predefined", predefined={"predefinedType": "auto"})
+    diagram["model"]["edges"].append(_transition(
+        "r-auto2", "s-think", "s-ask", transitionType="predefined", predefined={"predefinedType": "auto"}))
+    diagram["model"]["edges"].append(_transition(
+        "r-auto3", "s-think", "s-files", transitionType="predefined", predefined={"predefinedType": "auto"}))
     with pytest.raises(ValueError, match="has 2 'auto' transitions"):
         process_agent_diagram(diagram)
 
@@ -626,8 +630,8 @@ def test_auto_transition_next_to_another_transition_is_rejected():
     """The quiz mistake: 'wrong answer' modelled as auto next to the intent transition of the same state."""
     diagram = _live_testing_diagram()
     # s-ask already has transitions to s-think (form) and s-files (intent); add an auto one
-    diagram["model"]["relationships"]["r-auto"] = _transition(
-        "r-auto", "s-ask", "s-files", transitionType="predefined", predefined={"predefinedType": "auto"})
+    diagram["model"]["edges"].append(_transition(
+        "r-auto", "s-ask", "s-files", transitionType="predefined", predefined={"predefinedType": "auto"}))
     with pytest.raises(ValueError, match="next to .* other transition"):
         process_agent_diagram(diagram)
 
@@ -640,7 +644,7 @@ def _transitions_of(agent, state_name):
 def test_an_export_drops_an_intent_transition_that_names_no_intent_with_a_warning(caplog):
     """One stale transition in a saved project blocked its export and web-app generation."""
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-intent"]["predefined"]["intentName"] = ""
+    _edge(diagram, "r-intent")["data"]["predefined"]["intentName"] = ""
     warnings = []
     with caplog.at_level("WARNING"):
         agent = process_agent_diagram(diagram, warnings=warnings)
@@ -651,8 +655,8 @@ def test_an_export_drops_an_intent_transition_that_names_no_intent_with_a_warnin
 
 def test_an_export_keeps_an_auto_transition_beside_another_with_a_warning():
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-auto"] = _transition(
-        "r-auto", "s-ask", "s-files", transitionType="predefined", predefined={"predefinedType": "auto"})
+    diagram["model"]["edges"].append(_transition(
+        "r-auto", "s-ask", "s-files", transitionType="predefined", predefined={"predefinedType": "auto"}))
     warnings = []
     agent = process_agent_diagram(diagram, warnings=warnings)
     assert _transitions_of(agent, "ask") == ["files", "files", "think"]
@@ -676,7 +680,7 @@ def test_a_project_with_a_stale_agent_transition_exports_as_buml():
     from besser.utilities.web_modeling_editor.backend.backend import app
 
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-intent"]["predefined"]["intentName"] = ""
+    _edge(diagram, "r-intent")["data"]["predefined"]["intentName"] = ""
     project = {"id": "p-1", "type": "Project", "name": "StaleAgent", "description": "",
                "createdAt": "2026-11-23T00:00:00Z", "currentDiagramType": "AgentDiagram",
                "currentDiagramIndices": {"AgentDiagram": 0},
@@ -698,7 +702,7 @@ def test_the_project_agents_of_a_web_app_tolerate_a_stale_transition():
     )
 
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-intent"]["predefined"]["intentName"] = ""
+    _edge(diagram, "r-intent")["data"]["predefined"]["intentName"] = ""
     agents, _, _ = collect_agents_from_diagrams([{"id": "agent-1", **diagram}], default_config={})
     assert [a.name for a in agents] == ["LiveAgent"]
 
@@ -710,7 +714,7 @@ def test_agent_generation_still_refuses_a_stale_transition(tmp_path):
     from besser.utilities.web_modeling_editor.backend.services.generation.agents import generate_agent_output
 
     diagram = _live_testing_diagram()
-    diagram["model"]["relationships"]["r-intent"]["predefined"]["intentName"] = ""
+    _edge(diagram, "r-intent")["data"]["predefined"]["intentName"] = ""
     with pytest.raises(ValueError, match="names no intent"):
         asyncio.run(generate_agent_output(diagram))
 
@@ -724,9 +728,9 @@ def test_custom_condition_code_is_wired_under_its_generated_name(tmp_path):
 
     diagram = _live_testing_diagram()
     for rel_id, dest, value in (("r-c1", "s-think", 1), ("r-c2", "s-ask", 2)):
-        diagram["model"]["relationships"][rel_id] = _transition(
+        diagram["model"]["edges"].append(_transition(
             rel_id, "s-files", dest, transitionType="custom",
-            custom={"event": "None", "condition": [f"def condition(session):\n    return session.get('q') == {value}"]})
+            custom={"event": "None", "condition": [f"def condition(session):\n    return session.get('q') == {value}"]}))
     agent = process_agent_diagram(diagram)
     BAFGenerator(agent, output_dir=str(tmp_path), generation_mode=GenerationMode.CODE_ONLY).generate()
     code = (tmp_path / f"{agent.name}.py").read_text(encoding="utf-8")
@@ -745,8 +749,8 @@ def test_a_helper_above_a_custom_condition_is_not_the_function_that_gets_renamed
     diagram = _live_testing_diagram()
     code = ("def _came_from_q1(session):\n    return session.get('came_from') == 'q1'\n\n"
             "def condition(session):\n    return _came_from_q1(session)")
-    diagram["model"]["relationships"]["r-c1"] = _transition(
-        "r-c1", "s-files", "s-think", transitionType="custom", custom={"event": "None", "condition": [code]})
+    diagram["model"]["edges"].append(_transition(
+        "r-c1", "s-files", "s-think", transitionType="custom", custom={"event": "None", "condition": [code]}))
     agent = process_agent_diagram(diagram)
     BAFGenerator(agent, output_dir=str(tmp_path), generation_mode=GenerationMode.CODE_ONLY).generate()
     generated = (tmp_path / f"{agent.name}.py").read_text(encoding="utf-8")

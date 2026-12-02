@@ -741,7 +741,8 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     diagram each came from, or which diagrams have none."""
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
     envelope = _envelope()
-    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": {"elements": {}}}]
+    books = {"version": "4.0.0", "type": "ObjectDiagram", "nodes": [], "edges": []}
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": books}]
 
     link = json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])
 
@@ -749,7 +750,7 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     assert link["diagrams"] == [
         {"type": "ClassDiagram", "id": "cd1", "title": "Library", "sha256": diagram_sha256(CLASS_DIAGRAM_MODEL),
          "buml_source": "buml/domain_model.py"},
-        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256({"elements": {}}),
+        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256(books),
          "buml_source": None},
     ]
 

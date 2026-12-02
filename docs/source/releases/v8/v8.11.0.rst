@@ -69,6 +69,15 @@ Highlights
   (`#803 <https://github.com/BESSER-PEARL/BESSER/pull/803>`_,
   `#804 <https://github.com/BESSER-PEARL/BESSER/pull/804>`_,
   `WME #295 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/295>`_).
+* **AI commit headers.** A run pushed to GitHub records how AI took part in
+  the commit with the trailers Diomidis Spinellis proposes in
+  `Documenting AI-generated code commits <https://www.spinellis.gr/blog/20260702/>`_:
+  ``AI-Tool``, ``AI-Model``, ``AI-Role`` and, new, ``AI-Tokens``
+  (``input=…, cached=…, output=…, cache_write=…, api_calls=…``). ``AI-Role`` follows the proposal's
+  vocabulary: a run that modified an app is ``code-transformation`` (8.10 wrote
+  ``feature-modification``). The request's text is not written, since the
+  repository may be public (:doc:`../../web_editor_github`,
+  `#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
 * **Agents with Markdown replies and option buttons.** An options reply can
   carry its own label (``ws_options_label``) instead of BAF's English "Choose an
   option"; it needs BAF 4.6.1, which BESSER now installs. Personalization now
@@ -271,15 +280,6 @@ Spec-Driven Agent
   catalog can no longer raise the compaction threshold. A connection that
   fails within seconds is retried on the same model before the fallback chain
   moves on.
-* **AI commit headers.** A run pushed to GitHub records how AI took part in
-  the commit with the trailers Diomidis Spinellis proposes in
-  `Documenting AI-generated code commits <https://www.spinellis.gr/blog/20260702/>`_:
-  ``AI-Tool``, ``AI-Model``, ``AI-Role`` and, new, ``AI-Tokens``
-  (``input=…, cached=…, output=…, cache_write=…, api_calls=…``). ``AI-Role`` follows the proposal's
-  vocabulary: a run that modified an app is ``code-transformation`` (8.10 wrote
-  ``feature-modification``). The request's text is not written, since the
-  repository may be public (:doc:`../../web_editor_github`,
-  `#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
 * **The pushed README explains the BESSER files.** Its "Built with BESSER"
   block says what ``.besser_recipe.json``, ``.besser_attribution.json``,
   ``.agent-trace/<run id>.json``, the AI commit headers and

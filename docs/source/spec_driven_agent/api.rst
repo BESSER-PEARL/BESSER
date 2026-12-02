@@ -416,7 +416,10 @@ SSE event types
        Phase 3 rollback discarded), plus those
        the model change regeneration wrote, merged, moved (new path) or
        removed (the recipe's ``regenerated_files``), and ``modelChanges`` how the model
-       differs from the one the base app was built from (modify runs).
+       differs from the one the base app was built from, then what model sync added to
+       it (``class Category added from the request``, ``Recommendation.rating added
+       from the request``, ``enumeration Status: Paused added from the request``)
+       (modify runs).
 
        ``blockerCount`` is 0 on a run cut short (by a limit, an error or a
        cancel). On an ``incomplete`` run it is the unresolved blockers. On a run

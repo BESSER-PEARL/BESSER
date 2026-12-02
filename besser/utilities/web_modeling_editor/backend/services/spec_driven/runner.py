@@ -482,8 +482,28 @@ def run_changes(recipe: dict) -> dict:
         "mode": "modify" if mode == "modify" else "create",
         "changedFiles": changed[:_MAX_CHANGED_FILES],
         "changedFileCount": len(changed),
-        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)],
+        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)]
+        + _model_sync_changes(recipe),
     }
+
+
+def _model_sync_changes(recipe: dict) -> list[str]:
+    """What model sync added to the class diagram, worded as ``model_change`` words a change."""
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") != "synced":
+        return []
+
+    def added(key: str) -> list[str]:
+        return [name for name in sync.get(key) or [] if isinstance(name, str)]
+
+    literals: dict[str, list[str]] = {}
+    for name in added("added_literals"):
+        enumeration, _, literal = name.partition(".")
+        literals.setdefault(enumeration, []).append(literal)
+    return ([f"class {name} added from the request" for name in added("added_classes")]
+            + [f"{name} added from the request" for name in added("added_attributes")]
+            + [f"enumeration {enumeration}: {', '.join(names)} added from the request"
+               for enumeration, names in literals.items()])
 
 
 # Items listed per verification state; the counts give the totals.

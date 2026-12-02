@@ -342,7 +342,9 @@ and ``added_literals`` (``Enumeration.LITERAL``), ``not_covered`` (what model sy
 never changes: ``associations``, ``new_enumerations``,
 ``changes_to_existing_elements``, ``gui`` and ``other_diagrams``) and, on
 ``llm_error``, the ``error_code`` above. A failure and the elements added are also
-a line of the *This run* section of ``BESSER_GENERATION.md``.
+a line of the *This run* section of ``BESSER_GENERATION.md``, and the elements a
+synced run added are listed in the ``done`` event's ``modelChanges`` (see
+:doc:`api`).
 
 Every recipe also says, in ``model_drift``, what the delivered code has that the
 run's class model (after model sync) lacks, so a regeneration from the model would

@@ -874,3 +874,27 @@ def test_model_sync_skips_a_new_class_whose_name_differs_from_a_type_only_in_cas
     assert isinstance(orch.domain_model.get_type_by_name("RecommendationCategory"), Enumeration)
     assert orch._model_sync["added_classes"] == ["Category"]
 
+
+def test_model_sync_additions_reach_the_done_event():
+    """Run b1f7be99's done event had ``modelChanges: []`` although model sync added the class
+    Category and regeneration changed 8 files: the editor's "What changed" said "Model · unchanged"."""
+    from besser.spec_driven_agent.pipeline.modify_run import model_sync_record
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import run_changes
+
+    recipe = {
+        "history": [{"mode": "modify"}],
+        "model_change": {"changes": ["class Book added"]},
+        "model_sync": model_sync_record("synced", None, {
+            "added_classes": ["Category"], "added_attributes": ["Recommendation.rating"],
+            "added_literals": ["RecommendationCategory.Podcast", "RecommendationCategory.Game"]}),
+    }
+    assert run_changes(recipe)["modelChanges"] == [
+        "class Book added",
+        "class Category added from the request",
+        "Recommendation.rating added from the request",
+        "enumeration RecommendationCategory: Podcast, Game added from the request",
+    ]
+
+    # Not written to the class diagram: the summary reports the failure instead.
+    recipe["model_sync"] = model_sync_record("failed", "serialise_failed", {"added_classes": ["Category"]})
+    assert run_changes(recipe)["modelChanges"] == ["class Book added"]

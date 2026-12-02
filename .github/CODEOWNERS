@@ -19,6 +19,8 @@
 # GitHub's no-reply address for the account `ademait`. Maintainers: confirm the account
 # has write access, or GitHub ignores the line.
 /besser/BUML/metamodel/bpmn/                            @ademait @ArmenSl
+# The agentic Component profile (8.11.0), same main author.
+/besser/BUML/metamodel/uml_component/                   @ademait @ArmenSl
 # Traceability (8.11.0): the metamodel and the generators' trace helpers.
 /besser/BUML/metamodel/traceability/                    @ivan-alfonso @ArmenSl
 /besser/utilities/generation_trace.py                   @ivan-alfonso @ArmenSl
@@ -30,6 +32,8 @@
 /besser/generators/                                     @ArmenSl @DaoudiNadia @ivan-alfonso
 /besser/generators/nn/                                  @DaoudiNadia @ArmenSl
 /besser/generators/agents/                              @Aran30 @mgv99 @ArmenSl
+# GUI read-aloud audio and its text-to-speech providers (8.11.0).
+/besser/generators/gui/                                 @Aran30 @ArmenSl
 # TODO(maintainers): Alloy generator and semantic check.
 # /besser/generators/alloy/                             @ArmenSl @TODO
 

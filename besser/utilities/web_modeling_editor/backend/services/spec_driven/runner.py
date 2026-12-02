@@ -167,6 +167,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     format_sse,
 )
 from besser.utilities.secret_redaction import (
+    redact_credentials,
     redact_data,
     redact_text,
     scrub_secret_files,
@@ -1102,11 +1103,16 @@ class SmartRunEntry:
     packaged: bool = False
 
 
+def _redacted_project_export(export: dict) -> dict:
+    """``export`` without the agent's runtime credentials, as the repo's model files carry it."""
+    return redact_credentials(export, yaml_fields=repo_model.AGENT_CONFIG_YAML_FIELDS)[0]
+
+
 def run_updated_project_export(entry: SmartRunEntry) -> Optional[dict]:
-    """The run's ``updated_project_export``; an entry another process registered reads
-    the copy kept with the download. None when the run's model sync changed no model."""
+    """The run's ``updated_project_export``, credentials redacted; an entry another process
+    registered reads the copy kept with the download. None when model sync changed no model."""
     if isinstance(entry.updated_project_export, dict):
-        return entry.updated_project_export
+        return _redacted_project_export(entry.updated_project_export)
     export = read_run_json(os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME))
     return export if isinstance(export, dict) else None
 
@@ -1151,8 +1157,10 @@ class SmartRunRegistry:
             copy_plain_file(entry.file_path, artifact, root=entry.temp_dir, dst_root=download_dir)
         updated_project = os.path.join(download_dir, _UPDATED_PROJECT_NAME)
         if isinstance(entry.updated_project_export, dict):
-            write_atomic_plain(updated_project, json.dumps(entry.updated_project_export, separators=(",", ":")),
-                               root=download_dir)
+            write_atomic_plain(
+                updated_project,
+                json.dumps(_redacted_project_export(entry.updated_project_export), separators=(",", ":")),
+                root=download_dir)
         else:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(updated_project)

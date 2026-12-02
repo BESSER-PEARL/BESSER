@@ -82,7 +82,8 @@ Endpoints
        ``done`` event carried ``updatedModel``: ``{"run_id", "project_export"}``,
        where ``project_export`` is the generation request's project with the
        class diagram model sync changed, the model the GitHub push writes to
-       ``buml/``. Kept, like the download, for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``
+       ``buml/``. Agent credentials (LLM keys, bot tokens) are redacted, as
+       in the repository's model files. Kept, like the download, for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``
        and served by any process that shares the run workspace; ``404`` when
        the run is unknown or expired, or changed no model.
    * - ``/spec-driven/push-to-github``

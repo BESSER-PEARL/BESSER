@@ -136,3 +136,35 @@ def test_the_model_expires_with_the_download(monkeypatch, tmp_path):
 
 def test_an_unknown_run_has_no_model():
     assert _get("/besser_api/spec-driven/download/" + "0" * 32 + "/model").status_code == 404
+
+
+def test_the_kept_and_served_model_carries_no_agent_credentials(monkeypatch, tmp_path):
+    """The run's model is the request's project, agent config included: keep and serve it redacted,
+    as the zip's model files and the GitHub push do."""
+    key = "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd"
+    export = _synced_export()
+    export["diagrams"]["AgentDiagram"] = [{
+        "id": "agent-1", "title": "Agent", "model": {"elements": {}},
+        "config": {"llm": {"provider": "openai", "api_key": key}},
+        "configYaml": f"llm:\n  api_key: {key}\n",
+    }]
+    run_id = "f" * 32
+    workspace = tmp_path / f"{runner_module.LLM_TEMP_DIR_PREFIX}{run_id}_abcd1234"
+    workspace.mkdir()
+    (workspace / "main.py").write_text("print('hi')\n")
+    monkeypatch.setattr(runner_module, "_run_workspace_root", lambda: str(tmp_path))
+    entry = SmartRunEntry(file_path=str(workspace / "main.py"), file_name="main.py", is_zip=False,
+                          temp_dir=str(workspace), created_at=time.time(), updated_project_export=export)
+    asyncio.run(current_runtime().registry.put(run_id, entry))
+    try:
+        kept = (tmp_path / f"{workspace.name}.download" / "updated_project.json").read_text()
+        assert key not in kept
+        served = _get(f"/besser_api/spec-driven/download/{run_id}/model")
+        assert served.status_code == 200
+        assert key not in served.text
+        # The class diagram the editor takes is unchanged.
+        assert served.json()["project_export"]["diagrams"]["ClassDiagram"] == export["diagrams"]["ClassDiagram"]
+        _forget_in_memory(run_id)
+        assert key not in _get(f"/besser_api/spec-driven/download/{run_id}/model").text
+    finally:
+        current_runtime().registry._entries.pop(run_id, None)

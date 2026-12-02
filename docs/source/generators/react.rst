@@ -380,9 +380,11 @@ This is the one step of the generator that calls an external service:
 
 - The OpenAI provider's key is the ``openai_api_key`` constructor argument, else
   ``OPENAI_API_KEY``.
-- A page may hold at most 128 read-aloud text blocks and 80000 characters, as in
-  the editor's audio preview. Above that, or when no key is available, the
-  generator raises ``ReadAloudAudioError`` (a ``RuntimeError``) and stops.
+- One generation may synthesize at most 128 read-aloud text blocks and 80000
+  characters over all its pages (the editor's audio preview allows as much for
+  one page). Generators given one ``read_aloud_budget`` (a ``ReadAloudBudget``)
+  share that cap. Above it, or when no key is available, the generator raises
+  ``ReadAloudAudioError`` (a ``RuntimeError``) and stops.
 - The audio is made only with ``ReactGenerator(..., read_aloud_audio=True)``. By
   default it is skipped: the texts are rendered as plain text, with no
   ``ReadAloud`` wrapper and no speech call.

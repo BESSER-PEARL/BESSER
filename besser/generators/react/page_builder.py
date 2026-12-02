@@ -39,9 +39,6 @@ class _PageRenderContext:
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
-        # Read-aloud audio requested on this page (capped like the design-time preview)
-        self.audio_blocks: int = 0
-        self.audio_chars: int = 0
 
 
 class PageBuilderMixin:
@@ -289,20 +286,12 @@ class PageBuilderMixin:
             text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
             if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", False):
                 from besser.generators.gui.gui_audio import (
-                    MAX_AUDIO_BLOCKS, MAX_AUDIO_CHARS, ReadAloudAudioError,
-                    reading_text, synthesize_audio_text, audio_signature,
+                    ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
                 )
                 from besser.generators.gui.tts import create_text2speech
                 spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
                 if spoken_content:
-                    context.audio_blocks += 1
-                    context.audio_chars += len(spoken_content)
-                    if context.audio_blocks > MAX_AUDIO_BLOCKS or context.audio_chars > MAX_AUDIO_CHARS:
-                        raise ReadAloudAudioError(
-                            "A page has too much read-aloud text for audio generation "
-                            f"(at most {MAX_AUDIO_BLOCKS} text blocks and {MAX_AUDIO_CHARS} characters per page). "
-                            "Split the page or turn read-aloud off for some texts."
-                        )
+                    self.read_aloud_budget.spend(spoken_content)
                     provider = getattr(self, "_gui_tts_provider", None)
                     if provider is None:
                         try:

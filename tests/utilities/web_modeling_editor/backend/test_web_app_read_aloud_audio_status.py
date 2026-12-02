@@ -31,3 +31,15 @@ def test_unavailable_audio_is_reported_as_409():
 def test_generating_without_audio_succeeds():
     generator = asyncio.run(_run_web_app_generator(None, None, _NoAudioGenerator, "out", read_aloud_audio=False))
     assert isinstance(generator, _NoAudioGenerator)
+
+
+def test_the_request_budget_reaches_the_generator():
+    class _Recorder(_NoAudioGenerator):
+        def __init__(self, *args, read_aloud_budget=None, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.read_aloud_budget = read_aloud_budget
+
+    budget = object()
+    generator = asyncio.run(_run_web_app_generator(
+        None, None, _Recorder, "out", read_aloud_audio=False, read_aloud_budget=budget))
+    assert generator.read_aloud_budget is budget

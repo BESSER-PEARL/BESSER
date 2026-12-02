@@ -641,7 +641,8 @@ and return a structured agent configuration.
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked
 ``data-besser-read-aloud`` while it generates, into the app's ``public/audio``
-(see :doc:`generators/react`). The same per-page limits apply. Its ``config``
+(see :doc:`generators/react`). The preview's limits apply to the whole request:
+all pages of all personalization versions together. Its ``config``
 accepts:
 
 - ``openaiApiKey`` -- The key for the speech calls (OpenAI provider); without it

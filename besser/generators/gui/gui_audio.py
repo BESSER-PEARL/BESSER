@@ -15,7 +15,8 @@ from html.parser import HTMLParser
 
 from .tts import Text2Speech
 
-# Per-page ceiling shared by the design-time preview and the web-app generation.
+# Ceiling of one request: one page for the design-time preview, every page of every
+# version for the web-app generation.
 MAX_AUDIO_BLOCKS = 128
 MAX_AUDIO_CHARS = 80000
 
@@ -31,6 +32,25 @@ class ReadAloudAudioError(RuntimeError):
 
     The caller may offer to generate the app without audio instead.
     """
+
+
+class ReadAloudBudget:
+    """Read-aloud text one generation request may synthesize, over all its pages and versions."""
+
+    def __init__(self):
+        self.blocks = 0
+        self.chars = 0
+
+    def spend(self, text: str) -> None:
+        """Count ``text``, raising ``ReadAloudAudioError`` once the request is over the cap."""
+        self.blocks += 1
+        self.chars += len(text)
+        if self.blocks > MAX_AUDIO_BLOCKS or self.chars > MAX_AUDIO_CHARS:
+            raise ReadAloudAudioError(
+                "The app has too much read-aloud text for audio generation (at most "
+                f"{MAX_AUDIO_BLOCKS} text blocks and {MAX_AUDIO_CHARS} characters over all pages and versions). "
+                "Turn read-aloud off for some texts."
+            )
 
 
 class _ReadingText(HTMLParser):

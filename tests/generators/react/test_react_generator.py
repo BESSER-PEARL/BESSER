@@ -837,3 +837,43 @@ def test_read_aloud_audio_is_off_unless_the_caller_asks(domain_model, gui_model,
         ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app')).generate()
     create.assert_not_called()
     assert WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path / 'web')).read_aloud_audio is False
+
+
+def _wav_provider():
+    from besser.generators.gui.tts.base import SpeechAudio
+    audio = io.BytesIO()
+    with wave.open(audio, 'wb') as stream:
+        stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000)
+        stream.writeframes(b'\x00\x00' * 100)
+    return SimpleNamespace(configuration={'provider': 'fake'},
+                           text2speech=MagicMock(return_value=SpeechAudio(audio.getvalue())))
+
+
+def _read_aloud_screen(name, content):
+    text = Text(name=f'{name}_text', content=content)
+    text.custom_attributes = {'data-besser-read-aloud': 'true'}
+    return Screen(name=name, description='', view_elements={text})
+
+
+def test_read_aloud_cap_covers_all_pages_of_one_request(domain_model, gui_model, tmp_path):
+    # Each page is under the cap; together they are over it.
+    from besser.generators.gui.gui_audio import MAX_AUDIO_CHARS, ReadAloudAudioError
+    words = 'word ' * (MAX_AUDIO_CHARS // 5 * 6 // 10)
+    module = next(iter(gui_model.modules))
+    module.screens = {_read_aloud_screen('First', words), _read_aloud_screen('Second', words)}
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
+        with pytest.raises(ReadAloudAudioError, match='too much read-aloud text'):
+            ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'app'),
+                           read_aloud_audio=True).generate()
+
+
+def test_read_aloud_cap_is_shared_by_the_versions_of_one_request(domain_model, gui_model, tmp_path):
+    from besser.generators.gui.gui_audio import MAX_AUDIO_CHARS, ReadAloudAudioError, ReadAloudBudget
+    _read_aloud_text(gui_model, 'word ' * (MAX_AUDIO_CHARS // 5 * 6 // 10))
+    budget = ReadAloudBudget()
+    with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
+        ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'v1'),
+                       read_aloud_audio=True, read_aloud_budget=budget).generate()
+        with pytest.raises(ReadAloudAudioError, match='too much read-aloud text'):
+            ReactGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path / 'v2'),
+                           read_aloud_audio=True, read_aloud_budget=budget).generate()

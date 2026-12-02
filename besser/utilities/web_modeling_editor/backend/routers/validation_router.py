@@ -112,17 +112,17 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     4. Returns unified validation results with errors, warnings, and OCL results
     """
     diagram_type = input_data.model.get("type") if input_data.model else None
-    if diagram_type == "UserDiagram":
-        unnamed, missing_fields = _unnamed_users(input_data.model)
-        if unnamed:
-            return {
-                "isValid": False,
-                "errors": ["One or more User profiles have no name. Enter a name for each User profile."],
-                "message": "Validation failed: User profiles need names.",
-                "missing_user_name_fields": missing_fields,
-            }
     validation_errors = []
     validation_warnings = []
+    missing_user_name_fields = []
+    if diagram_type == "UserDiagram":
+        # A warning, not an error: profiles saved before User.name existed, and those the
+        # modeling agent builds, have none. The editor adds the missing rows.
+        unnamed, missing_user_name_fields = _unnamed_users(input_data.model)
+        if unnamed:
+            validation_warnings.append(
+                "One or more User profiles have no name. Enter a name for each User profile."
+            )
     buml_model = None
     object_model = None
 
@@ -324,6 +324,8 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         "warnings": validation_warnings,
         "message": "\u2705 Diagram is valid" if is_valid else "\u274c Validation failed"
     }
+    if missing_user_name_fields:
+        response["missing_user_name_fields"] = missing_user_name_fields
 
     # Add OCL-specific results if available
     if ocl_results:

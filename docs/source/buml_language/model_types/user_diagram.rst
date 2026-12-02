@@ -177,8 +177,9 @@ Profile names and hidden containers
 
 **Profile name.** The root ``User`` class has a ``name`` attribute (``str``).
 It is the human name of the profile (``name = Frenchguy``) and is used to name
-the exported file of that profile. Older diagrams whose ``User`` has no name
-still export, under the box's own name (``user_1``).
+the exported file of that profile. It may contain spaces (``Alice Smith``).
+Older diagrams whose ``User`` has no name still validate, with a warning, and
+export under the box's own name (``user_1``).
 
 **Hidden containers.** The Web Modeling Editor draws ``User → Disability`` and
 ``User → Skill`` directly: the grouping classes ``Accessibility`` and

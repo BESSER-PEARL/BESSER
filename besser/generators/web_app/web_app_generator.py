@@ -168,12 +168,13 @@ class WebAppGenerator(GeneratorInterface):
         """Write only the output derived from the domain model alone, as ``generate`` writes it:
         the backend and the frontend's typed API client
         (``backend/`` and ``frontend/src/api/generated/``). Needs no GUI model."""
-        self._generate_backend(self.env)
-        self._generate_backend_dockerfile(self.env)
-        frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-        client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
-        client.generate_api_client()
-        self._merge_traced_files(client, "frontend")
+        with self._placeholders_pruned():
+            self._generate_backend(self.env)
+            self._generate_backend_dockerfile(self.env)
+            frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
+            client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
+            client.generate_api_client()
+            self._merge_traced_files(client, "frontend")
 
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder

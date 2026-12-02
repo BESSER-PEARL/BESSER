@@ -454,6 +454,12 @@ Fixes
   and a text element inside it got its label twice in the generated app. The
   label is now read once, also for projects already saved that way
   (`#860 <https://github.com/BESSER-PEARL/BESSER/pull/860>`_).
+* **Classes and enumeration literals named "..." are ignored.** The editor uses
+  the name for elements hidden from the diagram. The quality check reported it as
+  an invalid identifier, a second one as a duplicate name, and generators wrote
+  it into the code. The model keeps these elements, so the diagram converts back
+  unchanged, while validation and every generator work on the model without them
+  (`#864 <https://github.com/BESSER-PEARL/BESSER/issues/864>`_).
 * **Smaller fixes.** The SQL generator writes its DDL as UTF-8, so a class
   named "Bücher" no longer breaks on Windows; a CNOT converts back as the
   editor draws it; a project whose owner contains "PROJECT DEFINITION" imports

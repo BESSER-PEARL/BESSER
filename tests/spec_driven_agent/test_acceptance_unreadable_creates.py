@@ -62,7 +62,7 @@ export const api = {
 };
 """
 
-# Shared list-and-create screen; the <option> element in its select is ordinary JSX.
+# Shared list-and-create screen; the <label> element of its field is ordinary JSX.
 RECORD_PAGE = """\
 import { useState } from 'react';
 import { api } from '../api.js';
@@ -71,7 +71,7 @@ export default function RecordPage({ settings }) {
   const [form, setForm] = useState({});
   async function save(e) { e.preventDefault(); await api.post(endpoint, form); }
   return <form onSubmit={save}><h1>{heading}</h1>
-    <select onChange={(e) => setForm({ kind: e.target.value })}><option value="">--</option></select>
+    <label>Name <input onChange={(e) => setForm({ name: e.target.value })} /></label>
     <button>Save</button></form>;
 }
 """
@@ -94,7 +94,7 @@ def test_a_create_through_an_untraced_shared_component_is_unresolved_not_missing
         "frontend/src/pages/OrderPage.jsx": ORDER_PAGE,
         "frontend/src/pages/CustomerPage.jsx": CUSTOMER_PAGE,
     })
-    matrix = build_acceptance_matrix(app, _model("Order", "Customer", "Option"))
+    matrix = build_acceptance_matrix(app, _model("Order", "Customer", "Label"))
     issues = matrix_issues(matrix)
 
     order = next(issue for issue in issues if "entity Order " in issue)

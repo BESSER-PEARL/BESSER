@@ -11,7 +11,7 @@ from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.run_recap import NO_RULES_STATED
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import build_verification_report
 
-REQUEST = "Build only the REST API for this model, with automated tests for every endpoint."
+REQUEST = "Write an inventory service with a test for each route."
 
 
 class _Client:
@@ -57,7 +57,7 @@ def test_an_empty_extraction_is_asked_once_more_then_reported_as_not_extracted(o
 
 
 def test_a_second_extraction_that_finds_requirements_is_kept(orch, monkeypatch):
-    found = [{"id": 1, "text": "Every endpoint has a test", "kind": ""}]
+    found = [{"id": 1, "text": "Each route has a test", "kind": ""}]
     calls = _extractions(monkeypatch, [], list(found))
 
     orch._extract_requirements(REQUEST)
@@ -68,6 +68,6 @@ def test_a_second_extraction_that_finds_requirements_is_kept(orch, monkeypatch):
 
 
 def test_a_first_extraction_with_requirements_is_not_repeated(orch, monkeypatch):
-    calls = _extractions(monkeypatch, [{"id": 1, "text": "Every endpoint has a test", "kind": ""}])
+    calls = _extractions(monkeypatch, [{"id": 1, "text": "Each route has a test", "kind": ""}])
     orch._extract_requirements(REQUEST)
     assert len(calls) == 1

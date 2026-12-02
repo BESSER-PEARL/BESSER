@@ -57,10 +57,10 @@ def test_an_item_the_harness_check_closed_can_still_be_dropped(tmp_path):
     ex.autoclose_verified_tasks()
     assert ex._tasks[0]["done"]
 
-    res = ex._task_list({"action": "drop", "id": 1, "reason": "the request asks for no JavaScript framework"})
+    res = ex._task_list({"action": "drop", "id": 1, "reason": "the request asks for server pages only"})
 
     assert res["status"] == "dropped"
-    assert ex._tasks[0]["dropped"] == "the request asks for no JavaScript framework"
+    assert ex._tasks[0]["dropped"] == "the request asks for server pages only"
 
 
 def test_an_item_the_agent_closed_is_still_closed(tmp_path):

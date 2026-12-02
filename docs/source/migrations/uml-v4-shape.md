@@ -123,20 +123,6 @@ every v3 model through
   formats (GrapesJS / custom canvas). They are **not** v3 UML models and the
   migrator must skip them based on diagram type, not on the absence of
   `elements`.
-- A project exported as B-UML (`project_to_code`) records the editor ids in
-  its `PROJECT DEFINITION` section: one `# diagram-id <ModelType>: "<id>"`
-  and one `# diagram-title <ModelType>: "<title>"` line per diagram, in
-  section order per type, a `# diagram-references ObjectDiagram: {...}` line
-  per object diagram (the class diagram its objects resolve against), and one
-  `# class-ids {"<class diagram id>": {"<class name>": "<node id>"}}` line.
-  `project_to_json` restores them, so cross-diagram references (object
-  `classId`, component `realizes` / `processModelRefs` / `agentModelRef`,
-  agent `a2a` refs) stay valid after a `.py` round trip. Files without the
-  lines (or whose sections no longer line up with them) get fresh ids.
-- A project name that is not a B-UML identifier (spaces, hyphens, ...) is
-  exported with each such character replaced by `_`; the editor's name is
-  kept on a `# project-name "<name>"` line in the same section and restored
-  on import.
 
 ---
 
@@ -269,10 +255,7 @@ legacy lowercase data). Map v3 element `type`:
 - Layout through a backend round trip (JSON → B-UML → JSON): B-UML has no
   package element here, so `package` nodes are not re-emitted and their
   classes and enumerations come back as top-level nodes at their absolute
-  position (the ancestors' positions added). Class and enumeration colours
-  (`fillColor`, `strokeColor`, `textColor`, `highlight`) are kept, and a
-  `ClassInheritance` edge keeps its `sourceHandle` / `targetHandle` and
-  `points`, as associations do.
+  position (the ancestors' positions added).
 - `ClassOCLConstraint`: the canonical v4 shape is a free-standing node
   with `type: 'ClassOCLConstraint'` (sticky-note rendering;
   `data.expression` carries the full `context …` OCL text,
@@ -324,11 +307,10 @@ legacy lowercase data). Map v3 element `type`:
   failing the conversion.
 - `path` becomes `edge.data.points`. If `isManuallyLayouted` is set, copy
   it through; otherwise omit.
-- A class description (`data.description`, or the text of `comment` nodes
+- A class description (`data.description`, plus the text of `comment` nodes
   linked to the class by `CommentLink` edges, joined by newlines on ingest)
-  is emitted once by BUML → JSON, as `data.description` (the field the class
-  inspector edits). B-UML keeps one description per class, so a linked
-  comment comes back as that field, not as a `comment` node.
+  is emitted by BUML → JSON both as `data.description` and as a `comment`
+  node linked to the class by a `CommentLink` edge.
 - Element timestamps (optional ISO 8601 strings, written only when the
   B-UML element's timestamp is explicit; a missing or malformed value
   falls back to the creation time on ingest): `model.timestamp` (the
@@ -629,11 +611,8 @@ type AgentDiagramModel = UMLModel & {
 
 The agent's settings, `default_llm_name` among them, live on the project
 diagram envelope (`project.diagrams.AgentDiagram[i].config`), which the editor
-reads and writes. `agent_buml_to_json` returns the default LLM on
-`model.config`; the project importer moves it onto the envelope (the
-single-file importer copies it there), and
-`process_agent_diagram` reads `model.config` underneath the envelope's
-`config`, so a model saved with it still works.
+reads and writes and `process_agent_diagram` reads. `agent_buml_to_json`
+returns the default LLM on `model.config`.
 
 ```ts
 
@@ -839,7 +818,10 @@ same fallthrough order:
    else `customConditions`, else the nested `conditionValue.conditions`.
 2. Else: emit `transitionType: 'predefined'` with `predefined` filled.
 3. Inside `predefined`, the type comes from
-   `predefined.predefinedType ?? predefinedType ?? (legacy condition string) ?? 'when_intent_matched'`.
+   `predefined.predefinedType ?? predefinedType ?? (legacy condition string)`.
+   The TS migrator defaults a missing type to `'when_intent_matched'`; the
+   Python normalizer leaves it empty, which the processor reads as
+   `when_no_intent_matched`.
 4. `intentName` / `variable`/`operator`/`targetValue` / `fileType` extracted
    per the per-type rules above. A missing `intentName` (`when_intent_matched`)
    or `fileType` (`when_file_received`) falls back to a string
@@ -865,9 +847,7 @@ same fallthrough order:
   `AgentStateTransition`'s `data.name` an
   `a2a:in;peer=...;ref=...;flow=...;kind=...` tag, with the intent in
   `data.predefined.intentName`. v3 -> v4 keeps `AgentState.description` as
-  `data.description` and the transition `name` as `data.name`. A B-UML
-  export writes the parsed tags as `<agent>._a2a = {...}` (the form the
-  generator reads); the `.py` import writes them back to those two fields.
+  `data.description` and the transition `name` as `data.name`.
 
 ---
 
@@ -1071,7 +1051,7 @@ type (without the layer suffix), normalized to `snake_case`:
 | `LearningRateAttributeConfiguration`  | `learning_rate`       |
 | `OptimizerAttributeConfiguration`     | `optimizer`           |
 | `LossFunctionAttributeConfiguration`  | `loss_function`       |
-| `MetricsAttributeConfiguration`       | `metrics` (bare bracketed list, `[accuracy, f1-score]`) |
+| `MetricsAttributeConfiguration`       | `metrics`             |
 | `WeightDecayAttributeConfiguration`   | `weight_decay`        |
 | `MomentumAttributeConfiguration`      | `momentum`            |
 | `PathDataAttributeDataset`            | `path_data`           |
@@ -1162,10 +1142,9 @@ type NNEdgeData = {
 
 ## BPMNDiagram
 
-Model `type` on the wire is **`"BPMNDiagram"`** (`UMLDiagramType.BPMN`);
-readers also accept the legacy `"BPMN"`. The project-envelope bucket key is
-`project.diagrams.BPMN` (not the model type). Backend constants:
-`BPMN_DIAGRAM_TYPE`, `BPMN_DIAGRAM_TYPES`, `BPMN_PROJECT_DIAGRAM_KEY` in
+Model `type` on the wire is **`"BPMNDiagram"`** (`UMLDiagramType.BPMN`).
+The project-envelope bucket key is `project.diagrams.BPMN` (not the model
+type). Backend constant: `BPMN_DIAGRAM_TYPE` in
 `backend/constants/constants.py`.
 
 ### v4 node types (BPMNDiagram)

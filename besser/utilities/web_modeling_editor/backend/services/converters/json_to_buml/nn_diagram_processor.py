@@ -1026,7 +1026,8 @@ def create_pooling_layer(node):
 
     kernel_dim_raw = get_element_attribute(node, 'KernelDimAttribute')
     kernel_dim = parse_list_of_ints(kernel_dim_raw)
-    if kernel_dim is None and not (pooling_type.startswith("adaptive") or pooling_type.startswith("global")):
+    # If kernel_dim not provided and it's not adaptive/global pooling, use default
+    if kernel_dim is None and not pooling_type.endswith(("adaptive", "global")):
         if dimension == "1D":
             kernel_dim = [2]
         elif dimension == "2D":

@@ -61,7 +61,7 @@ from besser.BUML.metamodel.bpmn import (
     ReflectionMode,
 )
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    BPMN_DIAGRAM_TYPES,
+    BPMN_DIAGRAM_TYPE,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event_mapping import (
     parse_event_type,
@@ -317,14 +317,15 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
     """
     reject_unreadable_model(json_data, "BPMNDiagram")
     title = json_data.get('title') or 'Generated_BPMN_Model'
-    if json_data.get('model') is None:
+    model_payload = json_data.get('model')
+    if not model_payload:
         raise ConversionError("BPMN diagram JSON is missing the 'model' key.")
-    model_payload = json_data.get('model') or {}
-    model_type = model_payload.get('type')
-    if model_type and model_type not in BPMN_DIAGRAM_TYPES:
+
+    if model_payload.get("type") and model_payload.get("type") != BPMN_DIAGRAM_TYPE:
+        # Don't reject — WME may not have aligned yet. Log so the mismatch is visible.
         logger.warning(
-            "BPMN diagram envelope type is '%s', expected one of %s.",
-            model_type, BPMN_DIAGRAM_TYPES,
+            "BPMN diagram envelope type is '%s', expected '%s'.",
+            model_payload.get("type"), BPMN_DIAGRAM_TYPE,
         )
 
     nodes = model_payload.get('nodes') or []

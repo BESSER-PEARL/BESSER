@@ -21,18 +21,13 @@ from besser.utilities.web_modeling_editor.backend.models.responses import (
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
-    process_bpmn_diagram,
     process_state_machine,
     process_agent_diagram,
     process_object_diagram,
     process_nn_diagram,
     process_component_diagram,
     process_deployment_diagram,
-)
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    BPMN_DIAGRAM_TYPES,
-    DEPLOYMENT_DIAGRAM_TYPE,
-    KG_DIAGRAM_TYPE,
+    process_bpmn_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.kg.payloads import parse_kg_diagram
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import (
@@ -40,6 +35,11 @@ from besser.utilities.web_modeling_editor.backend.services.kg.validation import 
 )
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
+)
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    BPMN_DIAGRAM_TYPE,
+    DEPLOYMENT_DIAGRAM_TYPE,
+    KG_DIAGRAM_TYPE,
 )
 
 # Backend services - Validators
@@ -246,15 +246,15 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     validation_errors.extend(nn_validation["errors"])
                     validation_warnings.extend(nn_validation["warnings"])
 
-        elif diagram_type in BPMN_DIAGRAM_TYPES:
+        elif diagram_type == BPMN_DIAGRAM_TYPE:
             try:
                 bpmn_model = process_bpmn_diagram(input_data.model_dump())
             except (ConversionError, ValueError) as e:
                 validation_errors.extend(str(e).splitlines())
             else:
                 bpmn_validation = bpmn_model.validate(raise_exception=False)
-                validation_errors.extend(bpmn_validation.get("errors", []))
-                validation_warnings.extend(bpmn_validation.get("warnings", []))
+                validation_errors.extend(bpmn_validation["errors"])
+                validation_warnings.extend(bpmn_validation["warnings"])
 
         elif diagram_type == "QuantumCircuitDiagram":
             return {

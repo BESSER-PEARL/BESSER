@@ -311,7 +311,6 @@ class PageBuilderMixin:
                         with open(audio_path, "wb") as stream:
                             stream.write(clip)
                     context.imports.add("ReadAloud")
-                    text_jsx = f"{indent_str}<{tag}{props}>{{{json.dumps(spoken_content, ensure_ascii=False)}}}</{tag}>"
                     summary = "true" if attributes.get("data-besser-gui-summary") else "false"
                     return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
             return text_jsx

@@ -226,6 +226,7 @@ async def deploy_webapp_to_github(
                 )
 
             existing_suffix = await _read_existing_chatbot_service_suffix(github, username, repo_name)
+            service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
             with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
                 generator_info = get_generator_info("agent")
@@ -248,7 +249,7 @@ async def deploy_webapp_to_github(
                     repo_name,
                     agent_model=agent_model,
                     agent_config=agent_config,
-                    service_suffix=existing_suffix,
+                    service_suffix=service_suffix,
                 )
 
                 reused_repo = False
@@ -343,9 +344,9 @@ async def deploy_webapp_to_github(
 
                 deployment_urls = github.get_deployment_urls(username, repo_name)
                 is_first_deploy = existing_suffix is None
+                chatbot_service_name = _fit_chatbot_service_name(repo_name, service_suffix)
+                deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                 if existing_suffix:
-                    chatbot_service_name = _fit_chatbot_service_name(repo_name, existing_suffix)
-                    deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                     deployment_urls["render_dashboard"] = "https://dashboard.render.com/blueprints"
 
                 action = "updated" if reused_repo else "created"
@@ -406,10 +407,10 @@ async def deploy_webapp_to_github(
         # Try to reuse the service suffix from a previous deployment so
         # redeploys don't create a fresh set of zombie Render services.
         # On a brand-new repo (or if the existing render.yaml can't be read)
-        # ``_add_deployment_configs`` will fall back to a random UUID suffix —
-        # that's the right behavior for a first deploy since the hostname is
-        # not yet taken on Render.
+        # a random suffix is minted — that's the right behavior for a first
+        # deploy since the hostname is not yet taken on Render.
         existing_suffix = await _read_existing_service_suffix(github, username, repo_name)
+        service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
         # Generate web app
         with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
@@ -434,7 +435,7 @@ async def deploy_webapp_to_github(
                 repo_name,
                 agent_models=agent_models,
                 agent_configs=agent_configs,
-                service_suffix=existing_suffix,
+                service_suffix=service_suffix,
             )
 
             # Determine whether to reuse an existing repo or create a new one
@@ -536,24 +537,16 @@ async def deploy_webapp_to_github(
 
             # Build deployment URLs. On a redeploy (existing_suffix was reused)
             # Render's blueprint webhook picks up the push automatically — the
-            # user doesn't need to click "Create Blueprint" again. In that case
-            # we also surface a direct link to the live frontend so the dialog
-            # can jump straight there instead of sending them back through the
-            # blueprint-creation flow.
+            # user doesn't need to click "Create Blueprint" again, so the dialog
+            # can jump straight to the live frontend instead of sending them back
+            # through the blueprint-creation flow.
             deployment_urls = github.get_deployment_urls(username, repo_name)
             is_first_deploy = existing_suffix is None
-            app_host = repo_name.replace("_", "-")
-            # Mirror the suffix fallback used inside ``_add_deployment_configs``:
-            # if this was a first deploy we can't know the suffix the generator
-            # rolled, so we only populate the live URL on redeploys where it's
-            # stable. The frontend falls back to the ``render`` URL otherwise.
+            # The names render.yaml gives the services, so also right on a first deploy.
+            names = render_blueprint.ServiceNames.for_app(repo_name, service_suffix)
+            deployment_urls["live_frontend"] = f"https://{names.frontend}.onrender.com"
+            deployment_urls["live_backend"] = f"https://{names.backend}.onrender.com"
             if existing_suffix:
-                deployment_urls["live_frontend"] = (
-                    f"https://{app_host}-frontend-{existing_suffix}.onrender.com"
-                )
-                deployment_urls["live_backend"] = (
-                    f"https://{app_host}-backend-{existing_suffix}.onrender.com"
-                )
                 # Point the user at the blueprint list so they can click into
                 # their project's blueprint and hit "Manual Sync" — the single
                 # reliable button that redeploys every service at once.

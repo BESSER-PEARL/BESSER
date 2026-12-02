@@ -700,7 +700,9 @@ keys, always in this order:
   ``outcome_before_no_change`` keeps the outcome it would otherwise have (``null``
   for any other outcome), and ``BESSER_GENERATION.md`` says the verification is of
   the app as it was when the run started, and still says what was not verified.
-  Files attribution leaves out (binary or too large) are not counted.
+  A file attribution leaves out (binary or too large) has no lines to compare: it
+  counts when the run wrote it (its ``not_attributed`` creator is ``ai`` or
+  ``generator``), whether or not its bytes changed.
 - ``not_verified``: each class of checks that left no evidence on the delivered
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never

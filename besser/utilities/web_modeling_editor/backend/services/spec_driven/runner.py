@@ -3248,7 +3248,12 @@ class SmartGenerationRunner:
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
             churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]
-            self._facts.changed_files = churn["files_added"] + churn["files_deleted"] + churn["files_modified"]
+            # A binary or over-size file has no lines to diff: one this run wrote counts as changed.
+            written_unattributed = sum(
+                1 for entry in record["metadata"][agent_trace.METADATA_KEY].get("not_attributed", ())
+                if entry["creator"] in (agent_trace.KIND_AI, agent_trace.KIND_GENERATOR))
+            self._facts.changed_files = (churn["files_added"] + churn["files_deleted"] + churn["files_modified"]
+                                         + written_unattributed)
             return record, share
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)

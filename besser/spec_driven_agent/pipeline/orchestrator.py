@@ -6213,11 +6213,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _checks_that_ran(self) -> dict:
         """What ran on the delivered tree: a passing frontend build, and the calls of the
         API workflows that passed on it that reached their handler (a request-validation
-        422 did not)."""
+        422 did not) and whose result the workflow checked (an expected status or value)."""
         from besser.spec_driven_agent.validation.api_probe import request_validation_refusal
 
         revision = self._workspace_revision()
-        passed = [record["report"] for record in self._api_scenarios.values()
+        passed = [record for record in self._api_scenarios.values()
                   if record["revision"] == revision and record["report"].get("status") == "passed"]
         # A build verdict is keyed (folder, frontend revision, install markers, script); None is a pass.
         frontend = self._frontend_revision()
@@ -6226,8 +6226,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "frontend_build": ("passed" if any(verdict is None for verdict in builds) else "failed" if builds
                                else "not_run" if self._has_frontend_files() else "none"),
             "exercised": {(str(response.get("method", "")).upper(), str(response.get("path", "")))
-                          for report in passed for response in report.get("responses") or []
+                          for record in passed for response in record["report"].get("responses") or []
                           if isinstance(response, dict) and response.get("path")
+                          and _asserted(record["scenario"], response)
                           and not request_validation_refusal(response)},
             "workflows_passed": len(passed),
         }
@@ -6842,6 +6843,14 @@ def _citation_outcome(verdicts: list[dict], checked: list[dict]) -> dict:
             reason = _check_reason(str(item.get("note") or ""))[1:-1]
             failures[str(item.get("id"))] = item.get(_requirements_ledger.EVIDENCE_UNLOCATED) or reason[:120]
     return {"citations": {"claimed": len(claimed), "verified": len(claimed) - len(failures)}, "failures": failures}
+
+
+def _asserted(scenario: dict, response: dict) -> bool:
+    """The workflow step behind ``response`` checked its result: an expected status or value."""
+    requests = scenario.get("requests") if isinstance(scenario, dict) else None
+    index = response.get("index")
+    request = requests[index] if isinstance(requests, list) and type(index) is int and 0 <= index < len(requests) else None
+    return isinstance(request, dict) and ("expected_status" in request or bool(request.get("expected_fields")))
 
 
 def _judge_outcome(requirements: list[dict], verdicts: list[dict] | None) -> dict:

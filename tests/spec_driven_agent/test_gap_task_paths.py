@@ -155,3 +155,14 @@ DOTTED_WORKSPACE = WORKSPACE + [".github/workflows/ci.yml", "web_app/backend/.en
 ])
 def test_repair_rewrites_whole_paths_only(task, expected):
     assert _resolve_task_paths([task], DOTTED_WORKSPACE) == [expected]
+
+
+def test_a_glob_is_not_read_as_a_missing_file():
+    """Live run (new_year_resolution_tracker, 8.10.1): "the routers/*_methods.py
+    files" was read as a file ``_methods.py``. The task was told that file does not
+    exist and to create it if needed, and the item named a file no edit could touch."""
+    from besser.spec_driven_agent.planning.gap_analyzer import task_paths
+
+    task = "Add docstrings to every handler across the routers/*_methods.py files."
+    assert task_paths(task) == []
+    assert _resolve_task_paths([task], WORKSPACE) == [task]

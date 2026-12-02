@@ -696,6 +696,35 @@ def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator)
     assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.run_id)
 
 
+def test_a_cancelled_edit_leaves_the_requirements_and_open_items_of_its_seed_as_they_were(tmp_path, orchestrator):
+    """A cancelled edit recorded an empty requirement ledger and closed every open item of its seed
+    unchecked, so the next edit started from nothing and reported its own two requirements only."""
+    base_dir = _make_base_dir(tmp_path)
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    requirements = [{"id": 1, "text": "Orders list their items", "kind": "data", "status": "missing"}]
+    open_items = [{"id": "oi-0123456789ab", "kind": "requirement", "state": "not_met",
+                   "what": "Orders list their items", "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    recipe.update({"instructions": "build the shop", "requirements": requirements, "open_items": open_items})
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    _Orchestrator.stop_reason = "cancelled"
+    runner, run = _modify_from(tmp_path, base_dir)
+    assert run["outcome"] == "cancelled"
+
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        written = json.load(fh)
+    assert written["open_items"] == open_items
+    carried = {"instructions": "build the shop", "requirements": requirements}
+    assert written[runner_module.CARRIED_REQUIREMENTS] == carried
+
+    # A cancelled edit of a cancelled edit still carries the last ledger that was not cancelled.
+    runner, _ = _modify_from(tmp_path, runner.temp_dir, "e" * 32)
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        written = json.load(fh)
+    assert written[runner_module.CARRIED_REQUIREMENTS] == carried and written["open_items"] == open_items
+
+
 def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(tmp_path, orchestrator):
     """Review of 66d22b100: completed_unverified with 0 changed files became no_change, and
     BESSER_GENERATION.md lost its '- Not verified:' line."""

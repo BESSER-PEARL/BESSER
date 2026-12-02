@@ -142,6 +142,24 @@ def run(tmp_path, monkeypatch):
     return SimpleNamespace(orch=orch, root=tmp_path, answers=answers, calls=calls, client=client)
 
 
+def test_an_edit_after_a_cancelled_edit_continues_the_ledger_before_the_cancel(tmp_path):
+    """The cancelled edit's recipe held no requirement, so the next edit (the same request sent again)
+    judged only its own two requirements and reported the run completed against them."""
+    from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS
+    _seed(tmp_path, previous=[], instructions=EXPORT)
+    recipe_path = tmp_path / ".besser_recipe.json"
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    recipe[CARRIED_REQUIREMENTS] = {"instructions": ORIGINAL, "requirements": PREVIOUS}
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+    client = _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False})
+    orch = _orchestrator(tmp_path, client, instructions=EXPORT)
+
+    orch._extract_requirements(EXPORT)
+
+    assert orch._previous_instructions == ORIGINAL
+    assert [item["text"] for item in orch._requirements] == [*(item["text"] for item in PREVIOUS), NEW["text"]]
+
+
 def _fix_the_reported_error(root):
     _write(root, "backend/routers/orders.py", ORDERS_PY.replace(
         "    if order.quantity < 1:", "    if order.quantity is None:\n        raise HTTPException(422)\n"

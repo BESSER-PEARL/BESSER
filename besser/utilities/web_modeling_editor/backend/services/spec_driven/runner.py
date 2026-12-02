@@ -81,7 +81,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
-from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, NO_RULES_STATED
+from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS, COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
@@ -989,9 +989,15 @@ _MAX_OPEN_ITEM_CHARS = 200
 _OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run")
 
 
-def _recipe_open_items(workspace: str) -> Any:
+def _recipe_ledgers(workspace: str) -> tuple[Any, Optional[dict]]:
+    """The recipe's ``open_items``, and its requirements with the request they answer (those it
+    carries when it is a cancelled edit's)."""
     recipe = read_run_json(os.path.join(workspace, RECIPE_FILENAME))
-    return recipe.get("open_items") if isinstance(recipe, dict) else None
+    if not isinstance(recipe, dict):
+        return None, None
+    carried = recipe.get(CARRIED_REQUIREMENTS)
+    return recipe.get("open_items"), carried if isinstance(carried, dict) else {
+        "instructions": recipe.get("instructions"), "requirements": recipe.get("requirements")}
 
 
 def _unlisted_blockers(recipe: dict) -> list[VerificationItem]:
@@ -1519,6 +1525,7 @@ class SmartGenerationRunner:
         self._attribution_ok = True
         # The seed recipe's ``open_items``, which this run's recipe carries on.
         self._seed_open_items: Any = None
+        self._seed_requirements: Optional[dict] = None
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
@@ -1801,7 +1808,8 @@ class SmartGenerationRunner:
                         self._seeded = True
                         self._facts.mode_reason = run_record.EDIT
                         self._facts.seed_source = self._seed_source(base_entry, base_dir)
-                        self._seed_open_items = await self._runtime.run_blocking(_recipe_open_items, self.temp_dir)
+                        self._seed_open_items, self._seed_requirements = await self._runtime.run_blocking(
+                            _recipe_ledgers, self.temp_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
                         status = await self._runtime.run_blocking(self._seed_attribution)
@@ -3047,9 +3055,13 @@ class SmartGenerationRunner:
             agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
         # Without the report's states nothing is known closed: the seed's ledger stays as it was.
+        # A cancelled edit checked nothing to the end, so it leaves both of its seed's ledgers as they were.
+        cancelled = self._seeded and self._facts.stopped_by == run_record.CANCELLED
         recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
                                                   self._seed_open_items, self.run_id)
-                                if states is not None else self._seed_open_items)
+                                if states is not None and not cancelled else self._seed_open_items)
+        if cancelled and self._seed_requirements is not None:
+            recipe[CARRIED_REQUIREMENTS] = self._seed_requirements
         recipe["besser_version"] = get_besser_version()
         # The in-memory recipe missed the scrub of the files above: redact it here, the
         # last step before it is written, and keep the server's paths out of it.

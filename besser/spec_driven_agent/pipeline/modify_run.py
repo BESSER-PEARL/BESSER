@@ -57,6 +57,7 @@ from besser.spec_driven_agent.planning.target import (
 from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
 from besser.spec_driven_agent.run_recap import (
+    CARRIED_REQUIREMENTS,
     NO_REQUEST,
     load_recipe,
     MAX_RUNS,
@@ -703,6 +704,8 @@ class ModifyRunMixin:
         ``previous_run_verdicts``), and its request; None without a ledger or a recorded one.
         Best-effort: the recipe can come from a repository anyone edited."""
         recipe = load_recipe(self.output_dir)
+        carried = recipe.get(CARRIED_REQUIREMENTS) if isinstance(recipe, dict) else None
+        recipe = carried if isinstance(carried, dict) else recipe  # a cancelled seed: the ledger before it
         recorded = recipe.get("requirements") if isinstance(recipe, dict) else None
         if not self.enable_requirements_ledger or not isinstance(recorded, list) or not recorded:
             return None

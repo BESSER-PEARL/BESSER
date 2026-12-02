@@ -793,12 +793,12 @@ def _parse_nn_buml_ast(content: str, nn_module):
             for a in node.args:
                 if isinstance(a, ast.Starred):
                     raise ValueError(
-                        "Positional *args unpacking is not supported in NN BUML."
+                        "Positional *args unpacking is not supported in NN BUML; pass arguments explicitly."
                     )
             for kw in node.keywords:
                 if kw.arg is None:
                     raise ValueError(
-                        "**kwargs unpacking is not supported in NN BUML."
+                        "**kwargs unpacking is not supported in NN BUML; pass keyword arguments explicitly."
                     )
             args = [_eval(a, env) for a in node.args]
             kwargs = {kw.arg: _eval(kw.value, env) for kw in node.keywords}

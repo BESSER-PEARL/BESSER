@@ -210,3 +210,13 @@ def test_builder_output_roundtrips_through_ast_parser(tmp_path):
     assert "LinearLayer" in node_types
     assert "FlattenLayer" in node_types
     assert "Configuration" in node_types
+
+
+@pytest.mark.parametrize("call, hint", [
+    ("LinearLayer(*a)", "pass arguments explicitly"),
+    ("LinearLayer(**a)", "pass keyword arguments explicitly"),
+])
+def test_unpacking_in_a_constructor_says_how_to_fix_it(call, hint):
+    source = f"from besser.BUML.metamodel.nn import NN, LinearLayer\na = []\nlayer_0 = {call}\n"
+    with pytest.raises(ValueError, match=hint):
+        nn_buml_to_json(source)

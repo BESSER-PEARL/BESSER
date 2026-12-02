@@ -88,8 +88,8 @@ A deployment's file names only what differs from the default:
   dialog, which preselects it for ``pia`` and ``local``); without one, the
   built-in default in the table below applies, and a gateway uses its first
   model. The model marked ``"planning": true`` serves the provider's planning
-  calls (see `The planning model`_); a deployment file that replaces a
-  provider's entry must mark it again, or that provider plans on its main model.
+  calls (see `The planning model`_); without one, the built-in planning model
+  applies (``claude-haiku-4-5``, ``gpt-6-luna``, ``mistral-small-latest``).
 - ``base_url`` makes the provider a **gateway**: its runs go to that
   OpenAI-compatible endpoint, which the server resolves, so the browser never
   holds the host. A request for a gateway carries no ``base_url`` and is not
@@ -312,9 +312,10 @@ The cheap **planning** call (the *gap* phase, see :doc:`how_it_works`) uses the
 small sibling model above rather than the main one, so planning never costs
 more than it needs to. The sibling is the model the catalog marks
 ``"planning": true`` for the run's provider (``openai``'s for a gateway or the
-sponsored tier); the public default marks the ones in the table above, and a
-provider with none marked plans on its main model, which the server log says
-once as a warning. Cheap routing is skipped when it would not help or would
+sponsored tier); the public default marks the ones in the table above. A
+catalog that marks none for a provider keeps its built-in cheap model:
+``claude-haiku-4-5`` on Anthropic, ``gpt-6-luna`` on OpenAI,
+``mistral-small-latest`` on Mistral. Cheap routing is skipped when it would not help or would
 not work: when the main model is already on the cheap tier (a ``haiku`` model
 on Anthropic, a ``mini`` / ``nano`` / ``luna`` model on OpenAI, a ``small``
 model on Mistral), and — on the OpenAI-compatible providers — when the model

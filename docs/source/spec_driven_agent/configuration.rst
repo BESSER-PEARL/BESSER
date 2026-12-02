@@ -100,8 +100,8 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   extraction and judging, a modify run's model sync), on every provider, the free tier included. Set it to ``primary`` (any
   case) to plan on the main model instead — necessary behind a gateway that
   does not serve the cheap sibling. Read at each call. Without it, the model
-  catalog's ``"planning": true`` model of the provider is used (see
-  :doc:`models`).
+  catalog's ``"planning": true`` model of the provider is used, else the
+  built-in one (see :doc:`models`).
 - ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL`` (**off**) -- Permit a request to carry
   its own OpenAI-compatible ``base_url``. Having the server open a
   user-supplied URL is an SSRF surface, so this is meant for local or

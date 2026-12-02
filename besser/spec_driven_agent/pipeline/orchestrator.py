@@ -4952,12 +4952,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         files = _requirements_ledger._source_files(self.output_dir)
         checked = {item["id"]: item for item in self._requirement_verdicts}
         first = dict(checked)
+        # The files named first, then those the requirement is about by the app's structure.
+        structure = _requirements_ledger.structural_files(self.output_dir)
         focus = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
-                       *_requirements_ledger.cited_paths(checked[rid].get("evidence"))] for rid in sorted(unknown_ids)}
+                       *_requirements_ledger.cited_paths(checked[rid].get("evidence")),
+                       *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in sorted(unknown_ids)}
         replacements: dict[int, dict] = {}
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
             focus_paths = _requirements_ledger.focus_paths_in_turn(list(focus.values()))
-            shown_files = _requirements_ledger.resolved_focus_paths(files, focus_paths)
+            shown_files = _requirements_ledger.resolved_focus_paths(
+                _requirements_ledger._source_files(self.output_dir, structural=True), focus_paths)
             focused_digest, gaps, shown = _requirements_ledger.build_app_digest_details(
                 self.output_dir, focus_paths=focus_paths)
             to_rejudge = [item for item in requirements if item["id"] in focus]

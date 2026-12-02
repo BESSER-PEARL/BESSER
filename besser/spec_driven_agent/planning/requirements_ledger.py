@@ -1092,19 +1092,22 @@ def _changed_regions(compacted: str, generated: str, rel: str = "") -> str:
     return "\n".join(parts)
 
 
-def _source_files(output_dir: str) -> dict[str, str]:
+def _source_files(output_dir: str, *, structural: bool = False) -> dict[str, str]:
     """Only application source, never run logs/recipes, vendored or minified
     code or an escaped symlink. ``public/`` stays: an Express app serves its own
-    browser code from there."""
+    browser code from there. ``structural`` adds what only a focused digest shows:
+    the tests, and the HTML templates of a server-rendered app."""
     base = Path(output_dir).resolve()
+    skipped = _DIGEST_SKIP_DIRS - _TEST_DIRS if structural else _DIGEST_SKIP_DIRS
     files: dict[str, str] = {}
     for root, dirs, names in walk_plain(base):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _DIGEST_SKIP_DIRS
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skipped
                    and not (Path(root) == base and d in _ARTIFACT_ROOT_DIRS)]
         for name in names:
             source = Path(root, name)
-            if (name.startswith(".") or not _is_judged_source(source) or _TEST_SOURCE_NAME.search(name)
-                    or _MINIFIED_NAME_RE.search(name)):
+            template = structural and source.suffix.lower() == ".html" and _TEMPLATES_DIR in source.parent.parts
+            if (name.startswith(".") or not (_is_judged_source(source) or template)
+                    or (_TEST_SOURCE_NAME.search(name) and not structural) or _MINIFIED_NAME_RE.search(name)):
                 continue
             try:
                 if not source.resolve().is_relative_to(base) or not source.is_file():
@@ -1113,6 +1116,49 @@ def _source_files(output_dir: str) -> dict[str, str]:
                 continue
             files[source.relative_to(base).as_posix()] = str(source)
     return files
+
+
+_TEST_DIRS = frozenset({"tests", "test", "__tests__"})
+_TEMPLATES_DIR = "templates"
+_STATIC_DIR = "static"
+# A file that declares the app's routes: mounted routers, a router of pages, URL patterns.
+_ROUTING_RE = re.compile(r"\binclude_router\(|<Route\b|\bcreate(?:Browser|Hash|Memory)?Router\(|\burlpatterns\s*=|"
+                         r"@\w+\.route\(")
+
+
+def _is_test_path(rel: str) -> bool:
+    parts = rel.replace("\\", "/").strip("/").split("/")
+    return bool(_TEST_DIRS & set(parts[:-1])) or bool(_TEST_SOURCE_NAME.search(parts[-1]))
+
+
+def structural_files(output_dir: str) -> dict[str, list[str]]:
+    """The files a requirement can be about by the app's structure, not by a citation:
+    ``tests``; ``pages``, the templates and static files of a server-rendered app (one with
+    HTML templates); ``routing``, the source files that declare its routes."""
+    files = _source_files(output_dir, structural=True)
+    tests = sorted(rel for rel in files if _is_test_path(rel))
+    templates = sorted(rel for rel in files if rel.lower().endswith(".html") and rel not in tests)
+    pages = templates + sorted(rel for rel in files if templates and _STATIC_DIR in rel.split("/")[:-1]
+                               and rel not in tests)
+    routing = []
+    for rel, full in sorted(files.items()):
+        if rel in tests or rel.lower().endswith(".html") or _is_stylesheet(rel):
+            continue
+        try:
+            if _ROUTING_RE.search(Path(full).read_text(encoding="utf-8", errors="ignore")):
+                routing.append(rel)
+        except OSError:
+            continue
+    return {"tests": tests, "pages": pages, "routing": routing}
+
+
+def structural_focus(verdict: dict, structure: dict[str, list[str]]) -> list[str]:
+    """What a re-judge of ``verdict`` is shown besides the files it names: the tests when it
+    cites nothing or names a test, then the pages and the routing files (:func:`structural_files`)."""
+    named = [*verdict.get("inspection_paths", []), *cited_paths(verdict.get("evidence"))]
+    cites = any(path for path in cited_paths(verdict.get("evidence")))
+    tests = structure["tests"] if not cites or any(_is_test_path(str(path)) for path in named) else []
+    return [*tests, *structure["pages"], *structure["routing"]]
 
 
 def judged_source_fingerprint(output_dir: str) -> str:
@@ -1242,7 +1288,8 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
                              ) -> tuple[str, frozenset[str], frozenset[str]]:
     """:func:`build_app_digest_and_gaps`, and the files the digest shows (a focused one
     always shows the schema files too)."""
-    files = _source_files(output_dir)
+    # A focused digest can show what the whole-app one never does (structural_files).
+    files = _source_files(output_dir, structural=bool(focus_paths))
     baselines = _generator_baselines(output_dir, files)
     shares = _written_shares(output_dir, files, baselines)
     focused = set(resolved_focus_paths(files, focus_paths))

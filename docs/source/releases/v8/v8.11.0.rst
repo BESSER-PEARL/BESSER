@@ -434,6 +434,26 @@ Fixes
   triggers a shortcut, and Cmd+S, P and D no longer open the browser's own
   dialog behind the editor's
   (`WME #319 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/319>`_).
+* **Diagrams keep their zoom and position.** A class, object, state machine,
+  agent, user, BPMN, component or deployment diagram keeps its zoom and scroll
+  position when you switch tabs or come back from the GUI, quantum or knowledge
+  graph editor. The view is kept for the browser session, not across a reload
+  (`WME #322 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/322>`_).
+* **Deploying to Render.** A deploy of a project already saved on GitHub no
+  longer fails because the repository name is taken: it proposes the project's
+  own repository when the signed-in user owns it. After a first deploy the
+  result shows a link to the app or agent, which goes live a few minutes after
+  the blueprint is applied on Render
+  (`WME #322 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/322>`_,
+  `#860 <https://github.com/BESSER-PEARL/BESSER/pull/860>`_).
+* **The assistant drawer.** *See GUI* closes the drawer, so the GUI editor it
+  opens is visible, and the status no longer says "Connecting..." while the
+  assistant is connected
+  (`WME #322 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/322>`_).
+* **A button's label shown twice.** A GUI button saved with both its own text
+  and a text element inside it got its label twice in the generated app. The
+  label is now read once, also for projects already saved that way
+  (`#860 <https://github.com/BESSER-PEARL/BESSER/pull/860>`_).
 * **Smaller fixes.** The SQL generator writes its DDL as UTF-8, so a class
   named "Bücher" no longer breaks on Windows; a CNOT converts back as the
   editor draws it; a project whose owner contains "PROJECT DEFINITION" imports

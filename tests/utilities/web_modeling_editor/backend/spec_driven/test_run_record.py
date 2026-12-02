@@ -919,3 +919,28 @@ def test_a_run_records_its_usage_per_phase(orchestrator):
     assert set(run["phase_usage"]["select"]) == {"api_calls", "input_tokens", "output_tokens",
                                                  "cache_creation_tokens", "cache_read_tokens",
                                                  "estimated_cost_usd"}
+
+
+def test_the_packaging_readme_rewrite_follows_a_renamed_project(tmp_path, monkeypatch):
+    """Review of ef9f2fe9a: the README BESSER wrote kept the previous project name after a rename."""
+    from besser.spec_driven_agent.repair.scaffold_repair import ensure_run_instructions
+    from tests.spec_driven_agent.test_run_instructions import _backend
+
+    class _Seeded(_Orchestrator):
+        _seed_app_name = "Order Desk"
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Seeded)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    base_dir = _make_base_dir(tmp_path)
+    _backend(type(tmp_path)(base_dir))
+    ensure_run_instructions(base_dir, app_name="Order Desk")
+    request = _build_request(mode="modify", base_run_id="a" * 32)
+    request.project.name = "Order Hub"
+    asyncio.run(current_runtime().registry.put("a" * 32, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(request, runtime=current_runtime(), base_run_id="a" * 32, mode="modify")
+    _run(runner)
+
+    with open(os.path.join(runner.temp_dir, "README.md"), encoding="utf-8") as fh:
+        assert fh.readline().strip() == "# Order Hub"

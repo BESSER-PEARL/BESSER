@@ -792,6 +792,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # recipe) so the inventory / new recipe frame the run correctly.
         self._modify_mode: bool = False
         self._seed_generator_used: str | None = None
+        # The app name the seed run recorded: the README heading BESSER wrote then.
+        self._seed_app_name: str = ""
         # Unresolved blockers carried over from the seed run's recipe
         # (modify() only). A modify run must pay down the seed's known
         # debt, not just layer new edits on top of it — otherwise every
@@ -3812,7 +3814,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Write the frontend build configuration and run instructions; their lines are the harness's."""
         project_name = (self._source_project_export or {}).get("name") or ""
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
-            repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name)
+            repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
+                                               previous_app_name=self._seed_app_name)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 

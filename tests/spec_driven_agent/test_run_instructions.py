@@ -227,3 +227,46 @@ def test_a_readme_with_the_neutral_name_takes_the_project_s_name(tmp_path):
 
     ensure_run_instructions(str(root), app_name="Order Desk")
     assert (root / "README.md").read_text(encoding="utf-8").splitlines()[0] == "# Order Desk"
+
+
+def _readme_named(root, name):
+    _backend(root)
+    ensure_run_instructions(str(root), app_name=name)
+    return root / "README.md"
+
+
+def test_renaming_the_project_renames_the_readme_the_previous_run_wrote(tmp_path):
+    """Review of ef9f2fe9a: every heading other than the neutral one was kept, so renaming the
+    project in the editor no longer renamed the README BESSER owns."""
+    readme = _readme_named(tmp_path, "Order Desk")
+
+    assert ensure_run_instructions(str(tmp_path), app_name="Order Hub", previous_app_name="Order Desk") == [
+        "README.md"]
+    assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Order Hub"
+
+
+def test_a_heading_someone_edited_stays_when_the_project_is_renamed(tmp_path):
+    readme = _readme_named(tmp_path, "Order Desk")
+    readme.write_text(readme.read_text(encoding="utf-8").replace("# Order Desk", "# Desk Pro", 1), encoding="utf-8")
+
+    ensure_run_instructions(str(tmp_path), app_name="Order Hub", previous_app_name="Order Desk")
+    assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Desk Pro"
+
+
+def test_an_edit_run_passes_the_name_its_seed_recorded_to_the_readme_rewrite(tmp_path):
+    """The orchestrator reads the seed's app name and its build repair renames the README with the project."""
+    import json
+
+    from tests.spec_driven_agent.test_phase3_toolchain import _build_orchestrator
+
+    orch = _build_orchestrator(tmp_path)
+    root = type(tmp_path)(orch.output_dir)
+    readme = _readme_named(root, "Order Desk")
+    (root / ".besser_recipe.json").write_text(json.dumps({"run": {"app_name": {
+        "name": "Order Desk", "source": "project"}}}), encoding="utf-8")
+    orch._seed_generator_files_from_recipe()
+    orch._source_project_export = {"name": "Order Hub"}
+
+    orch._repair_build_configuration()
+
+    assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Order Hub"

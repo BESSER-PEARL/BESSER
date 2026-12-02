@@ -919,7 +919,7 @@ def _compose_readme(output_dir: str, app_name: str):
         vite_note=_COMPOSE_VITE_NOTE if "VITE_API_URL" in _read_text(found[0]) else "")
 
 
-def ensure_run_instructions(output_dir: str, app_name: str = "") -> list:
+def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "") -> list:
     """A README at the output root saying how to run what was generated.
 
     Shapes, from the files delivered: the backend + Vite frontend deployed by
@@ -928,14 +928,17 @@ def ensure_run_instructions(output_dir: str, app_name: str = "") -> list:
     ``README_MARKER`` is BESSER's and is rewritten when the output changes (a
     later run adds a frontend), or removed when no shape fits any more; any
     other README is the user's and is never touched. Returns what it changed.
+    ``previous_app_name`` is the name the previous run gave the app, when known.
     """
     path = _root_readme(output_dir)
     existing = _read_text(path) if path is not None else ""
     if path is not None and README_MARKER not in existing:
         return []
-    # Its heading is the app's current name: an edit that renames the app renames it there.
+    # A heading other than the one BESSER wrote last (neutral or the previous name) was edited and stays;
+    # BESSER's own follows the project's current name.
     heading = _README_HEADING_RE.match(existing)
-    if heading and heading.group(1).strip() != NEUTRAL_APP_NAME:
+    written_by_besser = (NEUTRAL_APP_NAME, readable_name(previous_app_name)[:_MAX_TITLE_CHARS].rstrip())
+    if heading and heading.group(1).strip() not in written_by_besser:
         app_name = heading.group(1).strip()
     text = (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
             or _backend_readme(output_dir, app_name))
@@ -982,7 +985,7 @@ def rewritten_build_scripts(output_dir: str) -> dict:
     return rewritten
 
 
-def ensure_frontend_scaffold(output_dir: str, app_name: str = "") -> list:
+def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_name: str = "") -> list:
     """Make an LLM-authored React frontend actually render, deterministically.
 
     Writes the build configuration the frontend checklist never asks for: a
@@ -994,7 +997,7 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "") -> list:
 
     Idempotent, and never overwrites an existing Vite config, Dockerfile,
     ``.dockerignore``, compose file or README - a project that already has one keeps it.
-    ``app_name`` is the project's name, for the README title.
+    ``app_name`` is the project's name, for the README title; ``previous_app_name`` the previous run's.
     Returns one description per repair, for the run log.
     """
     repairs: list = []
@@ -1020,5 +1023,5 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "") -> list:
 
         repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
     repairs.extend(_ensure_dockerignores(output_dir))
-    repairs.extend(ensure_run_instructions(output_dir, app_name))
+    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name))
     return repairs

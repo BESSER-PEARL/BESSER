@@ -536,8 +536,9 @@ shapes, such as a backend beside a frontend of another framework, or an entry
 file Python cannot import by name. The README BESSER writes ends with an HTML
 comment line saying so: a later run rewrites that README to match its output (a
 modify run that adds a frontend gets the two-service README) and removes it when
-no shape fits any more. A README without that line is the user's and is never
-touched. The *This run* section then points to the README.
+no shape fits any more. Its heading follows the project's name, unless it was
+edited after the previous run wrote it. A README without that line is the user's
+and is never touched. The *This run* section then points to the README.
 
 Every ``BESSER_LLM_*`` switch named above is collected in
 :doc:`configuration`.

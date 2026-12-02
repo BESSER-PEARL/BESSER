@@ -789,6 +789,10 @@ class ModifyRunMixin:
         if not isinstance(recipe, dict):
             return
         self._seed_generator_used = recipe.get("generator_used")
+        run = recipe.get("run")
+        app_name = run.get("app_name") if isinstance(run, dict) else None
+        name = app_name.get("name") if isinstance(app_name, dict) else None
+        self._seed_app_name = name if isinstance(name, str) else ""
         self._seed_target = self.target = Target.from_payload(recipe.get("target"))
         if isinstance(recipe.get("routed_stack"), str):
             self._routed, self._unsupported_stack = True, recipe["routed_stack"]

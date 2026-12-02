@@ -2980,7 +2980,9 @@ class SmartGenerationRunner:
         # deterministically before anything leaves the workspace — the same
         # tree feeds the download zip and the GitHub push.
         try:
-            frontend_repairs = ensure_frontend_scaffold(result_path, app_name=self.request.project.name)
+            frontend_repairs = ensure_frontend_scaffold(
+                result_path, app_name=self.request.project.name,
+                previous_app_name=getattr(self._t_orchestrator, "_seed_app_name", ""))
             if frontend_repairs:
                 logger.info(
                     "spec-driven run %s frontend scaffold repairs: %s",

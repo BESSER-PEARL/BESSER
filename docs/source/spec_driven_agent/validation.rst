@@ -147,6 +147,17 @@ that was already broken is never refused, so it can be repaired.
   error body too). A ``fetch`` method is the options object's own top-level
   ``method``, wherever it is written. The same finding is attached to the
   write that introduces it.
+
+  A generated ``MethodButton`` is checked against the handler of the method
+  it calls as well (``validation/method_parameters.py``, Phase 3 only). The
+  button sends a scalar for every parameter: the id of the selected record for
+  a parameter typed by a class (a lookup), an enum's value, or a form field's
+  value. A handler taking the generated ``params: dict = Body(embed=True)`` is
+  reported when, on every call, it refuses one of those keys unless it is a
+  dict or list (``if not isinstance(entry, dict): raise ...``) or reads it as a
+  mapping (``entry["date"]``, ``entry.get(...)``) with no type test on it
+  anywhere in the handler. A use inside a branch, and a handler with a typed
+  (Pydantic) body, are not read.
 - ``ruff`` lint, limited to defects that break at runtime (syntax errors, undefined
   names, redefinitions, repeated dict keys, invalid format strings and comparisons,
   ``raise NotImplemented``, a value returned from ``__init__``, a non-string in

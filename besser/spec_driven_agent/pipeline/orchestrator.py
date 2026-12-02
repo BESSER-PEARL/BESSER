@@ -3335,6 +3335,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         except Exception as exc:
             logger.warning("API call shape validation failed", exc_info=True)
             raw.append(_check_did_not_run("the API call shape check", f"it crashed: {type(exc).__name__}"))
+        try:
+            from besser.spec_driven_agent.validation.method_parameters import collect_method_parameter_issues
+
+            raw.extend(collect_method_parameter_issues(self.output_dir))
+        except Exception as exc:
+            logger.warning("Method parameter validation failed", exc_info=True)
+            raw.append(_check_did_not_run("the method parameter check", f"it crashed: {type(exc).__name__}"))
         # Only a finding that PROVES the app cannot boot may skip the probe.
         # Skipping on any static finding (a frontend field, a schema mismatch)
         # means a weak model, which always leaves something static behind,

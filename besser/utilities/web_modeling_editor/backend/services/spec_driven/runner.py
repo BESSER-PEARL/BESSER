@@ -950,7 +950,7 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
     if gaps is None:
         gaps = [(gap.get("check"), gap.get("reason")) for gap in run.get("not_verified") or [] if isinstance(gap, dict)]
-    if verdicts and not (recipe.get("api_scenarios") or []):
+    if verdicts and not (recipe.get("api_scenarios") or []) and not run.get("workflows_run"):
         not_verified.append(_item(
             "check", "", "runtime behaviour of the delivered app",
             why=(run_record.not_checkable(gaps) or "no API workflow was run against it")

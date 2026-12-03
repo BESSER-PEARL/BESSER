@@ -385,3 +385,28 @@ def test_a_dropped_checklist_item_does_not_retire_the_workflow_of_a_file_that_we
 
     [issue] = orch._validation_issues
     assert issue.message.startswith("regression to confirm: api scenario add-book")
+
+
+_CREATED_AND_READ = {"status": "passed", "boot": "ok", "backend": "backend", "responses": [
+    {"method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": "Dune"}},
+    {"method": "GET", "path": "/book/1/", "status": 200, "json": {"id": 1, "title": "Dune"}}]}
+
+
+def test_a_replayed_workflow_that_created_a_record_settles_the_create_the_probe_could_not_try(
+        tmp_path, monkeypatch):
+    """The probe could not build a create and listed it as not tested, while a workflow this edit
+    replayed on the delivered tree created and read that record."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    other = ("runtime unverified: create unverified: backend: POST /author/ - no request could be "
+             "constructed; unresolved related IDs")
+    orch._validation_issues = [
+        ValidationIssue("warning", "runtime unverified: create unverified: backend: POST /book/ - no request "
+                                   "could be constructed; unresolved related IDs"),
+        ValidationIssue("warning", other)]
+    _replayed(monkeypatch, _CREATED_AND_READ)
+
+    orch._modify_end_checks()
+
+    assert [issue.message for issue in orch._validation_issues] == [other]

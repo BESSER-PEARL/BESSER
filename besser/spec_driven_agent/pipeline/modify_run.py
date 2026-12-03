@@ -110,6 +110,10 @@ MODEL_SYNC_ERRORS = {
 }
 
 
+# A create the probe could not try (Phase 3 re-prefixes it): its backend and route.
+_CREATE_NOT_TRIED = re.compile(r"(?:runtime unverified: )?create unverified: (.+?): POST (\S+) -")
+
+
 # What model sync never changes: it only adds the classes, the attributes of existing classes
 # and the literals of existing enumerations the request implies.
 MODEL_SYNC_NOT_COVERED = ("associations", "new_enumerations", "changes_to_existing_elements", "gui",
@@ -544,6 +548,25 @@ class ModifyRunMixin:
             logger.warning("Modify run: %s", message[:300])
             self._validation_issues.append(ValidationIssue("warning", message))
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+        self._settle_creates_replayed()
+
+    def _settle_creates_replayed(self) -> None:
+        """Drop each create the probe could not try that a replayed workflow created and read back
+        on the delivered tree, as a ``test_api`` workflow of this run settles it."""
+        from besser.spec_driven_agent.planning.mutation_inventory import route_serves
+        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
+
+        confirmed = {(record["report"].get("backend"), path) for record in self._replayed_seed_workflows
+                     for path in confirmed_create_paths(record["report"])}
+        if not confirmed:
+            return
+
+        def settled(issue) -> bool:
+            match = _CREATE_NOT_TRIED.match(issue.message)
+            return bool(match) and any(backend == match.group(1) and route_serves(match.group(2), path)
+                                       for backend, path in confirmed)
+
+        self._validation_issues = [issue for issue in self._validation_issues if not settled(issue)]
 
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed

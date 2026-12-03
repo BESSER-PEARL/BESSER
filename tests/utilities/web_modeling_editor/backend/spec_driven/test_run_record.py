@@ -874,6 +874,15 @@ def test_the_section_counts_the_workflows_that_ran_against_the_app():
                                   request_chars=1)["workflows_run"] == 0
 
 
+def test_the_workflows_an_edit_replayed_on_the_delivered_tree_ran_against_the_app():
+    """An edit that replayed the previous version's passing workflows said no test workflow ran."""
+    orchestrator = SimpleNamespace(_api_scenarios={}, _replayed_seed_workflows=[
+        {"scenario": {}, "report": {"status": "passed"}, "revision": "r"}])
+    section = run_record.run_section(run_record.RunFacts(), orchestrator, provider="openai", models=[],
+                                     request_chars=1)
+    assert section["workflows_run"] == 1
+
+
 def test_the_section_splits_tokens_and_cost_by_phase(monkeypatch):
     """Run e7f2b1ad's recipe had one usage total: which phase spent its $0.30 (the requirement
     judge in validation, on the planning model) could only be read off the event stream."""

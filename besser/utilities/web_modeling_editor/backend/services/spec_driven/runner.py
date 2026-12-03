@@ -71,15 +71,19 @@ from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.requirements_ledger import (
     ABSENCE_KIND,
+    CHANGED_EARLIER_PREFIX,
     CHANGED_LATER,
+    CHANGED_LATER_PREFIX,
     EVIDENCE_REFUTED,
+    EXTRACTION_RETURNED_NOTHING,
     INHERITED,
     NOT_PROVABLE,
+    RETIRED_IN_RUN,
     render_evidence,
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
-from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, NO_RULES_STATED
+from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS, COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
@@ -102,11 +106,10 @@ from besser.utilities.provenance import (
     write_generation_provenance,
 )
 from besser.spec_driven_agent.validation.user_wording import (
-    Finding, not_checked, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
+    Finding, exposes_accounts, not_checked, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
-    RUNTIME_NOT_CHECKABLE,
     _classify_issue,
     is_completion_issue,
     is_configured_off,
@@ -364,6 +367,9 @@ _UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:
 # is a test the agent wrote for its own code, not a rule the user stated: when it fails, the test or the
 # app may be wrong, so it is a result to look at, not a rule shipped unenforced.
 _UNCONFIRMED = "the check could not confirm it in the delivered code"
+# The request's requirements came back empty twice: not a sign that it stated none.
+_NOT_EXTRACTED = ("The requirements of your request could not be extracted, so the result was not checked "
+                  "against them")
 # The ``why`` of a requirement whose cited code the check found is not an implementation of it.
 _UNSUPPORTED = "the code the check was pointed at does not do this"
 # A modify run's requirement the previous run had also left unmet.
@@ -460,35 +466,59 @@ def _run_status(exited_cleanly: bool, stop_reason: Optional[str]) -> ExecutionSt
             "timeout": ExecutionStatus.TIMED_OUT}.get(stop_reason or "", ExecutionStatus.FAILED)
 
 
-def run_changes(recipe: dict) -> dict:
-    """The ``DoneEvent`` fields that say what a run changed, read from its recipe."""
+def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
+    """The ``DoneEvent`` fields that say what a run changed, read from its recipe; ``unchanged``
+    are files the run delivers as it found them, whatever wrote to them meanwhile."""
     history = recipe.get("history") or []
     mode = (history[-1] if history and isinstance(history[-1], dict) else {}).get("mode")
     # Distinct files: successful edit calls (a failed or refused one changed nothing, a
-    # rollback discarded a rolled-back one) and the files the model change regeneration
-    # wrote, merged, moved or removed.
+    # rollback discarded a rolled-back one), the files a shell command changed and the files
+    # the model change regeneration wrote, merged, moved or removed.
     edited = {
         (call.get("input") or {}).get("path")
         for call in recipe.get("tool_calls") or []
         if isinstance(call, dict) and call.get("tool") in _FILE_CHANGE_TOOLS
         and call.get("success") is not False and not call.get("rolled_back")
     }
-    regenerated = recipe.get("regenerated_files")
+    regenerated, shell = recipe.get("regenerated_files"), recipe.get("shell_edited_files")
     changed = sorted(path for path in edited | set(regenerated if isinstance(regenerated, list) else [])
-                     if isinstance(path, str))
+                     | set(shell if isinstance(shell, list) else [])
+                     if isinstance(path, str) and path not in unchanged)
     model_change = recipe.get("model_change") or {}
     return {
         "mode": "modify" if mode == "modify" else "create",
         "changedFiles": changed[:_MAX_CHANGED_FILES],
         "changedFileCount": len(changed),
-        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)],
+        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)]
+        + _model_sync_changes(recipe),
     }
+
+
+def _model_sync_changes(recipe: dict) -> list[str]:
+    """What model sync added to the class diagram, worded as ``model_change`` words a change."""
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") != "synced":
+        return []
+
+    def added(key: str) -> list[str]:
+        return [name for name in sync.get(key) or [] if isinstance(name, str)]
+
+    literals: dict[str, list[str]] = {}
+    for name in added("added_literals"):
+        enumeration, _, literal = name.partition(".")
+        literals.setdefault(enumeration, []).append(literal)
+    return ([f"class {name} added from the request" for name in added("added_classes")]
+            + [f"{name} added from the request" for name in added("added_attributes")]
+            + [f"enumeration {enumeration}: {', '.join(names)} added from the request"
+               for enumeration, names in literals.items()])
 
 
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
+# Elements the summary's model-drift line names; the recipe's ``model_drift`` has them all.
+_MAX_DRIFT_NAMES = 20
 # ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
-_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the list of classes",
+_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of model elements",
                         "serialise_failed": "the updated class diagram could not be written"}
 
 
@@ -591,24 +621,39 @@ def run_summary_markdown(
         why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
         if unverified and why:
             lines.append(f"- Not verified: {one_line(why)}")
+        if run.get("workflows_run") == 0 and recipe.get("requirements"):
+            # Not a class of checks the outcome counts (the startup check may still have run the app).
+            lines.append("- Not run: no test workflow ran against the app, so no requirement was confirmed "
+                         "by running it")
         if run.get("outcome") == run_record.NO_CHANGE:
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
             lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
-        if run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
-            lines.append(f"- Not checked: the app's runtime ({one_line(RUNTIME_NOT_CHECKABLE)})")
-            off = [gap for gap in off if gap.get("reason") != RUNTIME_NOT_CHECKABLE]
+        if unchecked := run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
+            lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
+            off = [gap for gap in off if gap.get("reason") != unchecked]
         if off:
             lines.append("- Checks off on this server: " + "; ".join(
                 f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
     sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
     if sync.get("status") == "failed":
         reason = MODEL_SYNC_ERRORS.get(sync.get("error_code")) or _MODEL_SYNC_FAILURES.get(sync.get("reason"))
-        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack classes this "
+        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack elements this "
                      "run's request implies")
-    elif sync.get("status") == "synced" and isinstance(sync.get("added_classes"), list):
-        lines.append(f"- Model sync: added {', '.join(map(one_line, sync['added_classes']))} to the class diagram")
+    elif sync.get("status") == "synced":
+        added = [name for key in ("added_classes", "added_attributes", "added_literals")
+                 if isinstance(sync.get(key), list) for name in sync[key]]
+        if added:
+            lines.append(f"- Model sync: added {', '.join(map(one_line, added))} to the class diagram")
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    differs = [name for key in ("classes", "attributes", "enumerations", "literals")
+               if isinstance(drift.get(key), list) for name in drift[key]]
+    if drift.get("status") == "found" and differs:
+        shown = ", ".join(map(one_line, differs[:_MAX_DRIFT_NAMES]))
+        more = f" and {len(differs) - _MAX_DRIFT_NAMES} more" if len(differs) > _MAX_DRIFT_NAMES else ""
+        lines.append(f"- Model drift: the code has {shown}{more}, which the class diagram lacks; "
+                     "regenerating from the model would drop them")
     if readme:
         lines.append("- How to run it: see `README.md`")
     lines.append(
@@ -700,7 +745,8 @@ def _verification_report(states: dict[str, list[VerificationItem]]) -> Verificat
                               counts=VerificationCounts(**{state: len(items) for state, items in states.items()}))
 
 
-def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str, list[VerificationItem]]:
+def verification_states(recipe: dict, run_id: Optional[str] = None,
+                        gaps: Optional[list] = None) -> dict[str, list[VerificationItem]]:
     """Split the recipe's own evidence into the four states a count hides, uncapped, by report field.
 
     "we ran it and it works", "we found it in the code but did not run it",
@@ -710,7 +756,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
     "21 blockers".
 
     With ``run_id``, a requirement item carries its ``traceRef``: the id of
-    its RequirementArtifact in the run's trace.
+    its RequirementArtifact in the run's trace. ``gaps``: the run's classes of checks with no
+    evidence, before the recipe has its run section; read from that section when None.
     """
     verified: list[VerificationItem] = []
     found_in_code: list[VerificationItem] = []
@@ -718,6 +765,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
     unenforced: list[VerificationItem] = []
     failed: list[VerificationItem] = []
     advisory: list[VerificationItem] = []
+    # Listed first, so a cut summary keeps them ahead of one record's link changed by another account.
+    exposed: list[VerificationItem] = []
 
     if recipe.get("warning") and not any(
         recipe.get(key) for key in
@@ -790,6 +839,10 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         if id(verdict) in consumed:
             continue
         status = verdict.get("status")
+        # A newer message changed or removed it: its new form, if any, is judged on its own, and
+        # the old form is no result of this app, met or not.
+        if verdict.get(RETIRED_IN_RUN):
+            continue
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
         note = str(verdict.get("note") or "")
@@ -826,9 +879,12 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         if run_id:
             item.traceRef = traced_requirement_id(run_id, verdict)
 
-    # 2b. An empty ledger is not a clean one: the request stated no rule to check.
+    # 2b. An empty ledger is not a clean one: the request stated no rule to check, or no
+    #     requirement could be extracted from it, which is not the same.
     if recipe.get("business_rules_stated") is False:
         not_verified.append(_item("check", "", NO_RULES_STATED))
+    elif recipe.get("requirements_source") == EXTRACTION_RETURNED_NOTHING:
+        not_verified.append(_item("check", "", _NOT_EXTRACTED))
 
     # 3. API workflows — the only evidence in the recipe that something was
     #    actually RUN against the app rather than read.
@@ -858,7 +914,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
     # Workflows the agent retired as replaced by another: not run at the end, so not evidence either way.
     # One that had failed says so: retiring it settled nothing.
     for retired in recipe.get("api_scenarios_retired") or []:
-        if isinstance(retired, dict):
+        # One the request retired tests what the request removed or renamed: no result of this app.
+        if isinstance(retired, dict) and retired.get("retired_by") != "request":
             ident = str(retired.get("scenario_id") or "")
             reason = retired.get("reason") or "no reason given"
             if retired.get("last_status") == "failed":
@@ -870,12 +927,16 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
                                           why=f"the agent retired it: {reason}"))
 
     # 3b. A run that judged its requirements but never ran the app has no
-    #     runtime evidence at all. Silence here reads as "it works".
+    #     runtime evidence at all. Silence here reads as "it works". A run no check
+    #     can start gives that reason: a command-line tool has no API.
+    run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+    if gaps is None:
+        gaps = [(gap.get("check"), gap.get("reason")) for gap in run.get("not_verified") or [] if isinstance(gap, dict)]
     if verdicts and not (recipe.get("api_scenarios") or []):
         not_verified.append(_item(
             "check", "", "runtime behaviour of the delivered app",
-            why="no API workflow was run against it, so nothing here shows the "
-                "app behaves as specified when it runs",
+            why=(run_record.not_checkable(gaps) or "no API workflow was run against it")
+            + ", so nothing here shows the app behaves as specified when it runs",
         ))
 
     # 4. Checks that were SKIPPED. A collector returning [] on a timeout is
@@ -887,6 +948,8 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         message = str(issue.get("message") or "")
         # The message is written for the agent; the report says it in the user's words.
         skipped = _SKIPPED_CHECK_RE.match(message)
+        if message.startswith((CHANGED_LATER_PREFIX, CHANGED_EARLIER_PREFIX)):
+            continue  # retired by the request, as its verdict above
         if skipped:
             not_verified.append(_item(
                 "check", "", plain_check(skipped.group("check")),
@@ -904,8 +967,21 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         elif not is_not_confirmed(message) and (issue.get("severity") or _classify_issue(message).severity) == "warning":
             # A plain warning (the stored severity, as blockerCount counts it): what a check could
             # not look at is not verified; what it saw is advisory.
-            (not_verified if not_checked(message) else advisory).append(
+            (not_verified if not_checked(message) else exposed if exposes_accounts(message) else advisory).append(
                 _item("check", "", user_sentence(message)))
+
+    # 4b. What the class diagram still has that the code no longer has (model sync adds, never
+    #     removes or renames): the delivered model and the code disagree on it.
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    not_in_code = drift.get("not_in_code") if isinstance(drift.get("not_in_code"), dict) else {}
+    gone = [f"{prefix}{name}" for key, prefix in (("classes", "class "), ("attributes", ""),
+                                                  ("associations", "association "))
+            if isinstance(not_in_code.get(key), list) for name in not_in_code[key] if isinstance(name, str)]
+    if gone:
+        more = f" and {len(gone) - _MAX_DRIFT_NAMES} more" if len(gone) > _MAX_DRIFT_NAMES else ""
+        advisory.append(_item("check", "", f"The class diagram has {', '.join(gone[:_MAX_DRIFT_NAMES])}{more}, "
+                                           "which the code does not have, so the delivered model and the code "
+                                           "differ there"))
 
     # 5. The requirements ledger can fail before producing a single verdict
     #    (extraction failed, verification budget exhausted). Its finding then
@@ -921,7 +997,7 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
                 break
 
     return {"verified": verified, "foundInCode": found_in_code, "notVerified": not_verified,
-            "shippedUnenforced": unenforced, "failed": failed, "advisory": advisory}
+            "shippedUnenforced": unenforced, "failed": failed, "advisory": exposed + advisory}
 
 
 # The ``open_items`` state of each open verification state, and of a blocker the report does not list.
@@ -933,9 +1009,15 @@ _MAX_OPEN_ITEM_CHARS = 200
 _OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run")
 
 
-def _recipe_open_items(workspace: str) -> Any:
+def _recipe_ledgers(workspace: str) -> tuple[Any, Optional[dict]]:
+    """The recipe's ``open_items``, and its requirements with the request they answer (those it
+    carries when it is a cancelled edit's)."""
     recipe = read_run_json(os.path.join(workspace, RECIPE_FILENAME))
-    return recipe.get("open_items") if isinstance(recipe, dict) else None
+    if not isinstance(recipe, dict):
+        return None, None
+    carried = recipe.get(CARRIED_REQUIREMENTS)
+    return recipe.get("open_items"), carried if isinstance(carried, dict) else {
+        "instructions": recipe.get("instructions"), "requirements": recipe.get("requirements")}
 
 
 def _unlisted_blockers(recipe: dict) -> list[VerificationItem]:
@@ -1463,6 +1545,11 @@ class SmartGenerationRunner:
         self._attribution_ok = True
         # The seed recipe's ``open_items``, which this run's recipe carries on.
         self._seed_open_items: Any = None
+        self._seed_requirements: Optional[dict] = None
+        # A cancel stopped Phase 2 or Phase 3 before every check ran; set before packaging.
+        self._cancel_cut_work = False
+        # Text files the run delivers line for line as it started (from the attribution states).
+        self._unchanged_files: set[str] = set()
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
@@ -1576,7 +1663,7 @@ class SmartGenerationRunner:
                 self.run_id, self._facts, provider=self.request.provider, model=event.llmModel,
                 generator=getattr(self.request, "target_generator_override", None)))
         elif isinstance(event, PhaseEvent):
-            self._facts.saw_phase(event.phase)
+            self._facts.saw_phase(event.phase, getattr(self._t_client, "usage", None))
             if event.elapsedSeconds is None:  # yielded directly, not through the worker queue
                 event = event.model_copy(update=self._run_totals())
         elif isinstance(event, ErrorEvent):
@@ -1745,7 +1832,8 @@ class SmartGenerationRunner:
                         self._seeded = True
                         self._facts.mode_reason = run_record.EDIT
                         self._facts.seed_source = self._seed_source(base_entry, base_dir)
-                        self._seed_open_items = await self._runtime.run_blocking(_recipe_open_items, self.temp_dir)
+                        self._seed_open_items, self._seed_requirements = await self._runtime.run_blocking(
+                            _recipe_ledgers, self.temp_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
                         status = await self._runtime.run_blocking(self._seed_attribution)
@@ -2763,6 +2851,7 @@ class SmartGenerationRunner:
             cancelled = self._facts.stopped_by == run_record.CANCELLED
             cut_by_cancel = (cancelled and exited_cleanly
                              and bool(getattr(orchestrator, "_phase3_interrupted", True)))
+            self._cancel_cut_work = cut_by_cancel or (cancelled and not exited_cleanly)
             if cut_by_cancel:
                 incomplete = True
                 incomplete_reason_msg = " ".join(filter(None, (self._facts.stop_message, incomplete_reason_msg)))
@@ -2891,7 +2980,9 @@ class SmartGenerationRunner:
         # deterministically before anything leaves the workspace — the same
         # tree feeds the download zip and the GitHub push.
         try:
-            frontend_repairs = ensure_frontend_scaffold(result_path, app_name=self.request.project.name)
+            frontend_repairs = ensure_frontend_scaffold(
+                result_path, app_name=self.request.project.name,
+                previous_app_name=getattr(self._t_orchestrator, "_seed_app_name", ""))
             if frontend_repairs:
                 logger.info(
                     "spec-driven run %s frontend scaffold repairs: %s",
@@ -2954,7 +3045,8 @@ class SmartGenerationRunner:
             self._attribution_failed("building the Agent Trace record failed")
         states: Optional[dict] = None
         try:
-            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None)
+            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None,
+                                         gaps=self._facts.not_verified)
             verification = _verification_report(states)
         except Exception:
             # Never block the download on the report. An empty report would
@@ -2972,7 +3064,7 @@ class SmartGenerationRunner:
             self._facts, self._t_orchestrator, provider=self.request.provider,
             models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
-            diagrams=self._trace_diagrams,
+            diagrams=self._trace_diagrams, usage=usage,
         )
         recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
         redact_recipe_models(recipe, self.request.provider)
@@ -2990,9 +3082,14 @@ class SmartGenerationRunner:
             agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
         # Without the report's states nothing is known closed: the seed's ledger stays as it was.
+        # An edit a cancel cut short checked nothing to the end, so it leaves both of its seed's ledgers as
+        # they were. A cancel that came after every check ran changes nothing here.
+        cancelled = self._seeded and self._cancel_cut_work
         recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
                                                   self._seed_open_items, self.run_id)
-                                if states is not None else self._seed_open_items)
+                                if states is not None and not cancelled else self._seed_open_items)
+        if cancelled and self._seed_requirements is not None:
+            recipe[CARRIED_REQUIREMENTS] = self._seed_requirements
         recipe["besser_version"] = get_besser_version()
         # The in-memory recipe missed the scrub of the files above: redact it here, the
         # last step before it is written, and keep the server's paths out of it.
@@ -3134,7 +3231,7 @@ class SmartGenerationRunner:
             verification=verification,
             aiShare=ai_share,
             trace=trace,
-            **run_changes(recipe),
+            **run_changes(recipe, self._unchanged_files),
         )
         return event, entry
 
@@ -3246,6 +3343,8 @@ class SmartGenerationRunner:
                 before=before,
             )
             share = agent_trace.ai_share(state, self.run_id)
+            self._unchanged_files = {rel for rel, (hashes, _) in state.files.items()
+                                     if rel in before.files and before.files[rel][0] == hashes}
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
             self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
             churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]

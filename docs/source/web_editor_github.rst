@@ -215,6 +215,8 @@ compares the run's files with GitHub's recursive tree of the base commit:
   ``ident``) and LFS, so a file the run never touched can differ from its blob;
 - a changed file keeps its mode, so an executable stays executable;
 - symlinks and submodules in the repository are never touched;
+- a file the app's own ``.gitignore`` files exclude is pushed only when the
+  repository already tracks it, as ``git add`` does;
 - a repository path the run could not hold (build and dependency output,
   ``*.db``, BESSER's other ``.besser_*`` files, a scrubbed secret ``.env``) is
   never deleted. The records a run carries (``.besser_recipe.json``,

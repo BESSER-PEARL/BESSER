@@ -101,6 +101,7 @@ def test_starting_the_app_is_named_only_when_the_probe_runs(orch, monkeypatch): 
     steps = _steps(orch)
     _quiet_probe(monkeypatch)
     monkeypatch.setattr(orch, "_workspace_revision", lambda: "rev1")
+    monkeypatch.setattr(orch, "_probeable_backends", lambda: ["backend"])
     orch._begin_validation_round("First check")
     _sweep_without_llm_checks(orch, monkeypatch)
     _sweep_without_llm_checks(orch, monkeypatch)  # same source: the cached result, nothing started

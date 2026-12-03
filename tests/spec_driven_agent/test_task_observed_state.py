@@ -273,3 +273,64 @@ def test_the_user_reads_both_states_and_only_the_known_gap_is_unenforced():
     assert user_sentence(not_done) == ("A planned change is not done: Add the requested endpoint GET /stats")
     assert [i.what for i in report.notVerified if "planned change" in i.what] == [user_sentence(not_confirmed)]
     assert [i.what for i in report.shippedUnenforced] == [user_sentence(not_done)]
+
+
+STUB_METHODS = "".join(f'''
+@router.post("/order/{{order_id}}/methods/{action}/")
+async def execute_order_{action}(order_id: int):
+    raise HTTPException(status_code=501)
+''' for action in ("cancel", "remove"))
+
+
+def _passed_scenario(orchestrator, *paths):
+    orchestrator._api_scenarios["named:flow"] = {
+        "scenario": {}, "scenario_id": "flow", "revision": orchestrator._workspace_revision(),
+        "report": {"status": "passed", "backend": "backend", "responses": [
+            {"method": "POST", "path": path, "status": 200, "json": {"id": 1}} for path in paths]},
+    }
+
+
+def test_an_action_item_is_verified_only_by_a_test_that_called_its_route(orchestrator, tmp_path):
+    """Live run (new_year_resolution_tracker, 8.10.1): every action item read "done,
+    verified" with attempts 0 once its handler was no longer a 501 stub. Each item asks
+    for a test_api scenario; no request ever reached POST .../methods/remove/, whose
+    handler deleted nothing."""
+    methods = tmp_path / "backend" / "routers" / "order_methods.py"
+    methods.write_text(STUB_METHODS, encoding="utf-8")
+    seeded = [task for task in orchestrator._deterministic_gap_tasks()
+              if isinstance(task, dict) and task.get("_action_contract")]
+    orchestrator.executor.set_tasks(seeded)
+    assert orchestrator.executor.autoclose_verified_tasks() == []
+
+    methods.write_text(STUB_METHODS.replace("raise HTTPException(status_code=501)", "return {}"), encoding="utf-8")
+    assert len(orchestrator.executor.autoclose_verified_tasks()) == 2
+    _passed_scenario(orchestrator, "/order/7/methods/cancel/")
+
+    [finding] = _task_findings(orchestrator)
+
+    cancel, remove = orchestrator.executor.task_snapshot()
+    assert cancel["done"] and cancel["verification"] == "verified"
+    assert remove["done"] and remove["verification"] == "unverified"
+    assert finding.severity == "warning"
+    assert finding.message.startswith("task unverified: task 2 was implemented, not tested: Implement POST")
+    assert "No passing test_api scenario called POST /order/{order_id}/methods/remove/" in finding.message
+    assert user_sentence(finding.message).endswith("(implemented; no test called it)")
+
+    _passed_scenario(orchestrator, "/order/7/methods/cancel/", "/order/7/methods/remove/")
+    assert _task_findings(orchestrator) == []
+    assert orchestrator.executor.task_snapshot()[1]["verification"] == "verified"
+
+
+def test_a_model_close_of_an_action_item_is_not_verified_without_a_test(orchestrator, tmp_path):
+    methods = tmp_path / "backend" / "routers" / "order_methods.py"
+    methods.write_text(STUB_METHODS, encoding="utf-8")
+    seeded = [task for task in orchestrator._deterministic_gap_tasks()
+              if isinstance(task, dict) and task.get("_action_contract")]
+    orchestrator.executor.set_tasks(seeded)
+    methods.write_text(STUB_METHODS.replace("raise HTTPException(status_code=501)", "return {}"), encoding="utf-8")
+
+    result = orchestrator.executor.execute_typed("task_list", {"action": "done", "ids": [1, 2]})
+
+    assert result.payload["done_ids"] == [1, 2] and result.payload["unverified_ids"] == [1, 2]
+    orchestrator.executor.restore_tasks(orchestrator.executor.task_snapshot(), seeded)  # a resume keeps the rule
+    assert len(_task_findings(orchestrator)) == 2

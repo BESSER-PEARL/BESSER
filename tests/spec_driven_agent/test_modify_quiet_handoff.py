@@ -15,6 +15,8 @@ from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 
 REMINDER = "changed no file of the app"
+# The model ends its turn with the tasks still open: the end-turn gate, not the quiet handoff, ends Phase 2.
+ENDED_UNFINISHED = "end_turn with unfinished checklist items"
 STYLES = "frontend/src/styles.css"
 PAGES = [f"frontend/src/pages/{name}.jsx" for name in ("OrderList", "OrderDetail", "CustomerList")]
 APP = "frontend/src/App.jsx"
@@ -195,7 +197,7 @@ def test_a_new_file_reached_through_another_new_file_counts_as_a_change(simple_l
 
     orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
-    assert not reminders and orch._phase2_stop_reason == "completed"
+    assert not reminders and orch._phase2_stop_detail == ENDED_UNFINISHED
 
 
 def test_a_run_that_keeps_editing_the_app_is_never_reminded(simple_library_book_model, tmp_path, monkeypatch):
@@ -209,7 +211,7 @@ def test_a_run_that_keeps_editing_the_app_is_never_reminded(simple_library_book_
     orch, calls, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
     assert not reminders
-    assert orch._phase2_stop_reason == "completed" and calls > len(turns)
+    assert orch._phase2_stop_detail == ENDED_UNFINISHED and calls > len(turns)
 
 
 def test_a_new_file_the_app_imports_counts_as_a_change(simple_library_book_model, tmp_path, monkeypatch):
@@ -221,7 +223,7 @@ def test_a_new_file_the_app_imports_counts_as_a_change(simple_library_book_model
 
     orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
-    assert not reminders and orch._phase2_stop_reason == "completed"
+    assert not reminders and orch._phase2_stop_detail == ENDED_UNFINISHED
 
 
 def test_reading_and_diagnosing_before_the_first_edit_is_not_counted(simple_library_book_model, tmp_path,
@@ -231,7 +233,7 @@ def test_reading_and_diagnosing_before_the_first_edit_is_not_counted(simple_libr
 
     orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
-    assert not reminders and orch._phase2_stop_reason == "completed"
+    assert not reminders and orch._phase2_stop_detail == ENDED_UNFINISHED
 
 
 def test_an_edit_after_the_reminder_resets_it_and_the_reminder_alone_changes_no_stop_reason(
@@ -242,7 +244,7 @@ def test_an_edit_after_the_reminder_resets_it_and_the_reminder_alone_changes_no_
     orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
     assert len(reminders) == 2
-    assert orch._phase2_stop_reason == "completed" and not orch._phase2_stop_detail.startswith("edit handoff")
+    assert orch._phase2_stop_detail == ENDED_UNFINISHED and not orch._phase2_stop_detail.startswith("edit handoff")
 
 
 def test_a_create_run_is_not_counted(simple_library_book_model, tmp_path, monkeypatch):
@@ -281,7 +283,7 @@ def test_first_reads_for_the_next_task_are_not_counted(simple_library_book_model
     orch, _, reminders = _run(simple_library_book_model, tmp_path, monkeypatch, turns)
 
     assert "/*edit99*/" in (tmp_path / PAGES[0]).read_text()
-    assert not reminders and orch._phase2_stop_reason == "completed"
+    assert not reminders and orch._phase2_stop_detail == ENDED_UNFINISHED
 
 
 def test_reading_the_same_files_again_is_counted(simple_library_book_model, tmp_path, monkeypatch):

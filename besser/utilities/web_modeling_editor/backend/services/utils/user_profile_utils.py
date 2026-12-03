@@ -21,6 +21,7 @@ from collections import defaultdict
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Set
 
+from besser.utilities.path_utils import safe_join
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     USER_PROFILE_TEMP_DIR_PREFIX,
 )
@@ -203,15 +204,7 @@ def _user_diagram_nodes(json_data: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def safe_path(base_dir: str, user_filename: str) -> str:
     """Resolve a user-provided filename safely within base_dir."""
-    safe_name = os.path.basename(user_filename)
-    full_path = os.path.realpath(os.path.join(base_dir, safe_name))
-    real_base = os.path.realpath(base_dir)
-    # A prefix check on the resolved path, the form CodeQL recognises as a
-    # path-injection guard. Another drive never matches; the base itself
-    # does not either, unless it is a filesystem root (``/``, ``C:\``).
-    if not full_path.startswith(real_base.rstrip(os.sep) + os.sep):
-        raise ValueError("Invalid path")
-    return full_path
+    return safe_join(base_dir, os.path.basename(user_filename))
 
 
 def sanitize_object_model_filename(name: Optional[str]) -> str:

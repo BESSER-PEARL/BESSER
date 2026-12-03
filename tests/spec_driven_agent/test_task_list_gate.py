@@ -130,8 +130,8 @@ def test_task_snapshot_restore_preserves_done_state_and_verifier(tmp_path):
 
 
 def test_end_turn_with_open_tasks_is_nudged_then_released(tmp_path, monkeypatch):
-    """A model that end_turns past open items gets 2 nudges, then the run
-    completes anyway (bounded — no budget loop)."""
+    """A model that end_turns past open items gets 2 nudges, then Phase 2 hands
+    off to validation anyway (bounded — no budget loop), never as completed."""
     monkeypatch.setattr(
         orchestrator_module, "analyze_gaps_via_llm",
         lambda **kwargs: ["Add auth", "Style the pages"],
@@ -143,8 +143,8 @@ def test_end_turn_with_open_tasks_is_nudged_then_released(tmp_path, monkeypatch)
 
     assert client.chat_calls == 3  # initial end_turn + 2 nudged retries
     assert orch._end_turn_task_nudges == 2
-    assert orch._phase2_stop_reason == "completed"
-    assert orch._phase2_exited_cleanly is True
+    assert orch._phase2_stop_reason == "validation_required"
+    assert orch._phase2_exited_cleanly is False
 
 
 class _RecordingClient(_ScriptedClient):
@@ -367,7 +367,7 @@ def test_a_never_passing_check_cannot_hold_phase2_open(tmp_path, monkeypatch):
     cap = orch._MAX_TASK_NUDGES + 2
     assert orch._end_turn_task_nudges == cap
     assert client.chat_calls == 2 * (cap + 1)
-    assert orch._phase2_stop_reason == "completed"
+    assert orch._phase2_stop_reason == "validation_required"
     assert [t["text"] for t in orch.executor.open_tasks()] == ["Build the frontend"]
 
 
@@ -397,4 +397,46 @@ def test_changing_blockers_leave_a_checked_item_its_nudges(tmp_path, monkeypatch
     cap = orch._MAX_TASK_NUDGES + 2
     assert orch._end_turn_task_nudges == cap
     assert client.chat_calls == 4 + cap + 1
+    assert orch._phase2_stop_reason == "validation_required"
+
+
+# ----------------------------------------------------------------------
+# A blocked item is unfinished work
+# ----------------------------------------------------------------------
+
+
+def test_a_blocked_item_holds_the_gate_like_an_open_one_then_hands_off(tmp_path, monkeypatch):
+    """Marking an item blocked does not close it: the gate sends the model back to it
+    (bounded), and a Phase 2 that ends with it unfinished is a handoff, not completed."""
+    monkeypatch.setattr(orchestrator_module, "analyze_gaps_via_llm",
+                        lambda **kwargs: ["Add the order screens"])
+    client = _RecordingClient([
+        _tool_use("task_list", "t1", {"action": "blocked", "id": 1, "reason": "still being written"}),
+        _end_turn(), _end_turn(), _end_turn()])
+    orch = _make_orch(tmp_path, client)
+
+    orch._run_phase2("build it", extra_issues=[])
+
+    assert orch._end_turn_task_nudges == orch._MAX_TASK_NUDGES
+    assert client.chat_calls == 2 + orch._MAX_TASK_NUDGES
+    nudge = client.sent[2][-1]["content"][0]["text"]
+    assert "Add the order screens" in nudge and "blocked" in nudge
+    assert orch._phase2_stop_reason == "validation_required"
+    assert [t["id"] for t in orch.executor.blocked_tasks()] == [1]
+
+
+def test_a_blocked_item_the_model_then_finishes_lets_the_run_complete(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "analyze_gaps_via_llm",
+                        lambda **kwargs: ["Add the order screens"])
+    client = _ScriptedClient([
+        _tool_use("task_list", "t1", {"action": "blocked", "id": 1, "reason": "still being written"}),
+        _end_turn(),
+        _tool_use("write_file", "w1", {"path": "orders.html", "content": "<h1>Orders</h1>\n"}),
+        _tool_use("task_list", "t2", {"action": "done", "id": 1}),
+        _end_turn()])
+    orch = _make_orch(tmp_path, client)
+
+    orch._run_phase2("build it", extra_issues=[])
+
+    assert orch._end_turn_task_nudges == 1
     assert orch._phase2_stop_reason == "completed"

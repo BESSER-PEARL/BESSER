@@ -26,6 +26,7 @@ from itertools import zip_longest
 from typing import Optional
 
 import httpx
+import pygit2
 
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
 from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
@@ -130,6 +131,59 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
     )
 
 
+def _gitignored_files(workdir: str) -> set[str]:
+    """The files the tree's own ``.gitignore`` files exclude. libgit2 matches them (a throwaway
+    ``.git`` in ``workdir``, removed after); it differs from git on one form: ``!name`` in a deeper
+    ``.gitignore`` does not re-include a file a shallower one excludes by a glob (``!*.ext`` does)."""
+    git_dir = os.path.join(workdir, ".git")
+    if os.path.lexists(git_dir):  # never in a push copy: .git is not copied
+        return set()
+    ignored: set[str] = set()
+    try:
+        repo = pygit2.init_repository(workdir)
+        repo.config["core.excludesFile"] = os.devnull  # the tree's rules, not the server's own
+        for directory, dirs, names in os.walk(workdir):
+            if directory == workdir:
+                dirs[:] = [name for name in dirs if name != ".git"]
+            for name in names:
+                rel = os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
+                if repo.path_is_ignored(rel):
+                    ignored.add(rel)
+    finally:
+        shutil.rmtree(git_dir, ignore_errors=True)
+    return ignored
+
+
+def _set_aside(workdir: str, paths: set[str]) -> dict[str, bytes]:
+    """Remove ``paths`` from ``workdir`` and return the content of those still there."""
+    aside = {}
+    for rel in paths:
+        full = os.path.join(workdir, *rel.split("/"))
+        if is_plain_entry(full) and os.path.isfile(full):
+            with open(full, "rb") as fh:
+                aside[rel] = fh.read()
+            os.remove(full)
+    return aside
+
+
+async def _restore_tracked(github, owner: str, repo: str, commit_sha: Optional[str], workdir: str,
+                           aside: dict[str, bytes]) -> list[str]:
+    """Put back the set-aside files ``commit_sha`` already tracks, as ``git add`` commits a tracked
+    file its ``.gitignore`` matches; a file the push wrote since keeps the push's copy. Returns the
+    paths left out."""
+    tracked = await github.get_tree_entries(owner, repo, commit_sha) if commit_sha else {}
+    left_out = []
+    for rel, content in sorted(aside.items()):
+        full = os.path.join(workdir, *rel.split("/"))
+        if rel not in tracked:
+            left_out.append(rel)
+        elif not os.path.lexists(full):
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as fh:
+                fh.write(content)
+    return left_out
+
+
 def _push_writes(workdir: str):
     """Credit the lines the enclosed push step writes to ``besser_push``; a tree without a state keeps none."""
     return agent_trace.harness_writes(workdir, agent_trace.PUSH_CONTRIBUTOR, _EXCLUDED_OUTPUT_DIRS, create=False)
@@ -201,6 +255,8 @@ async def push_run_to_github(
             entry.temp_dir, workdir, [*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES],
             dirs_exist_ok=True,
         )
+        # The app's own .gitignore applies too; the run records copied below are BESSER's.
+        gitignored = _gitignored_files(workdir)
         for _internal in CARRIED_RUN_FILES:
             _src = os.path.join(entry.temp_dir, _internal)
             if is_plain_entry(_src) and os.path.isfile(_src):
@@ -211,6 +267,8 @@ async def push_run_to_github(
                 "spec-driven push-to-github: scrubbed %d secret env file(s): %s",
                 len(scrubbed), scrubbed,
             )
+        # Set aside after the scrub, so a file put back for the push is redacted too.
+        gitignored_aside = _set_aside(workdir, gitignored)
 
         # ---- 4. Inject the model source into buml/ ----
         # Prefer the run's model-synced export (a MODIFY run whose
@@ -341,6 +399,14 @@ async def push_run_to_github(
         else:
             push_branch = target_branch
             base_sha = seed_sha or deploy_config.base_commit_sha
+        if gitignored_aside:
+            left_out = await _restore_tracked(
+                github, owner, repo_name,
+                None if is_first_push else base_sha or await github.get_branch_head(owner, repo_name, target_branch),
+                workdir, gitignored_aside,
+            )
+            logger.info("spec-driven push-to-github: left out %d file(s) the app's .gitignore excludes: %s",
+                        len(left_out), left_out[:20])
         # What the push adds over the commit it starts from is credited to whoever pushes.
         effective_export = await repo_model.attribute_new_elements(
             github, owner, repo_name, effective_export, login=login, ref=base_sha, branch=target_branch,

@@ -142,6 +142,8 @@ export const TableComponent: React.FC<Props> = ({
     [dataBinding?.filter_expression, dataBinding?.filter]
   );
   const [sortConfig, setSortConfig] = useState<{ field: string; direction: 'asc' | 'desc' } | null>(null);
+  // The bound class as a reader names it: "ProgressEntry" -> "Progress entry"
+  const entityLabel = humanize(dataBinding?.entity || "");
 
   // Fetch table data from backend
   const fetchTableData = async () => {
@@ -896,7 +898,7 @@ export const TableComponent: React.FC<Props> = ({
               gap: '6px',
             }}
             type="button"
-            title={`Add ${dataBinding?.entity || 'Register'}`}
+            title={`Add ${entityLabel || 'Register'}`}
             onClick={() => {
               setModalMode('add');
               setEditRowData(null);
@@ -908,7 +910,7 @@ export const TableComponent: React.FC<Props> = ({
               <rect x="9" y="5.5" width="2" height="9" rx="1" fill="white"/>
               <rect x="5.5" y="9" width="9" height="2" rx="1" fill="white"/>
             </svg>
-            {`Add ${dataBinding?.entity || 'Register'}`}
+            {`Add ${entityLabel || 'Register'}`}
           </button>
         </div>
       )}
@@ -950,7 +952,7 @@ export const TableComponent: React.FC<Props> = ({
             >
               <div style={{ marginBottom: "16px", paddingRight: "28px" }}>
                 <h4 style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
-                  {modalMode === 'edit' ? `Edit ${dataBinding?.entity || 'Register'}` : `Add ${dataBinding?.entity || 'Register'}`}
+                  {modalMode === 'edit' ? `Edit ${entityLabel || 'Register'}` : `Add ${entityLabel || 'Register'}`}
                 </h4>
                 <div style={{ marginTop: "3px", fontSize: "13px", color: "#64748b" }}>
                   Fields marked <span style={{ color: "#ef4444" }}>*</span> are required
@@ -1626,7 +1628,7 @@ export const TableComponent: React.FC<Props> = ({
                       cursor: "pointer",
                       boxShadow: "0 1px 2px rgba(37,99,235,0.4)",
                     }}
-                  >{modalMode === 'edit' ? 'Save changes' : `Add ${dataBinding?.entity || ''}`}</button>
+                  >{modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
                 </div>
               </form>
               <button
@@ -1666,7 +1668,7 @@ export const TableComponent: React.FC<Props> = ({
             backgroundColor: "#f8fafc",
           }}
         >
-          {resolvedOptions.emptyText || `No data available for ${dataBinding?.entity || "this table"}.`}
+          {resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`}
         </div>
       ) : (
         <div className="table-scroll">
@@ -1849,7 +1851,7 @@ export const TableComponent: React.FC<Props> = ({
                           title="Remove"
                           onClick={() => {
                             // Same confirmation as CrudButton: a delete cannot be undone
-                            if (window.confirm(`Delete this ${dataBinding?.entity || "row"}? This cannot be undone.`)) {
+                            if (window.confirm(`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`)) {
                               deleteRow(row);
                             }
                           }}

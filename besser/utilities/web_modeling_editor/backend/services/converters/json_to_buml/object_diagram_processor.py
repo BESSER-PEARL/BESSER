@@ -50,6 +50,24 @@ def get_all_attributes(cls, domain_model):
     return attrs
 
 
+# The kind of value named in parse_datetime_value's warning, by the type names it parses.
+# The warning names a kind from this table, never the caller's string.
+_TEMPORAL_KINDS = {
+    "datetime": ("datetime", "DateTimeType"),
+    "date": ("date", "DateType"),
+    "time": ("time", "TimeType"),
+    "timedelta": ("timedelta", "TimeDeltaType"),
+}
+
+
+def _temporal_kind(type_name):
+    """The kind in ``_TEMPORAL_KINDS`` that ``type_name`` names, ``"temporal"`` for any other."""
+    for kind, type_names in _TEMPORAL_KINDS.items():
+        if type_name in type_names:
+            return kind
+    return "temporal"
+
+
 def parse_datetime_value(value, type_name):
     """Parse datetime values from string format."""
     if not isinstance(value, str):
@@ -100,7 +118,7 @@ def parse_datetime_value(value, type_name):
                     hours, minutes, seconds = map(int, time_components)
                     return timedelta(hours=hours, minutes=minutes, seconds=seconds)
     except (ValueError, IndexError):
-        logger.warning("Could not parse %s value", type_name)
+        logger.warning("Could not parse a %s value; keeping it as text", _temporal_kind(type_name))
         return value
 
     return value

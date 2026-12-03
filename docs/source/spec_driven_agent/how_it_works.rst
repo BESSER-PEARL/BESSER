@@ -355,11 +355,17 @@ reading a trace and wondering why a run did what it did.
        again with the same blockers on an unchanged tree. While an open
        machine-checked item has nudges left, such a repeat spends one of them
        instead; a blocker report that changed costs none. The harness closes an item itself when its check
-       passes, and refuses ``done`` while the check fails; the model closes
+       passes, and refuses ``done`` while the check fails. A model action's check
+       only shows its handler is no longer a stub, so that item counts as verified
+       only once a passing ``test_api`` scenario on the final source called its
+       route; otherwise it is listed as implemented, not tested. The model closes
        an item without a check with ``task_list(done=[...])``, without
        quoting code. An edit to a file the item names never closes it. Work
-       the model cannot finish is recorded with ``blocked`` and
-       stops holding the gate. An item the user did not ask for is closed
+       the model cannot finish is recorded with ``blocked``; such an item is
+       not done, so it holds the gate like an open one, and the report lists it
+       as not done. When open or blocked items remain once the nudges are spent,
+       Phase 2 hands off to validation rather than finishing, so the run is never
+       ``completed`` with them. An item the user did not ask for is closed
        honestly with ``task_list(drop=[{id, reason}])`` rather
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
@@ -530,8 +536,9 @@ shapes, such as a backend beside a frontend of another framework, or an entry
 file Python cannot import by name. The README BESSER writes ends with an HTML
 comment line saying so: a later run rewrites that README to match its output (a
 modify run that adds a frontend gets the two-service README) and removes it when
-no shape fits any more. A README without that line is the user's and is never
-touched. The *This run* section then points to the README.
+no shape fits any more. Its heading follows the project's name, unless it was
+edited after the previous run wrote it. A README without that line is the user's
+and is never touched. The *This run* section then points to the README.
 
 Every ``BESSER_LLM_*`` switch named above is collected in
 :doc:`configuration`.

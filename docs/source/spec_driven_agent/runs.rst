@@ -700,6 +700,13 @@ keys, always in this order:
 - ``duration_seconds``, ``phase_seconds`` (``select``, ``generate``, ``plan``,
   ``customise``, ``validate``; ``validate`` starts with Phase 3 and includes its
   fix loop) and ``estimated_cost_usd``.
+- ``phase_usage``: what each of those phases spent, from the usage counters when
+  the run's event stream announced it to the next phase's: ``api_calls``,
+  ``input_tokens``, ``output_tokens``, ``cache_creation_tokens``,
+  ``cache_read_tokens`` (the ``usage`` names) and ``estimated_cost_usd``, all
+  models together (the requirement judge's calls on the planning model are in
+  ``validate``). A resumed run counts its own phases only: the seeded cost is in
+  none of them.
 - ``counts``: ``turns``, ``tool_calls``, ``files_written``, ``files_edited``,
   ``blockers`` (the unresolved blockers the run left, also when a limit or a
   cancel cut it short; the end log line carries the same count) and
@@ -727,13 +734,18 @@ keys, always in this order:
   server has that check switched off; such an entry is a property of the server
   and changes neither the outcome nor the ``stop_message``. It is also true for
   ``runtime`` with the reason ``no check can start this kind of backend`` (a
-  server no check starts, see :ref:`spec-driven-not-verified`): the outcome stays
+  server no check starts, see :ref:`spec-driven-not-verified`), or ``no check can
+  run this kind of program`` (a command-line tool or another program): the outcome stays
   as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
   was generated, but its runtime could not be checked: no check can start this
   kind of backend.`` A finished run with
   another entry and no blocker ends ``completed_unverified``, and its
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
+- ``workflows_run``: the API workflows that ran against the app (passed or
+  failed). 0 means no requirement was confirmed by running the app; the outcome
+  does not count it (see :ref:`spec-driven-not-verified`), and
+  ``BESSER_GENERATION.md`` then has a *Not run* line.
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
   Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``,
   ``package_manager``, ``ai_external``, and ``ai_this_run`` (the part of ``ai``
@@ -891,6 +903,12 @@ that passed on the previous version once on the delivered tree, unless the run
 kept one under the same id. One that fails now is ``regression to confirm: api
 scenario <id> passed on the previous version and fails now: ...``: not confirmed,
 never a blocker and never repaired, since the requested change may have meant it.
+One whose first failing request is about what this run's request removed or
+renamed is instead retired by the request (``api_scenarios_retired`` with
+``retired_by: request``) and left out of the report: a class the model change
+removed or renamed named in its path, an attribute of it in its body on a path
+naming its class, or a file
+the run removed that a requirement the request replaces cited, named in its path.
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

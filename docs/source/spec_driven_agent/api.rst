@@ -73,7 +73,9 @@ Endpoints
        ``buml/`` — to a GitHub repository, as the change the run made: only
        files that differ from the base commit are sent, modes are kept, and
        paths the run never held (build output, ``*.db``, symlinks, secret
-       ``.env`` files) are left as they are. ``deploy_config.owner`` is the
+       ``.env`` files) are left as they are. A file the app's own
+       ``.gitignore`` files exclude is sent only when the repository already
+       tracks it, as ``git add`` does. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``
        is the commit the run's code came from: commits made on the branch
@@ -414,7 +416,10 @@ SSE event types
        Phase 3 rollback discarded), plus those
        the model change regeneration wrote, merged, moved (new path) or
        removed (the recipe's ``regenerated_files``), and ``modelChanges`` how the model
-       differs from the one the base app was built from (modify runs).
+       differs from the one the base app was built from, then what model sync added to
+       it (``class Category added from the request``, ``Recommendation.rating added
+       from the request``, ``enumeration Status: Paused added from the request``)
+       (modify runs).
 
        ``blockerCount`` is 0 on a run cut short (by a limit, an error or a
        cancel). On an ``incomplete`` run it is the unresolved blockers. On a run
@@ -436,7 +441,13 @@ SSE event types
        built. ``unverifiedReason`` is then the sentence to show, for example
        ``The app was generated, but it was never started, so nothing shows it
        runs (its startup timed out).`` (``The app was updated, but ...`` on a
-       modify run); it is ``null`` otherwise.
+       modify run); it is ``null`` otherwise. A modify run first installs what
+       each backend's ``requirements.txt`` declares, inside the sandbox only;
+       when that install could not run, the sentence says ``its runtime was not
+       checked (its dependencies could not be installed)`` instead, and
+       ``(its dependencies could not be installed (no sandbox))`` where no
+       sandbox confines it (another platform than Linux, or
+       ``BESSER_LLM_SHELL_SANDBOX=off``), so it never ran.
        ``outcome`` is the run record's outcome (``completed``,
        ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
        ``budget_stop`` or ``failed``, see :ref:`spec-driven-run-record`); the
@@ -444,7 +455,8 @@ SSE event types
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
        startup check, the build check or shell tools), and ``runtime`` for a
-       server the run built that no check can start (a Django app): no edit of
+       server or program the run built that no check can start (a Django app,
+       a command-line tool): no edit of
        the run can change either, so it never sets ``unverified`` and never counts in
        ``blockerCount`` beyond its own finding notes. These fields,
        ``notConfirmedCount`` and ``unresolvedBlockerCount`` are additive: a

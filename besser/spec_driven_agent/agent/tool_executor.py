@@ -144,6 +144,15 @@ def _task_label(text: str) -> str:
     return cut.rstrip(" ,;:.") + "..."
 
 
+def _checked(task: dict) -> str:
+    """A passing check's verification: ``verified`` unless the item's evidence is still missing."""
+    evidence = task.get("evidence")
+    try:
+        return "verified" if evidence is None or evidence() else "unverified"
+    except Exception:
+        return "unverified"  # The evidence could not be read: not verified.
+
+
 def _task_id(value) -> int | None:
     """A checklist id from model input (``1``, ``"1"``, ``1.0``), else None.
 
@@ -1142,7 +1151,9 @@ class ToolExecutor:
 
         An entry may be a plain string, or a dict ``{"text": ...,
         "verify": callable}``. A deterministic verifier must pass before the
-        item closes. Without one, the item closes on the model's word.
+        item closes. Without one, the item closes on the model's word. An
+        ``"evidence"`` callable is what the verifier cannot show (a test that
+        ran): until it passes, a closed item is implemented, not verified.
         """
         self._tasks = []
         for i, t in enumerate(tasks or []):
@@ -1152,8 +1163,9 @@ class ToolExecutor:
                 kind = t.get("kind")
                 planning_notes = [note for note in (t.get("planning_notes") or []) if isinstance(note, str)]
                 action = t.get("_action_contract")
+                evidence = t.get("evidence")
             else:
-                text, verify = str(t).strip(), None
+                text, verify, evidence = str(t).strip(), None, None
                 kind = None
                 planning_notes = []
                 action = None
@@ -1161,6 +1173,7 @@ class ToolExecutor:
                 self._tasks.append(
                     {"id": len(self._tasks) + 1, "text": text,
                      "done": False, "verify": verify,
+                     **({"evidence": evidence} if evidence is not None else {}),
                      "verification": "unverified",
                      "files": task_paths(text),
                      **({"kind": kind} if isinstance(kind, str) and kind else {}),
@@ -1195,10 +1208,21 @@ class ToolExecutor:
             with self._autoclose_lock:
                 if task.get("done") or task.get("dropped"):
                     continue
-                task.update(done=True, verification="verified", blocked=False)
+                task.update(done=True, verification=_checked(task), blocked=False)
                 task.pop("blocked_reason", None)
             closed.append({"id": task["id"], "label": _task_label(task["text"])})
         return closed
+
+    def settle_evidence(self) -> list[dict]:
+        """Set each closed item's verification from its evidence now; return those it does not verify."""
+        missing = []
+        for task in self._tasks:
+            if task.get("evidence") is None or not task["done"] or task.get("dropped"):
+                continue
+            task["verification"] = _checked(task)
+            if task["verification"] != "verified":
+                missing.append(task)
+        return missing
 
     def _note_task_write(self, rel_path: str) -> None:
         """Record an edit that changed ``rel_path`` on every open item whose text
@@ -1266,8 +1290,8 @@ class ToolExecutor:
         verification_tasks: list[dict] | None = None,
     ) -> None:
         """Restore a checkpointed checklist without reopening completed work."""
-        verifiers = {
-            str(item.get("text", "")).strip(): item.get("verify")
+        seeded = {
+            str(item.get("text", "")).strip(): item
             for item in (verification_tasks or [])
             if isinstance(item, dict) and str(item.get("text", "")).strip()
         }
@@ -1288,7 +1312,8 @@ class ToolExecutor:
                 "id": task_id,
                 "text": text,
                 "done": item.get("done") is True,
-                "verify": verifiers.get(text),
+                "verify": seeded.get(text, {}).get("verify"),
+                **({"evidence": seeded[text]["evidence"]} if seeded.get(text, {}).get("evidence") else {}),
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
@@ -1452,7 +1477,7 @@ class ToolExecutor:
                 if not verified:
                     refused.append({"id": task_id, "reason": reason})
                     continue
-                t["verification"] = "verified"
+                t["verification"] = _checked(t)
             t["done"] = True
             t["blocked"] = False
             t.pop("blocked_reason", None)
@@ -1521,7 +1546,8 @@ class ToolExecutor:
         for t in self._tasks:
             if t["id"] != task_id:
                 continue
-            if t["done"]:
+            # An item the harness's own check closed may still be one the user did not ask for.
+            if t["done"] and (t.get("dropped") or t.get("verify") is None):
                 return {"error": f"Task {task_id} is already closed."}
             t["done"] = True
             t["dropped"] = reason

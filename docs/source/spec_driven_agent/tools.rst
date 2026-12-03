@@ -188,7 +188,8 @@ backend folder, so its finding says no workspace file is there.
 ``blocked`` requires a reason and records required work the model
 could not finish; the item stops holding the end-turn gate. A later passing
 check can clear the block. ``drop`` is only for work outside the user's
-request. Task outcomes are retained in the recipe.
+request; it also applies to an item the harness's own check already closed.
+Task outcomes are retained in the recipe.
 
 Application checks during editing
 ---------------------------------

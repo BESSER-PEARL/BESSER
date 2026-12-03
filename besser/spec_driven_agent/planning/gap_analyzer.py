@@ -872,9 +872,10 @@ def derived_attribute_tasks(domain_model) -> list[str]:
 # File paths named inside a task: a dotted basename, optionally preceded
 # by directory segments. Restricted to extensions the generators actually
 # emit so prose like ``domain_model.get_classes`` or a bare ``Booking.`` is
-# not mistaken for a file.
+# not mistaken for a file. A name after ``*`` is the tail of a glob
+# (``routers/*_methods.py``), not a file.
 _TASK_PATH_RE = re.compile(
-    r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w.\-]+"
+    r"(?<![\w/\\.*])((?:[\w.\-]+[/\\])*[\w.\-]+"
     r"\.(?:py|tsx|ts|jsx|js|css|scss|html|json|ya?ml|md|sql|txt|toml|cfg|ini|sh))"
     r"(?![\w/\\])",
     re.IGNORECASE,

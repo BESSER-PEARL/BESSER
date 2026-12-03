@@ -355,7 +355,8 @@ class DoneEvent(BaseSseEvent):
     # existing one; ``changedFiles`` are the paths the agent wrote, edited or
     # deleted through its file tools (capped; ``changedFileCount`` is the
     # total); ``modelChanges`` describe how the model differs from the one
-    # the base app was built from (modify runs only).
+    # the base app was built from, then what model sync added to it, each
+    # ending "added from the request" (modify runs only).
     mode: Literal["create", "modify"] = "create"
     changedFiles: list[str] = Field(default_factory=list)
     changedFileCount: int = 0

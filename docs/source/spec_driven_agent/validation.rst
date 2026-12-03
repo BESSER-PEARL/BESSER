@@ -147,6 +147,21 @@ that was already broken is never refused, so it can be repaired.
   error body too). A ``fetch`` method is the options object's own top-level
   ``method``, wherever it is written. The same finding is attached to the
   write that introduces it.
+
+  A generated ``MethodButton`` is checked against the handler of the method
+  it calls as well (``validation/method_parameters.py``, Phase 3 only). The
+  button sends a scalar for every parameter: the id of the selected record for
+  a parameter typed by a class (a lookup), an enum's value, or a form field's
+  value. A handler taking the generated ``params: dict = Body(embed=True)`` is
+  reported when, on every call, it refuses one of those keys unless it is a
+  dict or list (``if not isinstance(entry, dict): raise ...``) or reads it as a
+  mapping (``entry["date"]``, ``entry.get(...)``) with no type test on it
+  anywhere in the handler. A use inside a branch, a use after an earlier
+  ``return`` or ``raise`` branch that examines the value beyond a ``None``
+  test (``if str(entry).isdigit(): return ...``), and a handler with a typed
+  (Pydantic) body are not read. The buttons are read only while the app's
+  ``MethodButton`` component still fills its request with the raw value of
+  each input, as the generated one does.
 - ``ruff`` lint, limited to defects that break at runtime (syntax errors, undefined
   names, redefinitions, repeated dict keys, invalid format strings and comparisons,
   ``raise NotImplemented``, a value returned from ``__init__``, a non-string in
@@ -561,7 +576,10 @@ they survive every Phase 3 pass.
   ``id`` (FastAPI and Django scaffolds), join table name clashes and class-typed
   attributes (FastAPI), and a root ``id`` attribute that is not the identifier
   (Django). A modify run knows its scaffold from the seed run and checks
-  everything at Phase 0.
+  everything at Phase 0. Each predicts that the scaffold does not load, so at
+  Phase 3 exit it is read again: it stays a blocker while the files the generator
+  wrote are unchanged, is dropped once the delivered app started, and is otherwise
+  not confirmed (the code was changed and nothing started it).
 - Other warnings (an attribute and an association end sharing a name, isolated
   classes, abstract classes without a concrete subclass, parts with several
   mandatory owners, duplicate associations) describe an app that is generated but
@@ -720,7 +738,12 @@ Findings are classified into three severities:
        model-derived acceptance matrix (with
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a
-       create button, is not asked for a create path), ``entity coverage:`` (for an ``other`` target used through screens, the
+       create button, is not asked for a create path; it reads script source
+       only, so an app with no script source whose page templates hold a form that
+       posts to its server gets one "did not run" note instead of per-class findings, and a class
+       whose page renders a shared component, handing it a value, that posts to a
+       path held in a variable it cannot trace is listed as not resolved, not as
+       missing; a page named for a class creates that class only), ``entity coverage:`` (for an ``other`` target used through screens, the
        judge also checks that every entity can be created, viewed, edited and
        deleted, since the acceptance matrix only reads web routes and pages;
        like the matrix it is reported, never a blocker. Abstract classes are
@@ -764,7 +787,8 @@ severity a finding was built or stored with:
   and the runtime gate's "no runtime evidence at all" when nothing started the
   app on the delivered tree;
 - ``task unverified:`` — a checklist item no check and no ``task_list`` close
-  settled;
+  settled, or a model action's item whose handler is implemented but that no
+  passing ``test_api`` scenario on the final source called;
 - ``open since the previous version:`` and ``regression to confirm:`` — on a
   modify run, a defect the previous version already had, and a workflow that
   passed on the previous version and fails now (see
@@ -816,7 +840,9 @@ A run whose only findings are not confirmed starts no fix attempt. The agent's
 report can corroborate what the running app did: a ``create``, ``action`` or
 ``runtime unverified:`` refusal that names what the user reported failing
 (``finding_matches_target``) is promoted to the reported failure, repaired, and
-keeps the run from claiming the failure fixed. It never corroborates "no
+keeps the run from claiming the failure fixed. What the report names is what the
+message itself names (a path, a handler, a model class); an entity only the
+routing call's ``reported_entity`` gave frames the run but promotes nothing. It never corroborates "no
 conclusion about the code" or "the check did not run": ``requirement
 unverified:``, ``validation unverified:``, ``task unverified:`` and the screen
 check's findings (``screen:``, ``screen warning:``, ``screens: not run``) are never
@@ -845,18 +871,27 @@ stays reserved for a known defect. The classes are:
   why, the runtime gate records it as ``validation unverified: runtime gate:
   ...``, so a timed-out probe is listed once. Only the FastAPI backends the probe
   drives are started. A run that built another kind of server (a
-  whole-application generator ran, or the target is a backend, and the workspace
-  holds no backend the probe drives, as a Django app) records the class with the
-  reason "no check can start this kind of backend", marked like a check switched
-  off (below): no edit can give it evidence, so it never makes the run not
-  verified, and its run record's ``stop_message`` says the runtime could not be
-  checked. A web app the agent wrote without a generator, with a server that is
-  not FastAPI, is not covered by this rule and gets no such line;
+  whole-application generator ran, or the target is a web app or a backend, and
+  the workspace holds no backend the probe drives, as a Django or Flask app)
+  records the class with the reason "no check can start this kind of backend",
+  and one that built another program (an ``other`` target, such as a
+  command-line tool) with "no check can run this kind of program", marked like a
+  check switched off (below): no edit can give it evidence, so it never makes the
+  run not verified, and its run record's ``stop_message`` says the runtime could
+  not be checked. The verification report's line on the app's runtime gives that
+  reason instead of "no API workflow was run", and the progress steps do not
+  announce a backend start;
 - *records*: the probe started the backend, no entity came back created, and no
   workflow created a record and read it back ("no record could be created through
   the API"); a single refused create stays a finding not confirmed;
 - *build*: a frontend with a ``package.json`` that was never built (its
   dependencies were not installed, or a limit stopped it).
+
+A run in which no API workflow ran is not one of these classes: the startup
+check may still have booted the app and created records. Such a run can end
+``completed``, its run record's ``workflows_run`` is 0, and
+``BESSER_GENERATION.md`` says "Not run: no test workflow ran against the app, so
+no requirement was confirmed by running it".
 
 A class the server has switched off (the requirements ledger, the startup check,
 the build check or shell tools) has no evidence on any run there. It is reported
@@ -1159,6 +1194,9 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   has ``retired_in_run``) stays retired in every later run: unmet, it is a warning,
   ``requirement changed by an earlier message:``, never open from the previous
   run and never a blocker, also when the new messages ask to finish earlier work.
+  A retired requirement, met or not, is left out of the verification report and
+  its counts, with its warning: the request retired it, and the requirement in its
+  new form, if any, is judged and reported on its own.
 
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
@@ -1184,7 +1222,9 @@ extracted. Only the kinds that can be judged from code are judged (``uniqueness`
 ``integration``); ``data``, ``quality`` and ``technical`` requirements are not.
 Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``requirements_source`` says where the ledger came from (``editor`` or
-``extracted``). The assistant extracts from the user's first request only, so a
+``extracted``, or ``extraction returned nothing`` when a request that says
+something came back with no requirement twice: the extraction is asked once more
+after an empty answer). The assistant extracts from the user's first request only, so a
 request carrying later messages is extracted as before, with a warning in the log.
 A newest message that only asks to retry, continue or fix earlier work ("try
 again", "fix it"; a bare "continue" sends the earlier request unchanged) does not
@@ -1289,7 +1329,8 @@ report counts a ``verified`` or ``api_verified`` requirement as confirmed and an
 ``unverified`` one as found in the code but not run. The recipe also records
 ``business_rules_stated``: ``false`` only when the ledger ran and extracted no
 requirement at all and the model has no rule, ``null`` when the ledger did not
-run. When it is ``false``, the repository recap and the end-of-run report say
+run or extracted nothing from a request that says something (the end-of-run
+report then says the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
 "Your request stated no business rules, so none were enforced or checked", and
 the ``AGENTS.md`` block carries it as a note outside its "Still open" list; the
 next run's prompt does not get that line, from the recap or from ``AGENTS.md``.

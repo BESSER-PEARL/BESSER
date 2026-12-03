@@ -16,6 +16,9 @@ and inherited definitions are not judged. Classes missing from a file are
 logged; an app without these files (another stack) returns ``None`` so the
 caller can report the check as not run. Findings start with
 ``model conformance:`` and are Phase 3 blockers.
+
+The other direction, ``model_drift``: what the ORM code has that the model lacks,
+recorded in every recipe (G38, #648), not a finding.
 """
 
 from __future__ import annotations
@@ -338,6 +341,112 @@ def _class_rename_findings(module: _Module, rel: str, renames, schema: bool) -> 
         for old, new in renames
         if f"{new}{suffix}" not in module.fields and f"{old}{suffix}" in module.fields
     ]
+
+
+_ENUM_BASES = {"Enum", "IntEnum", "StrEnum"}
+
+
+def _foreign_key(field: _Field) -> bool:
+    call = field.column_call()
+    return call is not None and any(_bare(_name(arg)) == "ForeignKey" for arg in call.args)
+
+
+def _discriminator(fields: dict[str, _Field]) -> str | None:
+    """The column ``__mapper_args__`` names as ``polymorphic_on`` (the generator's ``type_spec``)."""
+    args = fields.get("__mapper_args__")
+    if args is None or not isinstance(args.value, ast.Dict):
+        return None
+    for key, value in zip(args.value.keys, args.value.values):
+        if isinstance(key, ast.Constant) and key.value == "polymorphic_on" and isinstance(value, ast.Constant):
+            return value.value
+    return None
+
+
+def _code_model(module: _Module) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """``(mapped classes with their columns, enumerations with their literals)`` of an ORM file.
+
+    A column is a ``Mapped`` or column field of the class itself, not a relationship, a foreign
+    key, the surrogate ``id`` key or the polymorphic discriminator."""
+    declarative = {c for c, bases in module.bases.items() if "DeclarativeBase" in bases}
+    classes, enumerations = {}, {}
+    for cls, fields in module.fields.items():
+        if any(_bare(base) in _ENUM_BASES for base in module.bases[cls]):
+            enumerations[cls] = {name for name in fields if not name.startswith("_")}
+            continue
+        mapped = "__tablename__" in fields or any(
+            declarative & set(module.bases[c]) for c in module.lineage(cls))
+        if cls in declarative or not mapped:
+            continue
+        skip = {"id", _discriminator(fields)}
+        classes[cls] = {
+            name for name, field in fields.items()
+            if not name.startswith("_") and name not in skip and not field.is_relationship
+            and not _foreign_key(field)
+            and (field.column_call() is not None or field.mapped_annotation() is not None)}
+    return classes, enumerations
+
+
+def model_drift(workspace: str, domain_model) -> dict | None:
+    """What the app's ORM code (``sql_alchemy.py``) has that ``domain_model`` lacks, by element:
+    ``classes``, ``attributes`` (``Class.attribute``), ``enumerations`` and ``literals``
+    (``Enumeration.LITERAL``), each sorted. A regeneration from the model would drop them.
+    ``None`` when the workspace has no readable ORM file (another stack), so nothing was compared.
+    """
+    model_classes = {c.name: c for c in domain_model.get_classes()}
+    model_enums = {e.name: {lit.name for lit in e.literals} for e in domain_model.get_enumerations()}
+    drift = {"classes": set(), "attributes": set(), "enumerations": set(), "literals": set()}
+    checked = False
+    for path in _files(workspace, _ORM_FILE):
+        module = _parse(path, workspace)
+        if module is None:
+            continue
+        checked = True
+        classes, enumerations = _code_model(module)
+        for cls, columns in classes.items():
+            if cls not in model_classes:
+                drift["classes"].add(cls)
+                continue
+            known = ({a.name for a in model_classes[cls].all_attributes()}
+                     | {e.name for e in model_classes[cls].all_association_ends()})
+            drift["attributes"].update(f"{cls}.{name}" for name in columns - known)
+        for enum, literals in enumerations.items():
+            if enum not in model_enums:
+                drift["enumerations"].add(enum)
+            else:
+                drift["literals"].update(f"{enum}.{name}" for name in literals - model_enums[enum])
+    return {key: sorted(names) for key, names in drift.items()} if checked else None
+
+
+def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
+    """What ``domain_model`` has that the app's ORM code (``sql_alchemy.py``) no longer has, by
+    element: ``classes``, ``attributes`` (``Class.attribute``, of a class the code has) and
+    ``associations`` (by name, between classes the code has, when no end of it is reachable in the
+    code from the class at its other end), each sorted. ``None`` as for :func:`model_drift`."""
+    modules = [module for module in map(lambda path: _parse(path, workspace), _files(workspace, _ORM_FILE))
+               if module is not None]
+    if not modules:
+        return None
+
+    def defines(cls: str, attr: str) -> bool:
+        return any(cls in module.fields and module.defines(cls, attr) for module in modules)
+
+    in_code = {cls for module in modules for cls in module.fields}
+    missing = {"classes": set(), "attributes": set(), "associations": set()}
+    for cls in domain_model.get_classes():
+        if cls.name not in in_code:
+            missing["classes"].add(cls.name)
+            continue
+        missing["attributes"].update(f"{cls.name}.{attr.name}" for attr in cls.attributes
+                                     if not defines(cls.name, attr.name))
+    for association in domain_model.associations:
+        ends = list(association.ends)
+        if len(ends) != 2 or not all(end.type.name in in_code for end in ends):
+            continue
+        # Each end is reached from the class at the other end: as a relationship or its key column.
+        if not any(defines(other.type.name, end.name) or defines(other.type.name, f"{end.name}_id")
+                   for end, other in (ends, ends[::-1])):
+            missing["associations"].add(association.name)
+    return {key: sorted(names) for key, names in missing.items()}
 
 
 def model_conformance_issues(workspace: str, base: dict, new: dict) -> list[str] | None:

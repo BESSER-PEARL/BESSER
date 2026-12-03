@@ -573,7 +573,7 @@ class ModifyRunMixin:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
         of its path, an attribute by a key of its body on its class's path, or a file the run removed, cited by a
-        requirement the request replaces or named by a checklist item it did not drop, named by a segment of its
+        requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
         path."""
         failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
         failing += [item.get("index") for item in report.get("responses") or []
@@ -594,8 +594,8 @@ class ModifyRunMixin:
                 return name
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
-        cited |= {path for task in self.executor.task_snapshot() if not task.get("dropped")
-                  for path in task_paths(task["text"])}
+        cited |= {path for task in self.executor.task_snapshot() if task["done"] and not task.get("dropped")
+                  for path in task.get("deleted", ())}
         for rel in sorted(cited & self._files_at_start):
             stem = os.path.splitext(os.path.basename(rel))[0].lower()
             if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):

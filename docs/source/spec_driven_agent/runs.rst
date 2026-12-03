@@ -914,7 +914,8 @@ renamed is instead retired by the request (``api_scenarios_retired`` with
 removed or renamed named in its path, an attribute of it in its body on a path
 naming its class, or a file
 the run removed that a requirement the request replaces cited, or that a checklist
-item of this run names (and was not dropped), named in its path.
+item of this run deleted with ``delete_file`` and then closed, named in its path
+(an item that only names the file does not retire it).
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

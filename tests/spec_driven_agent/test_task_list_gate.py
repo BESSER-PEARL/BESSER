@@ -18,6 +18,7 @@ import besser.spec_driven_agent.pipeline.orchestrator as orchestrator_module
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.target import WEB_APP, Target
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.validation.user_wording import user_sentence
 
 
 class _Block:
@@ -442,14 +443,14 @@ def test_a_blocked_item_the_model_then_finishes_lets_the_run_complete(tmp_path, 
     assert orch._phase2_stop_reason == "completed"
 
 
-def _blocked_item(tmp_path, text):
+def _blocked_item(tmp_path, *texts, reason="the file is generated"):
     for rel in ("backend/main.py", "backend/routers/invoice.py"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("x = 1\n", encoding="utf-8")
     orch = _make_orch(tmp_path, _ScriptedClient([]))
-    orch.executor.set_tasks([text])
+    orch.executor.set_tasks(list(texts))
     orch.executor.execute("modify_file", {"path": "backend/main.py", "old_text": "x = 1", "new_text": "x = 2"})
-    orch.executor.execute("task_list", {"action": "blocked", "id": 1, "reason": "the file is generated"})
+    orch.executor.execute("task_list", {"action": "blocked", "id": 1, "reason": reason})
     orch._phase2_stop_reason = "validation_required"
     return orch
 
@@ -463,12 +464,37 @@ def test_a_blocked_item_whose_files_a_later_edit_finished_is_done(tmp_path):
 
     assert json.loads(orch.executor.execute("delete_file", {"path": "backend/routers/invoice.py"}))["status"] == "deleted"
     [issue] = orch._collect_task_issues()
-    assert issue.startswith("task unverified: 1 checklist item was closed with no check: 1.")
+    # Its own line, with the agent's reason, not the anonymous count of items closed with no check.
+    assert issue.startswith("task unverified: task 1 was not confirmed: Delete backend/routers/invoice.py")
+    assert "deleted after the agent recorded the item as blocked (the file is generated)" in issue
+    assert user_sentence(issue) == ("A planned change could not be confirmed as done: Delete backend/routers/"
+                                    "invoice.py and its include in backend/main.py (a file it names was deleted "
+                                    "after the agent recorded it as blocked: the file is generated)")
     assert not orch.executor.blocked_tasks() and not orch.executor.open_tasks()
     [task] = orch.executor.task_snapshot()
     assert task["done"] and task["verification"] == "unverified"  # closed by no check
     orch._complete_repair_if_verified()
     assert orch._phase2_stop_reason == "completed"
+
+
+def test_a_blocked_item_whose_file_another_item_then_edits_stays_blocked(tmp_path):
+    """Live-shaped mirror: item 1 is blocked for a reason no edit settles, then item 2's work makes
+    the first write to the file both name. That edit is not item 1's work: it stays blocked, its
+    reason stays in its line, and the run does not complete."""
+    orch = _blocked_item(tmp_path, "Send each invoice by email from backend/routers/invoice.py",
+                         "Add a total field to backend/routers/invoice.py",
+                         reason="no mail server or SMTP credentials")
+    orch.executor.execute("modify_file", {"path": "backend/routers/invoice.py", "old_text": "x = 1",
+                                          "new_text": "x = 1\ntotal = 0"})
+    orch.executor.execute("task_list", {"done": [2]})
+
+    issues = orch._collect_task_issues()
+    assert [task["id"] for task in orch.executor.blocked_tasks()] == [1]
+    assert any(issue.startswith("task unverified: task 1 was not confirmed")
+               and "The agent recorded it as blocked: no mail server or SMTP credentials." in issue
+               for issue in issues)
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "validation_required"
 
 
 def test_a_blocked_item_with_a_file_never_written_stays_blocked(tmp_path):

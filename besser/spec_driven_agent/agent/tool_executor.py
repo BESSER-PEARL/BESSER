@@ -1214,18 +1214,19 @@ class ToolExecutor:
         return closed
 
     def close_finished_blocked_tasks(self) -> list[dict]:
-        """Close blocked items without a check whose every named file has been written (edited,
-        created or deleted), one of them first after the block: the work it was blocked on is done.
-        Nothing checked it, so it stays ``unverified``."""
+        """Close blocked items without a check whose every named file has been written, one of them
+        first written after the block and now gone: the deletion it was blocked on is done. An edit
+        after the block shows nothing (another item's work writes the same file). Nothing checked it,
+        so it stays ``unverified`` and keeps its ``blocked_reason`` for the report."""
         closed = []
         with self._autoclose_lock:
             for task in self._tasks:
                 files, written = task.get("files") or (), task.get("written") or ()
+                after_block = written[task.get("blocked_at_written", len(written)):]
                 if (task.get("blocked") and task.get("verify") is None and files
-                        and len(written) > task.get("blocked_at_written", len(written))
-                        and all(rel in written for rel in files)):
+                        and all(rel in written for rel in files)
+                        and any(not os.path.lexists(os.path.join(self.workspace, rel)) for rel in after_block)):
                     task.update(done=True, blocked=False, verification="unverified")
-                    task.pop("blocked_reason", None)
                     closed.append(task)
         return closed
 

@@ -4637,9 +4637,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"{task['text']}. No passing workflow showed it."
                 )
         # Any other item closed on the model's word, with no check and no evidence: said once.
-        word_only = [task["id"] for task in self.executor.unverified_tasks()
-                     if not task.get("unchecked") and task.get("verify") is None and task.get("evidence") is None
-                     and task.get("verification", "unverified") == "unverified"]
+        word_only = []
+        for task in self.executor.unverified_tasks():
+            if (task.get("unchecked") or task.get("verify") is not None or task.get("evidence") is not None
+                    or task.get("verification", "unverified") != "unverified"):
+                continue
+            if task.get("blocked_reason"):  # closed by close_finished_blocked_tasks: its own line, with its reason
+                issues.append(
+                    f"task unverified: task {task['id']} was not confirmed: {task['text']}. A file it names was "
+                    f"deleted after the agent recorded the item as blocked ({task['blocked_reason']}). "
+                    "No check confirmed the rest."
+                )
+            else:
+                word_only.append(task["id"])
         if word_only:
             issues.append(
                 f"task unverified: {len(word_only)} checklist item{'s were' if len(word_only) > 1 else ' was'} "

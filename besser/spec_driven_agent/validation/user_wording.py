@@ -110,6 +110,9 @@ _ACCOUNT_EXPOSURE = re.compile(r"^(?:open account writes:|authorization: .*(?:an
                                r"|the token of an account))")
 # What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
 _TASK_BLOCKED = "The agent recorded it as blocked:"
+# Its line for a blocked item closed once a file it names was deleted.
+_TASK_DELETED_AFTER_BLOCK = re.compile(r"A file it names was deleted after the agent recorded the item as blocked "
+                                       r"\((?P<reason>.*)\)\. No check confirmed the rest\.", re.S)
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
                           r"(?: \((?P<reason>.*?)\))?(?: - |$)")
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
@@ -327,6 +330,9 @@ def user_finding(message: str) -> Finding:
         unverified = lower.startswith("task unverified:") and _TASK_BLOCKED not in text
         note = (next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified
                 else " (the agent recorded it as blocked)" if _TASK_BLOCKED in text else "")
+        if deleted := _TASK_DELETED_AFTER_BLOCK.search(text):
+            note = (" (a file it names was deleted after the agent recorded it as blocked: "
+                    f"{_cut(deleted.group('reason'), _MAX_REQUIREMENT)})")
         return Finding(("A planned change could not be confirmed as done" if unverified
                         else "A planned change is not done")
                        + (f": {_cut(task.group('text'), _MAX_REQUIREMENT)}{note}" if task else "."),

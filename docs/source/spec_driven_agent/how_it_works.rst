@@ -371,7 +371,8 @@ reading a trace and wondering why a run did what it did.
        honestly with ``task_list(drop=[{id, reason}])`` rather
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
-       confirmed.
+       confirmed, and so, in one line with their count and ids, are the items
+       closed with no check and no evidence.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for

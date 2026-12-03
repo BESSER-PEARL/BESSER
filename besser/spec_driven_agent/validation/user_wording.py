@@ -92,6 +92,9 @@ _SEED_WORKFLOW = re.compile(re.escape(REGRESSION_TO_CONFIRM) + r"api scenario (?
 _TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked"
                    r"|was implemented, not tested): "
                    r"(?P<text>.*?)\.(?: |$)", re.S)
+# ``LLMOrchestrator._collect_task_issues``'s one line for the items closed with no check.
+_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items? (?:was|were) closed with no check: "
+                              r"(?P<ids>[\d, ]+)\.")
 # What an unconfirmed item's message says about it, said for the user.
 _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it done)"),
                ("was implemented, not tested", " (implemented; no test called it)"),
@@ -313,6 +316,11 @@ def user_finding(message: str) -> Finding:
     for prefix in ("requirement unverified:", "requirement unsupported:", "requirement partial:", "requirement:"):
         if lower.startswith(prefix):
             return _requirement(text, prefix)
+    if word_only := _TASKS_WORD_ONLY.match(text):
+        count = int(word_only.group("count"))
+        return Finding(f"{count} planned change{'s were' if count > 1 else ' was'} marked done and confirmed by "
+                       f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).",
+                       "task_unconfirmed")
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
         # An item the agent recorded as blocked is, by its own account, not done.

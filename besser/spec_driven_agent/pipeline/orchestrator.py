@@ -4632,6 +4632,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
                     f"{task['text']}. No passing workflow showed it."
                 )
+        # Any other item closed on the model's word, with no check and no evidence: said once.
+        word_only = [task["id"] for task in self.executor.unverified_tasks()
+                     if not task.get("unchecked") and task.get("verify") is None and task.get("evidence") is None
+                     and task.get("verification", "unverified") == "unverified"]
+        if word_only:
+            issues.append(
+                f"task unverified: {len(word_only)} checklist item{'s were' if len(word_only) > 1 else ' was'} "
+                f"closed with no check: {', '.join(map(str, word_only))}. No check showed their work."
+            )
         return issues
 
     def _passing_workflows(self) -> list[dict]:

@@ -450,7 +450,7 @@ def test_a_program_no_check_can_run_is_a_limit_of_its_kind_not_a_server_setting(
     monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
     try:
         done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
-        assert done["checksOff"] == [] and done["notCheckable"] == RUNTIME_NOT_RUNNABLE
+        assert done["checksOff"] == ["runtime"] and done["notCheckable"] == RUNTIME_NOT_RUNNABLE
         assert done["unverified"] is False
         run = done["recipe"]["run"]
         assert run["outcome"] == "completed"

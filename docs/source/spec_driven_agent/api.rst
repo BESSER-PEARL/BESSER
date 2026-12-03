@@ -457,7 +457,8 @@ SSE event types
        run's stored status and its telemetry derive from it.
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
-       startup check, the build check or shell tools). ``notCheckable`` is the
+       startup check, the build check or shell tools), and ``runtime`` when
+       ``notCheckable`` is set. ``notCheckable`` is the
        reason no check can start the server or program the run built (a Django
        app, a command-line tool), a limit of its kind, or null: no edit of
        the run can change either, so it never sets ``unverified`` and never counts in

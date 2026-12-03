@@ -1520,13 +1520,14 @@ def render_counterexample(counterexample) -> str:
 def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: Callable[[], set]) -> bool:
     """The counterexample names something checkable in the app: a source file it has, or a
     route it declares (``routes``: every Python route; an app that declares none cannot be
-    checked, so a named route is taken as it is). A named route must be declared: a file
-    token counts only when the text names no route."""
+    checked, so a named route is taken as it is) or one of its pages calls. A named route must be
+    declared or called: a file token counts only when the text names no route."""
     text = render_counterexample(counterexample)
     named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
     if named:
         declared = routes()
-        return not declared or any(_route_called(declared, method, path) for method, path in named)
+        return (not declared or any(_route_called(declared, method, path) for method, path in named)
+                or _called_by_a_page(files, named))
     for token in _FILE_TOKEN_RE.findall(text):
         rel = token.replace("\\", "/").removeprefix("./")
         if (rel in files or any(path.endswith("/" + rel) for path in files)
@@ -1534,6 +1535,30 @@ def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: C
                     and os.path.isfile(os.path.join(output_dir, rel)))):
             return True
     return False
+
+
+def _called_by_a_page(files: dict[str, str], named: list[tuple[str, str]]) -> bool:
+    """A frontend file calls one of the ``named`` (method, path) routes: a call to a route the
+    app does not declare is itself the gap the code shows."""
+    from besser.spec_driven_agent.validation.api_call_shapes import _helpers, _instances
+    from besser.spec_driven_agent.validation.endpoint_coherence import _calls_in_file
+    from besser.spec_driven_agent.validation.frontend_schema import _FRONTEND_SUFFIXES
+
+    frontend = {}
+    for rel, full in files.items():
+        if Path(rel).suffix in _FRONTEND_SUFFIXES:
+            try:
+                frontend[rel] = Path(full).read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+    if not frontend:
+        return False
+    wanted = {(method.upper(), _path_segments(path)) for method, path in named}
+    instances, helpers = _instances(frontend), _helpers(frontend)
+    return any((call.method, _path_segments(call.path)) in wanted
+               for rel, text in frontend.items()
+               for call in _calls_in_file(rel, text, ("axios", *sorted(instances.get(rel, ()))),
+                                          tuple(sorted(helpers.get(rel, ())))))
 
 
 _GAP_NOT_SHOWN_REASON = "a partial verdict needs a counterexample naming a route the app declares or a file it has"

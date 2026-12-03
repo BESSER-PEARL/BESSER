@@ -97,6 +97,32 @@ def test_a_file_the_app_has_does_not_vouch_for_a_route_it_does_not_declare(app, 
     assert _status(app, _partial(counterexample))["status"] == "unverified"
 
 
+CANCELLING_FORM = ("import api from './api';\n"
+                   "export const cancel = (id) => api.post(`/order/${id}/cancel/`);\n"
+                   "export const reload = () => api.get('/order/1/refresh/');\n")
+
+
+@pytest.mark.parametrize("counterexample", [
+    {"operation": "frontend/src/OrderForm.jsx", "outcome": "calls POST /order/{id}/cancel/, which no route serves (404)"},
+    {"operation": "POST /order/{id}/cancel/", "outcome": "is not declared in backend/routers/order.py"},
+])
+def test_an_undeclared_route_a_page_calls_is_an_observed_gap(app, counterexample):
+    """The page calls a route nobody serves: the missing route is itself what the code shows."""
+    _write(app, "frontend/src/api.js", "import axios from 'axios';\nexport default axios.create({ baseURL: '/' });\n")
+    _write(app, "frontend/src/OrderForm.jsx", CANCELLING_FORM)
+    assert _status(app, _partial(counterexample))["status"] == "partial"
+
+
+@pytest.mark.parametrize("counterexample", [
+    {"operation": "PUT /order/{id}/refresh/", "outcome": "is not served"},  # the page calls it with GET
+    {"operation": "POST /order/{id}/archive/", "outcome": "is not declared in backend/routers/order.py"},
+])
+def test_an_undeclared_route_no_page_calls_with_that_method_is_not_confirmed(app, counterexample):
+    _write(app, "frontend/src/api.js", "import axios from 'axios';\nexport default axios.create({ baseURL: '/' });\n")
+    _write(app, "frontend/src/OrderForm.jsx", CANCELLING_FORM)
+    assert _status(app, _partial(counterexample))["status"] == "unverified"
+
+
 def test_a_declared_route_with_a_file_still_blocks(app):
     counterexample = {"operation": "PUT /order/{id}/", "outcome": "backend/routers/order.py stores quantity 0"}
     assert _status(app, _partial(counterexample))["status"] == "partial"

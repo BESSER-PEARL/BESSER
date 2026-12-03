@@ -1026,7 +1026,9 @@ _OPEN_STATES = {"shippedUnenforced": "not_met", "failed": "failed", "notVerified
 # Entries ``open_items`` keeps (open ones first, then the most recently closed) and characters per ``what``.
 _MAX_OPEN_ITEMS_KEPT = 100
 _MAX_OPEN_ITEM_CHARS = 200
-_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run")
+_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run", "reason")
+# The leading characters of a dropped checklist item's text that name it within an open item's ``what``.
+_DROPPED_TASK_HEAD = 60
 
 
 def _recipe_ledgers(workspace: str) -> tuple[Any, Optional[dict]]:
@@ -1052,11 +1054,12 @@ def _open_item_id(kind: str, what: str) -> str:
     return "oi-" + hashlib.sha256(f"{kind}\0{what}".encode("utf-8")).hexdigest()[:12]
 
 
-def open_items_ledger(states: dict, previous: Any, run_id: Optional[str]) -> list[dict]:
+def open_items_ledger(states: dict, previous: Any, run_id: Optional[str], dropped: Iterable = ()) -> list[dict]:
     """The recipe's ``open_items``: each open item of this run (``states``, by report field, plus
     ``blockers``) under an id from its kind and text, with the run it was first and last seen in,
-    then the items of ``previous`` (the seed's ledger) this run no longer has, ``closed`` in this
-    run unless they already were."""
+    then the items of ``previous`` (the seed's ledger) this run no longer has: ``dropped`` with its
+    reason when it names a checklist item this run dropped (``dropped``, the recipe's
+    ``dropped_tasks``), else ``closed`` in this run unless they already were."""
     # The seed's ledger can come from a repository anyone edited: its known string fields only, bounded.
     before = {entry["id"]: {key: entry[key][:_MAX_OPEN_ITEM_CHARS] for key in _OPEN_ITEM_FIELDS
                             if isinstance(entry.get(key), str)}
@@ -1072,11 +1075,26 @@ def open_items_ledger(states: dict, previous: Any, run_id: Optional[str]) -> lis
             earlier = before.get(ident, {})
             current[ident] = {"id": ident, "kind": item.kind, "state": state, "what": what,
                               "first_seen_run": earlier.get("first_seen_run") or run_id, "last_seen_run": run_id}
+    heads = [(" ".join(str(task.get("text") or "").split())[:_DROPPED_TASK_HEAD], str(task.get("reason") or ""))
+             for task in dropped if isinstance(task, dict)]
+
+    def dropped_reason(entry: dict) -> Optional[str]:
+        what = " ".join(entry.get("what", "").split())
+        return next((reason for head, reason in heads if head and head in what), None)
+
     gone = [entry for ident, entry in before.items() if ident not in current]
-    closed_now = [{**entry, "state": "closed", "closed_in_run": run_id} for entry in gone
-                  if entry.get("state") != "closed"]
-    closed_before = [entry for entry in gone if entry.get("state") == "closed"]
-    return [*current.values(), *closed_now, *closed_before][:_MAX_OPEN_ITEMS_KEPT]
+    settled = [entry for entry in gone if entry.get("state") in ("closed", "dropped")]
+    dropped_now, closed_now = [], []
+    for entry in gone:
+        if entry.get("state") in ("closed", "dropped"):
+            continue
+        reason = dropped_reason(entry)
+        if reason is not None:
+            dropped_now.append({**entry, "state": "dropped", "last_seen_run": run_id,
+                                "reason": _clip(reason, _MAX_OPEN_ITEM_CHARS)})
+        else:
+            closed_now.append({**entry, "state": "closed", "closed_in_run": run_id})
+    return [*current.values(), *dropped_now, *closed_now, *settled][:_MAX_OPEN_ITEMS_KEPT]
 
 
 class _EmptyGenerationError(Exception):
@@ -3163,7 +3181,8 @@ class SmartGenerationRunner:
         # they were. A cancel that came after every check ran changes nothing here.
         cancelled = self._seeded and self._cancel_cut_work
         recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
-                                                  self._seed_open_items, self.run_id)
+                                                  self._seed_open_items, self.run_id,
+                                                  recipe.get("dropped_tasks") or ())
                                 if states is not None and not cancelled else self._seed_open_items)
         if cancelled and self._seed_requirements is not None:
             recipe[CARRIED_REQUIREMENTS] = self._seed_requirements

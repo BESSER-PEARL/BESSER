@@ -211,7 +211,9 @@ which starts a dev server, becomes ``"vite build"``) is not run but listed as
 not run, naming the rewrite. It lists at most 40 findings, blockers
 first, and counts the rest (``remaining_issue_count``); a finding longer than 1,200
 characters is cut as in the Phase 3 fix prompt, keeping its head and tail. Validation runs after writes in the same tool batch.
-A warning is marked ``advisory, not a blocker``. The acceptance-matrix findings
+A warning is marked ``advisory, not a blocker``. Inside a Phase 3 fix attempt it
+lists blockers only (and a requirement blocker the judge re-reads when the attempt
+ends); once none remains it tells the model to end the attempt. The acceptance-matrix findings
 wait for frontend files and are left out with a GUI model. tsc and the frontend
 build reuse their last verdict while no file they can read changes (any file but
 Python sources and the rest of a Python project's folder) and the installed

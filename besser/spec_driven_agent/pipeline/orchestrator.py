@@ -742,6 +742,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # "Re-check after fix attempt 2"); see _report_round_step.
         self._validation_round: str = "Validation"
         self._phase3_sweep_running = False
+        # True while a Phase 3 fix attempt runs: validate_app then answers with its blockers only.
+        self._fixing_blockers = False
         self._repair_progress: dict = {}
         # ``True`` once Phase 2 exits via end_turn (LLM said it's done).
         # Anything else — API error, cost cap, timeout, cancellation —
@@ -3590,10 +3592,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # never answered with "verified". Empty until the judge has run.
         ledger = [issue for issue in _requirements_ledger.ledger_issues(self._requirement_verdicts)
                   if _classify_issue(issue).severity == "blocker" or is_not_confirmed(issue)]
+        fixing = self._fixing_blockers
+        if fixing:
+            ledger = [issue for issue in ledger if _classify_issue(issue).severity == "blocker"]
 
         # An install changes findings without changing the revision.
         def cache_key() -> tuple:
-            return self._workspace_revision(), tuple(ledger), self._install_state()
+            return self._workspace_revision(), tuple(ledger), self._install_state(), fixing
 
         if self._app_validation_cache and self._app_validation_cache[0] == cache_key():
             return self._app_validation_cache[1]
@@ -3616,6 +3621,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         blockers = [issue for issue in issues if issue.severity == "blocker"]
         # A check that reached no conclusion or did not run is a warning, not a pass.
         unverified = any(skipped(issue) for issue in issues)
+        if fixing:
+            # A fix attempt acts on blockers only; a re-judged ledger blocker stays listed.
+            issues = [issue for issue in issues if issue.severity == "blocker"
+                      or issue.message.startswith(f"{_ADVISORY_PREFIX}judged before your latest edits")]
         not_confirmed_step = (
             "Findings marked unverified are not confirmed, not defects: do not edit working code for them. "
             "A check that did not run cannot be settled by a source edit. "
@@ -3635,7 +3644,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                       "build and screen check only where they can run, else listed as not run; not the "
                       "requirements judgment, whose last verdicts are listed; not complete business acceptance"),
             "next_step": ("Repair concrete failures and call validate_app again. "
-                          + (not_confirmed_step if unverified else "")).rstrip() if blockers else
+                          + (not_confirmed_step if unverified and not fixing else "")).rstrip() if blockers else
+                         "No blocker remains: end this attempt. The harness checks everything again when "
+                         "it ends." if fixing else
                          (not_confirmed_step + "Verify the remaining user requirements and business workflows "
                           "before completion.") if unverified else
                          "These checks pass. Verify the remaining user requirements and business workflows before completion.",

@@ -1241,14 +1241,17 @@ class ToolExecutor:
                 missing.append(task)
         return missing
 
-    def _note_task_write(self, rel_path: str) -> None:
+    def _note_task_write(self, rel_path: str, *, deleted: bool = False) -> None:
         """Record an edit that changed ``rel_path`` on every open item whose text
-        names it: reported with the item, never a reason to close it."""
+        names it: reported with the item, never a reason to close it. A deletion
+        is also recorded under ``deleted``: what a request that removes a file did."""
         with self._autoclose_lock:
             for task in self._tasks:
-                if (not task["done"] and rel_path in (task.get("files") or ())
-                        and rel_path not in task.setdefault("written", [])):
-                    task["written"].append(rel_path)
+                if not task["done"] and rel_path in (task.get("files") or ()):
+                    if rel_path not in task.setdefault("written", []):
+                        task["written"].append(rel_path)
+                    if deleted and rel_path not in task.setdefault("deleted", []):
+                        task["deleted"].append(rel_path)
 
     def task_writes(self) -> dict[int, list[str]]:
         """Each item's recorded edits, for :meth:`restore_task_writes` after a rollback."""
@@ -1297,7 +1300,7 @@ class ToolExecutor:
             {"id": t["id"], "text": t["text"], "done": bool(t["done"]),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "_action_contract", "unchecked") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked") if key in t}}
             for t in self._tasks
         ]
 
@@ -1334,7 +1337,7 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "_action_contract", "unchecked") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked") if key in item},
             })
         self._tasks = restored
 
@@ -3674,7 +3677,7 @@ class ToolExecutor:
             remove_plain(path, root=self.workspace)
         except OSError as exc:
             return {"error": f"Failed to delete {args['path']}: {exc}"}
-        self._note_task_write(args["path"])
+        self._note_task_write(args["path"], deleted=True)
         result = {"status": "deleted", "path": args["path"]}
         still_imported = [finding for finding in self._import_findings() if finding not in unresolved_before]
         if still_imported:

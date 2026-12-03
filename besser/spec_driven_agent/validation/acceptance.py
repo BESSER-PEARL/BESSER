@@ -946,8 +946,12 @@ def build_acceptance_matrix(
     endpoint_manifest: str = "",
     snapshot_dir: str = ".besser_snapshot",
     gui_model=None,
+    screens: bool = False,
 ) -> dict[str, dict[str, bool | str | None]] | None:
     """Compute {class name: {route, page, create}} for the workspace.
+
+    ``page``: a frontend file mentions the class. With ``screens``, each class also has
+    ``screen``: a component named for it, or a generic one whose metadata names it, renders it.
 
     A ``None`` cell is not a finding: the signal was not measured (``route`` on
     an unparsed stack) or does not apply (``create`` of an abstract class, or,
@@ -1124,17 +1128,20 @@ def build_acceptance_matrix(
         # "no backend REST route" for a route the app genuinely serves. An
         # unparsed stack is unmeasured, not empty.
         route = any(f in manifest_low for f in forms) if manifest_low else None
-        page = False
+        page = screen = False
         create: bool | str = False
         for rel, content in frontend_files:
             # A create whose path is read off this entity's metadata entry.
             traced_create = any(_creates([value], forms) for value in traced[rel])
+            named = _mentions(rel.rsplit("/", 1)[-1], forms)
+            configured = _mentions(config_text.get(rel, ""), forms, whole_word=True) or traced_create
             # An import line names a module, not the entity (`../api/generated/client` is no Client).
-            about = (_mentions(rel.rsplit("/", 1)[-1], forms) or _mentions(_IMPORT_RE.sub("", content), forms)
-                     or _mentions(config_text.get(rel, ""), forms, whole_word=True) or traced_create)
+            about = named or _mentions(_IMPORT_RE.sub("", content), forms) or configured
             if not about:
                 continue
             page = True
+            # A screen: a component named for the class, or a generic one its metadata drives.
+            screen = screen or configured or (named and re.search(r"</|/>", code[rel]) is not None)
             # A create that names another resource literally is that resource's
             # create, not this entity's: `api.create('order', ...)` on a page
             # that merely lists clerks in a dropdown proves nothing about Clerk.
@@ -1151,7 +1158,7 @@ def build_acceptance_matrix(
             create = create if create is True else NOT_READ
         # An abstract class is created through its subclasses, and the GUI model
         # scopes which classes the screens create: no create form is expected.
-        matrix[cls] = {"route": route, "page": page,
+        matrix[cls] = {"route": route, "page": page, **({"screen": screen} if screens else {}),
                        "create": None if cls in abstract or cls in not_created else create}
     return matrix
 

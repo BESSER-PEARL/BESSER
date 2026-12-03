@@ -150,7 +150,10 @@ The three phases
    the frontend" on the checklist, and Phase 3 reports a blocker if the output
    ends with no frontend files. With no GUI model, the item names the classes that have
    backend routes, says that a narrower UI scope in the request wins, and
-   closes only once a routed app with at least one entity screen exists. A new project with both a class model and an agent model
+   closes only once a routed app with at least one entity screen exists: a component named
+   for a class, or a generic one whose entity metadata names it (a file that only links to
+   a class's route is no screen). Phase 3 checks every closed item that has a check again
+   on the tree the run ends with. A new project with both a class model and an agent model
    gets a checklist item to connect them (with a GUI model, only when a
    screen uses the agent or the run targets the agent; the generated web app
    includes the agent only when a screen uses it, as in the editor's own web

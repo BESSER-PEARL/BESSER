@@ -456,7 +456,8 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off and not is_kind_limit(kind, reason),
                           **({"kind_limit": True} if is_kind_limit(kind, reason) else {})}
                          for kind, reason, off in facts.not_verified],
-        "workflows_run": workflows_run((getattr(orchestrator, "_api_scenarios", None) or {}).values()),
+        "workflows_run": workflows_run([*(getattr(orchestrator, "_api_scenarios", None) or {}).values(),
+                                        *(getattr(orchestrator, "_replayed_seed_workflows", None) or ())]),
         "lines": facts.lines,
         "attribution": dict(facts.attribution),
         "besser_version": get_besser_version(),

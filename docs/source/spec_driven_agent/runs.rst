@@ -744,7 +744,7 @@ keys, always in this order:
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
 - ``workflows_run``: the API workflows that ran against the app (passed or
-  failed). 0 means no requirement was confirmed by running the app; the outcome
+  failed), a modify run's replayed ones that passed included. 0 means no requirement was confirmed by running the app; the outcome
   does not count it (see :ref:`spec-driven-not-verified`), and
   ``BESSER_GENERATION.md`` then has a *Not run* line.
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
@@ -904,6 +904,8 @@ that passed on the previous version once on the delivered tree, unless the run
 kept one under the same id. One that fails now is ``regression to confirm: api
 scenario <id> passed on the previous version and fails now: ...``: not confirmed,
 never a blocker and never repaired, since the requested change may have meant it.
+One that passes and created a record it read back settles a create the startup
+check could not try on that route, as a workflow of the run does.
 One whose first failing request is about what this run's request removed or
 renamed is instead retired by the request (``api_scenarios_retired`` with
 ``retired_by: request``) and left out of the report: a class the model change

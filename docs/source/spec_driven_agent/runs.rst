@@ -785,10 +785,12 @@ item keeps its id from run to run; ``kind`` is the verification report's
 (``requirement``, ``check``, ``api_workflow``); ``state`` is ``not_met``,
 ``failed`` or ``not_confirmed`` (the report's checked-and-not-met, ran-and-failed
 and not-confirmed items, uncapped), ``blocker`` (a blocker the report lists no item
-for) or ``closed``. A modify run carries its seed's entries on: one it no longer
-has is ``closed`` with ``closed_in_run``, and one that comes back is open again
-and keeps its ``first_seen_run``. Open entries come first, then the ones closed
-by this run, then older closed ones, at most 100 in all, each ``what`` at most 200
+for), ``dropped`` or ``closed``. A modify run carries its seed's entries on: one it no longer
+has is ``closed`` with ``closed_in_run``, unless it names a checklist item this
+run dropped: then it is ``dropped`` with that item's ``reason``, since nothing did
+or checked it. One that comes back is open again and keeps its ``first_seen_run``.
+Open entries come first, then the ones dropped or closed by this run, then older
+dropped and closed ones, at most 100 in all, each ``what`` at most 200
 characters. ``BESSER_GENERATION.md`` and ``AGENTS.md`` still list each run's own.
 
 The recipe's ``secret_findings`` is the number of secrets packaging redacted or

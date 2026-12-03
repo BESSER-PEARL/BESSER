@@ -462,7 +462,8 @@ def test_a_blocked_item_whose_files_a_later_edit_finished_is_done(tmp_path):
     assert orch.executor.blocked_tasks(), "nothing was written since it was blocked"
 
     assert json.loads(orch.executor.execute("delete_file", {"path": "backend/routers/invoice.py"}))["status"] == "deleted"
-    assert orch._collect_task_issues() == []
+    [issue] = orch._collect_task_issues()
+    assert issue.startswith("task unverified: 1 checklist item was closed with no check: 1.")
     assert not orch.executor.blocked_tasks() and not orch.executor.open_tasks()
     [task] = orch.executor.task_snapshot()
     assert task["done"] and task["verification"] == "unverified"  # closed by no check

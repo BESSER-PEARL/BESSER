@@ -1,4 +1,5 @@
 import ast
+import logging
 import re
 from typing import Optional, Tuple
 
@@ -15,6 +16,8 @@ from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener, BOCLSyntaxError
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
 
+logger = logging.getLogger(__name__)
+
 # Primitive types whose values the B-OCL evaluator (``bocl`` 1.0.1) cannot
 # compare. It splices ``str(value)`` into a Python expression, and
 # ``2026-01-01 09:00:00`` / ``09:00:00`` are not valid Python literals. Dates
@@ -23,6 +26,7 @@ from besser.BUML.notations.ocl.pretty_printer import pretty_print
 # zero-padded ``Date::today()`` (20260115).
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
 
+OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
 _NOT_EVALUATED = "not evaluated against the object diagram"
 _EVALUATION_DISABLED = "evaluation is disabled on this server"
 
@@ -407,10 +411,14 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
             "message": f"Found {len(valid_constraints)} valid and {len(invalid_constraints)} invalid constraints"
         }
 
-    except Exception as e:
+    except Exception:
+        # Not a problem with a constraint (those are reported per constraint
+        # above) but a bug here: its text describes our internals, so it goes to
+        # the log and the caller gets one sentence.
+        logger.exception("OCL constraint check failed")
         return {
             "success": False,
-            "message": f"{str(e)}",
+            "message": OCL_CHECK_FAILED_MESSAGE,
             "valid_constraints": [],
             "invalid_constraints": [],
             "warnings": [],

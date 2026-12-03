@@ -356,3 +356,6 @@ def test_items_closed_on_the_agents_word_alone_are_listed_once_as_not_confirmed(
     assert finding.message.startswith("task unverified: 2 checklist items were closed with no check: 1, 2.")
     assert user_sentence(finding.message) == ("2 planned changes were marked done and confirmed by no check "
                                               "(items 1, 2).")
+    # Never merged into the count of single items not confirmed, which would hide those.
+    from besser.spec_driven_agent.validation.user_wording import user_finding
+    assert user_finding(finding.message).group == ""

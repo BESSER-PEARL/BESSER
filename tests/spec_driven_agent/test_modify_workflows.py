@@ -359,3 +359,29 @@ def test_a_workflow_of_another_class_with_a_field_of_the_same_name_stays_a_regre
     [issue] = orch._validation_issues
     assert issue.message.startswith("regression to confirm: api scenario add-book")
     assert orch._retired_api_scenarios == []
+
+
+def test_a_workflow_on_the_route_of_a_file_this_runs_checklist_removed_is_retired(tmp_path, monkeypatch):
+    """The request removed a class without a model change: its checklist deleted the class's router,
+    and the workflows that first fail on that route were reported as regressions."""
+    orch = _with_removed_router(tmp_path, set())
+    orch.executor.set_tasks(["Delete backend/routers/book.py and its include from backend/main.py"])
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["retired_by"] == "request" and "backend/routers/book.py" in retired["reason"]
+
+
+def test_a_dropped_checklist_item_does_not_retire_the_workflow_of_a_file_that_went(tmp_path, monkeypatch):
+    orch = _with_removed_router(tmp_path, set())
+    orch.executor.set_tasks(["Delete backend/routers/book.py"])
+    orch.executor.execute("task_list", {"drop": [{"id": 1, "reason": "not requested"}]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")

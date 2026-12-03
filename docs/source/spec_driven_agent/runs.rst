@@ -909,7 +909,8 @@ renamed is instead retired by the request (``api_scenarios_retired`` with
 ``retired_by: request``) and left out of the report: a class the model change
 removed or renamed named in its path, an attribute of it in its body on a path
 naming its class, or a file
-the run removed that a requirement the request replaces cited, named in its path.
+the run removed that a requirement the request replaces cited, or that a checklist
+item of this run names (and was not dropped), named in its path.
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

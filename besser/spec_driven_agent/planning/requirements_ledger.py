@@ -1540,8 +1540,8 @@ def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: C
 def _called_by_a_page(files: dict[str, str], named: list[tuple[str, str]]) -> bool:
     """A frontend file calls one of the ``named`` (method, path) routes: a call to a route the
     app does not declare is itself the gap the code shows."""
-    from besser.spec_driven_agent.validation.api_call_shapes import _helpers, _instances
-    from besser.spec_driven_agent.validation.endpoint_coherence import _calls_in_file
+    from besser.spec_driven_agent.validation.api_call_shapes import _helpers
+    from besser.spec_driven_agent.validation.endpoint_coherence import _calls_in_file, _normalize_frontend_url
     from besser.spec_driven_agent.validation.frontend_schema import _FRONTEND_SUFFIXES
 
     frontend = {}
@@ -1551,14 +1551,22 @@ def _called_by_a_page(files: dict[str, str], named: list[tuple[str, str]]) -> bo
                 frontend[rel] = Path(full).read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-    if not frontend:
-        return False
     wanted = {(method.upper(), _path_segments(path)) for method, path in named}
-    instances, helpers = _instances(frontend), _helpers(frontend)
-    return any((call.method, _path_segments(call.path)) in wanted
-               for rel, text in frontend.items()
-               for call in _calls_in_file(rel, text, ("axios", *sorted(instances.get(rel, ()))),
-                                          tuple(sorted(helpers.get(rel, ())))))
+    helpers = _helpers(frontend) if frontend else {}
+    for rel, text in frontend.items():
+        calls = {(call.method, call.path) for call in _calls_in_file(rel, text, helpers=tuple(helpers.get(rel, ())))}
+        calls |= {(_CLIENT_METHODS.get(match.group("method").lower(), match.group("method").upper()),
+                   _normalize_frontend_url(match.group("url"))) for match in _CLIENT_CALL_RE.finditer(text)}
+        if any(path and (method, _path_segments(path)) in wanted for method, path in calls):
+            return True
+    return False
+
+
+# ``<client>.post("/order/1/cancel/")`` on any client: the fetch wrappers agent-written pages use are
+# plain objects, which the axios and fetch call scan does not see.
+_CLIENT_CALL_RE = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*\s*\.\s*(?P<method>(?i:get|post|put|patch|delete|del))\s*\(\s*"
+                             r"(?P<quote>[`\"'])(?P<url>(?:/|\$\{)(?:(?!(?P=quote))[^\n])*)(?P=quote)")
+_CLIENT_METHODS = {"del": "DELETE"}
 
 
 _GAP_NOT_SHOWN_REASON = "a partial verdict needs a counterexample naming a route the app declares or a file it has"

@@ -4397,15 +4397,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "the backend routes), and per entity a list page with a table plus working "
             f"Create/Edit/Delete wired to the API. {self._FRONTEND_TASK_FILES_CLAUSE}")
 
-    def _routed_entity_pages(self) -> dict[str, bool]:
-        """{class: has a frontend page} for each model class with a backend route
-        (acceptance matrix), association classes left out: they are edited inline."""
+    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool]:
+        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``) holds} for each model class
+        with a backend route, association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
         from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
-        matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
-        return {cls: cells.get("page") is True for cls, cells in sorted(matrix.items())
+        matrix = build_acceptance_matrix(self.output_dir, self.domain_model, screens=cell == "screen") or {}
+        return {cls: cells.get(cell) is True for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -4442,16 +4442,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 task["verify"] = verify
 
     def _frontend_has_entity_screen(self) -> bool:
-        """Frontend files exist, at least one routed class has a page, and the app
-        renders a route that can serve home (files alone, if no class is routed).
+        """Frontend files exist, at least one routed class has a screen (a component named
+        for it, or a generic one its metadata drives: a file that only links to or names
+        the class is none), and the app renders a route that can serve home (files alone,
+        if no class is routed).
 
         The route check: an ``entities.js`` naming every class marks each one as a
         page in the matrix, before any screen exists (r10-p81, r11-p81).
         """
         if not self._has_frontend_files():
             return False
-        pages = self._routed_entity_pages()
-        return not pages or (any(pages.values()) and self._frontend_route_serves_home())
+        screens = self._routed_entity_pages("screen")
+        return not screens or (any(screens.values()) and self._frontend_route_serves_home())
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
@@ -4579,7 +4581,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
-        # every item from the current tree first, never from a claim.
+        # every item from the current tree first, never from a claim. An item
+        # with a check is judged on the tree the run ends with, not where it closed.
+        self.executor.reopen_unverifiable_tasks()
         self.executor.autoclose_verified_tasks()
         self.executor.close_finished_blocked_tasks()
         issues = []

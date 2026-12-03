@@ -777,6 +777,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # An edit run's install of the backend's declared requirements did not complete.
         # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
         self._requirements_not_installed: str | None = None
+        # Why the frontend's dependencies could not be installed, or None.
+        self._frontend_not_installed: str | None = None
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -4144,7 +4146,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                         os.path.relpath(path, self.output_dir))
         return restored
 
-    def _install_scaffold_frontend_dependencies(self) -> None:
+    def _install_scaffold_frontend_dependencies(self, *, require_sandbox: bool = False) -> None:
         """Install the deterministic frontend's declared packages, once.
 
         The scaffold ships a package.json and no node_modules, so the first
@@ -4154,9 +4156,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         the workspace, not change it -- see ``test_validation_honesty``), so
         this belongs here, at scaffold time, where writing files is the point.
 
-        Best-effort and silent on failure: the model can still install
-        through ``run_command``, and ``collect_frontend_build_issues``
-        still reports an uninstalled frontend.
+        Best-effort on failure: the model can still install through
+        ``run_command``, and ``collect_frontend_build_issues`` still reports an
+        uninstalled frontend, with the install's failure as its reason
+        (``_frontend_not_installed``). An edit run, whose sandbox home starts
+        empty, installs with ``require_sandbox`` as for its backend.
         """
         import subprocess
 
@@ -4170,23 +4174,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if "package.json" not in files or os.path.isdir(
                     os.path.join(folder, "node_modules")):
                 continue
+            reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             try:
                 # Sandboxed like run_command: npm runs the packages' install
                 # scripts, and a continued repo supplies its own package.json.
-                run_confined(
+                result = run_confined(
                     [npm, "install", "--no-audit", "--no-fund"], cwd=folder,
                     workspace=self.output_dir, network=True,
                     env=_safe_subprocess_env(),
-                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS,
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=require_sandbox,
                 )
-                logger.info("Phase 1: installed frontend dependencies in %s",
-                            os.path.relpath(folder, self.output_dir))
+                failure = f"npm exited with status {result.returncode}" if result.returncode else ""
             except SandboxUnavailable as exc:
-                logger.warning("Phase 1: dependency install skipped for %s, "
-                               "sandbox unavailable: %s", folder, exc)
+                failure, reason = f"sandbox unavailable: {exc}", RUNTIME_DEPENDENCIES_NO_SANDBOX
             except (subprocess.TimeoutExpired, OSError) as exc:
-                logger.info("Phase 1: dependency install skipped for %s (%s)",
-                            folder, exc)
+                failure = str(exc)
+            if failure:
+                logger.warning("Frontend dependency install skipped for %s: %s", folder, failure)
+                self._frontend_not_installed = reason
+            else:
+                logger.info("Installed frontend dependencies in %s", os.path.relpath(folder, self.output_dir))
 
     def _install_backend_requirements(self) -> None:
         """Install what each backend the probe starts declares in its ``requirements.txt``.
@@ -6435,7 +6442,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
                 gaps.append(("build", "the build check is off on this server", True))
             else:
-                gaps.append(("build", "its dependencies were not installed"
+                gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
                              if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
                                     for m in messages)
                              else _stopped_by(skipped) if skipped else "the build did not run", False))

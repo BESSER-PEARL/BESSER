@@ -275,6 +275,7 @@ class ModifyRunMixin:
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
         self._install_backend_requirements()
+        self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
         self._inventory = build_inventory(
             self.output_dir,

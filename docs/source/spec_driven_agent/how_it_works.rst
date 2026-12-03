@@ -361,8 +361,11 @@ reading a trace and wondering why a run did what it did.
        route; otherwise it is listed as implemented, not tested. The model closes
        an item without a check with ``task_list(done=[...])``, without
        quoting code. An edit to a file the item names never closes it. Work
-       the model cannot finish is recorded with ``blocked`` and
-       stops holding the gate. An item the user did not ask for is closed
+       the model cannot finish is recorded with ``blocked``; such an item is
+       not done, so it holds the gate like an open one, and the report lists it
+       as not done. When open or blocked items remain once the nudges are spent,
+       Phase 2 hands off to validation rather than finishing, so the run is never
+       ``completed`` with them. An item the user did not ask for is closed
        honestly with ``task_list(drop=[{id, reason}])`` rather
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not

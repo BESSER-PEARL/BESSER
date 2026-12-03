@@ -268,6 +268,7 @@ class ModifyRunMixin:
         self._mark_rules_broken_by_model_change()
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
+        self._install_backend_requirements()
 
         self._inventory = build_inventory(
             self.output_dir,

@@ -53,6 +53,8 @@ GROUP_SENTENCES = {
     "task_unconfirmed": "{n} planned changes could not be confirmed as done.",
     "task_incomplete": "{n} planned changes are not done.",
     "workflow_failed": "{n} test workflows ran and failed: {subjects}.",
+    "screens_unchecked": "Part of the app's screens could not be checked in a browser ({n} findings); the run's "
+                         "detailed report says what was not covered.",
     "no_create_screen": "The user interface offers no way to create: {subjects}.",
     "operation_missing": "{n} operations of the model are not implemented: {subjects}.",
     "record_not_shown": "For {n} kinds of record created through the app's API, the record's text was not found "
@@ -92,6 +94,15 @@ _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it d
                ("Every file it names was edited", " (its files were edited)"),
                ("Some of the files it names were edited", " (some of its files were edited)"),
                ("The files it names were not touched", " (its files were not touched)"))
+# What the authorization check saw, after its backend folder: already said for the user.
+_AUTHORIZATION = re.compile(r"^authorization: [^:]*: (?P<detail>.+)$", re.S)
+# What the access checks saw on accounts (credentials shown, login fields changed, an account deleted
+# or locked out) or on anyone's writes, as opposed to one record's field changed by another account.
+_ACCOUNT_EXPOSURE = re.compile(r"^(?:open account writes:|authorization: .*(?:an account's|identif(?:y|ies) the "
+                               r"account| account through |its own record|not logged in could successfully send"
+                               r"|the token of an account))")
+# What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
+_TASK_BLOCKED = "The agent recorded it as blocked:"
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
                           r"(?: \((?P<reason>.*?)\))?(?: - |$)")
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
@@ -300,12 +311,17 @@ def user_finding(message: str) -> Finding:
             return _requirement(text, prefix)
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
-        unverified = lower.startswith("task unverified:")
-        note = next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified else ""
+        # An item the agent recorded as blocked is, by its own account, not done.
+        unverified = lower.startswith("task unverified:") and _TASK_BLOCKED not in text
+        note = (next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified
+                else " (the agent recorded it as blocked)" if _TASK_BLOCKED in text else "")
         return Finding(("A planned change could not be confirmed as done" if unverified
                         else "A planned change is not done")
                        + (f": {_cut(task.group('text'), _MAX_REQUIREMENT)}{note}" if task else "."),
                        "task_unconfirmed" if unverified else "task_incomplete")
+    if authorization := _AUTHORIZATION.match(text):
+        return Finding("The access check saw: "
+                       + " ".join(authorization.group("detail").replace("`", "").split()).rstrip(".") + ".")
     if scenario := _SCENARIO.match(text):
         name = scenario.group("id")
         return Finding(f"The test workflow '{name}' ran and failed.", "workflow_failed", name)
@@ -322,7 +338,7 @@ def user_finding(message: str) -> Finding:
                        "page text or form fields of any screen that was opened.", "record_not_shown", entity)
     if _SCREEN_COVERAGE.match(text):
         return Finding("Part of the app's screens could not be checked in a browser; the run's detailed report "
-                       "says what was not covered.")
+                       "says what was not covered.", "screens_unchecked")
     if screens := _SCREENS_NOT_RUN.match(text):
         return Finding(f"Not run: opening the app's screens in a browser ({plain_reason(screens.group('reason'))}), "
                        "so they are not covered.")
@@ -361,6 +377,11 @@ def not_checked(message: str) -> bool:
     """A screen-check note saying what it could not look at, as opposed to what it saw."""
     text = " ".join(str(message or "").split())
     return bool(_SCREEN_COVERAGE.match(text) or _SCREENS_NOT_RUN.match(text))
+
+
+def exposes_accounts(message: str) -> bool:
+    """An access finding on accounts or on anyone's writes: listed before the other findings seen."""
+    return bool(_ACCOUNT_EXPOSURE.match(" ".join(str(message or "").split())))
 
 
 def user_sentence(message: str) -> str:

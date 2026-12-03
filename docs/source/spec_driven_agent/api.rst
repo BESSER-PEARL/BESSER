@@ -441,7 +441,10 @@ SSE event types
        built. ``unverifiedReason`` is then the sentence to show, for example
        ``The app was generated, but it was never started, so nothing shows it
        runs (its startup timed out).`` (``The app was updated, but ...`` on a
-       modify run); it is ``null`` otherwise.
+       modify run); it is ``null`` otherwise. A modify run first installs what
+       each backend's ``requirements.txt`` declares; when that install could
+       not run, the sentence says ``its runtime was not checked (its
+       dependencies could not be installed)`` instead.
        ``outcome`` is the run record's outcome (``completed``,
        ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
        ``budget_stop`` or ``failed``, see :ref:`spec-driven-run-record`); the

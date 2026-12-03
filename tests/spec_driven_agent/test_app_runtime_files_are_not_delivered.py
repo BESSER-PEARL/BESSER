@@ -530,3 +530,60 @@ def test_the_apps_database_naming_an_upload_does_not_keep_it(tmp_path, database)
 
     assert list(recorded) == [UPLOAD]
     assert remove_app_runtime_files(str(tmp_path), set(), recorded).removed == (UPLOAD,)
+
+
+# --- the revision the run's evidence is recorded against -------------------
+
+def _tested_app(model, workspace):
+    """A backend booted and API-tested: the boot wrote a signing key the probe recorded,
+    and a passing workflow is on record against the revision of that moment."""
+    _backend(workspace)
+    orchestrator = _orchestrator(model, workspace)
+    orchestrator.executor._generator_files.update({"backend/main_api.py", "backend/sql_alchemy.py"})
+    _write(workspace, KEY)
+    _note(workspace, KEY)
+    orchestrator._api_scenarios["named:orders"] = {
+        "revision": orchestrator._workspace_revision(), "report": {"status": "passed", "boot": "ok"}}
+    return orchestrator
+
+
+def test_removing_what_the_app_wrote_keeps_the_evidence_of_its_test_run(simple_library_book_model, tmp_path):
+    orchestrator = _tested_app(simple_library_book_model, tmp_path)
+    assert not orchestrator._never_started()
+
+    assert orchestrator.remove_app_runtime_files()["runtime_files_removed"] == [KEY]
+
+    assert not (tmp_path / KEY).exists()
+    assert orchestrator._runtime_evidence()[1] == [{"status": "passed", "boot": "ok"}]
+    assert not orchestrator._never_started()
+
+
+def test_a_file_the_app_writes_at_boot_is_no_edit_of_its_source(simple_library_book_model, tmp_path):
+    _backend(tmp_path)
+    orchestrator = _orchestrator(simple_library_book_model, tmp_path)
+    before = orchestrator._workspace_revision()
+    _write(tmp_path, KEY)
+    _note(tmp_path, KEY)
+    assert orchestrator._workspace_revision() == before
+
+
+def test_a_source_edit_after_the_test_run_still_drops_its_evidence(simple_library_book_model, tmp_path):
+    orchestrator = _tested_app(simple_library_book_model, tmp_path)
+    (tmp_path / "backend" / "main_api.py").write_text("app = 2\n", encoding="utf-8")
+
+    orchestrator.remove_app_runtime_files()
+
+    assert orchestrator._runtime_evidence()[1] == []
+    assert orchestrator._never_started()
+
+
+def test_a_recorded_file_a_tool_wrote_still_counts_in_the_revision(simple_library_book_model, tmp_path):
+    """The record is not trusted: a file a write tool produced ships, so its edits count."""
+    _backend(tmp_path)
+    orchestrator = _orchestrator(simple_library_book_model, tmp_path)
+    _write(tmp_path, "backend/auth.py", "SECRET = 1\n")
+    orchestrator.tool_calls_log = [{"tool": "write_file", "input": {"path": "backend/auth.py"}, "success": True}]
+    before = orchestrator._workspace_revision()
+    _write(tmp_path, "backend/auth.py", "SECRET = 2\n")
+    _note(tmp_path, "backend/auth.py")
+    assert orchestrator._workspace_revision() != before

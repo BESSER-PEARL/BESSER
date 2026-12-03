@@ -290,6 +290,9 @@ _DID_NOT_RUN_NOTE_RE = _re.compile(
 
 # The reason of a ``runtime`` class no check can cover: the run built a server none starts.
 RUNTIME_NOT_CHECKABLE = "no check can start this kind of backend"
+# The reason of a ``runtime`` class an edit run could not set up: the backend's declared packages
+# were not installed, so a missing module says nothing about the app.
+RUNTIME_DEPENDENCIES_NOT_INSTALLED = "its dependencies could not be installed"
 
 
 def runtime_check_unverified(check: str, reason: str) -> str:

@@ -143,6 +143,7 @@ from besser.spec_driven_agent.planning.stack_metadata import (
 )
 from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
+    app_runtime_files,
     remove_app_runtime_files,
     reached_new_files,
     remove_run_folder_bound_files,
@@ -201,6 +202,7 @@ from besser.spec_driven_agent.validation.issues import (
     is_not_confirmed,
     RUNTIME_CHECK_UNVERIFIED,
     RUNTIME_NOT_CHECKABLE,
+    RUNTIME_DEPENDENCIES_NOT_INSTALLED,
     required_check_unverified,
     DEPENDENCIES_NOT_INSTALLED,
     dependencies_not_installed,
@@ -763,6 +765,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # model back to its open task_list items (bounded by
         # ``_MAX_TASK_NUDGES`` so a stubborn model can't loop the budget).
         self._end_turn_task_nudges: int = 0
+        # An edit run's install of the backend's declared requirements did not complete.
+        self._requirements_not_installed = False
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -2327,6 +2331,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                             if _classify_issue(issue).severity == "blocker"]
                 report_state = (self._workspace_revision(), tuple(blockers))
                 open_items = self.executor.open_tasks()
+                # A blocked item is work not done: it holds the gate as an open one does.
+                blocked_items = self.executor.blocked_tasks()
                 _has_verified_open = any(t.get("verify") for t in open_items)
                 _nudge_cap = (self._MAX_TASK_NUDGES + 2 if _has_verified_open
                               else self._MAX_TASK_NUDGES)
@@ -2340,14 +2346,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self._phase2_stop_detail = "end_turn blocker gate"
                     self._phase2_exited_cleanly = False
                     break
-                if report_blockers or (open_items and self._end_turn_task_nudges < _nudge_cap):
+                if report_blockers or ((open_items or blocked_items) and self._end_turn_task_nudges < _nudge_cap):
                     if report_blockers:
                         shown_blocker_report = report_state
                     if not report_blockers or repeated_blockers:
                         self._end_turn_task_nudges += 1
                     logger.info(
                         "end_turn with %d open checklist item(s), %d blocker(s) — nudge %d/%d",
-                        len(open_items), execution_report["blocker_count"],
+                        len(open_items) + len(blocked_items), execution_report["blocker_count"],
                         self._end_turn_task_nudges, _nudge_cap,
                     )
                     # An empty end_turn reply (no text, no tool calls) is not
@@ -2386,11 +2392,27 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                             "task_list(drop=[{id, reason}]) - never mark undone work done. End "
                             "the turn only when every item is closed."
                         )
+                    if blocked_items:
+                        listing = "\n".join(
+                            f"  {t['id']}. {t['text']}" for t in blocked_items
+                        )
+                        parts.append(
+                            "These checklist items are recorded as blocked, so they are "
+                            f"reported as not done:\n{listing}\n"
+                            "If what blocked one is now possible, do the work and mark it "
+                            "done with task_list(done=[...])."
+                        )
                     messages.append({
                         "role": "user",
                         "content": [{"type": "text", "text": "\n\n".join(parts)}],
                     })
                     continue
+                if open_items or blocked_items:
+                    # Released past its nudges with work unfinished: validation takes over, not "completed".
+                    self._phase2_stop_reason = "validation_required"
+                    self._phase2_stop_detail = "end_turn with unfinished checklist items"
+                    self._phase2_exited_cleanly = False
+                    break
                 logger.info("LLM completed after %d turns", turn + 1)
                 self._phase2_exited_cleanly = True
                 self._phase2_stop_reason = "completed"
@@ -4139,6 +4161,42 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 logger.info("Phase 1: dependency install skipped for %s (%s)",
                             folder, exc)
 
+    def _install_backend_requirements(self) -> None:
+        """Install what each backend the probe starts declares in its ``requirements.txt``.
+
+        An edit run starts in a fresh sandbox home, without the packages its base run
+        installed there. Same command the runbook gives the agent, under the sandbox and time
+        limit of the scaffold install. A backend not installed sets
+        ``_requirements_not_installed``; the run goes on.
+        """
+        try:
+            backends = self._probeable_backends()
+        except Exception:
+            logger.warning("Backend discovery failed; its requirements were not installed", exc_info=True)
+            backends = []
+        for folder in backends:
+            if not os.path.isfile(os.path.join(folder, "requirements.txt")):
+                continue
+            rel = os.path.relpath(folder, self.output_dir)
+            if not self.allow_shell_tools:
+                logger.warning("Requirements of %s not installed: shell tools are off on this server", rel)
+                self._requirements_not_installed = True
+                continue
+            try:
+                result = run_confined(
+                    [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=folder,
+                    workspace=self.output_dir, network=True, env=_safe_subprocess_env(),
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS,
+                )
+                failure = (result.stderr or result.stdout or "").strip()[-300:] if result.returncode else ""
+            except (SandboxUnavailable, subprocess.TimeoutExpired, OSError) as exc:
+                failure = str(exc)
+            if failure:
+                logger.warning("Requirements of %s not installed: %s", rel, failure)
+                self._requirements_not_installed = True
+            else:
+                logger.info("Installed the requirements of %s", rel)
+
     def _collect_framework_switch_issues(self) -> list[str]:
         """BLOCKER when generated code imports a rival framework.
 
@@ -5167,7 +5225,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Hash every authored file's path and content.
 
         Runtime outputs (``_REVISION_IGNORED_SUFFIXES`` / ``_DIRS`` /
-        ``_PROJECT_OUTPUT_DIRS``) are skipped entirely, and data the app writes
+        ``_PROJECT_OUTPUT_DIRS``) and the files packaging removes as the app's
+        own writes (``app_runtime_files``) are skipped entirely, and data the app writes
         counts by path only; ``_workspace_file_list`` has already dropped
         dependency dirs and ``.besser_*``. A file is hashed up to
         ``_REVISION_HASH_CAP`` bytes plus its size, so a large asset cannot
@@ -5201,6 +5260,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         fingerprint = hashlib.sha256()
         workspace = os.path.realpath(self.output_dir)
         rels = sorted(self._workspace_file_list())
+        # What packaging deletes as the app's own writes (a generated key) is no source.
+        runtime = set(app_runtime_files(workspace, self._written_paths() | self._files_at_start,
+                                        self.executor.command_app_files)[0])
         names_by_dir: dict[str, set[str]] = {}
         for rel in rels:
             folder, _, name = rel.rpartition("/")
@@ -5208,7 +5270,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         for rel in rels:
             if keep is not None and not keep(rel):
                 continue
-            if (rel.lower().endswith(_REVISION_IGNORED_SUFFIXES)
+            if (rel in runtime or rel.lower().endswith(_REVISION_IGNORED_SUFFIXES)
                     or _REVISION_IGNORED_DIRS.intersection(rel.split("/")[:-1])
                     or self._is_project_tool_output(rel, names_by_dir)):
                 continue
@@ -6243,7 +6305,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         notes = [m for m in messages if m.startswith(RUNTIME_CHECK_UNVERIFIED) and "(api scenario " not in m]
         text = " ".join(boots + notes).lower()
         if "missing_dependency" in text or "no module named" in text or "missing dependency" in text:
-            return "a dependency it needs is missing"
+            return (RUNTIME_DEPENDENCIES_NOT_INSTALLED if self._requirements_not_installed
+                    else "a dependency it needs is missing")
         if "timed out" in text or "timeout" in text:
             return "its startup timed out"
         if "sandbox" in text:

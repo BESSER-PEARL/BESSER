@@ -6553,6 +6553,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "temporary_path_files_count": len(bound),
             # Advisory: changed by a shell command, not by a write tool.
             "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
+            # Created, renamed or deleted by a shell command.
+            "shell_added_or_removed_files": (
+                self.executor.shell_edits.added_or_removed()[:self._MAX_RECIPE_RUNTIME_FILES]),
             # Advisory: new in a modify run, used by no other file and named by no task.
             "unreferenced_new_files": (
                 self._scratch_files()[:self._MAX_RECIPE_RUNTIME_FILES] if self._modify_mode else []),
@@ -6673,7 +6676,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             for tc in self.tool_calls_log
             if tc.get("tool") in ("write_file", "modify_file", "replace_file_lines")
             and isinstance((tc.get("input") or {}).get("path"), str)
-        } | set(self.executor.shell_edits.edited()))
+        } | set(self.executor.shell_edits.edited()) | set(self.executor.shell_edits.added_or_removed()))
         entry = {
             "instructions": request_text(instructions)[:_MAX_HISTORY_REQUEST_CHARS],  # bounded: one history line
             "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

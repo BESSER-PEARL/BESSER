@@ -112,6 +112,7 @@ from besser.spec_driven_agent.validation.user_wording import (
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    RUNTIME_NOT_RUNNABLE,
     _classify_issue,
     is_completion_issue,
     is_configured_off,
@@ -615,6 +616,8 @@ def run_summary_markdown(
     generator = recipe.get("generator_used")
     lines.append(f"- Base generator: {one_line(generator) if generator else 'none, written from scratch'}")
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else None
+    unchecked = run_record.not_checkable((gap.get("check"), gap.get("reason"))
+                                         for gap in (run or {}).get("not_verified") or [] if isinstance(gap, dict))
     if run:
         lines.append(f"- Run: {run.get('mode')}, {run.get('mode_reason')}; ended: {run.get('stopped_by')}")
         if run.get("models"):
@@ -623,7 +626,7 @@ def run_summary_markdown(
         why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
         if unverified and why:
             lines.append(f"- Not verified: {one_line(why)}")
-        if run.get("workflows_run") == 0 and recipe.get("requirements"):
+        if run.get("workflows_run") == 0 and recipe.get("requirements") and not unchecked:
             # Not a class of checks the outcome counts (the startup check may still have run the app).
             lines.append("- Not run: no test workflow ran against the app, so no requirement was confirmed "
                          "by running it")
@@ -631,10 +634,10 @@ def run_summary_markdown(
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
             lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
-        off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
-        if unchecked := run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
+        if unchecked:
             lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
-            off = [gap for gap in off if gap.get("reason") != unchecked]
+        off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")
+               and not run_record.is_kind_limit(gap.get("check"), gap.get("reason"))]
         if off:
             lines.append("- Checks off on this server: " + "; ".join(
                 f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
@@ -658,9 +661,11 @@ def run_summary_markdown(
                      "regenerating from the model would drop them")
     if readme:
         lines.append("- How to run it: see `README.md`")
+    # A program no check can run has no API to confirm anything by.
+    no_api = unchecked == RUNTIME_NOT_RUNNABLE and not counts.verified
     lines.append(
-        f"- Verification: {counts.verified} confirmed by running the app's API, "
-        f"{counts.foundInCode} found in the code but not run, {counts.notVerified} not confirmed, "
+        "- Verification: " + ("" if no_api else f"{counts.verified} confirmed by running the app's API, ")
+        + f"{counts.foundInCode} found in the code but not run, {counts.notVerified} not confirmed, "
         f"{counts.shippedUnenforced} checked and not met"
         + (f", {counts.failed} test workflow(s) ran and failed" if counts.failed else "")
         + (f", {counts.advisory} seen, not blocking" if counts.advisory else ""))
@@ -2877,7 +2882,9 @@ class SmartGenerationRunner:
                 done_event.unverified = unverified
                 done_event.unverifiedReason = (run_record.not_verified_message(
                     _run_gaps, updated=self._facts.mode == "modify") if unverified else None)
-                done_event.checksOff = [kind for kind, _, off in _gaps if off]
+                done_event.checksOff = [kind for kind, why, off in _gaps
+                                        if off and not run_record.is_kind_limit(kind, why)]
+                done_event.notCheckable = run_record.not_checkable(_gaps)
                 done_event.outcome = self._facts.outcome
                 done_event.notConfirmedCount = _not_confirmed
                 done_event.unresolvedBlockerCount = len(_unfixed_blockers)

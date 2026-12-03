@@ -6,6 +6,10 @@ from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sql_alchemy import Base, _configure_sqlite_engine
+{% if invariants %}
+from sqlalchemy import event, inspect as sa_inspect
+import sql_alchemy as _models
+{% endif %}
 
 logger = logging.getLogger(__name__)
 
@@ -81,3 +85,98 @@ def integrity_error_detail(exc) -> str:
     if "foreign key constraint" in lowered:
         return "The record refers to a record that does not exist, or another record still refers to it"
     return re.split(r"\n|\s*DETAIL:", driver_text, maxsplit=1)[0]
+{% if invariants %}
+
+
+############################################
+#
+#   Model rules checked before each commit
+#
+############################################
+
+# The OCL rules of the model that span associations; pydantic_classes.py checks the others.
+# Each is (class, rule name, OCL, check): the check is true when the rule holds for a record.
+OCL_INVARIANTS = [
+{% for inv in invariants %}
+    (_models.{{ inv.class_name }}, {{ inv.name_repr }}, {{ inv.expression_repr }},
+     lambda obj: {{ inv.python }}),
+{% endfor %}
+]
+_RULE_CLASSES = tuple({rule[0] for rule in OCL_INVARIANTS})
+
+
+def _coll(value):
+    """A navigation as a list: OCL treats one value as a one-element collection."""
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple, set)) else [value]
+
+
+def _nav(value, name):
+    """``value.name``; from several records, the values of all of them, as OCL collects."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, set)):
+        return [item for record in value for item in _coll(getattr(record, name))]
+    return getattr(value, name)
+
+
+def _is_unique(records, name):
+    keys = [getattr(record, name) for record in records]
+    keys = [id(key) if hasattr(key, "_sa_instance_state") else ("value", key) for key in keys]
+    return len(keys) == len(set(keys))
+
+
+def _gone(record):
+    state = sa_inspect(record)
+    return state.deleted or state.detached or state.was_deleted
+
+
+def _neighbours(record):
+    """The records directly linked to ``record`` that a rule may be about."""
+    for relationship in sa_inspect(record).mapper.relationships:
+        target = relationship.mapper.class_
+        if any(issubclass(target, cls) or issubclass(cls, target) for cls in _RULE_CLASSES):
+            yield from _coll(getattr(record, relationship.key))
+
+
+@event.listens_for(SessionLocal, "before_flush")
+def _remember_links_of_deleted(session, flush_context, instances):
+    """A deleted record takes its links with it: keep the records it was linked to, to check them."""
+    remembered = session.info.setdefault("ocl_linked_to_deleted", [])
+    for record in session.deleted:
+        remembered.extend(_neighbours(record))
+
+
+@event.listens_for(SessionLocal, "before_commit")
+def _check_invariants(session):
+    """Refuse a commit (HTTP 422) that leaves a record it touched, or one linked to it, breaking a rule.
+
+    Checks reach one link away from what the request loaded or changed: a rule that a change
+    further away breaks is not caught.
+    """
+    session.flush()
+    touched = list(session.identity_map.values()) + session.info.pop("ocl_linked_to_deleted", [])
+    # Links written with SQL statements are not in the loaded collections: read them again.
+    session.expire_all()
+    records = {}
+    for record in touched:
+        if _gone(record):
+            continue
+        records[id(record)] = record
+        for neighbour in _neighbours(record):
+            if not _gone(neighbour):
+                records[id(neighbour)] = neighbour
+    for record in records.values():
+        for cls, name, ocl, check in OCL_INVARIANTS:
+            if not isinstance(record, cls):
+                continue
+            key = ", ".join(str(part) for part in sa_inspect(record).identity or ())
+            try:
+                holds = check(record)
+            except TypeError:  # an ordering comparison with an empty value: OCL leaves it undefined
+                logger.warning("Rule %s could not be evaluated on %s %s", name, type(record).__name__, key)
+                continue
+            if not holds:
+                raise HTTPException(status_code=422, detail=f"{type(record).__name__} {key} breaks the rule {name}: {ocl}")
+{% endif %}

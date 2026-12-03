@@ -13,7 +13,9 @@ from besser.generators.structural_utils import (
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.pydantic_classes.ocl_utils import (
+    build_constraints_map, format_enforced_at_commit_comment,
+)
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
 
@@ -44,6 +46,17 @@ class PydanticGenerator(GeneratorInterface):
         super().__init__(model, output_dir)
         self.backend = backend
         self.nested_creations = nested_creations
+
+    def _note_rules_checked_at_commit(self, constraints_map: dict) -> None:
+        """Replace the TODO of each skipped rule the backend's database.py checks before a commit."""
+        # Imported here: the backend package imports this generator.
+        from besser.generators.backend.ocl_invariants import collect_invariants
+        checked = {inv["name"] for inv in collect_invariants(self.domain_model)}
+        for entries in constraints_map.values():
+            for entry in entries:
+                if entry.get("skipped") and entry.get("constraint_name") in checked:
+                    entry["comment_lines"] = format_enforced_at_commit_comment(
+                        entry["constraint_name"], " ".join(entry["constraint"].expression.split()))
 
     @property
     def domain_model(self) -> DomainModel:
@@ -97,6 +110,8 @@ class PydanticGenerator(GeneratorInterface):
         constraints_map = build_constraints_map(
             self.domain_model, include_model_level=True, include_skipped=True
         )
+        if self.backend:
+            self._note_rules_checked_at_commit(constraints_map)
 
         class_names = {cls.name for cls in sorted_classes}
 

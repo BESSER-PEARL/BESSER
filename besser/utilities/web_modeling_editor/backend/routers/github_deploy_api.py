@@ -49,6 +49,8 @@ from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
 from besser.utilities.web_modeling_editor.backend.services.generation.agents import has_agent_components
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
+    agent_diagram_without_states,
+    agent_without_states_message,
     collect_agents_from_diagrams,
     extract_openai_api_key,
     normalize_personalization_mapping,
@@ -202,6 +204,11 @@ async def deploy_webapp_to_github(
                 )
 
             agent_model_payload = agent_diagram_data.get("model")
+            if agent_diagram_without_states(agent_model_payload):
+                raise HTTPException(
+                    status_code=400,
+                    detail=agent_without_states_message(agent_diagram_data.get("title")),
+                )
             if isinstance(agent_model_payload, dict) and not agent_model_payload.get("nodes"):
                 raise HTTPException(
                     status_code=400,

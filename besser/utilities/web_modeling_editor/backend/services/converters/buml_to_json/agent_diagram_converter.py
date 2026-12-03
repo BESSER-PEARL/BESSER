@@ -14,9 +14,10 @@ import ast
 import logging
 import textwrap
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from besser.utilities.buml_code_builder.agent_model_builder import GUI_BUILDER_FUNCTION_PREFIX
+from ..json_to_buml.a2a_tags import format_a2a_line
 from .gui_diagram_converter import gui_buml_to_json
 from ._node_builders import make_edge, make_node
 from ...utils.layout_calculator import (
@@ -145,12 +146,19 @@ def analyze_function_node(node: ast.FunctionDef, source_code: str) -> Dict[str, 
     }
 
 
-def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
+def _note_unread(warnings: Optional[List[str]], what: str, error: Exception) -> None:
+    """Record that ``what`` was left out of the diagram because reading it failed."""
+    if warnings is not None:
+        warnings.append(f"Left out {what} of the agent file that could not be read ({type(error).__name__}: {error}).")
+
+
+def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
     """
     Convert an agent Python file content to JSON format matching the frontend structure.
 
     Args:
         content: Agent model Python code as string
+        warnings: Receives a message for every part of the file that could not be read
 
     Returns:
         Dictionary representing the agent diagram in JSON format
@@ -201,7 +209,23 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
                 continue
 
             action_type = action.get("type")
-            if action_type == "text":
+            if action_type == "code":
+                body_id = str(uuid.uuid4())
+                elements[body_id] = {
+                    "id": body_id,
+                    "name": action.get("code") or "",
+                    "type": element_type,
+                    "owner": state_id,
+                    "bounds": {
+                        "x": elements[state_id]["bounds"]["x"],
+                        "y": elements[state_id]["bounds"]["y"],
+                        "width": 159,
+                        "height": 30,
+                    },
+                    "actionType": "CustomCodeAction",
+                }
+                elements[state_id][state_key].append(body_id)
+            elif action_type == "text":
                 message = action.get("message") or ""
                 body_id = str(uuid.uuid4())
                 elements[body_id] = {
@@ -1084,7 +1108,22 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
                     action_var = node.value.args[0].id  # e.g., 'CustomCodeAction_initial'
                     if action_var in custom_code_actions:
                         function_name = custom_code_actions[action_var]  # e.g., 'action_name'
-                        actions[body_var] = function_name  # Store the resolved function name
+                        actions.setdefault(body_var, []).append({
+                            "type": "code",
+                            "function": function_name,
+                            "code": functions.get(function_name, {}).get("source", ""),
+                        })
+
+        # A body that is a single code action keeps its function name, the
+        # form the state-body pass analyzes; code mixed with other replies
+        # stays a row in the list.
+        for body_var, body_actions in actions.items():
+            if (
+                isinstance(body_actions, list)
+                and len(body_actions) == 1
+                and body_actions[0].get("type") == "code"
+            ):
+                actions[body_var] = body_actions[0]["function"]
 
         # Create initial node
         initial_node_id = str(uuid.uuid4())
@@ -1371,6 +1410,8 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
                         },
                         "actions": [],
                         "fallbackActions": [],
+                        "bodies": [],
+                        "fallbackBodies": [],
                     }
 
                     # Update position for next element
@@ -1390,33 +1431,6 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
                                 if kw.arg == "description":
                                     state_comments[state_var] = ast.literal_eval(kw.value)
 
-                    # Also store by state name for body lookup
-                    if state_name != var_name:
-                        states[state_name] = state_obj
-
-                    # Create element for visualization
-                    elements[state_id] = {
-                        "id": state_id,
-                        "name": state_name,
-                        "type": "AgentState",
-                        "stateType": "standard",
-                        "owner": None,
-                        "bounds": {
-                            "x": states_x,
-                            "y": states_y,
-                            "width": 160,
-                            "height": 100,
-                        },
-                        "actions": [],
-                        "fallbackActions": [],
-                    }
-
-                    # Update position for next element
-                    if states_x < 200:
-                        states_x += 490
-                    else:
-                        states_x = -280
-                        states_y += 220
 
         # Find initial state and create initial transition
         initial_state = None
@@ -1835,6 +1849,7 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
 
                         except Exception as e:
                             logger.error("Error processing agent body: %s", e, exc_info=True)
+                            _note_unread(warnings, "a state body", e)
                             continue
 
                     # Add handling for fallback bodies
@@ -1977,9 +1992,11 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
                                 elements[state["id"]]["fallbackBodies"].append(body_id)
                         except Exception as e:
                             logger.warning("Error processing agent fallback body: %s", e, exc_info=True)
+                            _note_unread(warnings, "a fallback body", e)
                             continue
             except Exception as e:
                 logger.error("Error processing agent state machine: %s", e, exc_info=True)
+                _note_unread(warnings, "a statement", e)
                 continue
         # Find initial state and create initial transition
         initial_state = None
@@ -2180,8 +2197,13 @@ def _agent_buml_to_flat_json(content: str) -> Dict[str, Any]:
             result["config"] = {"default_llm_name": default_llm_name_value}
         return result
 
-    except Exception:
+    except Exception as e:
         logger.exception("Error converting agent BUML to JSON; returning partial diagram")
+        if warnings is not None:
+            warnings.append(
+                f"The agent file could be read only up to an unsupported statement ({type(e).__name__}: {e}); "
+                "the diagram holds what was read before it, the rest of the file is not imported."
+            )
         # On error return partial results, also split into canvas / components
         _COMPONENT_TYPES_FALLBACK = {
             'AgentIntent', 'AgentIntentBody', 'AgentRagElement',
@@ -2375,7 +2397,7 @@ def _flat_to_v4(flat: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def agent_buml_to_json(content: str) -> Dict[str, Any]:
+def agent_buml_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
     """Convert agent B-UML Python code to the v4 AgentDiagram wire shape.
 
     Canvas: ``AgentState`` nodes (inline ``data.bodies`` / ``data.fallbackBodies``
@@ -2384,5 +2406,51 @@ def agent_buml_to_json(content: str) -> Dict[str, Any]:
     ``CommentLink`` edges. Off-canvas: intents (+ ``AgentIntentBody`` entries),
     LLMs, RAG databases, tools, skills, workspaces and GUIs in the top-level
     ``components`` map.
+
+    ``warnings`` receives a message for every part of the file that could not
+    be read and is missing from the diagram (the parser recognises the forms
+    the B-UML exporter writes, not every way to build an agent).
     """
-    return _flat_to_v4(_agent_buml_to_flat_json(content))
+    model = _flat_to_v4(_agent_buml_to_flat_json(content, warnings))
+    _restore_a2a_tags(model, _read_a2a(content))
+    return model
+
+
+def _read_a2a(content: str) -> Dict[str, Any]:
+    """The ``<agent>._a2a = {...}`` literal ``agent_model_to_code`` writes, or {}."""
+    for node in ast.parse(content).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Attribute) and node.targets[0].attr == "_a2a"):
+            try:
+                value = ast.literal_eval(node.value)
+            except (ValueError, SyntaxError):
+                return {}
+            return value if isinstance(value, dict) else {}
+    return {}
+
+
+def _restore_a2a_tags(model: Dict[str, Any], a2a: Dict[str, Any]) -> None:
+    """Put the a2a tags back where the editor keeps them: ``a2a:out`` lines on the
+    state's ``data.description``, ``a2a:in`` on the transition's ``data.name``."""
+    states = {n["id"]: n["data"] for n in model["nodes"] if n["type"] == "AgentState"}
+    by_name = {data.get("name"): data for data in states.values()}
+    if not all(isinstance(a2a.get(key) or [], list) for key in ("outbound", "inbound")):
+        return
+    for edge in a2a.get("outbound") or []:
+        line = format_a2a_line(edge)
+        data = by_name.get(edge.get("state")) if line else None
+        if data is not None:
+            data["description"] = f"{data['description']}\n{line}" if data.get("description") else line
+    for edge in a2a.get("inbound") or []:
+        line = format_a2a_line(edge)
+        if not line:
+            continue
+        for transition in model["edges"]:
+            data = transition["data"]
+            if (transition["type"] == "AgentStateTransition"
+                    and not str(data.get("name", "")).startswith("a2a:")
+                    and (states.get(transition["source"]) or {}).get("name") == edge.get("source_state")
+                    and (states.get(transition["target"]) or {}).get("name") == edge.get("target_state")
+                    and (data.get("predefined") or {}).get("intentName", "") == edge.get("intent", "")):
+                data["name"] = line
+                break

@@ -432,6 +432,16 @@ def handle_personalized_agent(
     return zip_buffer, file_name
 
 
+def agent_diagram_without_states(model: Any) -> bool:
+    """True for an agent diagram that defines components (intents, LLMs, ...)
+    but no states: unlike an empty placeholder, it cannot become an agent."""
+    return isinstance(model, dict) and not model.get("nodes") and bool(model.get("components"))
+
+
+def agent_without_states_message(title: Any) -> str:
+    return f"Agent diagram '{title or 'Agent'}' has no states: add at least one state to generate the agent."
+
+
 def collect_agents_from_diagrams(
     agent_diagrams: List[Any],
     default_config: Any = None,
@@ -474,7 +484,11 @@ def collect_agents_from_diagrams(
         if not model:
             continue
         # The deploy endpoint additionally required a non-empty ``nodes`` list;
-        # treat that as the unified contract so both paths reject blank diagrams.
+        # treat that as the unified contract so both paths skip blank diagrams.
+        if agent_diagram_without_states(model):
+            # One agent still being drawn must not block the other diagrams of the project.
+            logger.warning("Skipping agent diagram '%s': it has no states.", entry_dict.get("title") or "Agent")
+            continue
         if isinstance(model, dict) and not model.get("nodes"):
             continue
         # Every agent diagram of the project is read, used by the GUI or not: a transition

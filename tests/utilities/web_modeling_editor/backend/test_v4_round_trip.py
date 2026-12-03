@@ -217,6 +217,35 @@ def test_v4_class_in_package_keeps_its_absolute_position():
     }
 
 
+def test_v4_generalization_keeps_its_handles_and_points():
+    points = [{"x": 80, "y": 300}, {"x": 80, "y": 100}]
+    inheritance = {"id": "g1", "source": "c-circle", "target": "c-shape", "type": "ClassInheritance",
+                   "sourceHandle": "top", "targetHandle": "bottom", "data": {"points": points}}
+    out = _class_round_trip(
+        [_class_node("c-shape", "Shape", 0, 0), _class_node("c-circle", "Circle", 0, 300)],
+        [inheritance],
+    )
+
+    [edge] = out["edges"]
+    assert (edge["type"], edge["source"], edge["target"]) == ("ClassInheritance", "c-circle", "c-shape")
+    assert (edge["sourceHandle"], edge["targetHandle"]) == ("top", "bottom")
+    assert edge["data"]["points"] == points
+
+
+def test_v4_class_colours_round_trip():
+    colours = {"fillColor": "#ffeecc", "strokeColor": "#112233", "textColor": "#445566"}
+    out = _class_round_trip([
+        _class_node("c-shape", "Shape", 0, 0, data=dict(colours)),
+        _class_node("e-kind", "Kind", 300, 0, data={"stereotype": "Enumeration", "fillColor": "#00ff00"}),
+        _class_node("c-plain", "Plain", 600, 0),
+    ])
+
+    data = {n["data"]["name"]: n["data"] for n in out["nodes"]}
+    assert {key: data["Shape"].get(key) for key in colours} == colours
+    assert data["Kind"].get("fillColor") == "#00ff00"
+    assert not {"fillColor", "strokeColor", "textColor"} & set(data["Plain"])
+
+
 def test_v4_state_machine_round_trip():
     fixture = _load("state_machine_basic.json")
     sm = process_state_machine(fixture)

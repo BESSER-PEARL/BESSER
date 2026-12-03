@@ -43,11 +43,16 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 COMMENT_NODE_TYPES = ("comment", "Comments")
 COMMENT_LINK_TYPES = ("CommentLink", "Link")
 
+NODE_STYLE_KEYS = ("fillColor", "strokeColor", "textColor", "highlight")
+
 
 def _node_layout(node: dict, nodes_by_id: dict) -> dict:
     """Layout stash of a class or enumeration node: absolute bounds (the
-    package is not re-emitted)."""
-    return absolute_bounds(node, nodes_by_id)
+    package is not re-emitted) and its colours."""
+    layout = absolute_bounds(node, nodes_by_id)
+    data = node_data(node)
+    layout.update({key: data[key] for key in NODE_STYLE_KEYS if key in data})
+    return layout
 
 
 def parse_method_signature_from_code(
@@ -705,6 +710,12 @@ def _process_relationships(
             layout_positions[f"rel_{association_name}"] = rel_layout
 
         elif rel_type == "ClassInheritance":
+            # The metamodel crashes on a cycle instead of rejecting it.
+            if target_class in source_class.all_specializations():
+                raise ConversionError(
+                    f"Inheritance cycle: '{source_class.name}' cannot inherit from "
+                    f"'{target_class.name}', which already inherits from it."
+                )
             generalization = Generalization(
                 general=target_class, specific=source_class,
                 timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
@@ -714,6 +725,10 @@ def _process_relationships(
             gen_layout: dict[str, Any] = {}
             if edge_data.get("points"):
                 gen_layout["path"] = edge_data["points"]
+            if edge.get("sourceHandle"):
+                gen_layout["source_direction"] = edge["sourceHandle"]
+            if edge.get("targetHandle"):
+                gen_layout["target_direction"] = edge["targetHandle"]
             if gen_layout:
                 layout_positions[generalization_layout_key(source_class, target_class)] = gen_layout
 

@@ -162,7 +162,12 @@ RELATIONSHIP_TYPES = {
 # ``UMLDiagramType.BPMN`` in ``packages/library/lib/types/DiagramType.ts``.
 # ---------------------------------------------------------------------------
 BPMN_DIAGRAM_TYPE = "BPMNDiagram"
-BPMN_RELATIONSHIP_TYPE = "BPMNFlow"
+# Both spellings accepted on read: "BPMN" was the canonical v4 value for a while
+# (and is the project-envelope key, ``project.diagrams.BPMN``).
+BPMN_DIAGRAM_TYPES = ("BPMNDiagram", "BPMN")
+# Key of the BPMN bucket in the project envelope (``project.diagrams.BPMN``,
+# ``SupportedDiagramType`` in the webapp) — NOT the model ``type`` above.
+BPMN_PROJECT_DIAGRAM_KEY = "BPMN"
 
 # UML Deployment diagram type (the Docker Compose generator's input).
 DEPLOYMENT_DIAGRAM_TYPE = "DeploymentDiagram"

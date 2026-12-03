@@ -579,8 +579,7 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
                 predefined.get("predefinedType")
                 or ndata.get("predefinedType")
                 or (ndata.get("condition") if isinstance(ndata.get("condition"), str) else None)
-                # No type reads as when_no_intent_matched, as on development.
-                or ""
+                or "when_intent_matched"
             )
             block = {"predefinedType": predefined_type}
             # An intent name or file type stored only as ``conditionValue`` (older
@@ -653,9 +652,15 @@ def process_agent_diagram(json_data, warnings: Optional[list] = None):
     kept. Agent generation and the simulator pass none, so both raise.
     """
     first_warning = len(warnings) if warnings is not None else 0
+    # The diagram's config envelope is canonical (the editor writes it); a
+    # ``model.config`` from agent_buml_to_json is read underneath it.
     reject_unreadable_model(json_data, "AgentDiagram")
-    # Extract language from config if present
-    config = json_data.get('config') or {}
+    model_config = (json_data.get('model') or {}).get('config')
+    envelope_config = json_data.get('config')
+    config = {
+        **(model_config if isinstance(model_config, dict) else {}),
+        **(envelope_config if isinstance(envelope_config, dict) else {}),
+    }
     lang_value = config.get('language', '')
     language = lang_value.lower() if isinstance(lang_value, str) and lang_value else None
     source_language = config.get('source_language')

@@ -462,7 +462,8 @@ def _configuration_fields(config: Configuration) -> list[tuple[str, Any, str, bo
         ('learning_rate',  config.learning_rate,  'float', True),
         ('optimizer',      config.optimizer,      'str',  True),
         ('loss_function',  config.loss_function,  'str',  True),
-        ('metrics',        config.metrics,        'List', True),
+        # Bare bracketed form, as the editor's metrics multiselect writes it.
+        ('metrics',        '[' + ', '.join(config.metrics or []) + ']', 'List', True),
     ]
     if _is_attr_set(config, 'weight_decay') or (
         config.weight_decay is not None and config.weight_decay != 0

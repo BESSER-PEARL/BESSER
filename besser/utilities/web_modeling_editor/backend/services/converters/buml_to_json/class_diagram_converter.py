@@ -8,6 +8,7 @@ intermediate; every node is built via ``make_node`` and every edge via
 """
 
 import logging
+import re
 import uuid
 from besser.BUML.metamodel.structural import (
     Class, Property, Method, Parameter as StructuralParameter, DomainModel,
@@ -18,9 +19,8 @@ from besser.BUML.metamodel.structural import (
 )
 
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    make_node, make_edge, grid_layout, normalize_handle, snap_up,
+    make_node, make_edge, grid_layout, snap_up,
 )
-from besser.utilities.web_modeling_editor.backend.services.utils import determine_connection_direction
 
 # Layout constants for auto-grid positioning
 LAYOUT_GRID_WIDTH = 1200
@@ -168,6 +168,11 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
         if not isinstance(content, str):
             raise TypeError(f"Expected B-UML content as str or DomainModel, got {type(content)!r}")
 
+        # A class named ``Project`` is bound by the script itself; the stub
+        # would make the loader treat it as a shared object it may not modify.
+        if re.search(r"^Project\s*(?::[^=\n]*)?=(?!=)", content, re.MULTILINE):
+            del allowed_names["Project"]
+
         # A generator run or a print at the end of the file is skipped by the
         # loader (reported in ``warnings``); only the model is loaded.
         local_vars = safe_load_buml(content, allowed_names, warnings=warnings)
@@ -195,11 +200,19 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
             elements += [*built.types, *built.associations, *built.generalizations, *built.constraints]
 
         domain_model = DomainModel(domain_name, timestamp=domain_timestamp)
+        # Method pre/post contracts are Constraint variables too, but they
+        # belong to their method, not to the model's invariants.
+        method_contracts = {
+            id(c)
+            for element in elements if isinstance(element, Class)
+            for method in element.methods
+            for c in list(method.pre) + list(method.post)
+        }
         # First pass: Add all classes and enumerations
         for element in elements:
             if isinstance(element, (Class, Enumeration)):
                 domain_model.types.add(element)
-            elif isinstance(element, Constraint):
+            elif isinstance(element, Constraint) and id(element) not in method_contracts:
                 domain_model.constraints.add(element)
 
         # Second pass: Add associations and generalizations
@@ -369,10 +382,6 @@ def _class_node_size(name: str, stereotype, attribute_rows: list, method_rows: l
     return width, height
 
 
-def _bounds(node: dict) -> dict:
-    return {**node["position"], "width": node["width"], "height": node["height"]}
-
-
 def class_buml_to_json(domain_model):
     """Convert a B-UML DomainModel to the v4 ``{nodes, edges}`` wire shape."""
     nodes: list = []
@@ -384,8 +393,9 @@ def class_buml_to_json(domain_model):
     auto_placed: list = []
 
     class_id_map: dict = {}  # type_obj -> node id
-    # Class descriptions, each also drawn as a comment linked to its class.
-    comments_to_create: list = []  # [(comment_text, linked_class_id)]
+    # Editor node ids of the classes (from the JSON or a project .py import),
+    # so cross-diagram references to them stay valid.
+    known_ids = {cls.name: wid for wid, cls in (getattr(domain_model, "_wme_class_index", None) or {}).items()}
     # Element ids: the element's own id while valid and unused, else a fresh uuid.
     take_id = element_id_taker()
 
@@ -394,7 +404,10 @@ def class_buml_to_json(domain_model):
         (t for t in domain_model.types if isinstance(t, (Class, Enumeration))),
         key=lambda t: t.name,
     ):
-        node_id = take_id(type_obj)
+        node_id = (
+            take_id(type_obj) if getattr(type_obj, "id", None)
+            else known_ids.get(type_obj.name) or take_id(type_obj)
+        )
         class_id_map[type_obj] = node_id
 
         saved_bounds = layout_positions.get(type_layout_key(type_obj))
@@ -433,9 +446,10 @@ def class_buml_to_json(domain_model):
 
         if isinstance(type_obj, Class) and getattr(type_obj, 'metadata', None):
             md = type_obj.metadata
+            # Only where the class inspector reads it: a linked comment as
+            # well would merge into the description again on re-import.
             if md.description:
                 data["description"] = md.description
-                comments_to_create.append((md.description, node_id))
             if md.uri:
                 data["uri"] = md.uri
             if md.icon:
@@ -447,6 +461,9 @@ def class_buml_to_json(domain_model):
             position = {"x": saved_bounds["x"], "y": saved_bounds["y"]}
             width = saved_bounds.get("width", width)
             height = saved_bounds.get("height", height)
+            for style_key in ("fillColor", "strokeColor", "textColor", "highlight"):
+                if style_key in saved_bounds:
+                    data[style_key] = saved_bounds[style_key]
         else:
             position = {"x": 0, "y": 0}
         node = make_node(
@@ -469,10 +486,12 @@ def class_buml_to_json(domain_model):
     # visible boxes; the canonical full ``context ...`` text rides on
     # ``data.expression`` so the ingest side re-derives the context class
     # from the text itself (the link is purely visual).
-    def _emit_constraint_node(c, anchor_class, named: bool = True) -> None:
+    def _emit_constraint_node(c, anchor_class) -> None:
         node_id = take_id(c)
-        # Method pre/post boxes carry no name, as on development.
-        data = {"name": c.name, "expression": c.expression} if named else {"expression": c.expression}
+        data = {
+            "name": c.name,
+            "expression": c.expression,
+        }
         if getattr(c, "description", None):
             data["description"] = c.description
         _set_timestamp(data, c)
@@ -511,11 +530,9 @@ def class_buml_to_json(domain_model):
             for constraints in (getattr(method, "pre", []) or [],
                                 getattr(method, "post", []) or []):
                 for c in constraints:
-                    _emit_constraint_node(c, type_obj, named=False)
+                    _emit_constraint_node(c, type_obj)
 
-    # Associations without a saved layout get handles facing each other
-    # once the nodes are placed.
-    unrouted_edges: list = []
+    # Associations.
     for association in sorted(domain_model.associations, key=lambda a: a.name):
         try:
             name = association.name or ""
@@ -576,12 +593,9 @@ def class_buml_to_json(domain_model):
                 target=class_id_map[target_class],
                 type_=rel_type,
                 data=edge_data,
-                source_handle=saved_rel.get("source_direction", "Right"),
-                target_handle=saved_rel.get("target_direction", "Left"),
+                source_handle=saved_rel.get("source_direction", "right"),
+                target_handle=saved_rel.get("target_direction", "left"),
             )
-            # ("source_role" alone is orientation, not layout.)
-            if not any(key != "source_role" for key in saved_rel):
-                unrouted_edges.append(edge)
             edges.append(edge)
         except Exception as e:
             logger.error("Error converting relationship to JSON: %s", e, exc_info=True)
@@ -605,6 +619,8 @@ def class_buml_to_json(domain_model):
             target=class_id_map[generalization.general],
             type_="ClassInheritance",
             data=_set_timestamp({"points": saved_gen.get("path", [])}, generalization),
+            source_handle=saved_gen.get("source_direction", "right"),
+            target_handle=saved_gen.get("target_direction", "left"),
         )
         edges.append(edge)
 
@@ -634,28 +650,6 @@ def class_buml_to_json(domain_model):
                     target_handle="Up",
                 ))
 
-    # Comments from class descriptions, linked to their class.
-    for comment_text, linked_class_id in comments_to_create:
-        node = make_node(
-            node_id=str(uuid.uuid4()),
-            type_="comment",
-            data={"name": comment_text},
-            position={"x": 0, "y": 0},
-            width=160,
-            height=100,
-        )
-        nodes.append(node)
-        auto_placed.append(node)
-        edges.append(make_edge(
-            edge_id=str(uuid.uuid4()),
-            source=node["id"],
-            target=linked_class_id,
-            type_="CommentLink",
-            data={"points": []},
-            source_handle="Right",
-            target_handle="Left",
-        ))
-
     if hasattr(domain_model, 'metadata') and domain_model.metadata and domain_model.metadata.description:
         node = make_node(
             node_id=str(uuid.uuid4()),
@@ -678,14 +672,6 @@ def class_buml_to_json(domain_model):
             max(n["position"]["y"] + n["height"] for n in placed) + LAYOUT_GAP_Y,
         )
     grid_layout(auto_placed, origin=origin, columns=LAYOUT_MAX_COLUMNS, gap_y=LAYOUT_GAP_Y)
-
-    nodes_by_id = {n["id"]: n for n in nodes}
-    for edge in unrouted_edges:
-        source_dir, target_dir = determine_connection_direction(
-            _bounds(nodes_by_id[edge["source"]]), _bounds(nodes_by_id[edge["target"]]),
-        )
-        edge["sourceHandle"] = normalize_handle(source_dir)
-        edge["targetHandle"] = normalize_handle(target_dir)
 
     default_size = {"width": LAYOUT_GRID_WIDTH, "height": LAYOUT_GRID_HEIGHT}
     result = {

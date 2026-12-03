@@ -874,7 +874,11 @@ class TestClassDiagramRoundtrip:
 
     def test_comment_round_trip(self, minimal_class_diagram_json):
         """``comment`` nodes tethered by ``CommentLink`` edges land on the
-        class metadata and re-emit with the same node / edge types."""
+        class metadata, which re-emits as the class's ``data.description``.
+
+        B-UML keeps one description per class, so a linked comment and the
+        inspector's description field cannot both come back; the field the
+        class inspector edits wins."""
         model = minimal_class_diagram_json["model"]
         model["nodes"].append({
             "id": "n-note",
@@ -900,16 +904,10 @@ class TestClassDiagramRoundtrip:
         assert book.metadata.description == "Books are the unit of lending."
 
         result = class_buml_to_json(domain_model)
-        comments = _nodes_by_type(result, "comment")
-        assert [_data(c).get("name") for c in comments] == [
-            "Books are the unit of lending.",
-        ]
-        links = _edges_by_type(result, "CommentLink")
-        assert len(links) == 1
-        linked = {links[0]["source"], links[0]["target"]}
-        assert comments[0]["id"] in linked
         book_node = _class_node_by_name(result, "Book")
-        assert book_node["id"] in linked
+        assert _data(book_node).get("description") == "Books are the unit of lending."
+        assert _nodes_by_type(result, "comment") == []
+        assert _edges_by_type(result, "CommentLink") == []
 
     def test_legacy_comments_link_spelling_still_ingests(self, minimal_class_diagram_json):
         """Older fixtures use ``Comments`` / ``Link`` — keep accepting them."""
@@ -1315,6 +1313,47 @@ class TestStateMachineRoundtrip:
         assert len(guarded) == 1
         assert _data(guarded[0]).get("guard") == "x > 10"
         assert _data(guarded[0]).get("name") == "trigger_event"
+
+    def test_guarded_transitions_survive_the_python_round_trip(self):
+        """Importing the exported B-UML ``.py`` kept only plain
+        ``when_event(..).go_to(..)`` transitions: guarded ones vanished."""
+        from besser.utilities.buml_code_builder.state_machine_builder import state_machine_to_code
+        from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.state_machine_converter import (
+            state_machine_to_json,
+        )
+
+        def state(node_id, name):
+            return {"id": node_id, "type": "State", "position": {"x": 0, "y": 0},
+                    "width": 160, "height": 40, "data": {"name": name, "bodies": [], "fallbackBodies": []}}
+
+        def transition(edge_id, source, target, data):
+            return {"id": edge_id, "source": source, "target": target, "type": "StateTransition",
+                    "data": {"points": [], **data}}
+
+        json_data = {"title": "Guards", "model": {
+            "version": "4.0.0", "type": "StateMachineDiagram",
+            "nodes": [
+                {"id": "i", "type": "StateInitialNode", "position": {"x": 0, "y": 0}, "data": {"name": ""}},
+                state("a", "Idle"), state("b", "Busy"), state("c", "Done"),
+                {"id": "g", "type": "StateCodeBlock", "position": {"x": 0, "y": 0},
+                 "data": {"name": "", "code": "def is_ready(session):\n    return True", "language": "python"}},
+            ],
+            "edges": [
+                transition("t0", "i", "a", {"name": ""}),
+                transition("t1", "a", "b", {"name": "start", "guard": "is_ready"}),
+                transition("t2", "b", "c", {"name": "", "guard": "is_ready"}),
+            ],
+        }}
+        code = state_machine_to_code(process_state_machine(json_data))
+        result = state_machine_to_json(code)
+
+        names = {n["id"]: _data(n).get("name") for n in result["nodes"]}
+        guarded = sorted(
+            (names[e["source"]], names[e["target"]], _data(e).get("name") or "", _data(e).get("guard"))
+            for e in _edges_by_type(result, "StateTransition")
+            if _data(e).get("guard")
+        )
+        assert guarded == [("Busy", "Done", "", "is_ready"), ("Idle", "Busy", "start", "is_ready")]
 
     def test_comment_round_trip(self, state_machine_json):
         """``comment`` nodes tethered by ``CommentLink`` edges land on the

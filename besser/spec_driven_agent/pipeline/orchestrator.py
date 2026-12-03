@@ -159,6 +159,7 @@ from besser.spec_driven_agent.validation.docker_context import (
     missing_copy_manifests,
 )
 from besser.spec_driven_agent.validation.frontend_build import install_markers
+from besser.spec_driven_agent.validation.model_conformance import model_drift
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
     _import_smoke_issues,
@@ -803,11 +804,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the delta step is invoked ONLY from ``modify()`` — so from-scratch
         # generation is byte-identical. ``_source_project_export`` is the run's
         # original export (passed by the web runner); ``_updated_project_export``
-        # is ``None`` unless at least one new class was actually added.
+        # is ``None`` unless model sync actually added an element.
         self._source_project_export: dict | None = source_project_export
         self._updated_project_export: dict | None = None
-        # The classes model sync added (its LLM answer), so a resume replays them.
-        self._model_sync_classes: list[dict] = []
+        # The elements model sync added (its LLM answer, ``_request_model_deltas``), so a resume
+        # replays them; empty unless it added one.
+        self._model_sync_deltas: dict = {}
         # The modify run's regeneration of the generated files (#659).
         self._regeneration: Regeneration | None = None
         # The files the regeneration wrote, merged, moved (new path) or removed; kept across a resume.
@@ -1953,7 +1955,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ".venv/\nvenv/\nenv/\n"
         "node_modules/\ndist/\nbuild/\n.next/\n"
         "*.db\n*.sqlite\n*.sqlite3\n*.db-journal\n"
-        ".env\n.env.*\n"
+        ".env\n.env.*\n!.env.example\n"
         "*.log\n.pytest_cache/\n.DS_Store\n"
     )
 
@@ -3335,6 +3337,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         except Exception as exc:
             logger.warning("API call shape validation failed", exc_info=True)
             raw.append(_check_did_not_run("the API call shape check", f"it crashed: {type(exc).__name__}"))
+        try:
+            from besser.spec_driven_agent.validation.method_parameters import collect_method_parameter_issues
+
+            raw.extend(collect_method_parameter_issues(self.output_dir))
+        except Exception as exc:
+            logger.warning("Method parameter validation failed", exc_info=True)
+            raw.append(_check_did_not_run("the method parameter check", f"it crashed: {type(exc).__name__}"))
         # Only a finding that PROVES the app cannot boot may skip the probe.
         # Skipping on any static finding (a frontend field, a schema mismatch)
         # means a weak model, which always leaves something static behind,
@@ -3428,6 +3437,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._runtime_probe_cache = (revision, list(issues))
         return issues
 
+    def _exercised_calls(self) -> set[tuple]:
+        """``(backend, method, path)`` of each call a passing scenario made on the current source
+        that acted: a 2xx whose body says the call did not act, or was cut, is not such a call."""
+        from besser.spec_driven_agent.validation.api_probe import declares_failure
+
+        revision = self._workspace_revision()
+        return {
+            (record["report"].get("backend"), response.get("method"), str(response.get("path", "")))
+            for record in self._api_scenarios.values()
+            if record["revision"] == revision and record["report"].get("status") == "passed"
+            for response in record["report"].get("responses", [])
+            if isinstance(response.get("status"), int)
+            and 200 <= response["status"] < 300
+            and not response.get("truncated")
+            and not declares_failure(response.get("json"))
+        }
+
+    def _action_route_tested(self, contract) -> bool:
+        """A passing ``test_api`` scenario on the current source called this action task's route."""
+        from besser.spec_driven_agent.planning.mutation_inventory import route_serves
+
+        method, route = contract[2], contract[3]
+        prefix = next((item.router_prefix or "" for item in self._expected_action_endpoints()
+                       if (item.path, item.function, item.http_method, item.route) == tuple(contract)), "")
+        return any(called == method and route_serves(prefix + route, called_path)
+                   for _backend, called, called_path in self._exercised_calls())
+
     def _apply_scenario_evidence(self, raw: list[str]) -> list[str]:
         """Retire probe unknowns a retained ``test_api`` workflow actually proved.
 
@@ -3439,7 +3475,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         never a blocker.
         """
         from besser.spec_driven_agent.planning.mutation_inventory import route_serves
-        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths, declares_failure
+        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 
         revision = self._workspace_revision()
         current = [record for record in self._api_scenarios.values()
@@ -3447,18 +3483,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         confirmed = {(record["report"].get("backend"), path)
                      for record in current
                      for path in confirmed_create_paths(record["report"])}
-        # An action route a passing current scenario exercised end-to-end: a
-        # 2xx whose body says the call did not act, or was cut, is not such a call.
-        exercised = {
-            (record["report"].get("backend"), str(response.get("path", "")))
-            for record in current if record["report"].get("status") == "passed"
-            for response in record["report"].get("responses", [])
-            if response.get("method") == "POST"
-            and isinstance(response.get("status"), int)
-            and 200 <= response["status"] < 300
-            and not response.get("truncated")
-            and not declares_failure(response.get("json"))
-        }
+        exercised = {(backend, path) for backend, method, path in self._exercised_calls() if method == "POST"}
 
         def settled(match, evidence) -> bool:
             # The probe prints the route template; a scenario records the path it called.
@@ -4317,7 +4342,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The requirements judge checks it in Phase 3 (agent_data); a modify
             # run's app already has an agent, so only the judge applies there.
             tasks.append(AGENT_DOMAIN_TASK.format(agent=self.agent_model.name))
-        tasks.extend(action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
+        # Its check only shows the handler is no longer a stub; the item asks for a test of it.
+        tasks.extend({**task, "evidence": lambda key=task["_action_contract"]: self._action_route_tested(key)}
+                     for task in action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
         # No other check covers these two kinds of item (see _collect_task_issues).
         tasks.extend({"text": text, "unchecked": True} for text in self._unenforced_rule_tasks())
         if not self._modify_mode and self._scaffold_family() == "fastapi":
@@ -4405,6 +4432,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             issues.append(
                 f"task unverified: task {task['id']} was not confirmed: {text}.{blocked} "
                 f"{_named_file_edits(task, self.output_dir)}Nothing closed it; the other checks still cover the app."
+            )
+        # A closed item whose check needs a test as well: verified only by a passing one.
+        for task in self.executor.settle_evidence():
+            called = " ".join(task.get("_action_contract", ())[2:4]) or "its route"
+            issues.append(
+                f"task unverified: task {task['id']} was implemented, not tested: {task['text']}. "
+                f"No passing test_api scenario called {called} on the current source."
             )
         # An item seeded unchecked has no other check: a close on the model's word alone is said.
         for task in self.executor.unverified_tasks():
@@ -6292,6 +6326,24 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._scratch_files()[:self._MAX_RECIPE_RUNTIME_FILES] if self._modify_mode else []),
         }
 
+    def _model_drift(self) -> dict:
+        """The recipe's ``model_drift``: what the delivered ORM code has that the run's class model
+        (after model sync) lacks, by element. ``status``: ``found``, ``none``, ``not_checked`` or
+        ``not_applicable``."""
+        if self.domain_model is None:
+            return {"status": "not_applicable", "reason": "no_class_diagram"}
+        try:
+            drift = model_drift(self.output_dir, self.domain_model)
+        except Exception:
+            logger.warning("Model drift not compared: the comparison failed", exc_info=True)
+            return {"status": "not_checked", "reason": "failed"}
+        if drift is None:
+            return {"status": "not_checked", "reason": "no_sqlalchemy_models"}
+        if any(drift.values()):
+            logger.warning("Model drift: the code has %s, which the class model lacks",
+                           ", ".join(name for names in drift.values() for name in names))
+        return {"status": "found" if any(drift.values()) else "none", **drift}
+
     def _save_recipe(self, instructions: str, elapsed: float) -> None:
         runtime_files = self.remove_app_runtime_files()
         # Build file manifest. Dependency / build directories are pruned:
@@ -6478,6 +6530,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "trace_file": TRACE_FILENAME if self._trace.path else None,
         }
         recipe["model_sync"] = self._model_sync
+        recipe["model_drift"] = self._model_drift()
         if self._model_sync_error:
             code = self._model_sync_error if self._model_sync_error in MODEL_SYNC_ERRORS else "failed"
             recipe["model_sync_error"] = MODEL_SYNC_ERRORS[code]

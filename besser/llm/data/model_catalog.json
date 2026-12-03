@@ -31,6 +31,7 @@
         {
           "id": "claude-haiku-5-5",
           "label": "Claude Haiku 5.5 — fast & cheap",
+          "planning": true,
           "price": {
             "input": 0.1,
             "output": 0.5,
@@ -58,7 +59,8 @@
         },
         {
           "id": "gpt-6-luna",
-          "label": "GPT-6 Luna — fast & cheap"
+          "label": "GPT-6 Luna — fast & cheap",
+          "planning": true
         }
       ]
     },
@@ -79,7 +81,8 @@
         },
         {
           "id": "mistral-small-latest",
-          "label": "Mistral Small — fast & cheap"
+          "label": "Mistral Small — fast & cheap",
+          "planning": true
         }
       ]
     },

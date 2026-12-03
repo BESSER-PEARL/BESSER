@@ -336,11 +336,21 @@ def test_a_modify_run_regenerates_when_the_model_changed(orchestrator, app):
 
 def test_classes_from_the_model_sync_alone_trigger_it(orchestrator, app):
     orchestrator._model_change = None
-    orchestrator._model_sync_classes = [{"name": "Author", "attributes": []}]
+    orchestrator._model_sync_deltas = {"new_classes": [{"name": "Author", "attributes": []}]}
 
     orchestrator._regenerate_generated_files()
 
     assert (app / "backend" / "routers" / "author.py").is_file()
+
+
+def test_an_attribute_from_the_model_sync_alone_triggers_it(orchestrator, app):
+    # Model sync added Book.isbn to the run's model (the fixture's model has it).
+    orchestrator._model_change = None
+    orchestrator._model_sync_deltas = {"new_attributes": [{"class": "Book", "name": "isbn", "type": "str"}]}
+
+    orchestrator._regenerate_generated_files()
+
+    assert "isbn" in (app / "backend" / "sql_alchemy.py").read_text(encoding="utf-8")
 
 
 def test_a_modify_run_with_the_same_model_leaves_the_files(orchestrator, app):

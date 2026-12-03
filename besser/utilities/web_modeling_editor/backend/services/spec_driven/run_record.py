@@ -213,6 +213,18 @@ def _fixed_warning(message: str) -> Optional[str]:
     return next((sentence for start, sentence in _WARNINGS if message.startswith(start)), None)
 
 
+def _usage_counters(usage: Any) -> dict:
+    """The run tracker's calls, tokens and cost so far; zeros before the run has a client.
+    The cost leaves out what a resumed run was seeded with, which no phase of this one spent."""
+    counters = {name: getattr(usage, name, 0) or 0 for name in ("api_calls", *_TOKEN_FIELDS)}
+    try:
+        counters["estimated_cost_usd"] = (float(getattr(usage, "estimated_cost", 0) or 0)
+                                          - float(getattr(usage, "seeded_cost_usd", 0) or 0))
+    except (TypeError, ValueError):
+        counters["estimated_cost_usd"] = 0.0
+    return counters
+
+
 @dataclass
 class RunFacts:
     """What only the runner knows about a run, filled in as it goes."""
@@ -226,6 +238,8 @@ class RunFacts:
     started: float = field(default_factory=time.monotonic)
     started_at: str = field(default_factory=utc_now)
     phase_started: dict = field(default_factory=dict)
+    #: The usage counters at each phase's start (``_usage_counters``).
+    phase_usage_at: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
     #: ``PROVIDER_ERROR`` or ``INTERNAL_ERROR`` when the worker failed after writing files.
     late_error: Optional[str] = None
@@ -260,8 +274,10 @@ class RunFacts:
             return self.stop_message
         return " ".join(filter(None, (NO_CHANGE_MESSAGE, self.stop_message)))
 
-    def saw_phase(self, phase: str) -> None:
+    def saw_phase(self, phase: str, usage: Any = None) -> None:
+        """Note a phase's start: the time and the usage counters (``usage``, the run's tracker) then."""
         self.phase_started.setdefault(phase, time.monotonic())
+        self.phase_usage_at.setdefault(phase, _usage_counters(usage))
 
     def saw_warning(self, message: str) -> None:
         sentence = _fixed_warning(message)
@@ -274,6 +290,17 @@ class RunFacts:
         ends = [at for at, _ in starts[1:]] + [now]
         seconds = {name: round(end - at, 1) for (at, name), end in zip(starts, ends)}
         return {label: seconds[name] for name, label in _PHASES if name in seconds}
+
+    def phase_usage(self, usage: Any) -> dict:
+        """Each phase's calls, tokens and cost: the counters at its start to the next phase's (``usage`` now)."""
+        starts = [name for _, name in sorted((at, name) for name, at in self.phase_started.items())
+                  if name in self.phase_usage_at]
+        ends = [self.phase_usage_at[name] for name in starts[1:]] + [_usage_counters(usage)]
+        spent = {name: {key: end[key] - self.phase_usage_at[name][key] for key in end}
+                 for name, end in zip(starts, ends)}
+        for counters in spent.values():
+            counters["estimated_cost_usd"] = round(counters["estimated_cost_usd"], 6)
+        return {label: spent[name] for name, label in _PHASES if name in spent}
 
     def stop(self, *, stop_reason: str, cancelled: bool, cap_breach: bool, timed_out: bool,
              incomplete: bool, blocker_count: int, cost: float, not_confirmed: int = 0,
@@ -322,6 +349,13 @@ def _files(tool_calls: list) -> tuple[int, int]:
     return len(written), len(edited - written)
 
 
+def workflows_run(scenarios) -> int:
+    """The API workflows that ran against the app (passed or failed); the others could not be run.
+    No requirement is confirmed by running the app without one; the outcome does not count it."""
+    return sum(1 for scenario in scenarios or ()
+               if isinstance(scenario, dict) and (scenario.get("report") or {}).get("status") in ("passed", "failed"))
+
+
 def _generator_calls(tool_calls: list) -> list[dict]:
     """Each generator call that succeeded, with the options it was called with (the tool log's redacted input)."""
     return [{"tool": call["tool"], "generator_id": _GENERATOR_IDS[call["tool"]],
@@ -346,12 +380,12 @@ def _app_name(orchestrator: Any) -> dict:
 
 
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
-                request: Optional[str] = None, diagrams=()) -> dict:
+                request: Optional[str] = None, diagrams=(), usage: Any = None) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
     which is the base run's when this one failed before writing its own.
 
     ``models`` are the ids that ran; only their public labels are kept. ``request`` is kept as its hash.
-    ``diagrams`` are the run's ``AssembledDiagram`` reads.
+    ``diagrams`` are the run's ``AssembledDiagram`` reads. ``usage`` is the run's usage tracker.
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
@@ -396,6 +430,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "warnings": list(facts.warnings),
         "duration_seconds": round(time.monotonic() - facts.started, 1),
         "phase_seconds": facts.phase_seconds(time.monotonic()),
+        "phase_usage": facts.phase_usage(usage),
         "estimated_cost_usd": facts.estimated_cost_usd,
         "counts": {
             "turns": getattr(orchestrator, "total_turns", None),
@@ -408,6 +443,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "changed_files": facts.changed_files,
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
                          for kind, reason, off in facts.not_verified],
+        "workflows_run": workflows_run((getattr(orchestrator, "_api_scenarios", None) or {}).values()),
         "lines": facts.lines,
         "attribution": dict(facts.attribution),
         "besser_version": get_besser_version(),

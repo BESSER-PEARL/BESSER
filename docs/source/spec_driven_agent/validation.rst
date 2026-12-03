@@ -147,6 +147,21 @@ that was already broken is never refused, so it can be repaired.
   error body too). A ``fetch`` method is the options object's own top-level
   ``method``, wherever it is written. The same finding is attached to the
   write that introduces it.
+
+  A generated ``MethodButton`` is checked against the handler of the method
+  it calls as well (``validation/method_parameters.py``, Phase 3 only). The
+  button sends a scalar for every parameter: the id of the selected record for
+  a parameter typed by a class (a lookup), an enum's value, or a form field's
+  value. A handler taking the generated ``params: dict = Body(embed=True)`` is
+  reported when, on every call, it refuses one of those keys unless it is a
+  dict or list (``if not isinstance(entry, dict): raise ...``) or reads it as a
+  mapping (``entry["date"]``, ``entry.get(...)``) with no type test on it
+  anywhere in the handler. A use inside a branch, a use after an earlier
+  ``return`` or ``raise`` branch that examines the value beyond a ``None``
+  test (``if str(entry).isdigit(): return ...``), and a handler with a typed
+  (Pydantic) body are not read. The buttons are read only while the app's
+  ``MethodButton`` component still fills its request with the raw value of
+  each input, as the generated one does.
 - ``ruff`` lint, limited to defects that break at runtime (syntax errors, undefined
   names, redefinitions, repeated dict keys, invalid format strings and comparisons,
   ``raise NotImplemented``, a value returned from ``__init__``, a non-string in
@@ -764,7 +779,8 @@ severity a finding was built or stored with:
   and the runtime gate's "no runtime evidence at all" when nothing started the
   app on the delivered tree;
 - ``task unverified:`` — a checklist item no check and no ``task_list`` close
-  settled;
+  settled, or a model action's item whose handler is implemented but that no
+  passing ``test_api`` scenario on the final source called;
 - ``open since the previous version:`` and ``regression to confirm:`` — on a
   modify run, a defect the previous version already had, and a workflow that
   passed on the previous version and fails now (see
@@ -857,6 +873,12 @@ stays reserved for a known defect. The classes are:
   the API"); a single refused create stays a finding not confirmed;
 - *build*: a frontend with a ``package.json`` that was never built (its
   dependencies were not installed, or a limit stopped it).
+
+A run in which no API workflow ran is not one of these classes: the startup
+check may still have booted the app and created records. Such a run can end
+``completed``, its run record's ``workflows_run`` is 0, and
+``BESSER_GENERATION.md`` says "Not run: no test workflow ran against the app, so
+no requirement was confirmed by running it".
 
 A class the server has switched off (the requirements ledger, the startup check,
 the build check or shell tools) has no evidence on any run there. It is reported
@@ -1159,6 +1181,8 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   has ``retired_in_run``) stays retired in every later run: unmet, it is a warning,
   ``requirement changed by an earlier message:``, never open from the previous
   run and never a blocker, also when the new messages ask to finish earlier work.
+  Met, a retired requirement is left out of the verification report and its
+  counts: the requirement in its new form is judged and reported on its own.
 
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),

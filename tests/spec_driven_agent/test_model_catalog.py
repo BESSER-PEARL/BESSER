@@ -292,6 +292,41 @@ def test_a_flagged_model_is_the_default_a_run_and_the_config_use(use_catalog):
     assert _get_config()["default_models"]["openai"] == "gpt-9-nova"
 
 
+# --- the planning model -----------------------------------------------------
+
+def test_planning_calls_use_the_cheap_model_the_catalog_lists():
+    """Run e7f2b1ad (2026-12-02): the planning calls went to the literal ``claude-haiku-4-5``
+    ($1 / $5 per 1M) although the catalog lists ``claude-haiku-5-5`` ($0.10 / $0.50); its 7
+    calls cost $0.21 of the run's $0.30."""
+    client = create_llm_client(provider="anthropic", api_key="sk-ant-test")
+    assert client.planning_model == "claude-haiku-5-5"
+    assert create_llm_client(provider="openai", api_key="sk-test").planning_model == "gpt-6-luna"
+    assert create_llm_client(provider="mistral", api_key="m-test").planning_model == "mistral-small-latest"
+
+
+def test_a_deployment_catalog_names_the_planning_model(use_catalog):
+    use_catalog({"providers": {
+        "anthropic": {"label": "Anthropic", "models": [
+            {"id": "claude-sonnet-5-5", "default": True},
+            {"id": "claude-haiku-6", "planning": True},
+        ]},
+    }})
+    assert create_llm_client(provider="anthropic", api_key="sk-ant-test").planning_model == "claude-haiku-6"
+
+
+def test_a_catalog_marking_no_planning_model_keeps_the_built_in_cheap_one(use_catalog):
+    """The production catalog has ``"replace": true`` and marks no planning model: its
+    planning calls must not move onto the dearer main model (sonnet, gpt-6-sol, large)."""
+    use_catalog({"replace": True, "providers": {
+        "anthropic": {"label": "Anthropic", "models": [{"id": "claude-sonnet-5-5", "default": True}]},
+        "openai": {"label": "OpenAI", "models": [{"id": "gpt-6-sol", "default": True}]},
+        "mistral": {"label": "Mistral", "models": [{"id": "mistral-large-latest", "default": True}]},
+    }})
+    assert create_llm_client(provider="anthropic", api_key="sk-ant-test").planning_model == "claude-haiku-4-5"
+    assert create_llm_client(provider="openai", api_key="sk-test").planning_model == "gpt-6-luna"
+    assert create_llm_client(provider="mistral", api_key="m-test").planning_model == "mistral-small-latest"
+
+
 # --- request quirks from the catalog ----------------------------------------
 
 def test_a_new_model_gets_its_request_quirks_from_the_catalog(use_catalog):

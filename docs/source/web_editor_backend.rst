@@ -882,7 +882,12 @@ applies ``.gitattributes`` such as ``eol=crlf`` and ``export-subst``, so an
 untouched file can differ from its blob), a changed file keeps its mode,
 links and submodules are never touched, and a repository path the run could
 not hold (build and dependency output, ``*.db``, BESSER's other ``.besser_*``
-records, a scrubbed secret ``.env``) is not taken as a deletion. The records a
+records, a scrubbed secret ``.env``) is not taken as a deletion. Files the
+tree's own ``.gitignore`` files exclude are left out of the push unless the
+commit it starts from already tracks them, as ``git add`` does; libgit2
+(``pygit2``) matches them, which differs from git in one case: ``!name`` in a
+deeper ``.gitignore`` does not re-include a file a shallower one excludes by a
+glob (``!*.ext`` does). The records a
 run carries (``.besser_recipe.json``, ``.besser_attribution.json``,
 ``.besser_generator_output.json`` and ``.besser_api_workflows.json``) are its own: a push from a run seeded from
 the repository deletes them when the run no longer has them. The push marks

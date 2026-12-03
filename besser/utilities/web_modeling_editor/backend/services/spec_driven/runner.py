@@ -75,6 +75,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     EVIDENCE_REFUTED,
     INHERITED,
     NOT_PROVABLE,
+    RETIRED_IN_RUN,
     render_evidence,
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
@@ -481,14 +482,36 @@ def run_changes(recipe: dict) -> dict:
         "mode": "modify" if mode == "modify" else "create",
         "changedFiles": changed[:_MAX_CHANGED_FILES],
         "changedFileCount": len(changed),
-        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)],
+        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)]
+        + _model_sync_changes(recipe),
     }
+
+
+def _model_sync_changes(recipe: dict) -> list[str]:
+    """What model sync added to the class diagram, worded as ``model_change`` words a change."""
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") != "synced":
+        return []
+
+    def added(key: str) -> list[str]:
+        return [name for name in sync.get(key) or [] if isinstance(name, str)]
+
+    literals: dict[str, list[str]] = {}
+    for name in added("added_literals"):
+        enumeration, _, literal = name.partition(".")
+        literals.setdefault(enumeration, []).append(literal)
+    return ([f"class {name} added from the request" for name in added("added_classes")]
+            + [f"{name} added from the request" for name in added("added_attributes")]
+            + [f"enumeration {enumeration}: {', '.join(names)} added from the request"
+               for enumeration, names in literals.items()])
 
 
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
+# Elements the summary's model-drift line names; the recipe's ``model_drift`` has them all.
+_MAX_DRIFT_NAMES = 20
 # ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
-_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the list of classes",
+_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of model elements",
                         "serialise_failed": "the updated class diagram could not be written"}
 
 
@@ -591,6 +614,10 @@ def run_summary_markdown(
         why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
         if unverified and why:
             lines.append(f"- Not verified: {one_line(why)}")
+        if run.get("workflows_run") == 0 and recipe.get("requirements"):
+            # Not a class of checks the outcome counts (the startup check may still have run the app).
+            lines.append("- Not run: no test workflow ran against the app, so no requirement was confirmed "
+                         "by running it")
         if run.get("outcome") == run_record.NO_CHANGE:
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
@@ -605,10 +632,21 @@ def run_summary_markdown(
     sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
     if sync.get("status") == "failed":
         reason = MODEL_SYNC_ERRORS.get(sync.get("error_code")) or _MODEL_SYNC_FAILURES.get(sync.get("reason"))
-        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack classes this "
+        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack elements this "
                      "run's request implies")
-    elif sync.get("status") == "synced" and isinstance(sync.get("added_classes"), list):
-        lines.append(f"- Model sync: added {', '.join(map(one_line, sync['added_classes']))} to the class diagram")
+    elif sync.get("status") == "synced":
+        added = [name for key in ("added_classes", "added_attributes", "added_literals")
+                 if isinstance(sync.get(key), list) for name in sync[key]]
+        if added:
+            lines.append(f"- Model sync: added {', '.join(map(one_line, added))} to the class diagram")
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    differs = [name for key in ("classes", "attributes", "enumerations", "literals")
+               if isinstance(drift.get(key), list) for name in drift[key]]
+    if drift.get("status") == "found" and differs:
+        shown = ", ".join(map(one_line, differs[:_MAX_DRIFT_NAMES]))
+        more = f" and {len(differs) - _MAX_DRIFT_NAMES} more" if len(differs) > _MAX_DRIFT_NAMES else ""
+        lines.append(f"- Model drift: the code has {shown}{more}, which the class diagram lacks; "
+                     "regenerating from the model would drop them")
     if readme:
         lines.append("- How to run it: see `README.md`")
     lines.append(
@@ -790,6 +828,10 @@ def verification_states(recipe: dict, run_id: Optional[str] = None) -> dict[str,
         if id(verdict) in consumed:
             continue
         status = verdict.get("status")
+        # A newer message replaced it, and its new form is judged on its own: met, the old form
+        # is no result of this app. Unmet, it is still listed, marked as changed, below.
+        if status == "implemented" and verdict.get(RETIRED_IN_RUN):
+            continue
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
         note = str(verdict.get("note") or "")
@@ -1576,7 +1618,7 @@ class SmartGenerationRunner:
                 self.run_id, self._facts, provider=self.request.provider, model=event.llmModel,
                 generator=getattr(self.request, "target_generator_override", None)))
         elif isinstance(event, PhaseEvent):
-            self._facts.saw_phase(event.phase)
+            self._facts.saw_phase(event.phase, getattr(self._t_client, "usage", None))
             if event.elapsedSeconds is None:  # yielded directly, not through the worker queue
                 event = event.model_copy(update=self._run_totals())
         elif isinstance(event, ErrorEvent):
@@ -2972,7 +3014,7 @@ class SmartGenerationRunner:
             self._facts, self._t_orchestrator, provider=self.request.provider,
             models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
-            diagrams=self._trace_diagrams,
+            diagrams=self._trace_diagrams, usage=usage,
         )
         recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
         redact_recipe_models(recipe, self.request.provider)

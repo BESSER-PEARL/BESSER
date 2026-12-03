@@ -253,6 +253,11 @@ class PageBuilderMixin:
         indent: int,
     ) -> str:
         comp_type = node.get("type") or "component"
+        if comp_type == "text" and (node.get("tag") or "").lower() == "a":
+            # A text element written as <a> is a link: render it as one, not as a dead <div href>
+            comp_type = "link"
+            href = (node.get("attributes") or {}).get("href")
+            node = {**node, "url": href, "label": node.get("content") or ""}
         component_id = node.get("id") or ""
         class_list = node.get("class_list") or []
         attributes = dict(node.get("attributes") or {})

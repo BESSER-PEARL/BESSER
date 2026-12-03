@@ -640,3 +640,25 @@ def test_each_requirement_records_when_it_came_in_was_last_judged_and_was_retire
     assert recorded[4][ledger.LAST_JUDGED_IN_RUN] == THIS_RUN
     assert ledger.RETIRED_IN_RUN not in recorded[4]
     assert recorded[3][ledger.LAST_JUDGED_IN_RUN] == EARLIER_RUN  # its files unchanged: not judged again
+
+
+def test_a_met_requirement_a_newer_message_replaced_is_not_reported_as_implemented():
+    """Run 519276c8 (2026-12-02) retired R2 "category is one of: seven values" for R23 (ten values),
+    and its report still listed R2 as found in the code beside R23, counted among the results."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import build_verification_report
+
+    cited = [{"path": "backend/models.py", "line": "Podcast = 'Podcast'"}]
+    recipe = {"requirements": [
+        {"id": 2, "text": "category is one of: seven values", "status": "implemented", "evidence": cited,
+         "verification": "unverified", ledger.RETIRED_IN_RUN: THIS_RUN},
+        {"id": 3, "text": "a report shows the monthly total", "status": "missing", "evidence": "",
+         ledger.RETIRED_IN_RUN: THIS_RUN, ledger.CHANGED_LATER: True},
+        {"id": 23, "text": "category is one of: ten values", "status": "implemented", "evidence": cited,
+         "verification": "unverified"}]}
+
+    report = build_verification_report(recipe)
+
+    assert [item.id for item in report.foundInCode] == ["R23"]
+    assert report.counts.foundInCode == 1 and report.counts.verified == 0
+    [r3] = report.shippedUnenforced
+    assert r3.id == "R3" and r3.why.startswith("a newer message changes or removes it")

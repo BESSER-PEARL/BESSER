@@ -657,7 +657,11 @@ Two more lists are advisory, never a blocker, and change nothing in the output.
 that now hold content no write tool gave them and that they did not have before
 the run's first command (debugging lines patched in from the shell, say). Lock
 files and dependency manifests, which an install changes, and files over 1 MB
-are left out. In a modify run, ``unreferenced_new_files`` names the new files
+are left out. ``shell_added_or_removed_files`` names those a command created
+(a rename's new name included) and that hold content no write tool gave them, and
+those a command deleted after a write tool or the start of the run gave them
+content; both lists count among the run's changed files (the ``done`` event's
+``changedFiles``). In a modify run, ``unreferenced_new_files`` names the new files
 (not there at the start, not a generator's, no dot-file, ``__init__.py`` or
 ``conftest.py``) that no checklist item names and no other delivered file
 names, by file name or by name without its suffix as an import does (a Python

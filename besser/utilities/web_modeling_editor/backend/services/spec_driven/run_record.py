@@ -23,7 +23,11 @@ from typing import Any, Optional
 
 from besser.generators.registry import GENERATORS
 from besser.spec_driven_agent.state import agent_trace
-from besser.spec_driven_agent.validation.issues import RUNTIME_DEPENDENCIES_NOT_INSTALLED, RUNTIME_NOT_CHECKABLE
+from besser.spec_driven_agent.validation.issues import (
+    RUNTIME_DEPENDENCIES_NOT_INSTALLED,
+    RUNTIME_NOT_CHECKABLE,
+    RUNTIME_NOT_RUNNABLE,
+)
 from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.secret_redaction import redact_text
@@ -143,16 +147,17 @@ def run_gaps(gaps) -> list[tuple[str, str, bool]]:
     return [gap for gap in map(as_gap, gaps or ()) if not gap[2]]
 
 
-def not_checkable(gaps) -> bool:
-    """Whether the run built a server no check can start (``RUNTIME_NOT_CHECKABLE``)."""
-    return any(kind == "runtime" and reason == RUNTIME_NOT_CHECKABLE for kind, reason, _ in map(as_gap, gaps or ()))
+def not_checkable(gaps) -> Optional[str]:
+    """Why no check can start what the run built (``RUNTIME_NOT_CHECKABLE``, ``RUNTIME_NOT_RUNNABLE``), or None."""
+    return next((reason for kind, reason, _ in map(as_gap, gaps or ())
+                 if kind == "runtime" and reason in (RUNTIME_NOT_CHECKABLE, RUNTIME_NOT_RUNNABLE)), None)
 
 
 def not_verified_message(gaps, *, updated: bool = False) -> Optional[str]:
     """The sentence of a run whose classes of checks in ``gaps`` left no evidence, or None.
     A class the server has switched off is no event of the run and is not in it. ``updated``:
     a modify run, which updated an app rather than generating one."""
-    clauses = [(_RUNTIME_NOT_SET_UP if (kind, reason) == ("runtime", RUNTIME_DEPENDENCIES_NOT_INSTALLED)
+    clauses = [(_RUNTIME_NOT_SET_UP if kind == "runtime" and reason.startswith(RUNTIME_DEPENDENCIES_NOT_INSTALLED)
                 else _GAP_CLAUSES.get(kind, "{}")).format(reason) for kind, reason, _ in run_gaps(gaps)]
     return (f"The app was {'updated' if updated else 'generated'}, but {'; and '.join(clauses)}."
             if clauses else None)
@@ -320,7 +325,7 @@ class RunFacts:
         self.stop_message = (_STOP_MESSAGES.get(self.stopped_by) or (_UNRESOLVED if incomplete else None)
                              or not_verified_message(gaps, updated=self.mode == "modify") or (
             f"The app was {'updated' if self.mode == 'modify' else 'generated'}, but its runtime could not be "
-            f"checked: {RUNTIME_NOT_CHECKABLE}." if not_checkable(gaps) else None) or (
+            f"checked: {not_checkable(gaps)}." if not_checkable(gaps) else None) or (
             f"The app was generated; {not_confirmed} finding(s) could not be confirmed and are listed "
             "for review." if not_confirmed else None))
         self.blocker_count = blocker_count

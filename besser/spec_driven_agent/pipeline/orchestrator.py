@@ -160,7 +160,7 @@ from besser.spec_driven_agent.validation.docker_context import (
     missing_copy_manifests,
 )
 from besser.spec_driven_agent.validation.frontend_build import install_markers
-from besser.spec_driven_agent.validation.model_conformance import model_drift
+from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
     _import_smoke_issues,
@@ -191,6 +191,7 @@ from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_pla
 # Preserve established imports while lower-level consumers use these leaves.
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    MODEL_CONTRACT_UNCONFIRMED,
     PHASE3_SKIPPED,
     REQUIREMENTS_NOT_EXTRACTED,
     ValidationIssue,
@@ -202,7 +203,9 @@ from besser.spec_driven_agent.validation.issues import (
     is_not_confirmed,
     RUNTIME_CHECK_UNVERIFIED,
     RUNTIME_NOT_CHECKABLE,
+    RUNTIME_NOT_RUNNABLE,
     RUNTIME_DEPENDENCIES_NOT_INSTALLED,
+    RUNTIME_DEPENDENCIES_NO_SANDBOX,
     required_check_unverified,
     DEPENDENCIES_NOT_INSTALLED,
     dependencies_not_installed,
@@ -550,7 +553,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._stated_requirements = stated_requirements
         # The assistant's verdict that the request's newest message states nothing new.
         self._followup_states_nothing_new = followup_states_nothing_new
-        # Where the ledger came from, for the recipe: "editor", "extracted" or None.
+        # Where the ledger came from, for the recipe: "editor", "extracted",
+        # EXTRACTION_RETURNED_NOTHING or None.
         self._requirements_source: str | None = None
         self._requirement_verdicts: list[dict] = []
         self._requirement_verdicts_scope = ""  # the requirements and request they answered
@@ -663,6 +667,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Phase 3 replaces ``_validation_issues`` wholesale from
         # ``_collect_validation_issues``, which never re-derives these.
         self._model_contract_issues: list[ValidationIssue] = []
+        # The paths a fresh run's generator wrote and their revision right after Phase 1.
+        self._scaffold_output: tuple[frozenset[str], str] | None = None
         # True when Phase 3's repair was discarded because it ended
         # worse than it began; the recipe must not read as a clean fix.
         self._phase3_rolled_back = False
@@ -766,7 +772,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # ``_MAX_TASK_NUDGES`` so a stubborn model can't loop the budget).
         self._end_turn_task_nudges: int = 0
         # An edit run's install of the backend's declared requirements did not complete.
-        self._requirements_not_installed = False
+        # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
+        self._requirements_not_installed: str | None = None
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -785,6 +792,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # recipe) so the inventory / new recipe frame the run correctly.
         self._modify_mode: bool = False
         self._seed_generator_used: str | None = None
+        # The app name the seed run recorded: the README heading BESSER wrote then.
+        self._seed_app_name: str = ""
         # Unresolved blockers carried over from the seed run's recipe
         # (modify() only). A modify run must pay down the seed's known
         # debt, not just layer new edits on top of it — otherwise every
@@ -944,6 +953,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The scaffold's generator is known now: add the model findings that
         # only break what that generator emits.
         self._collect_model_contract_issues()
+        self._record_scaffold_output()
 
         # -- Phase 0.5: Stack-metadata floor (only when no Phase 1 ran) ---
         # When Phase 1 picked a Python generator (Django / FastAPI /
@@ -3432,7 +3442,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         cached = getattr(self, "_runtime_probe_cache", None)
         if cached and cached[0] == revision:
             return list(cached[1])
-        if self._phase3_sweep_running:
+        if self._phase3_sweep_running and self._backends_to_start():
             self._report_round_step("starting the app's backend and creating test records")
         issues: list[str] = []
         mapper_issues = _import_smoke_issues(self.output_dir)
@@ -3804,7 +3814,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Write the frontend build configuration and run instructions; their lines are the harness's."""
         project_name = (self._source_project_export or {}).get("name") or ""
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
-            repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name)
+            repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
+                                               previous_app_name=self._seed_app_name)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 
@@ -4166,8 +4177,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         An edit run starts in a fresh sandbox home, without the packages its base run
         installed there. Same command the runbook gives the agent, under the sandbox and time
-        limit of the scaffold install. A backend not installed sets
-        ``_requirements_not_installed``; the run goes on.
+        limit of the scaffold install, and only where a sandbox confines it: never into the
+        server's own Python. A backend not installed sets ``_requirements_not_installed``; the
+        run goes on.
         """
         try:
             backends = self._probeable_backends()
@@ -4180,20 +4192,24 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             rel = os.path.relpath(folder, self.output_dir)
             if not self.allow_shell_tools:
                 logger.warning("Requirements of %s not installed: shell tools are off on this server", rel)
-                self._requirements_not_installed = True
+                self._requirements_not_installed = RUNTIME_DEPENDENCIES_NOT_INSTALLED
                 continue
+            reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             try:
                 result = run_confined(
                     [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=folder,
                     workspace=self.output_dir, network=True, env=_safe_subprocess_env(),
-                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS,
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=True,
                 )
-                failure = (result.stderr or result.stdout or "").strip()[-300:] if result.returncode else ""
-            except (SandboxUnavailable, subprocess.TimeoutExpired, OSError) as exc:
+                failure = (((result.stderr or result.stdout or "").strip()[-300:]
+                            or f"pip exited with status {result.returncode}") if result.returncode else "")
+            except SandboxUnavailable as exc:
+                failure, reason = str(exc), RUNTIME_DEPENDENCIES_NO_SANDBOX
+            except (subprocess.TimeoutExpired, OSError) as exc:
                 failure = str(exc)
             if failure:
                 logger.warning("Requirements of %s not installed: %s", rel, failure)
-                self._requirements_not_installed = True
+                self._requirements_not_installed = self._requirements_not_installed or reason
             else:
                 logger.info("Installed the requirements of %s", rel)
 
@@ -4254,6 +4270,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     return True
         return False
 
+    def _has_script_frontend_files(self) -> bool:
+        """A ``package.json`` or a script or component source: what a single-page app is made of."""
+        for root, files in walk_app_tree(self.output_dir):
+            if os.path.relpath(root, self.output_dir).replace("\\", "/").startswith(".besser_"):
+                continue
+            if any(name == "package.json" or name.endswith(_SCRIPT_FRONTEND_EXTS) for name in files):
+                return True
+        return False
+
     _FRONTEND_CHECKLIST_TASK = (
         "Create the React frontend (none exists yet) — write these files "
         "with write_file: frontend/package.json (react, react-dom, "
@@ -4294,7 +4319,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
         matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
-        return {cls: bool(cells.get("page")) for cls, cells in sorted(matrix.items())
+        return {cls: cells.get("page") is True for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -4305,7 +4330,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            return {"text": self._frontend_task_text(), "verify": self._has_frontend_files}
+            # Only a routed stack naming a script framework rules out server templates as its pages.
+            return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
+                    if routed_frontend_framework(self._unsupported_stack) else self._has_frontend_files}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))
@@ -5106,8 +5133,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
+        # A request that says something and extracted to nothing is asked once more.
+        found_nothing = (self._requirements == [] and follow_up is None
+                         and bool(_requirements_ledger.original_request(instructions).strip()))
+        if found_nothing and self._requirement_extraction_attempts < 2 and self._verification_call_allowed():
+            logger.warning("Requirements ledger: the extraction found no requirement in the request; asking once more")
+            self._requirements = None
+            return self._extract_requirements(instructions)
         if self._requirements is not None:
-            self._requirements_source = "extracted"
+            if found_nothing:
+                logger.warning("Requirements ledger: the extraction found no requirement in the request twice")
+            self._requirements_source = (_requirements_ledger.EXTRACTION_RETURNED_NOTHING if found_nothing
+                                         else "extracted")
             after = self._safe_usage_counters()
             # The extraction's own tokens, so the run trace can give the
             # RequirementExtraction its LLM call (and not count them twice).
@@ -6202,11 +6239,44 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _settle_open_setup(self) -> None:
         """At Phase 3 exit, a ``verification setup:`` the agent left undone becomes what it now is:
         checks that did not run (``validation unverified:``). Rewritten once here, so the trace,
-        the recipe, the counts, telemetry and the report all read it the same way."""
+        the recipe, the counts, telemetry and the report all read it the same way. The scaffold's
+        model findings are re-read against the delivered tree here too."""
         self._validation_issues = [
             _classify_issue(dependencies_not_installed(issue.message))
             if issue.message.startswith("verification setup:") else issue
             for issue in self._validation_issues]
+        self._settle_scaffold_contract()
+
+    def _record_scaffold_output(self) -> None:
+        paths = frozenset(self.executor._generator_files)
+        self._scaffold_output = (paths, self._files_revision(paths.__contains__))
+
+    def _settle_scaffold_contract(self) -> None:
+        """Re-read each scaffold-family ``model contract:`` finding against the delivered tree.
+
+        Each predicts that the generator's output does not load. It stays a blocker while that
+        output is unchanged, is gone once the delivered app started, and is otherwise not
+        confirmed: the code was changed and no check started it.
+        """
+        prefixes = self._SCAFFOLD_CONTRACT_WARNING_PREFIXES.get(self._scaffold_family() or "", ())
+        stale = [issue for issue in self._model_contract_issues
+                 if issue.message.removeprefix("model contract:").strip().lower().startswith(prefixes)]
+        if not stale:
+            return
+        if self._scaffold_output is not None:
+            paths, revision = self._scaffold_output
+            if self._files_revision(paths.__contains__) == revision:
+                return
+        started = self._started_on_delivered_tree()
+        replaced = {issue.message: None if started else _classify_issue(
+                        MODEL_CONTRACT_UNCONFIRMED + " " + issue.message.removeprefix("model contract:").strip())
+                    for issue in stale}
+        logger.warning("Phase 3 exit: %d scaffold model finding(s) %s", len(stale),
+                       "dropped: the delivered app started" if started
+                       else "not confirmed: the code changed and nothing started it")
+        self._model_contract_issues = [i for i in self._model_contract_issues if i.message not in replaced]
+        settled = [replaced.get(issue.message, issue) for issue in self._validation_issues]
+        self._validation_issues = [issue for issue in settled if issue is not None]
 
     def _runtime_evidence(self) -> tuple[list[dict], list[dict]]:
         """The backends the probe started on the delivered tree, and the reports of the
@@ -6227,9 +6297,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 return False
         except Exception:
             logger.warning("Backend discovery failed; the app counts as never started", exc_info=True)
+        return not self._started_on_delivered_tree()
+
+    def _started_on_delivered_tree(self) -> bool:
+        """A probe boot or a ``test_api`` workflow that booted the app or passed, on the delivered tree."""
         booted, reports = self._runtime_evidence()
-        return not booted and not any(report.get("boot") == "ok" or report.get("status") == "passed"
-                                      for report in reports)
+        return bool(booted) or any(report.get("boot") == "ok" or report.get("status") == "passed"
+                                   for report in reports)
 
     def verification_gaps(self) -> list[tuple[str, str, bool]]:
         """Each class of checks that left no evidence at all on the delivered tree, with why.
@@ -6243,8 +6317,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         check, the build check or shell tools): a property of the server, not of this run.
         Individual findings that are not confirmed are not gaps. Only the FastAPI backends the
         probe drives count for ``runtime``: a server the run built that no check can start is
-        ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, marked ``configured_off``, since no edit
-        can give it evidence.
+        ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, another program (an ``other`` target) with
+        ``RUNTIME_NOT_RUNNABLE``, both marked ``configured_off``, since no edit can give it evidence.
         """
         from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 
@@ -6268,8 +6342,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             gaps.append(("runtime", "the startup check is off on this server", True)
                         if not self.enable_import_smoke_check and not skipped else
                         ("runtime", _stopped_by(skipped) if skipped else self._never_started_reason(messages), False))
-        elif self._unprobeable_server():
-            gaps.append(("runtime", RUNTIME_NOT_CHECKABLE, True))
+        elif unprobeable := self._unprobeable_reason():
+            gaps.append(("runtime", unprobeable, True))
         else:
             booted, reports = self._runtime_evidence()
             entities = [entry for backend in booted for entry in (backend.get("entities") or {}).values()]
@@ -6287,16 +6361,29 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                              else _stopped_by(skipped) if skipped else "the build did not run", False))
         return gaps
 
-    def _unprobeable_server(self) -> bool:
-        """The run built a server (a whole-application generator, or a backend target) and no
-        runtime check can start it: the workspace holds no backend the probe drives."""
-        if self._generator_used not in _APPLICATION_OUTPUT_DIRS and getattr(self.target, "kind", None) != BACKEND:
-            return False
+    def _unprobeable_reason(self) -> str | None:
+        """Why no runtime check can start what the run built, or None. It built a server (a
+        whole-application generator, a web app or backend target) or another program (an
+        ``other`` target), and the workspace holds no backend the probe drives."""
+        kind = getattr(self.target, "kind", None)
+        if self._generator_used in _APPLICATION_OUTPUT_DIRS or kind in (BACKEND, WEB_APP):
+            reason = RUNTIME_NOT_CHECKABLE
+        elif kind == OTHER:
+            reason = RUNTIME_NOT_RUNNABLE
+        else:
+            return None
         try:
-            return not self._probeable_backends()
+            return None if self._probeable_backends() else reason
         except Exception:
             logger.warning("Backend discovery failed; the runtime class is left to _never_started", exc_info=True)
-            return False
+            return None
+
+    def _backends_to_start(self) -> bool:
+        """Whether the runtime probe has a backend to start; True when discovery fails."""
+        try:
+            return bool(self._probeable_backends())
+        except Exception:
+            return True
 
     def _never_started_reason(self, messages: list[str]) -> str:
         """Why the backend was never started, as a fixed phrase."""
@@ -6305,8 +6392,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         notes = [m for m in messages if m.startswith(RUNTIME_CHECK_UNVERIFIED) and "(api scenario " not in m]
         text = " ".join(boots + notes).lower()
         if "missing_dependency" in text or "no module named" in text or "missing dependency" in text:
-            return (RUNTIME_DEPENDENCIES_NOT_INSTALLED if self._requirements_not_installed
-                    else "a dependency it needs is missing")
+            return self._requirements_not_installed or "a dependency it needs is missing"
         if "timed out" in text or "timeout" in text:
             return "its startup timed out"
         if "sandbox" in text:
@@ -6317,11 +6403,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _business_rules_stated(self) -> bool | None:
         """False only when the ledger ran and found nothing to check: no requirement in the
-        request and no rule in the model. None when the ledger did not run. Kind labels
-        are not read: they differ between runs of one request."""
+        request and no rule in the model. None when the ledger did not run, or when nothing
+        could be extracted from a request that says something. Kind labels are not read:
+        they differ between runs of one request."""
         if not self.enable_requirements_ledger or self._requirements is None:
             return None
-        return bool(getattr(self.domain_model, "constraints", None) or self._requirements_for_validation())
+        stated = bool(getattr(self.domain_model, "constraints", None) or self._requirements_for_validation())
+        return None if not stated and self._requirements_source == _requirements_ledger.EXTRACTION_RETURNED_NOTHING \
+            else stated
 
     # Paths of runtime files the recipe names; it travels in the done event.
     _MAX_RECIPE_RUNTIME_FILES = 50
@@ -6391,21 +6480,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _model_drift(self) -> dict:
         """The recipe's ``model_drift``: what the delivered ORM code has that the run's class model
-        (after model sync) lacks, by element. ``status``: ``found``, ``none``, ``not_checked`` or
-        ``not_applicable``."""
+        (after model sync) lacks, by element, and under ``not_in_code`` what the model has that the
+        code no longer has. ``status``: ``found``, ``none``, ``not_checked`` or ``not_applicable``."""
         if self.domain_model is None:
             return {"status": "not_applicable", "reason": "no_class_diagram"}
         try:
             drift = model_drift(self.output_dir, self.domain_model)
+            not_in_code = model_elements_not_in_code(self.output_dir, self.domain_model)
         except Exception:
             logger.warning("Model drift not compared: the comparison failed", exc_info=True)
             return {"status": "not_checked", "reason": "failed"}
-        if drift is None:
+        if drift is None or not_in_code is None:
             return {"status": "not_checked", "reason": "no_sqlalchemy_models"}
         if any(drift.values()):
             logger.warning("Model drift: the code has %s, which the class model lacks",
                            ", ".join(name for names in drift.values() for name in names))
-        return {"status": "found" if any(drift.values()) else "none", **drift}
+        if any(not_in_code.values()):
+            logger.warning("Model drift: the class model has %s, which the code no longer has",
+                           ", ".join(name for names in not_in_code.values() for name in names))
+        found = any(drift.values()) or any(not_in_code.values())
+        return {"status": "found" if found else "none", **drift, "not_in_code": not_in_code}
 
     def _save_recipe(self, instructions: str, elapsed: float) -> None:
         runtime_files = self.remove_app_runtime_files()
@@ -6499,7 +6593,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             for tc in self.tool_calls_log
             if tc.get("tool") in ("write_file", "modify_file", "replace_file_lines")
             and isinstance((tc.get("input") or {}).get("path"), str)
-        })
+        } | set(self.executor.shell_edits.edited()))
         entry = {
             "instructions": request_text(instructions)[:_MAX_HISTORY_REQUEST_CHARS],  # bounded: one history line
             "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -6664,6 +6758,8 @@ def _bounded_history_entry(entry: dict) -> dict:
 
 # Frontend source larger than this is a bundle, not a screen (frontend_contract's cap).
 _FRONTEND_SOURCE_MAX_BYTES = 1_000_000
+# Sources of a single-page app; a server's page templates are not among them.
+_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 
 # validate_app's marker for a static frontend warning: reported, never refused.
 _ADVISORY_PREFIX = "advisory, not a blocker: "

@@ -734,7 +734,8 @@ keys, always in this order:
   server has that check switched off; such an entry is a property of the server
   and changes neither the outcome nor the ``stop_message``. It is also true for
   ``runtime`` with the reason ``no check can start this kind of backend`` (a
-  server no check starts, see :ref:`spec-driven-not-verified`): the outcome stays
+  server no check starts, see :ref:`spec-driven-not-verified`), or ``no check can
+  run this kind of program`` (a command-line tool or another program): the outcome stays
   as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
   was generated, but its runtime could not be checked: no check can start this
   kind of backend.`` A finished run with
@@ -902,6 +903,12 @@ that passed on the previous version once on the delivered tree, unless the run
 kept one under the same id. One that fails now is ``regression to confirm: api
 scenario <id> passed on the previous version and fails now: ...``: not confirmed,
 never a blocker and never repaired, since the requested change may have meant it.
+One whose first failing request is about what this run's request removed or
+renamed is instead retired by the request (``api_scenarios_retired`` with
+``retired_by: request``) and left out of the report: a class the model change
+removed or renamed named in its path, an attribute of it in its body on a path
+naming its class, or a file
+the run removed that a requirement the request replaces cited, named in its path.
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

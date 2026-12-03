@@ -442,9 +442,12 @@ SSE event types
        ``The app was generated, but it was never started, so nothing shows it
        runs (its startup timed out).`` (``The app was updated, but ...`` on a
        modify run); it is ``null`` otherwise. A modify run first installs what
-       each backend's ``requirements.txt`` declares; when that install could
-       not run, the sentence says ``its runtime was not checked (its
-       dependencies could not be installed)`` instead.
+       each backend's ``requirements.txt`` declares, inside the sandbox only;
+       when that install could not run, the sentence says ``its runtime was not
+       checked (its dependencies could not be installed)`` instead, and
+       ``(its dependencies could not be installed (no sandbox))`` where no
+       sandbox confines it (another platform than Linux, or
+       ``BESSER_LLM_SHELL_SANDBOX=off``), so it never ran.
        ``outcome`` is the run record's outcome (``completed``,
        ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
        ``budget_stop`` or ``failed``, see :ref:`spec-driven-run-record`); the
@@ -452,7 +455,8 @@ SSE event types
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
        startup check, the build check or shell tools), and ``runtime`` for a
-       server the run built that no check can start (a Django app): no edit of
+       server or program the run built that no check can start (a Django app,
+       a command-line tool): no edit of
        the run can change either, so it never sets ``unverified`` and never counts in
        ``blockerCount`` beyond its own finding notes. These fields,
        ``notConfirmedCount`` and ``unresolvedBlockerCount`` are additive: a

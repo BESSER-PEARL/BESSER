@@ -79,6 +79,16 @@ def test_first_file_does_not_close_the_item_one_entity_screen_does(tmp_path):
     assert [item["id"] for item in orch.executor.autoclose_verified_tasks()] == [1]
 
 
+def test_a_server_sign_in_form_does_not_count_as_a_screen_for_each_class(tmp_path):
+    orch = _orch(tmp_path)
+    task = _task(orch)
+    _write(tmp_path, "backend/templates/sign_in.html", '<form method="post"><input name="user"></form>')
+    _write(tmp_path, "frontend/package.json", '{"name": "library"}')
+    _write(tmp_path, "frontend/src/App.jsx", "export default function App() { return <h1>Welcome</h1>; }\n")
+    assert orch._routed_entity_pages() == {"Author": False, "Book": False, "Library": False}
+    assert not task["verify"]()
+
+
 def test_a_class_left_out_is_a_warning_not_a_refusal(tmp_path):
     orch = _orch(tmp_path)
     task = _task(orch)

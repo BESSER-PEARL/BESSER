@@ -1213,6 +1213,22 @@ class ToolExecutor:
             closed.append({"id": task["id"], "label": _task_label(task["text"])})
         return closed
 
+    def close_finished_blocked_tasks(self) -> list[dict]:
+        """Close blocked items without a check whose every named file has been written (edited,
+        created or deleted), one of them first after the block: the work it was blocked on is done.
+        Nothing checked it, so it stays ``unverified``."""
+        closed = []
+        with self._autoclose_lock:
+            for task in self._tasks:
+                files, written = task.get("files") or (), task.get("written") or ()
+                if (task.get("blocked") and task.get("verify") is None and files
+                        and len(written) > task.get("blocked_at_written", len(written))
+                        and all(rel in written for rel in files)):
+                    task.update(done=True, blocked=False, verification="unverified")
+                    task.pop("blocked_reason", None)
+                    closed.append(task)
+        return closed
+
     def settle_evidence(self) -> list[dict]:
         """Set each closed item's verification from its evidence now; return those it does not verify."""
         missing = []
@@ -1527,7 +1543,8 @@ class ToolExecutor:
         for task_id in ids:
             task = by_id[task_id]
             task.pop("dropped", None)
-            task.update(done=False, blocked=True, blocked_reason=reason[:2000], verification="unverified")
+            task.update(done=False, blocked=True, blocked_reason=reason[:2000], verification="unverified",
+                        blocked_at_written=len(task.get("written", ())))
         return {"status": "blocked", "blocked_ids": ids, "reason": reason[:2000], "open": len(self.open_tasks())}
 
     def _do_drop(self, args: dict) -> dict:
@@ -3656,6 +3673,7 @@ class ToolExecutor:
             remove_plain(path, root=self.workspace)
         except OSError as exc:
             return {"error": f"Failed to delete {args['path']}: {exc}"}
+        self._note_task_write(args["path"])
         result = {"status": "deleted", "path": args["path"]}
         still_imported = [finding for finding in self._import_findings() if finding not in unresolved_before]
         if still_imported:

@@ -1520,18 +1520,19 @@ def render_counterexample(counterexample) -> str:
 def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: Callable[[], set]) -> bool:
     """The counterexample names something checkable in the app: a source file it has, or a
     route it declares (``routes``: every Python route; an app that declares none cannot be
-    checked, so a named route is taken as it is)."""
+    checked, so a named route is taken as it is). A named route must be declared: a file
+    token counts only when the text names no route."""
     text = render_counterexample(counterexample)
+    named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
+    if named:
+        declared = routes()
+        return not declared or any(_route_called(declared, method, path) for method, path in named)
     for token in _FILE_TOKEN_RE.findall(text):
         rel = token.replace("\\", "/").removeprefix("./")
         if (rel in files or any(path.endswith("/" + rel) for path in files)
                 or (".." not in rel.split("/") and not os.path.isabs(rel)
                     and os.path.isfile(os.path.join(output_dir, rel)))):
             return True
-    named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
-    if named:
-        declared = routes()
-        return not declared or any(_route_called(declared, method, path) for method, path in named)
     return False
 
 

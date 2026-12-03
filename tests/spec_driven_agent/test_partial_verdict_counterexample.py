@@ -88,6 +88,20 @@ def test_a_partial_whose_counterexample_names_nothing_the_app_has_is_not_confirm
     assert _status(app, _partial(counterexample))["status"] == "unverified"
 
 
+@pytest.mark.parametrize("counterexample", [
+    {"operation": "POST /order/ (base route)", "outcome": "OrderForm.jsx sends no quantity"},
+    "DELETE /order/{id}/ in backend/routers/order.py deletes a shipped order",
+])
+def test_a_file_the_app_has_does_not_vouch_for_a_route_it_does_not_declare(app, counterexample):
+    # The named route is the gap's claim; a file token beside it shows nothing about that route.
+    assert _status(app, _partial(counterexample))["status"] == "unverified"
+
+
+def test_a_declared_route_with_a_file_still_blocks(app):
+    counterexample = {"operation": "PUT /order/{id}/", "outcome": "backend/routers/order.py stores quantity 0"}
+    assert _status(app, _partial(counterexample))["status"] == "partial"
+
+
 def test_a_route_is_taken_as_named_when_the_app_declares_no_route_the_check_can_read(tmp_path):
     _write(tmp_path, "server/index.js", "app.put('/order/:id', handler);\n")
     checked = _status(tmp_path, _partial({"operation": "PUT /order/{id}", "outcome": "accepts 0"}))

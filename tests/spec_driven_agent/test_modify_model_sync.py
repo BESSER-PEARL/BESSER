@@ -772,8 +772,9 @@ def test_model_sync_adds_attributes_and_literals_to_existing_elements(tmp_path):
     assert "attributes_of_existing_classes" not in orch._model_sync["not_covered"]
 
     # The push writes buml/ from the updated model.
-    exported = orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]["elements"]
-    assert {"rating", "Podcast", "Game"} <= {e.get("name") for e in exported.values()}
+    exported = orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]["nodes"]
+    rows = {row.get("name") for n in exported for row in (n.get("data") or {}).get("attributes") or []}
+    assert {"rating", "Podcast", "Game"} <= rows
 
 
 def test_model_sync_of_existing_elements_reaches_the_run_summary():

@@ -477,6 +477,15 @@ def test_a_blocked_item_whose_files_a_later_edit_finished_is_done(tmp_path):
     assert orch._phase2_stop_reason == "completed"
 
 
+def test_a_blocked_item_that_edited_its_file_before_the_block_closes_when_it_is_deleted(tmp_path):
+    orch = _blocked_item(tmp_path, "Delete backend/main.py")  # written before the block
+    orch.executor.execute("delete_file", {"path": "backend/main.py"})
+    orch._collect_task_issues()
+    assert not orch.executor.blocked_tasks()
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "completed"
+
+
 def test_a_blocked_item_whose_file_another_item_then_edits_stays_blocked(tmp_path):
     """Live-shaped mirror: item 1 is blocked for a reason no edit settles, then item 2's work makes
     the first write to the file both name. That edit is not item 1's work: it stays blocked, its

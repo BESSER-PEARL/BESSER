@@ -1215,16 +1215,16 @@ class ToolExecutor:
 
     def close_finished_blocked_tasks(self) -> list[dict]:
         """Close blocked items without a check whose every named file has been written, one of them
-        first written after the block and now gone: the deletion it was blocked on is done. An edit
+        deleted after the block and still gone: the deletion it was blocked on is done. An edit
         after the block shows nothing (another item's work writes the same file). Nothing checked it,
         so it stays ``unverified`` and keeps its ``blocked_reason`` for the report."""
         closed = []
         with self._autoclose_lock:
             for task in self._tasks:
-                files, written = task.get("files") or (), task.get("written") or ()
-                after_block = written[task.get("blocked_at_written", len(written)):]
+                files, deleted = task.get("files") or (), task.get("deleted") or ()
+                after_block = deleted[task.get("blocked_at_deleted", len(deleted)):]
                 if (task.get("blocked") and task.get("verify") is None and files
-                        and all(rel in written for rel in files)
+                        and all(rel in (task.get("written") or ()) for rel in files)
                         and any(not os.path.lexists(os.path.join(self.workspace, rel)) for rel in after_block)):
                     task.update(done=True, blocked=False, verification="unverified")
                     closed.append(task)
@@ -1548,7 +1548,7 @@ class ToolExecutor:
             task = by_id[task_id]
             task.pop("dropped", None)
             task.update(done=False, blocked=True, blocked_reason=reason[:2000], verification="unverified",
-                        blocked_at_written=len(task.get("written", ())))
+                        blocked_at_deleted=len(task.get("deleted", ())))
         return {"status": "blocked", "blocked_ids": ids, "reason": reason[:2000], "open": len(self.open_tasks())}
 
     def _do_drop(self, args: dict) -> dict:

@@ -365,7 +365,9 @@ reading a trace and wondering why a run did what it did.
        not done, so it holds the gate like an open one, and the report lists it
        as not done. When open or blocked items remain once the nudges are spent,
        Phase 2 hands off to validation rather than finishing, so the run is never
-       ``completed`` with them. An item the user did not ask for is closed
+       ``completed`` with them, unless a later edit wrote (or deleted) every file a
+       blocked item without a check names, one of them first after the block: that
+       item is then done, closed by no check. An item the user did not ask for is closed
        honestly with ``task_list(drop=[{id, reason}])`` rather
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not

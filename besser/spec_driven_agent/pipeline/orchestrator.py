@@ -4574,6 +4574,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
         # every item from the current tree first, never from a claim.
         self.executor.autoclose_verified_tasks()
+        self.executor.close_finished_blocked_tasks()
         issues = []
         stubs: list[str] | None = None  # the ``action contract:`` findings, read once if needed
         for task in self.executor.open_tasks() + self.executor.blocked_tasks():

@@ -440,3 +440,40 @@ def test_a_blocked_item_the_model_then_finishes_lets_the_run_complete(tmp_path, 
 
     assert orch._end_turn_task_nudges == 1
     assert orch._phase2_stop_reason == "completed"
+
+
+def _blocked_item(tmp_path, text):
+    for rel in ("backend/main.py", "backend/routers/invoice.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x = 1\n", encoding="utf-8")
+    orch = _make_orch(tmp_path, _ScriptedClient([]))
+    orch.executor.set_tasks([text])
+    orch.executor.execute("modify_file", {"path": "backend/main.py", "old_text": "x = 1", "new_text": "x = 2"})
+    orch.executor.execute("task_list", {"action": "blocked", "id": 1, "reason": "the file is generated"})
+    orch._phase2_stop_reason = "validation_required"
+    return orch
+
+
+def test_a_blocked_item_whose_files_a_later_edit_finished_is_done(tmp_path):
+    """The agent blocked an item, then the repair deleted the file it names: the item is done
+    and the handoff completes instead of staying not verified."""
+    orch = _blocked_item(tmp_path, "Delete backend/routers/invoice.py and its include in backend/main.py")
+    orch._collect_task_issues()
+    assert orch.executor.blocked_tasks(), "nothing was written since it was blocked"
+
+    assert json.loads(orch.executor.execute("delete_file", {"path": "backend/routers/invoice.py"}))["status"] == "deleted"
+    assert orch._collect_task_issues() == []
+    assert not orch.executor.blocked_tasks() and not orch.executor.open_tasks()
+    [task] = orch.executor.task_snapshot()
+    assert task["done"] and task["verification"] == "unverified"  # closed by no check
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "completed"
+
+
+def test_a_blocked_item_with_a_file_never_written_stays_blocked(tmp_path):
+    orch = _blocked_item(tmp_path, "Move the totals from backend/main.py into backend/services/totals.py")
+    orch.executor.execute("modify_file", {"path": "backend/main.py", "old_text": "x = 2", "new_text": "x = 3"})
+    [issue] = orch._collect_task_issues()
+    assert issue.startswith("task unverified: task 1") and "recorded it as blocked" in issue
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "validation_required"

@@ -318,9 +318,9 @@ def user_finding(message: str) -> Finding:
             return _requirement(text, prefix)
     if word_only := _TASKS_WORD_ONLY.match(text):
         count = int(word_only.group("count"))
+        # Already one line for its items: merged with no other.
         return Finding(f"{count} planned change{'s were' if count > 1 else ' was'} marked done and confirmed by "
-                       f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).",
-                       "task_unconfirmed")
+                       f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).")
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
         # An item the agent recorded as blocked is, by its own account, not done.

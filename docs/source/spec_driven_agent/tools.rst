@@ -173,7 +173,8 @@ code to quote.
 
 After every successful edit the harness re-runs the verifiers and closes the
 items whose check now passes. Nothing else closes an item: an edit to a file
-an item names is recorded with the item (as ``written``) and quoted in its
+an item names is recorded with the item (as ``written``, and a ``delete_file`` of
+it also as ``deleted``) and quoted in its
 "not confirmed" finding, but it does not show the item is done. An item names
 a file only by a path written in its text (``backend/routers/order.py``),
 matched exactly against the edited path; the planner's paths are first

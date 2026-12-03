@@ -151,10 +151,14 @@ def run_gaps(gaps) -> list[tuple[str, str, bool]]:
     return [gap for gap in map(as_gap, gaps or ()) if not gap[2]]
 
 
+def is_kind_limit(kind, reason) -> bool:
+    """A class no check can give evidence for on this kind of program: not a server setting."""
+    return kind == "runtime" and reason in (RUNTIME_NOT_CHECKABLE, RUNTIME_NOT_RUNNABLE)
+
+
 def not_checkable(gaps) -> Optional[str]:
     """Why no check can start what the run built (``RUNTIME_NOT_CHECKABLE``, ``RUNTIME_NOT_RUNNABLE``), or None."""
-    return next((reason for kind, reason, _ in map(as_gap, gaps or ())
-                 if kind == "runtime" and reason in (RUNTIME_NOT_CHECKABLE, RUNTIME_NOT_RUNNABLE)), None)
+    return next((reason for kind, reason, _ in map(as_gap, gaps or ()) if is_kind_limit(kind, reason)), None)
 
 
 def not_verified_message(gaps, *, updated: bool = False) -> Optional[str]:
@@ -467,7 +471,8 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "not_confirmed": facts.not_confirmed,
         },
         "changed_files": facts.changed_files,
-        "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
+        "not_verified": [{"check": kind, "reason": reason, "configured_off": off and not is_kind_limit(kind, reason),
+                          **({"kind_limit": True} if is_kind_limit(kind, reason) else {})}
                          for kind, reason, off in facts.not_verified],
         "workflows_run": workflows_run((getattr(orchestrator, "_api_scenarios", None) or {}).values()),
         "lines": facts.lines,
@@ -506,7 +511,8 @@ def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:
             f"duration_seconds={time.monotonic() - facts.started:.1f} blockers={facts.blocker_count} "
             f"not_confirmed={facts.not_confirmed} "
             f"not_verified={','.join(kind for kind, _, off in facts.not_verified if not off) or '-'} "
-            f"checks_off={','.join(kind for kind, _, off in facts.not_verified if off) or '-'} "
+            f"checks_off={','.join(kind for kind, why, off in facts.not_verified if off and not is_kind_limit(kind, why)) or '-'} "
+            f"not_checkable={','.join(kind for kind, why, _ in facts.not_verified if is_kind_limit(kind, why)) or '-'} "
             f"estimated_cost_usd={facts.estimated_cost_usd:.4f} {tokens} {lines} "
             f"archive_written={str(facts.archive_written).lower()}")
 

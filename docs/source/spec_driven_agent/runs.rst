@@ -762,11 +762,12 @@ keys, always in this order:
   started), ``records`` (no record could be created through the API) or
   ``build`` (the frontend was never built). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
-  and changes neither the outcome nor the ``stop_message``. It is also true for
-  ``runtime`` with the reason ``no check can start this kind of backend`` (a
-  server no check starts, see :ref:`spec-driven-not-verified`), or ``no check can
-  run this kind of program`` (a command-line tool or another program): the outcome stays
-  as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
+  and changes neither the outcome nor the ``stop_message``. ``runtime`` with the
+  reason ``no check can start this kind of backend`` (a server no check starts, see
+  :ref:`spec-driven-not-verified`), or ``no check can run this kind of program`` (a
+  command-line tool or another program), is a limit of the kind of program, not a
+  server setting: it carries ``"kind_limit": true`` and ``configured_off`` false. The
+  outcome stays as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
   was generated, but its runtime could not be checked: no check can start this
   kind of backend.`` A finished run with
   another entry and no blocker ends ``completed_unverified``, and its

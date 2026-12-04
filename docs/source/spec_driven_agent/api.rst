@@ -413,7 +413,8 @@ SSE event types
        :ref:`spec-driven-agent-trace`). ``mode`` is ``create`` or ``modify``;
        ``changedFiles`` (capped) and ``changedFileCount`` are the distinct
        files the agent's successful calls wrote, edited or deleted (not those a
-       Phase 3 rollback discarded), plus those
+       Phase 3 rollback discarded), those its shell commands changed, created or
+       deleted, plus those
        the model change regeneration wrote, merged, moved (new path) or
        removed (the recipe's ``regenerated_files``), and ``modelChanges`` how the model
        differs from the one the base app was built from, then what model sync added to
@@ -447,16 +448,19 @@ SSE event types
        checked (its dependencies could not be installed)`` instead, and
        ``(its dependencies could not be installed (no sandbox))`` where no
        sandbox confines it (another platform than Linux, or
-       ``BESSER_LLM_SHELL_SANDBOX=off``), so it never ran.
+       ``BESSER_LLM_SHELL_SANDBOX=off``), so it never ran. It installs each
+       frontend's ``package.json`` the same way; when that could not run, a
+       frontend left unbuilt for it gives the same reason.
        ``outcome`` is the run record's outcome (``completed``,
        ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
        ``budget_stop`` or ``failed``, see :ref:`spec-driven-run-record`); the
        run's stored status and its telemetry derive from it.
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
-       startup check, the build check or shell tools), and ``runtime`` for a
-       server or program the run built that no check can start (a Django app,
-       a command-line tool): no edit of
+       startup check, the build check or shell tools), and ``runtime`` when
+       ``notCheckable`` is set. ``notCheckable`` is the
+       reason no check can start the server or program the run built (a Django
+       app, a command-line tool), a limit of its kind, or null: no edit of
        the run can change either, so it never sets ``unverified`` and never counts in
        ``blockerCount`` beyond its own finding notes. These fields,
        ``notConfirmedCount`` and ``unresolvedBlockerCount`` are additive: a

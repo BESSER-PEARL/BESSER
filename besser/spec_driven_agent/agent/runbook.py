@@ -448,6 +448,7 @@ class ShellEdits:
         self.root = os.path.realpath(workspace)
         self._known: dict[str, set[str]] | None = None
         self._changed: list[str] = []  # each command's changed files, in order
+        self._added_or_removed: set[str] = set()  # paths a command created or deleted
 
     def before_command(self) -> dict[str, list[int]] | None:
         listing = _source_files(self.root)
@@ -459,6 +460,7 @@ class ShellEdits:
         after = _source_files(self.root)
         if before is not None and after is not None:
             self._changed.extend(sorted(rel for rel, seen in after.items() if rel in before and before[rel] != seen))
+            self._added_or_removed.update(before.keys() ^ after.keys())
 
     def change_count(self) -> int:
         """How many file changes the commands so far made; ``edited(since=...)`` takes it."""
@@ -469,6 +471,14 @@ class ShellEdits:
         digest = _file_digest(self.root, rel)
         if self._known is not None and digest:
             self._known.setdefault(rel, set()).add(digest)
+
+    def added_or_removed(self) -> list[str]:
+        """Created by a command and holding content no recorded writer gave it, or deleted by one
+        after a recorded writer gave it content (a file a command made and removed is neither)."""
+        known = self._known or {}
+        return sorted(rel for rel in self._added_or_removed
+                      if ((digest := _file_digest(self.root, rel)) and digest not in known.get(rel, ()))
+                      or (not os.path.lexists(os.path.join(self.root, *rel.split("/"))) and rel in known))
 
     def edited(self, since: int = 0) -> list[str]:
         """Changed by a command (one after the first ``since`` changes) and now holding content

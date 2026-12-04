@@ -81,6 +81,29 @@ def test_a_program_no_check_runs_gets_a_note_worded_for_a_program(orch, tmp_path
     assert "Checks off on this server" not in summary
 
 
+def test_the_report_of_a_program_no_check_runs_is_worded_for_a_program():
+    """A command-line tool has no API: the report neither counts API confirmations nor says no workflow ran."""
+    gap = {"check": "runtime", "reason": RUNTIME_NOT_RUNNABLE, "configured_off": False, "kind_limit": True}
+    recipe = {"requirements": [{"id": 1, "text": "Lists can be exported.", "status": "implemented",
+                                "verification": "unverified"}],
+              "run": {"mode": "generate", "workflows_run": 0, "not_verified": [gap]}}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report(recipe)))
+    assert f"- Not checked: the app's runtime (`{RUNTIME_NOT_RUNNABLE}`)" in summary
+    assert "API" not in summary and "Not run: no test workflow" not in summary
+    assert "- Verification: 1 found in the code but not run, 1 not confirmed" in summary
+    assert "Checks off on this server" not in summary
+
+
+def test_a_server_no_check_starts_keeps_its_api_wording():
+    gap = {"check": "runtime", "reason": RUNTIME_NOT_CHECKABLE, "configured_off": False, "kind_limit": True}
+    recipe = {"requirements": [{"id": 1, "text": "Lists can be exported.", "status": "implemented",
+                                "verification": "unverified"}],
+              "run": {"mode": "generate", "workflows_run": 0, "not_verified": [gap]}}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report(recipe)))
+    assert "confirmed by running the app's API" in summary
+    assert "Not run: no test workflow" not in summary and "Checks off on this server" not in summary
+
+
 def test_a_web_app_written_from_scratch_no_check_starts_gets_the_note(orch, tmp_path):
     _write(tmp_path, {"app.py": "from flask import Flask\napp = Flask(__name__)\n"})
     orch.target = Target(kind=WEB_APP, description="web app", has_user_interface=True)

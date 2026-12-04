@@ -1178,9 +1178,11 @@ class Phase3RepairMixin:
                  if all(named.values()) else None)
         self.executor.set_edit_scope(scope)
         self._trace.write(EVENT_EDIT_SCOPE, allowed=sorted(scope) if scope is not None else None)
+        self._fixing_blockers = True
         try:
             return self._phase3_fix_turns(blockers, is_first_attempt, named, scope)
         finally:
+            self._fixing_blockers = False
             self.executor.set_edit_scope(None)
 
     def _phase3_fix_turns(self, blockers: list[ValidationIssue], is_first_attempt: bool,
@@ -1303,11 +1305,13 @@ class Phase3RepairMixin:
             )
             prompt_parts.extend(excerpts)
 
+        setup_only = all(issue.message.startswith("verification setup:") for issue in blockers)
         prompt_parts.append("")
         prompt_parts.append(
             "Resolve authorized dependency setup by installing with run_command, then "
-            "validate_app; resolve missing evidence using current exact citations"
-            + (" or test_api" if self._test_api_offered else "") + ". Do not manufacture source changes to "
+            "validate_app" + ("" if setup_only else "; resolve missing evidence using current exact citations"
+                              + (" or test_api" if self._test_api_offered else ""))
+            + ". Do not manufacture source changes to "
             "satisfy bookkeeping; make an edit only if behavior is actually missing. "
             "The harness will recheck evidence when this attempt ends."
             if verification_only else
@@ -1318,6 +1322,8 @@ class Phase3RepairMixin:
             "is fine, but you are not done until defects are repaired and verified. "
             "An evidence/citation error alone does not justify changing correct code."
         )
+        prompt_parts.append("Act only on the blockers listed above; once validate_app reports no blocker, "
+                            "end this attempt.")
         if scope is not None:
             listed = sorted(scope)
             shown = listed[:_FIX_PROMPT_MAX_SCOPE_FILES]

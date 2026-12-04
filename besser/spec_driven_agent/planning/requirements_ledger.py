@@ -1520,19 +1520,53 @@ def render_counterexample(counterexample) -> str:
 def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: Callable[[], set]) -> bool:
     """The counterexample names something checkable in the app: a source file it has, or a
     route it declares (``routes``: every Python route; an app that declares none cannot be
-    checked, so a named route is taken as it is)."""
+    checked, so a named route is taken as it is) or one of its pages calls. A named route must be
+    declared or called: a file token counts only when the text names no route."""
     text = render_counterexample(counterexample)
+    named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
+    if named:
+        declared = routes()
+        return (not declared or any(_route_called(declared, method, path) for method, path in named)
+                or _called_by_a_page(files, named))
     for token in _FILE_TOKEN_RE.findall(text):
         rel = token.replace("\\", "/").removeprefix("./")
         if (rel in files or any(path.endswith("/" + rel) for path in files)
                 or (".." not in rel.split("/") and not os.path.isabs(rel)
                     and os.path.isfile(os.path.join(output_dir, rel)))):
             return True
-    named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
-    if named:
-        declared = routes()
-        return not declared or any(_route_called(declared, method, path) for method, path in named)
     return False
+
+
+def _called_by_a_page(files: dict[str, str], named: list[tuple[str, str]]) -> bool:
+    """A frontend file calls one of the ``named`` (method, path) routes: a call to a route the
+    app does not declare is itself the gap the code shows."""
+    from besser.spec_driven_agent.validation.api_call_shapes import _helpers
+    from besser.spec_driven_agent.validation.endpoint_coherence import _calls_in_file, _normalize_frontend_url
+    from besser.spec_driven_agent.validation.frontend_schema import _FRONTEND_SUFFIXES
+
+    frontend = {}
+    for rel, full in files.items():
+        if Path(rel).suffix in _FRONTEND_SUFFIXES:
+            try:
+                frontend[rel] = Path(full).read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+    wanted = {(method.upper(), _path_segments(path)) for method, path in named}
+    helpers = _helpers(frontend) if frontend else {}
+    for rel, text in frontend.items():
+        calls = {(call.method, call.path) for call in _calls_in_file(rel, text, helpers=tuple(helpers.get(rel, ())))}
+        calls |= {(_CLIENT_METHODS.get(match.group("method").lower(), match.group("method").upper()),
+                   _normalize_frontend_url(match.group("url"))) for match in _CLIENT_CALL_RE.finditer(text)}
+        if any(path and (method, _path_segments(path)) in wanted for method, path in calls):
+            return True
+    return False
+
+
+# ``<client>.post("/order/1/cancel/")`` on any client: the fetch wrappers agent-written pages use are
+# plain objects, which the axios and fetch call scan does not see.
+_CLIENT_CALL_RE = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*\s*\.\s*(?P<method>(?i:get|post|put|patch|delete|del))\s*\(\s*"
+                             r"(?P<quote>[`\"'])(?P<url>(?:/|\$\{)(?:(?!(?P=quote))[^\n])*)(?P=quote)")
+_CLIENT_METHODS = {"del": "DELETE"}
 
 
 _GAP_NOT_SHOWN_REASON = "a partial verdict needs a counterexample naming a route the app declares or a file it has"

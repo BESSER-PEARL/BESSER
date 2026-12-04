@@ -15,6 +15,7 @@ import pytest
 
 from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable
 from besser.spec_driven_agent.pipeline import orchestrator as orchestrator_module
+from besser.spec_driven_agent.validation.issues import _classify_issue, dependencies_not_installed
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from tests.spec_driven_agent.test_model_change import HOTEL, _domain, _orch, _summary
 
@@ -120,3 +121,41 @@ def test_a_dependency_missing_after_the_install_is_still_reported_missing(tmp_pa
     orch, _ = _modify(tmp_path, monkeypatch, _installed)
 
     assert ("runtime", "a dependency it needs is missing", False) in _never_booted(orch)
+
+
+def _frontend(tmp_path):
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "package.json").write_text('{"scripts": {"build": "vite build"}}', encoding="utf-8")
+    return frontend
+
+
+def test_an_edit_run_installs_the_frontends_dependencies_inside_the_sandbox(tmp_path, monkeypatch):
+    """A UI edit spent a repair round on ``npm install`` because nothing installed the frontend first."""
+    _seeded(tmp_path)
+    frontend = _frontend(tmp_path)
+    monkeypatch.setattr("shutil.which", lambda name: "/tools/npm")
+
+    _, order = _modify(tmp_path, monkeypatch, _installed)
+
+    npm = [step for step in order if step[0] == "install" and step[1][0] == "/tools/npm"]
+    assert [step[1][1] for step in npm] == ["install"]
+    assert os.path.realpath(npm[0][2]["cwd"]) == os.path.realpath(frontend)
+    assert npm[0][2]["require_sandbox"] is True
+    assert order[-1] == ("checks",)
+
+
+def test_a_frontend_install_that_could_not_run_is_said_like_the_backends(tmp_path, monkeypatch):
+    _seeded(tmp_path)
+    _frontend(tmp_path)
+    monkeypatch.setattr("shutil.which", lambda name: "/tools/npm")
+    unavailable = (lambda argv, **kw: (_ for _ in ()).throw(SandboxUnavailable("bubblewrap (bwrap) is not installed")))
+
+    orch, _ = _modify(tmp_path, monkeypatch, unavailable)
+    orch.enable_toolchain_validation = True
+    orch._runtime_probe_facts = (orch._workspace_revision(), [{"boot": "ok", "entities": {}}])
+    # As Phase 3 exit leaves the build check the install would have let run.
+    orch._validation_issues = [_classify_issue(dependencies_not_installed(
+        "verification setup: frontend build [frontend] requires installed project dependencies"))]
+
+    assert ("build", f"{_NOT_INSTALLED} (no sandbox)", False) in orch.verification_gaps()

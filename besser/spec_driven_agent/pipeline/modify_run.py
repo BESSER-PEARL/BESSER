@@ -110,6 +110,10 @@ MODEL_SYNC_ERRORS = {
 }
 
 
+# A create the probe could not try (Phase 3 re-prefixes it): its backend and route.
+_CREATE_NOT_TRIED = re.compile(r"(?:runtime unverified: )?create unverified: (.+?): POST (\S+) -")
+
+
 # What model sync never changes: it only adds the classes, the attributes of existing classes
 # and the literals of existing enumerations the request implies.
 MODEL_SYNC_NOT_COVERED = ("associations", "new_enumerations", "changes_to_existing_elements", "gui",
@@ -271,6 +275,7 @@ class ModifyRunMixin:
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
         self._install_backend_requirements()
+        self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
         self._inventory = build_inventory(
             self.output_dir,
@@ -544,12 +549,32 @@ class ModifyRunMixin:
             logger.warning("Modify run: %s", message[:300])
             self._validation_issues.append(ValidationIssue("warning", message))
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+        self._settle_creates_replayed()
+
+    def _settle_creates_replayed(self) -> None:
+        """Drop each create the probe could not try that a replayed workflow created and read back
+        on the delivered tree, as a ``test_api`` workflow of this run settles it."""
+        from besser.spec_driven_agent.planning.mutation_inventory import route_serves
+        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
+
+        confirmed = {(record["report"].get("backend"), path) for record in self._replayed_seed_workflows
+                     for path in confirmed_create_paths(record["report"])}
+        if not confirmed:
+            return
+
+        def settled(issue) -> bool:
+            match = _CREATE_NOT_TRIED.match(issue.message)
+            return bool(match) and any(backend == match.group(1) and route_serves(match.group(2), path)
+                                       for backend, path in confirmed)
+
+        self._validation_issues = [issue for issue in self._validation_issues if not settled(issue)]
 
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
         of its path, an attribute by a key of its body on its class's path, or a file the run removed, cited by a
-        requirement the request replaces, named by a segment of its path."""
+        requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
+        path."""
         failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
         failing += [item.get("index") for item in report.get("responses") or []
                     if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
@@ -569,6 +594,8 @@ class ModifyRunMixin:
                 return name
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
+        cited |= {path for task in self.executor.task_snapshot() if task["done"] and not task.get("dropped")
+                  for path in task.get("deleted", ())}
         for rel in sorted(cited & self._files_at_start):
             stem = os.path.splitext(os.path.basename(rel))[0].lower()
             if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):

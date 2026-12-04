@@ -771,7 +771,7 @@ Severity follows the kind of evidence. A **blocker** is an observed failure (the
 code does not parse, import or build, the app does not boot, a request returned a
 server error, a workflow or read-back failed, a modeled operation answers HTTP
 501), the judge's own verdict that a requirement is ``missing``, or ``partial`` with a
-counterexample that names a route the app declares or a file it has (below),
+counterexample that names a route the app declares or a page calls, or a file it has (below),
 or a citation the verifier refuted (``requirement unsupported:``, below).
 A finding that says a check reached no conclusion is **not confirmed**: a
 ``warning`` that never makes the run incomplete, is not counted in
@@ -882,12 +882,14 @@ stays reserved for a known defect. The classes are:
   the workspace holds no backend the probe drives, as a Django or Flask app)
   records the class with the reason "no check can start this kind of backend",
   and one that built another program (an ``other`` target, such as a
-  command-line tool) with "no check can run this kind of program", marked like a
-  check switched off (below): no edit can give it evidence, so it never makes the
+  command-line tool) with "no check can run this kind of program", a limit of its
+  kind (``kind_limit`` in the run record, ``notCheckable`` in the ``done`` event),
+  not a check switched off: no edit can give it evidence, so it never makes the
   run not verified, and its run record's ``stop_message`` says the runtime could
   not be checked. The verification report's line on the app's runtime gives that
-  reason instead of "no API workflow was run", and the progress steps do not
-  announce a backend start;
+  reason instead of "no API workflow was run", ``BESSER_GENERATION.md`` leaves out
+  the "Not run" line and, for a program, the count of requirements confirmed
+  through the app's API, and the progress steps do not announce a backend start;
 - *records*: the probe started the backend, no entity came back created, and no
   workflow created a record and read it back ("no record could be created through
   the API"); a single refused create stays a finding not confirmed;
@@ -1207,9 +1209,11 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
 
 The judge gives a ``partial`` or ``missing`` verdict a ``counterexample``
 (``operation``: a route or a file; ``outcome``: what it does wrong or lacks). A
-``partial`` whose counterexample names no route the app declares (a Python route,
-matched as the API check below does; in an app with none, a named route is taken as it
-is) and no file it has is recorded as ``unverified`` with ``gap_not_shown``, a
+``partial`` whose counterexample names a route is kept only when the app declares that
+route (a Python route, matched as the API check below does; in an app with none, a named
+route is taken as it is) or a frontend file calls it with that method (a call to a route
+nobody serves is the gap itself); one that names no route is kept when it names a file
+the app has. Any other is recorded as ``unverified`` with ``gap_not_shown``, a
 ``requirement unverified:`` finding that is not confirmed. A verdict recorded before
 the field existed has none, so a stored ``partial`` replays as ``unverified``. The
 report lists an unmet requirement with its counterexample (an older verdict with its

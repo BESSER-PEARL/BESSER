@@ -88,6 +88,53 @@ def test_a_partial_whose_counterexample_names_nothing_the_app_has_is_not_confirm
     assert _status(app, _partial(counterexample))["status"] == "unverified"
 
 
+@pytest.mark.parametrize("counterexample", [
+    {"operation": "POST /order/ (base route)", "outcome": "OrderForm.jsx sends no quantity"},
+    "DELETE /order/{id}/ in backend/routers/order.py deletes a shipped order",
+])
+def test_a_file_the_app_has_does_not_vouch_for_a_route_it_does_not_declare(app, counterexample):
+    # The named route is the gap's claim; a file token beside it shows nothing about that route.
+    assert _status(app, _partial(counterexample))["status"] == "unverified"
+
+
+CANCELLING_FORM = ("import api from './api';\n"
+                   "export const cancel = (id) => api.post(`/order/${id}/cancel/`);\n"
+                   "export const reload = () => api.get('/order/1/refresh/');\n")
+
+
+@pytest.mark.parametrize("counterexample", [
+    {"operation": "frontend/src/OrderForm.jsx", "outcome": "calls POST /order/{id}/cancel/, which no route serves (404)"},
+    {"operation": "POST /order/{id}/cancel/", "outcome": "is not declared in backend/routers/order.py"},
+])
+@pytest.mark.parametrize("client", [
+    "import axios from 'axios';\nexport default axios.create({ baseURL: '/' });\n",
+    # The shape agent-written apps use: a plain object of fetch wrappers.
+    "const request = (method, path, body) => fetch(`${BASE}${path}`, { method, body });\n"
+    "export default { get: (p) => request('GET', p), post: (p, b) => request('POST', p, b) };\n",
+], ids=["axios-instance", "fetch-wrapper-object"])
+def test_an_undeclared_route_a_page_calls_is_an_observed_gap(app, counterexample, client):
+    """The page calls a route nobody serves: the missing route is itself what the code shows."""
+    _write(app, "frontend/src/api.js", client)
+    _write(app, "frontend/src/OrderForm.jsx", CANCELLING_FORM)
+    assert _status(app, _partial(counterexample))["status"] == "partial"
+
+
+@pytest.mark.parametrize("counterexample", [
+    {"operation": "PUT /order/{id}/refresh/", "outcome": "is not served"},  # the page calls it with GET
+    {"operation": "POST /order/{id}/archive/", "outcome": "is not declared in backend/routers/order.py"},
+])
+def test_an_undeclared_route_no_page_calls_with_that_method_is_not_confirmed(app, counterexample):
+    _write(app, "frontend/src/api.js", "const request = (method, path) => fetch(path, { method });\n"
+                                       "export default { get: (p) => request('GET', p) };\n")
+    _write(app, "frontend/src/OrderForm.jsx", CANCELLING_FORM)
+    assert _status(app, _partial(counterexample))["status"] == "unverified"
+
+
+def test_a_declared_route_with_a_file_still_blocks(app):
+    counterexample = {"operation": "PUT /order/{id}/", "outcome": "backend/routers/order.py stores quantity 0"}
+    assert _status(app, _partial(counterexample))["status"] == "partial"
+
+
 def test_a_route_is_taken_as_named_when_the_app_declares_no_route_the_check_can_read(tmp_path):
     _write(tmp_path, "server/index.js", "app.put('/order/:id', handler);\n")
     checked = _status(tmp_path, _partial({"operation": "PUT /order/{id}", "outcome": "accepts 0"}))

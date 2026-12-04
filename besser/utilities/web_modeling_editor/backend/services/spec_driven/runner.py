@@ -112,6 +112,7 @@ from besser.spec_driven_agent.validation.user_wording import (
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    RUNTIME_NOT_RUNNABLE,
     _classify_issue,
     is_completion_issue,
     is_configured_off,
@@ -474,8 +475,8 @@ def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
     history = recipe.get("history") or []
     mode = (history[-1] if history and isinstance(history[-1], dict) else {}).get("mode")
     # Distinct files: successful edit calls (a failed or refused one changed nothing, a
-    # rollback discarded a rolled-back one), the files a shell command changed and the files
-    # the model change regeneration wrote, merged, moved or removed.
+    # rollback discarded a rolled-back one), the files a shell command changed, created or
+    # deleted, and the files the model change regeneration wrote, merged, moved or removed.
     edited = {
         (call.get("input") or {}).get("path")
         for call in recipe.get("tool_calls") or []
@@ -483,8 +484,10 @@ def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
         and call.get("success") is not False and not call.get("rolled_back")
     }
     regenerated, shell = recipe.get("regenerated_files"), recipe.get("shell_edited_files")
+    shell_moved = recipe.get("shell_added_or_removed_files")
     changed = sorted(path for path in edited | set(regenerated if isinstance(regenerated, list) else [])
                      | set(shell if isinstance(shell, list) else [])
+                     | set(shell_moved if isinstance(shell_moved, list) else [])
                      if isinstance(path, str) and path not in unchanged)
     model_change = recipe.get("model_change") or {}
     return {
@@ -615,6 +618,8 @@ def run_summary_markdown(
     generator = recipe.get("generator_used")
     lines.append(f"- Base generator: {one_line(generator) if generator else 'none, written from scratch'}")
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else None
+    unchecked = run_record.not_checkable((gap.get("check"), gap.get("reason"))
+                                         for gap in (run or {}).get("not_verified") or [] if isinstance(gap, dict))
     if run:
         lines.append(f"- Run: {run.get('mode')}, {run.get('mode_reason')}; ended: {run.get('stopped_by')}")
         if run.get("models"):
@@ -623,7 +628,7 @@ def run_summary_markdown(
         why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
         if unverified and why:
             lines.append(f"- Not verified: {one_line(why)}")
-        if run.get("workflows_run") == 0 and recipe.get("requirements"):
+        if run.get("workflows_run") == 0 and recipe.get("requirements") and not unchecked:
             # Not a class of checks the outcome counts (the startup check may still have run the app).
             lines.append("- Not run: no test workflow ran against the app, so no requirement was confirmed "
                          "by running it")
@@ -631,10 +636,10 @@ def run_summary_markdown(
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
             lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
-        off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")]
-        if unchecked := run_record.not_checkable((gap.get("check"), gap.get("reason")) for gap in off):
+        if unchecked:
             lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
-            off = [gap for gap in off if gap.get("reason") != unchecked]
+        off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")
+               and not run_record.is_kind_limit(gap.get("check"), gap.get("reason"))]
         if off:
             lines.append("- Checks off on this server: " + "; ".join(
                 f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
@@ -658,9 +663,11 @@ def run_summary_markdown(
                      "regenerating from the model would drop them")
     if readme:
         lines.append("- How to run it: see `README.md`")
+    # A program no check can run has no API to confirm anything by.
+    no_api = unchecked == RUNTIME_NOT_RUNNABLE and not counts.verified
     lines.append(
-        f"- Verification: {counts.verified} confirmed by running the app's API, "
-        f"{counts.foundInCode} found in the code but not run, {counts.notVerified} not confirmed, "
+        "- Verification: " + ("" if no_api else f"{counts.verified} confirmed by running the app's API, ")
+        + f"{counts.foundInCode} found in the code but not run, {counts.notVerified} not confirmed, "
         f"{counts.shippedUnenforced} checked and not met"
         + (f", {counts.failed} test workflow(s) ran and failed" if counts.failed else "")
         + (f", {counts.advisory} seen, not blocking" if counts.advisory else ""))
@@ -936,7 +943,7 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
     if gaps is None:
         gaps = [(gap.get("check"), gap.get("reason")) for gap in run.get("not_verified") or [] if isinstance(gap, dict)]
-    if verdicts and not (recipe.get("api_scenarios") or []):
+    if verdicts and not (recipe.get("api_scenarios") or []) and not run.get("workflows_run"):
         not_verified.append(_item(
             "check", "", "runtime behaviour of the delivered app",
             why=(run_record.not_checkable(gaps) or "no API workflow was run against it")
@@ -1010,7 +1017,9 @@ _OPEN_STATES = {"shippedUnenforced": "not_met", "failed": "failed", "notVerified
 # Entries ``open_items`` keeps (open ones first, then the most recently closed) and characters per ``what``.
 _MAX_OPEN_ITEMS_KEPT = 100
 _MAX_OPEN_ITEM_CHARS = 200
-_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run")
+_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run", "reason")
+# The leading characters of a dropped checklist item's text that name it within an open item's ``what``.
+_DROPPED_TASK_HEAD = 60
 
 
 def _recipe_ledgers(workspace: str) -> tuple[Any, Optional[dict]]:
@@ -1036,11 +1045,12 @@ def _open_item_id(kind: str, what: str) -> str:
     return "oi-" + hashlib.sha256(f"{kind}\0{what}".encode("utf-8")).hexdigest()[:12]
 
 
-def open_items_ledger(states: dict, previous: Any, run_id: Optional[str]) -> list[dict]:
+def open_items_ledger(states: dict, previous: Any, run_id: Optional[str], dropped: Iterable = ()) -> list[dict]:
     """The recipe's ``open_items``: each open item of this run (``states``, by report field, plus
     ``blockers``) under an id from its kind and text, with the run it was first and last seen in,
-    then the items of ``previous`` (the seed's ledger) this run no longer has, ``closed`` in this
-    run unless they already were."""
+    then the items of ``previous`` (the seed's ledger) this run no longer has: ``dropped`` with its
+    reason when it names a checklist item this run dropped (``dropped``, the recipe's
+    ``dropped_tasks``), else ``closed`` in this run unless they already were."""
     # The seed's ledger can come from a repository anyone edited: its known string fields only, bounded.
     before = {entry["id"]: {key: entry[key][:_MAX_OPEN_ITEM_CHARS] for key in _OPEN_ITEM_FIELDS
                             if isinstance(entry.get(key), str)}
@@ -1056,11 +1066,26 @@ def open_items_ledger(states: dict, previous: Any, run_id: Optional[str]) -> lis
             earlier = before.get(ident, {})
             current[ident] = {"id": ident, "kind": item.kind, "state": state, "what": what,
                               "first_seen_run": earlier.get("first_seen_run") or run_id, "last_seen_run": run_id}
+    heads = [(" ".join(str(task.get("text") or "").split())[:_DROPPED_TASK_HEAD], str(task.get("reason") or ""))
+             for task in dropped if isinstance(task, dict)]
+
+    def dropped_reason(entry: dict) -> Optional[str]:
+        what = " ".join(entry.get("what", "").split())
+        return next((reason for head, reason in heads if head and head in what), None)
+
     gone = [entry for ident, entry in before.items() if ident not in current]
-    closed_now = [{**entry, "state": "closed", "closed_in_run": run_id} for entry in gone
-                  if entry.get("state") != "closed"]
-    closed_before = [entry for entry in gone if entry.get("state") == "closed"]
-    return [*current.values(), *closed_now, *closed_before][:_MAX_OPEN_ITEMS_KEPT]
+    settled = [entry for entry in gone if entry.get("state") in ("closed", "dropped")]
+    dropped_now, closed_now = [], []
+    for entry in gone:
+        if entry.get("state") in ("closed", "dropped"):
+            continue
+        reason = dropped_reason(entry)
+        if reason is not None:
+            dropped_now.append({**entry, "state": "dropped", "last_seen_run": run_id,
+                                "reason": _clip(reason, _MAX_OPEN_ITEM_CHARS)})
+        else:
+            closed_now.append({**entry, "state": "closed", "closed_in_run": run_id})
+    return [*current.values(), *dropped_now, *closed_now, *settled][:_MAX_OPEN_ITEMS_KEPT]
 
 
 class _EmptyGenerationError(Exception):
@@ -2877,7 +2902,9 @@ class SmartGenerationRunner:
                 done_event.unverified = unverified
                 done_event.unverifiedReason = (run_record.not_verified_message(
                     _run_gaps, updated=self._facts.mode == "modify") if unverified else None)
+                # A kind limit stays in checksOff too: the editor renders only checksOff so far.
                 done_event.checksOff = [kind for kind, _, off in _gaps if off]
+                done_event.notCheckable = run_record.not_checkable(_gaps)
                 done_event.outcome = self._facts.outcome
                 done_event.notConfirmedCount = _not_confirmed
                 done_event.unresolvedBlockerCount = len(_unfixed_blockers)
@@ -3090,7 +3117,8 @@ class SmartGenerationRunner:
         # they were. A cancel that came after every check ran changes nothing here.
         cancelled = self._seeded and self._cancel_cut_work
         recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
-                                                  self._seed_open_items, self.run_id)
+                                                  self._seed_open_items, self.run_id,
+                                                  recipe.get("dropped_tasks") or ())
                                 if states is not None and not cancelled else self._seed_open_items)
         if cancelled and self._seed_requirements is not None:
             recipe[CARRIED_REQUIREMENTS] = self._seed_requirements
@@ -3708,6 +3736,7 @@ class SmartGenerationRunner:
                 "not_confirmed": not_confirmed,
                 "not_verified": bool((done or {}).get("unverified")),
                 "checks_off": list((done or {}).get("checksOff") or []),
+                "not_checkable": (done or {}).get("notCheckable"),
                 "outcome": outcome,
                 "file_split": file_split,
             }

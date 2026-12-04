@@ -742,6 +742,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # "Re-check after fix attempt 2"); see _report_round_step.
         self._validation_round: str = "Validation"
         self._phase3_sweep_running = False
+        # True while a Phase 3 fix attempt runs: validate_app then answers with its blockers only.
+        self._fixing_blockers = False
         self._repair_progress: dict = {}
         # ``True`` once Phase 2 exits via end_turn (LLM said it's done).
         # Anything else — API error, cost cap, timeout, cancellation —
@@ -775,6 +777,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # An edit run's install of the backend's declared requirements did not complete.
         # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
         self._requirements_not_installed: str | None = None
+        # Why the frontend's dependencies could not be installed, or None.
+        self._frontend_not_installed: str | None = None
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -3590,10 +3594,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # never answered with "verified". Empty until the judge has run.
         ledger = [issue for issue in _requirements_ledger.ledger_issues(self._requirement_verdicts)
                   if _classify_issue(issue).severity == "blocker" or is_not_confirmed(issue)]
+        fixing = self._fixing_blockers
+        if fixing:
+            ledger = [issue for issue in ledger if _classify_issue(issue).severity == "blocker"]
 
         # An install changes findings without changing the revision.
         def cache_key() -> tuple:
-            return self._workspace_revision(), tuple(ledger), self._install_state()
+            return self._workspace_revision(), tuple(ledger), self._install_state(), fixing
 
         if self._app_validation_cache and self._app_validation_cache[0] == cache_key():
             return self._app_validation_cache[1]
@@ -3616,6 +3623,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         blockers = [issue for issue in issues if issue.severity == "blocker"]
         # A check that reached no conclusion or did not run is a warning, not a pass.
         unverified = any(skipped(issue) for issue in issues)
+        if fixing:
+            # A fix attempt acts on blockers only; a re-judged ledger blocker stays listed.
+            issues = [issue for issue in issues if issue.severity == "blocker"
+                      or issue.message.startswith(f"{_ADVISORY_PREFIX}judged before your latest edits")]
         not_confirmed_step = (
             "Findings marked unverified are not confirmed, not defects: do not edit working code for them. "
             "A check that did not run cannot be settled by a source edit. "
@@ -3635,7 +3646,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                       "build and screen check only where they can run, else listed as not run; not the "
                       "requirements judgment, whose last verdicts are listed; not complete business acceptance"),
             "next_step": ("Repair concrete failures and call validate_app again. "
-                          + (not_confirmed_step if unverified else "")).rstrip() if blockers else
+                          + (not_confirmed_step if unverified and not fixing else "")).rstrip() if blockers else
+                         "No blocker remains: end this attempt. The harness checks everything again when "
+                         "it ends." if fixing else
                          (not_confirmed_step + "Verify the remaining user requirements and business workflows "
                           "before completion.") if unverified else
                          "These checks pass. Verify the remaining user requirements and business workflows before completion.",
@@ -4133,7 +4146,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                         os.path.relpath(path, self.output_dir))
         return restored
 
-    def _install_scaffold_frontend_dependencies(self) -> None:
+    def _install_scaffold_frontend_dependencies(self, *, require_sandbox: bool = False) -> None:
         """Install the deterministic frontend's declared packages, once.
 
         The scaffold ships a package.json and no node_modules, so the first
@@ -4143,9 +4156,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         the workspace, not change it -- see ``test_validation_honesty``), so
         this belongs here, at scaffold time, where writing files is the point.
 
-        Best-effort and silent on failure: the model can still install
-        through ``run_command``, and ``collect_frontend_build_issues``
-        still reports an uninstalled frontend.
+        Best-effort on failure: the model can still install through
+        ``run_command``, and ``collect_frontend_build_issues`` still reports an
+        uninstalled frontend, with the install's failure as its reason
+        (``_frontend_not_installed``). An edit run, whose sandbox home starts
+        empty, installs with ``require_sandbox`` as for its backend.
         """
         import subprocess
 
@@ -4159,23 +4174,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if "package.json" not in files or os.path.isdir(
                     os.path.join(folder, "node_modules")):
                 continue
+            reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             try:
                 # Sandboxed like run_command: npm runs the packages' install
                 # scripts, and a continued repo supplies its own package.json.
-                run_confined(
+                result = run_confined(
                     [npm, "install", "--no-audit", "--no-fund"], cwd=folder,
                     workspace=self.output_dir, network=True,
                     env=_safe_subprocess_env(),
-                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS,
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=require_sandbox,
                 )
-                logger.info("Phase 1: installed frontend dependencies in %s",
-                            os.path.relpath(folder, self.output_dir))
+                failure = f"npm exited with status {result.returncode}" if result.returncode else ""
             except SandboxUnavailable as exc:
-                logger.warning("Phase 1: dependency install skipped for %s, "
-                               "sandbox unavailable: %s", folder, exc)
+                failure, reason = f"sandbox unavailable: {exc}", RUNTIME_DEPENDENCIES_NO_SANDBOX
             except (subprocess.TimeoutExpired, OSError) as exc:
-                logger.info("Phase 1: dependency install skipped for %s (%s)",
-                            folder, exc)
+                failure = str(exc)
+            if failure:
+                logger.warning("Frontend dependency install skipped for %s: %s", folder, failure)
+                self._frontend_not_installed = reason
+            else:
+                logger.info("Installed frontend dependencies in %s", os.path.relpath(folder, self.output_dir))
 
     def _install_backend_requirements(self) -> None:
         """Install what each backend the probe starts declares in its ``requirements.txt``.
@@ -4316,15 +4334,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "the backend routes), and per entity a list page with a table plus working "
             f"Create/Edit/Delete wired to the API. {self._FRONTEND_TASK_FILES_CLAUSE}")
 
-    def _routed_entity_pages(self) -> dict[str, bool]:
-        """{class: has a frontend page} for each model class with a backend route
-        (acceptance matrix), association classes left out: they are edited inline."""
+    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool]:
+        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``) holds} for each model class
+        with a backend route, association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
         from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
-        matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
-        return {cls: cells.get("page") is True for cls, cells in sorted(matrix.items())
+        matrix = build_acceptance_matrix(self.output_dir, self.domain_model, screens=cell == "screen") or {}
+        return {cls: cells.get(cell) is True for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -4361,16 +4379,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 task["verify"] = verify
 
     def _frontend_has_entity_screen(self) -> bool:
-        """Frontend files exist, at least one routed class has a page, and the app
-        renders a route that can serve home (files alone, if no class is routed).
+        """Frontend files exist, at least one routed class has a screen (a component named
+        for it, or a generic one its metadata drives: a file that only links to or names
+        the class is none), and the app renders a route that can serve home (files alone,
+        if no class is routed).
 
         The route check: an ``entities.js`` naming every class marks each one as a
         page in the matrix, before any screen exists (r10-p81, r11-p81).
         """
         if not self._has_frontend_files():
             return False
-        pages = self._routed_entity_pages()
-        return not pages or (any(pages.values()) and self._frontend_route_serves_home())
+        screens = self._routed_entity_pages("screen")
+        return not screens or (any(screens.values()) and self._frontend_route_serves_home())
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
@@ -4498,8 +4518,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
-        # every item from the current tree first, never from a claim.
+        # every item from the current tree first, never from a claim. An item
+        # with a check is judged on the tree the run ends with, not where it closed.
+        self.executor.reopen_unverifiable_tasks()
         self.executor.autoclose_verified_tasks()
+        self.executor.close_finished_blocked_tasks()
         issues = []
         stubs: list[str] | None = None  # the ``action contract:`` findings, read once if needed
         for task in self.executor.open_tasks() + self.executor.blocked_tasks():
@@ -4550,6 +4573,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
                     f"{task['text']}. No passing workflow showed it."
                 )
+        # Any other item closed on the model's word, with no check and no evidence: said once.
+        word_only = []
+        for task in self.executor.unverified_tasks():
+            if (task.get("unchecked") or task.get("verify") is not None or task.get("evidence") is not None
+                    or task.get("verification", "unverified") != "unverified"):
+                continue
+            if task.get("blocked_reason"):  # closed by close_finished_blocked_tasks: its own line, with its reason
+                issues.append(
+                    f"task unverified: task {task['id']} was not confirmed: {task['text']}. A file it names was "
+                    f"deleted after the agent recorded the item as blocked ({task['blocked_reason']}). "
+                    "No check confirmed the rest."
+                )
+            else:
+                word_only.append(task["id"])
+        if word_only:
+            issues.append(
+                f"task unverified: {len(word_only)} checklist item{'s were' if len(word_only) > 1 else ' was'} "
+                f"closed with no check: {', '.join(map(str, word_only))}. No check showed their work."
+            )
         return issues
 
     def _passing_workflows(self) -> list[dict]:
@@ -6423,7 +6465,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
                 gaps.append(("build", "the build check is off on this server", True))
             else:
-                gaps.append(("build", "its dependencies were not installed"
+                gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
                              if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
                                     for m in messages)
                              else _stopped_by(skipped) if skipped else "the build did not run", False))
@@ -6541,6 +6583,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "temporary_path_files_count": len(bound),
             # Advisory: changed by a shell command, not by a write tool.
             "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
+            # Created, renamed or deleted by a shell command.
+            "shell_added_or_removed_files": (
+                self.executor.shell_edits.added_or_removed()[:self._MAX_RECIPE_RUNTIME_FILES]),
             # Advisory: new in a modify run, used by no other file and named by no task.
             "unreferenced_new_files": (
                 self._scratch_files()[:self._MAX_RECIPE_RUNTIME_FILES] if self._modify_mode else []),
@@ -6661,7 +6706,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             for tc in self.tool_calls_log
             if tc.get("tool") in ("write_file", "modify_file", "replace_file_lines")
             and isinstance((tc.get("input") or {}).get("path"), str)
-        } | set(self.executor.shell_edits.edited()))
+        } | set(self.executor.shell_edits.edited()) | set(self.executor.shell_edits.added_or_removed()))
         entry = {
             "instructions": request_text(instructions)[:_MAX_HISTORY_REQUEST_CHARS],  # bounded: one history line
             "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

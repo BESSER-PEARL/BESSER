@@ -12,8 +12,11 @@ literals. A rule using anything else (iterators such as ``forAll`` or ``select``
 ``sum``, enumeration literals, dates) keeps its TODO.
 
 One kind of rule inside the subset keeps its TODO too: one that can fail while an end of ``self``
-whose records each need ``self`` first is still empty (``self.items->notEmpty()`` when every item
-needs its order). Enforced at commit, it would refuse creating the record at all.
+whose records each need a record of ``self``'s class is still empty (``self.items->notEmpty()``
+when every item needs an order). Enforced at commit, it would refuse creating the first record.
+
+An ordering comparison (``<``, ``<=``, ``>``, ``>=``) that meets an empty value leaves the rule
+undefined, and it is not applied to that record; ``=`` and ``<>`` compare an empty value as ``null``.
 """
 
 import ast
@@ -51,7 +54,7 @@ _ALLOWED_NODES = (
     ast.Expression, ast.BoolOp, ast.UnaryOp, ast.Compare, ast.Call, ast.Name, ast.Constant, ast.Load,
     ast.And, ast.Or, ast.Not, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
 )
-_ALLOWED_NAMES = {"obj", "len", "_nav", "_coll", "_is_unique"}
+_ALLOWED_NAMES = {"obj", "len", "_nav", "_coll", "_is_unique", "_cmp"}
 
 
 class _Unsupported(Exception):
@@ -133,7 +136,7 @@ class _Translator:
     """Walks a B-OCL tree into Python; each step returns ``(code, kind, element class)``.
 
     ``kind`` is ``"bool"``, ``"num"``, ``"str"``, ``"obj"`` (at most one record), ``"objs"``
-    (records) or ``"other"``; the element
+    (records), ``"vals"`` (attribute values of several records) or ``"other"``; the element
     class is the class of the records a navigation yields, for ``isUnique``'s key.
     """
 
@@ -166,14 +169,15 @@ class _Translator:
         code, step_kind, element = self._navigate(base, owner, node.property, from_self=False)
         # Navigating from several records collects from each of them, as OCL does.
         if kind == "objs":
-            step_kind = "objs" if step_kind in ("obj", "objs") else "other"
+            step_kind = "objs" if step_kind in ("obj", "objs") else "vals"
         return code, step_kind, element
 
     def _navigate(self, base: str, owner: Class, prop: Property, from_self: bool):
         end = next((e for e in owner.all_association_ends() if e.name == prop.name), None)
         if end is not None:
             opposite = end.opposite_end()
-            if from_self and opposite.multiplicity.min >= 1 and opposite.multiplicity.max == 1:
+            # Each record there needs one of ``self``'s class, so none exists before the first ``self``.
+            if from_self and opposite.multiplicity.min >= 1:
                 self.part_ends.add(end.name)
             kind = "objs" if end.multiplicity.max > 1 else "obj"
             return f"_nav({base}, {end.name!r})", kind, end.type
@@ -214,12 +218,16 @@ class _Translator:
         identity = left_kind == right_kind == "obj" and op in ("=", "<>")
         if not (same or identity):
             raise _Unsupported(f"comparison of {left_kind} and {right_kind}")
-        return f"({left} {_COMPARISONS[op]} {right})", "bool", None
+        if op in ("=", "<>"):
+            return f"({left} {_COMPARISONS[op]} {right})", "bool", None
+        return f"_cmp({left}, {_COMPARISONS[op]!r}, {right})", "bool", None
 
     def _collection(self, op: str, source, args: list):
         if source is None:
             raise _Unsupported(f"{op} without a source")
-        items, _, element = self.expr(source)
+        items, kind, element = self.expr(source)
+        if kind not in ("obj", "objs", "vals"):  # String::size() is a length, not a collection's size
+            raise _Unsupported(f"{op} on a {kind}")
         items = f"_coll({items})"
         if op == "isempty":
             return f"(len({items}) == 0)", "bool", None
@@ -231,8 +239,9 @@ class _Translator:
             key = args[0] if args else None
             name = key.name if isinstance(key, (VariableExp, Property)) else None
             features = set()
-            if element is not None:
-                features = {a.name for a in element.all_attributes()} | {e.name for e in element.all_association_ends()}
+            if element is not None:  # a key with several values per record has no single value to compare
+                features = ({a.name for a in element.all_attributes()}
+                            | {e.name for e in element.all_association_ends() if e.multiplicity.max == 1})
             if name not in features:
                 raise _Unsupported("isUnique key")
             return f"_is_unique({items}, {name!r})", "bool", None

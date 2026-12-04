@@ -192,10 +192,8 @@ def test_the_plain_rest_api_has_no_commit_check_so_the_rule_is_seeded(tmp_path):
     assert len(seeds) == 1 and "OneResultPerLabel" in seeds[0]
 
 
-@pytest.mark.parametrize("book_needs_library, books_in_one_library", [(False, True), (True, False)])
-def test_a_minimum_the_create_can_meet_is_checked_at_commit_not_seeded(tmp_path, book_needs_library,
-                                                                     books_in_one_library):
+def test_a_minimum_the_create_can_meet_is_checked_at_commit_not_seeded(tmp_path):
     """The Books can exist before the Library, so the backend refuses a Library without one."""
     model = _library("context Library inv books_at_least_1: self.books->size() >= 1",
-                     book_needs_library, books_in_one_library)
+                     book_needs_library=False)
     assert _seeds(model, tmp_path) == []

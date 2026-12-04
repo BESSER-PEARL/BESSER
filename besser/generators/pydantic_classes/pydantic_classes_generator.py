@@ -42,9 +42,12 @@ class PydanticGenerator(GeneratorInterface):
     """
     regenerable = True
 
-    def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None):
+    def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None,
+                 rules_checked_at_commit: bool = False):
         super().__init__(model, output_dir)
         self.backend = backend
+        # Set by BackendGenerator, whose database.py checks the rules collect_invariants translates.
+        self.rules_checked_at_commit = rules_checked_at_commit
         self.nested_creations = nested_creations
 
     def _note_rules_checked_at_commit(self, constraints_map: dict) -> None:
@@ -110,7 +113,7 @@ class PydanticGenerator(GeneratorInterface):
         constraints_map = build_constraints_map(
             self.domain_model, include_model_level=True, include_skipped=True
         )
-        if self.backend:
+        if self.rules_checked_at_commit:
             self._note_rules_checked_at_commit(constraints_map)
 
         class_names = {cls.name for cls in sorted_classes}

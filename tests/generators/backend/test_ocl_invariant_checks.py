@@ -50,15 +50,16 @@ def _caselens_model(*extra: tuple) -> DomainModel:
                        constraints=constraints)
 
 
-def _order_model(rule: str) -> DomainModel:
-    """An order whose items each need their order: an item cannot exist before it."""
+def _order_model(rule: str, orders_per_item=1) -> DomainModel:
+    """An order whose items each need an order: no item can exist before the first order."""
     order = Class(name="Order", attributes={Property(name="code", type=StringType)})
     item = Class(name="Item", attributes={Property(name="qty", type=IntegerType)})
     BinaryAssociation(name="Lines", ends={
-        Property(name="order", type=order, multiplicity=Multiplicity(1, 1)),
+        Property(name="order", type=order, multiplicity=Multiplicity(1, orders_per_item)),
         Property(name="items", type=item, multiplicity=Multiplicity(0, "*")),
     })
-    constraint = Constraint(name="Rule", context=order, expression=rule, language="OCL")
+    context = {"Order": order, "Item": item}[rule.split()[1]]
+    constraint = Constraint(name="Rule", context=context, expression=rule, language="OCL")
     return DomainModel(name="Shop", types={order, item}, associations=set(order.associations),
                        constraints={constraint})
 
@@ -84,6 +85,22 @@ def test_the_caselens_rules_are_translated():
 ])
 def test_a_rule_outside_the_subset_is_left_to_the_todo(rule):
     assert _translated(_order_model(rule)) == {}
+
+
+def test_a_minimum_on_items_that_need_one_of_several_orders_is_left_to_the_todo():
+    """Review of #877: each item needs at least one order, so the first order could never be created."""
+    assert _translated(_order_model("context Order inv Rule: self.items->size() >= 1", orders_per_item="*")) == {}
+
+
+def test_the_size_of_a_string_is_left_to_the_todo():
+    """Review of #877: ``size()`` of a string is its length, which was checked as a collection of one."""
+    assert _translated(_order_model("context Item inv Rule: self.order.code.size() = 3")) == {}
+
+
+def test_uniqueness_by_an_end_with_several_records_is_left_to_the_todo():
+    """Review of #877: a key with several values per record has no single value to compare."""
+    model = _caselens_model("context Label inv ByLabels: self.requests->isUnique(labels)")
+    assert "ByLabels" not in _translated(model)
 
 
 def test_a_rule_that_holds_on_empty_parts_is_translated():
@@ -172,3 +189,66 @@ def test_a_change_on_the_other_side_is_checked_too(outcome):
 def test_a_refused_change_leaves_nothing_behind(outcome):
     assert outcome["results"] == 2
     assert outcome["labels_after_shrink"] == sorted(outcome["labels"])
+
+
+COST_CLIENT = """
+    from sqlalchemy import event
+    import database
+
+    statements = {"n": 0}
+    event.listen(database.SessionLocal.kw["bind"], "before_cursor_execute",
+                 lambda *args: statements.__setitem__("n", statements["n"] + 1))
+
+    def count(call):
+        statements["n"] = 0
+        status = call().status_code
+        return status, statements["n"]
+
+    a = client.post("/label/", json={"name": "a"}).json()["label"]["id"]
+    sizes = {}
+    for total in (3, 30):
+        while len(client.get("/request/").json()) < total:
+            n = len(client.get("/request/").json()) + 1
+            request = client.post("/request/", json={"number": n, "labels": [a]}).json()["request"]["id"]
+            client.post("/result/", json={"score": 1, "request": request, "label": a})
+        sizes[total] = {
+            "rename": count(lambda: client.put(f"/label/{a}/", json={"name": f"a{total}"})),
+            "create": count(lambda: client.post("/result/", json={"score": 1, "label": a})),
+        }
+    print(json.dumps(sizes))
+"""
+
+
+def test_the_check_costs_the_same_however_many_records_are_linked(tmp_path):
+    """Review of #877: renaming a label linked to 400 requests ran 808 statements, one per record and link.
+
+    The extra rule compares with the number of a request a result may not have: with none, the rule
+    does not apply (``not`` must not turn the undefined comparison into a refusal).
+    """
+    import json
+    import subprocess
+    import sys
+    import textwrap
+    from besser.generators.backend import BackendGenerator
+    from tests.generators.backend.conftest import _PREAMBLE
+
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    model = _caselens_model("context Result inv WithinNumber: not (self.score > self.request.number)")
+    BackendGenerator(model=model, output_dir=str(tmp_path)).generate()
+    run = subprocess.run([sys.executable, "-c", _PREAMBLE + textwrap.dedent(COST_CLIENT)], cwd=str(tmp_path),
+                         capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stderr
+    sizes = json.loads(run.stdout.strip().splitlines()[-1])
+    assert sizes["3"]["rename"][0] == sizes["30"]["rename"][0] == 200
+    assert sizes["3"]["create"][0] == sizes["30"]["create"][0] == 200
+    assert sizes["30"]["rename"][1] == sizes["3"]["rename"][1]
+    assert sizes["30"]["create"][1] == sizes["3"]["create"][1]
+
+
+def test_pydantic_schemas_on_their_own_keep_the_todo(tmp_path):
+    """Review of #877: without the backend's database.py nothing checks the rule, whatever ``backend`` says."""
+    from besser.generators.pydantic_classes import PydanticGenerator
+    PydanticGenerator(model=_caselens_model(), backend=True, output_dir=str(tmp_path)).generate()
+    schemas = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
+    assert "TODO: OCL constraint 'OneResultPerLabel'" in schemas

@@ -67,7 +67,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     is_excluded_output_file as _is_excluded_output_file,
 )
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS
-from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+from besser.spec_driven_agent.pipeline.orchestrator import FINISH_NOW_DETAIL, LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.requirements_ledger import (
     ABSENCE_KIND,
@@ -150,6 +150,8 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven import ru
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
     BaseSseEvent,
+    ChecklistEvent,
+    ChecklistItem,
     CostEvent,
     DoneEvent,
     ErrorEvent,
@@ -161,12 +163,14 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     StepEvent,
     TextDeltaEvent,
     ToolCallEvent,
+    UpdatedModel,
     VerificationCounts,
     VerificationItem,
     VerificationReport,
     format_sse,
 )
 from besser.utilities.secret_redaction import (
+    redact_credentials,
     redact_data,
     redact_text,
     scrub_secret_files,
@@ -192,6 +196,8 @@ _REGISTRY_SWEEP_INTERVAL_SECONDS = 60
 _DOWNLOAD_DIR_SUFFIX = ".download"
 _DOWNLOAD_MANIFEST_NAME = "manifest.json"
 _DOWNLOAD_ARTIFACT_NAME = "artifact"
+# The run's ``updated_project_export``, for a process that did not run it (the push, the model endpoint).
+_UPDATED_PROJECT_NAME = "updated_project.json"
 _DOWNLOAD_DIR_RE = re.compile(
     re.escape(LLM_TEMP_DIR_PREFIX) + r"(?P<run_id>[a-f0-9]{32})_[a-z0-9_]+" + re.escape(_DOWNLOAD_DIR_SUFFIX)
 )
@@ -624,6 +630,9 @@ def run_summary_markdown(
         lines.append(f"- Run: {run.get('mode')}, {run.get('mode_reason')}; ended: {run.get('stopped_by')}")
         if run.get("models"):
             lines.append(f"- Model: {', '.join(map(one_line, run['models']))} ({run.get('key_tier')})")
+        if isinstance(run.get("not_done"), list):
+            items = [one_line(item.get("text")) for item in run["not_done"] if isinstance(item, dict)]
+            lines.append("- Not done: " + ("; ".join(items) if items else "nothing, every checklist item was closed"))
         unverified = "completed_unverified" in (run.get("outcome"), run.get("outcome_before_no_change"))
         why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
         if unverified and why:
@@ -1123,6 +1132,20 @@ class SmartRunEntry:
     packaged: bool = False
 
 
+def _redacted_project_export(export: dict) -> dict:
+    """``export`` without the agent's runtime credentials, as the repo's model files carry it."""
+    return redact_credentials(export, yaml_fields=repo_model.AGENT_CONFIG_YAML_FIELDS)[0]
+
+
+def run_updated_project_export(entry: SmartRunEntry) -> Optional[dict]:
+    """The run's ``updated_project_export``, credentials redacted; an entry another process
+    registered reads the copy kept with the download. None when model sync changed no model."""
+    if isinstance(entry.updated_project_export, dict):
+        return _redacted_project_export(entry.updated_project_export)
+    export = read_run_json(os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME))
+    return export if isinstance(export, dict) else None
+
+
 class SmartRunRegistry:
     """In-memory, TTL-bounded map of ``run_id → SmartRunEntry``.
 
@@ -1161,6 +1184,15 @@ class SmartRunRegistry:
         artifact = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
         if os.path.abspath(entry.file_path) != os.path.abspath(artifact):
             copy_plain_file(entry.file_path, artifact, root=entry.temp_dir, dst_root=download_dir)
+        updated_project = os.path.join(download_dir, _UPDATED_PROJECT_NAME)
+        if isinstance(entry.updated_project_export, dict):
+            write_atomic_plain(
+                updated_project,
+                json.dumps(_redacted_project_export(entry.updated_project_export), separators=(",", ":")),
+                root=download_dir)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(updated_project)
         write_atomic_plain(os.path.join(download_dir, _DOWNLOAD_MANIFEST_NAME), json.dumps({
             "version": 2,
             "runId": run_id,
@@ -2100,6 +2132,10 @@ class SmartGenerationRunner:
                     "PhaseUpdateEvent emission failed (phase=%s)", phase, exc_info=True
                 )
 
+        def on_checklist(items: list[dict]) -> None:
+            """The agent's checklist, for the run card."""
+            _put(ChecklistEvent(items=[ChecklistItem(**item) for item in items if isinstance(item.get("id"), int)]))
+
         def on_findings(attempt: int, issues: list, restored: bool = False) -> None:
             """One Phase 3 validation round, for the run card's findings and repairs."""
             # The done event's definition, so the last round and the run's blocker count agree.
@@ -2111,6 +2147,12 @@ class SmartGenerationRunner:
                 issueCount=len(issues),
                 restored=restored,
             ))
+
+        def open_customize_row() -> None:
+            """Emit the ``customize`` phase marker once, before anything that belongs to it."""
+            if not phase_state["customize_sent"]:
+                phase_state["customize_sent"] = True
+                _put(PhaseEvent(phase="customize", message="LLM customising generator output"))
 
         def on_progress(turn: int, tool: str, status: str,
                         detail: str | None = None) -> None:
@@ -2153,6 +2195,14 @@ class SmartGenerationRunner:
             if tool == "__validation_step__":
                 # What Phase 3 is doing now (a check round, a judge call, a fix attempt).
                 _put(StepEvent(phase="validate", message=status))
+                return
+            if tool == "__planning_step__":
+                _put(StepEvent(phase="gap", message=status))
+                return
+            if tool == "__work_step__":
+                # What Phase 2 is doing now, on its own row: open it if no tool call has yet.
+                open_customize_row()
+                _put(StepEvent(phase="customize", message=status))
                 return
             if tool == "gap_analysis":
                 # Sentinel emitted by gap_analyzer.analyze_gaps_via_llm
@@ -2210,14 +2260,7 @@ class SmartGenerationRunner:
             # turn >= 1 means we're inside the LLM customization loop.
             # Emit the `customize` phase marker once, before the first
             # tool_call, so the frontend can show the transition.
-            if not phase_state["customize_sent"]:
-                phase_state["customize_sent"] = True
-                _put(
-                    PhaseEvent(
-                        phase="customize",
-                        message="LLM customising generator output",
-                    )
-                )
+            open_customize_row()
             _put(ToolCallEvent(turn=turn, tool=tool, status="executing",
                                detail=detail or None))
 
@@ -2241,6 +2284,12 @@ class SmartGenerationRunner:
         # synchronous orchestrator can poll between turns.
         def should_continue() -> bool:
             return not cancel_event.is_set()
+
+        # ``POST /spec-driven/finish/{run_id}`` sets it; Phase 2 then hands off to Phase 3.
+        finish_event = self._runtime.active_runs.finish_event(self.run_id)
+
+        def should_finish() -> bool:
+            return finish_event is not None and finish_event.is_set()
 
         target_generator = getattr(
             self.request, "target_generator_override", None
@@ -2277,8 +2326,10 @@ class SmartGenerationRunner:
             on_text=on_text,
             on_phase_details=on_phase_details,
             on_findings=on_findings,
+            on_checklist=on_checklist,
             use_streaming=True,
             should_continue=should_continue,
+            should_finish=should_finish,
             # Carry through the assembled primary so the orchestrator
             # doesn't re-detect it. ``assembled.primary_kind`` already
             # honours the user's override (if any) courtesy of
@@ -2869,8 +2920,11 @@ class SmartGenerationRunner:
                 ))
 
             self._trace_status = _run_status(exited_cleanly, stop_reason)
+            # Phase 3 records a handoff whose checklist it found closed as completed; the stop detail stays.
+            finished_early = getattr(orchestrator, "_phase2_stop_detail", "") == FINISH_NOW_DETAIL
             self._facts.stop(
-                stop_reason=stop_reason, cancelled=cancel_event.is_set(), cap_breach=bool(_cap_breach),
+                stop_reason="finished_early" if finished_early else stop_reason, cancelled=cancel_event.is_set(),
+                work_left=stop_reason == "validation_required", cap_breach=bool(_cap_breach),
                 timed_out=elapsed > effective_runtime_cap, incomplete=incomplete,
                 blocker_count=len(_unfixed_blockers), not_confirmed=_not_confirmed, cost=final_cost,
                 gaps=_gaps,
@@ -2893,6 +2947,7 @@ class SmartGenerationRunner:
                 done_event.incomplete = incomplete
                 done_event.incompleteReason = incomplete_reason_msg
                 done_event.cancelled = cancelled
+                done_event.finishedEarly = self._facts.stopped_by == run_record.FINISHED_EARLY
                 # A whole class of checks that left no evidence: reported as its own
                 # state, never as incomplete (which is for a known defect).
                 # A class the server has switched off is reported apart (``checksOff``): it is
@@ -2949,6 +3004,15 @@ class SmartGenerationRunner:
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
                     root=run_download_dir(entry.temp_dir))
                 self._packaged_workspace = entry.temp_dir
+                # Offered only once it is kept where every process serving the run can read it.
+                if entry.updated_project_export is not None and is_plain_file(
+                    os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME),
+                    root=run_download_dir(entry.temp_dir),
+                ):
+                    done_event.updatedModel = UpdatedModel(
+                        url=f"/besser_api/spec-driven/download/{self.run_id}/model",
+                        changes=_model_sync_changes(done_event.recipe or {}),
+                    )
                 yield self._sse(done_event)
             except _EmptyGenerationError as exc:
                 # Raised inside _package_result when the orchestrator

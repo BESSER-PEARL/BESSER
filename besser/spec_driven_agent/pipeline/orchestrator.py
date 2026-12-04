@@ -282,6 +282,7 @@ def _stopped_by(text: str) -> str:
 
 from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     EXCLUDED_OUTPUT_NAMES,
+    FINISH_NOW_DETAIL,
     WORKSPACE_SKIP_DIRS,
     TOOL_INPUTS_FILENAME,
     _LOG_VALUE_BUDGET,
@@ -329,6 +330,13 @@ from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMix
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
+from besser.spec_driven_agent.pipeline.run_progress import (
+    PLANNING_STEP,
+    STARTING_STEP,
+    StepThrottle,
+    batch_step,
+    checklist_items,
+)
 from besser.spec_driven_agent.settings import AgentSettings
 
 # History eviction (see history_eviction.py): stale file bodies are stubbed in
@@ -388,6 +396,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         on_text: Callable[[str], None] | None = None,
         on_phase_details: Callable[[str, str], None] | None = None,
         on_findings: Callable[..., None] | None = None,
+        on_checklist: Callable[[list[dict]], None] | None = None,
         use_streaming: bool = True,
         object_model=None,
         state_machines=None,
@@ -396,6 +405,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         nn_model=None,
         auto_fix_issues: bool = False,
         should_continue: Callable[[], bool] | None = None,
+        should_finish: Callable[[], bool] | None = None,
         primary_kind: str | None = None,
         run_id: str = "",
         enable_tracing: bool = True,
@@ -470,6 +480,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.on_phase_details = on_phase_details
         # Phase 3 reports each validation round: (attempt, issues, restored=False).
         self.on_findings = on_findings
+        # The checklist each time it changes: ``run_progress.checklist_items`` rows.
+        self.on_checklist = on_checklist
+        self._checklist_shown: list[dict] | None = None
         self.use_streaming = use_streaming
         self.executor = ToolExecutor(
             workspace=self.output_dir,
@@ -593,6 +606,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # to exit cleanly — used by the SSE runner to honour
         # ``POST /cancel-smart-gen/{run_id}`` without killing the thread.
         self._should_continue = should_continue
+        # True once the user asked to finish now: Phase 2 hands off to Phase 3 at its next
+        # turn boundary. Not read after Phase 2.
+        self._should_finish = should_finish
         self.tool_calls_log: list[dict] = []
         # ``tool_calls_log`` length at the last snapshot (None: none taken by this process).
         self._snapshot_calls: int | None = None
@@ -615,6 +631,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # tool is observed.
         self._last_modify_warning_path: str | None = None
         self._phase2_inspection_handoff = ""
+        # What the run card says Phase 2 is doing (run_progress.py).
+        self._work_steps = StepThrottle(
+            lambda step: self._emit_progress(self.total_turns, "__work_step__", step))
         # Escalation for an edit the executor has already rejected and the
         # model sends again (see _escalate_repeat_rejection): per path the
         # repeat count already acted on.
@@ -2129,7 +2148,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     domain_model=self.domain_model,
                     inventory=self._inventory,
                     llm_client=self.client,
-                    on_progress=self.on_progress,
+                    on_progress=self._planning_progress if self.on_progress else None,
                     on_phase_details=self.on_phase_details,
                     generator_failure=self._phase1_failure_reason,
                     modify_mode=self._modify_mode,
@@ -2215,6 +2234,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
             if gap_tasks:
                 self.executor.set_tasks(gap_tasks)
+        self._report_checklist()
 
         system = self._build_system_prompt(
             instructions=instructions,
@@ -2271,6 +2291,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 logger.warning("Cancellation requested — stopping Phase 2 loop")
                 self._phase2_stop_reason = "cancelled"
                 break
+            if self._finish_requested():
+                self._hand_off_at_users_request()
+                break
 
             # -- Phase 2's share of the time and spend ----------------------
             if self.deadline.out_of_time():
@@ -2290,6 +2313,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         turn + 1, self._tool_calls_executed(), call_limit)
 
             messages = self._maybe_compact(messages)
+            if turn == start_turn:
+                self._work_steps.say(STARTING_STEP)
+            else:
+                self._work_steps.flush()
 
             try:
                 response = self._chat_turn(system, messages)
@@ -2441,9 +2468,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 messages.append({"role": "assistant", "content": response["content"]})
 
                 tool_blocks = _tool_use_blocks(response["content"])
+                self._work_steps.say(batch_step(
+                    [(getattr(block, "name", ""), getattr(block, "input", None)) for block in tool_blocks],
+                    self.executor.open_tasks()))
                 calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
                 tool_results = self._execute_tool_blocks(tool_blocks, turn)
                 messages.append({"role": "user", "content": tool_results})
+                self._report_checklist()
                 revision = self._workspace_revision()
                 source_changed = revision != last_progress_revision
                 if source_changed:
@@ -2498,7 +2529,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                            + "\n".join(f"  {t['id']}. {t['text']}" for t in open_items) if open_items else "")
                         + "</system-reminder>"
                     )}]})
-                if handoff:
+                if self._finish_requested():
+                    handoff = True
+                    self._hand_off_at_users_request()
+                elif handoff:
                     self._phase2_stop_reason = "validation_required"
                     self._phase2_stop_detail = (
                         f"inspection handoff (no source change for {no_source_progress} "
@@ -2607,6 +2641,35 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # No break: the runaway guard on turns ended Phase 2.
             self._phase2_stop_reason = "max_turns"
             self._phase2_stop_detail = f"turn guard reached ({self._turn_guard()} turns)"
+
+    def _finish_requested(self) -> bool:
+        return self._should_finish is not None and bool(self._should_finish())
+
+    def _hand_off_at_users_request(self) -> None:
+        """The user asked to finish now: Phase 2 hands off to Phase 3 as the edit handoff does."""
+        self._phase2_stop_reason = "validation_required"
+        self._phase2_stop_detail = FINISH_NOW_DETAIL
+        self._phase2_exited_cleanly = False
+        logger.warning("Phase 2: %s", self._phase2_stop_detail)
+
+    def _report_checklist(self) -> None:
+        """Hand the checklist to ``on_checklist`` when it differs from the last one handed over."""
+        if not self.on_checklist:
+            return
+        items = checklist_items(self.executor.task_snapshot())
+        if items == self._checklist_shown:
+            return
+        self._checklist_shown = items
+        try:
+            self.on_checklist(items)
+        except Exception:
+            logger.debug("on_checklist callback raised; continuing", exc_info=True)
+
+    def _planning_progress(self, turn: int, tool: str, status: str, *rest) -> None:
+        """``on_progress`` for the planning call: the run card then says what planning does."""
+        self._emit_progress(turn, tool, status, *rest)
+        if tool == "gap_analysis":
+            self._emit_progress(turn, "__planning_step__", PLANNING_STEP)
 
     def _end_phase2_work_share(self, call_limit: int) -> None:
         """Phase 2 made the tool calls it may make: its share, or, with no share

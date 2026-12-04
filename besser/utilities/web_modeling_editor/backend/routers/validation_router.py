@@ -21,13 +21,18 @@ from besser.utilities.web_modeling_editor.backend.models.responses import (
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
+    process_bpmn_diagram,
     process_state_machine,
     process_agent_diagram,
     process_object_diagram,
     process_nn_diagram,
     process_component_diagram,
     process_deployment_diagram,
-    process_bpmn_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    BPMN_DIAGRAM_TYPES,
+    DEPLOYMENT_DIAGRAM_TYPE,
+    KG_DIAGRAM_TYPE,
 )
 from besser.utilities.web_modeling_editor.backend.services.kg.payloads import parse_kg_diagram
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import (
@@ -35,11 +40,6 @@ from besser.utilities.web_modeling_editor.backend.services.kg.validation import 
 )
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
-)
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    BPMN_DIAGRAM_TYPE,
-    DEPLOYMENT_DIAGRAM_TYPE,
-    KG_DIAGRAM_TYPE,
 )
 
 # Backend services - Validators
@@ -78,24 +78,25 @@ OCL_SYNTAX_ONLY_WARNING = (
 
 
 def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
-    """Return unnamed User ids and those needing a name attribute row."""
-    elements = model.get("elements") or {}
+    """Return unnamed User node ids and those needing a ``name`` attribute row."""
     unnamed, missing = [], []
-    for element_id, user in elements.items():
-        if not isinstance(user, dict) or user.get("type") != "UserModelName" or user.get("className") != "User":
+    for node in model.get("nodes") or []:
+        data = node.get("data") if isinstance(node, dict) else None
+        if not isinstance(data, dict) or node.get("type") != "UserModelName" or data.get("className") != "User":
             continue
         name_rows = []
-        for attr_id in user.get("attributes") or []:
-            attr = elements.get(attr_id)
-            if not isinstance(attr, dict) or attr.get("type") != "UserModelAttribute":
+        for row in data.get("attributes") or []:
+            if not isinstance(row, dict):
                 continue
-            parts = re.split(r"<=|>=|==|=|<|>", str(attr.get("name") or ""), maxsplit=1)
+            # A row has a bare name with its value in ``value``, or a legacy "name = value" name.
+            parts = re.split(r"<=|>=|==|=|<|>", str(row.get("name") or ""), maxsplit=1)
             if parts[0].strip() == "name":
-                name_rows.append(parts[1].strip() if len(parts) > 1 else "")
+                value = parts[1] if len(parts) > 1 else row.get("value", row.get("defaultValue"))
+                name_rows.append(str(value or "").strip())
         if not name_rows or not any(name_rows):
-            unnamed.append(element_id)
+            unnamed.append(node.get("id"))
             if not name_rows:
-                missing.append(element_id)
+                missing.append(node.get("id"))
     return unnamed, missing
 
 
@@ -150,12 +151,16 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     "message": "\u274c Validation failed"
                 }
 
-            # Process the reference class diagram first
+            # Process the reference class diagram first. v4 models always
+            # carry ``title``; migrated ones may leave it empty.
+            reference_title = reference_data.get("title")
+            if not (reference_title or "").strip():
+                reference_title = "Reference Classes"
             reference_json = {
-                "title": reference_data.get("title", "Reference Classes"),
+                "title": reference_title,
                 "model": {
-                    "elements": reference_data.get("elements", {}),
-                    "relationships": reference_data.get("relationships", {})
+                    "nodes": reference_data.get("nodes", []),
+                    "edges": reference_data.get("edges", []),
                 }
             }
             buml_model = process_class_diagram(reference_json)
@@ -241,15 +246,15 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     validation_errors.extend(nn_validation["errors"])
                     validation_warnings.extend(nn_validation["warnings"])
 
-        elif diagram_type == BPMN_DIAGRAM_TYPE:
+        elif diagram_type in BPMN_DIAGRAM_TYPES:
             try:
                 bpmn_model = process_bpmn_diagram(input_data.model_dump())
             except (ConversionError, ValueError) as e:
                 validation_errors.extend(str(e).splitlines())
             else:
                 bpmn_validation = bpmn_model.validate(raise_exception=False)
-                validation_errors.extend(bpmn_validation["errors"])
-                validation_warnings.extend(bpmn_validation["warnings"])
+                validation_errors.extend(bpmn_validation.get("errors", []))
+                validation_warnings.extend(bpmn_validation.get("warnings", []))
 
         elif diagram_type == "QuantumCircuitDiagram":
             return {

@@ -448,11 +448,10 @@ def test_the_sidebar_saves_the_one_model_file_and_drops_the_legacy_one(monkeypat
 
 def test_the_model_history_says_what_each_commit_changed_and_who_made_it(monkeypatch):
     with_loan = json.loads(json.dumps(CLASS_DIAGRAM_MODEL))
-    loan_id = "loan-class"
-    with_loan["elements"][loan_id] = {
-        "id": loan_id, "name": "Loan", "type": "Class", "owner": None,
-        "bounds": {"x": 0, "y": 0, "width": 160, "height": 100}, "attributes": [], "methods": [],
-    }
+    with_loan["nodes"].append({
+        "id": "loan-class", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+        "data": {"name": "Loan", "attributes": [], "methods": []},
+    })
     fake = _SidebarGitHub(files_at={
         (repo_model.MODEL_FILE, "2" * 40): json.dumps(_envelope(with_loan)),
         (repo_model.MODEL_FILE, "1" * 40): json.dumps(_envelope()),
@@ -472,15 +471,18 @@ def test_the_model_history_says_what_each_commit_changed_and_who_made_it(monkeyp
 def _model_with_an_unknown_type() -> dict:
     """An attribute typed by an enumeration the model does not have."""
     model = copy.deepcopy(CLASS_DIAGRAM_MODEL)
-    model["elements"]["attr-1"]["name"] = "+ kind: RoomType"
+    model["nodes"][0]["data"]["attributes"][0].update(name="kind", attributeType="RoomType")
     return model
 
 
 def _model_with_two_enumerations_of_one_name() -> dict:
     """Two enumerations left at the palette's default name, as in a repository of a live two-person test."""
     model = copy.deepcopy(CLASS_DIAGRAM_MODEL)
-    for element_id in ("enum-1", "enum-2"):
-        model["elements"][element_id] = {"type": "Enumeration", "name": "Enumeration", "attributes": []}
+    for node_id in ("enum-1", "enum-2"):
+        model["nodes"].append({
+            "id": node_id, "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+            "data": {"name": "Enumeration", "stereotype": "Enumeration", "attributes": [], "methods": []},
+        })
     return model
 
 
@@ -489,7 +491,7 @@ def _as_the_editor_saves_it(class_model) -> dict:
     envelope = _envelope(class_model)
     envelope["project"]["diagrams"]["StateMachineDiagram"] = [{
         "id": "sm1", "title": "Empty",
-        "model": {"type": "StateMachineDiagram", "elements": {}, "relationships": {}},
+        "model": {"version": "4.0.0", "type": "StateMachineDiagram", "nodes": [], "edges": []},
     }]
     envelope["project"]["currentDiagramIndices"]["StateMachineDiagram"] = 0
     return envelope
@@ -533,7 +535,10 @@ def test_the_history_does_not_call_a_version_after_an_unreadable_one_a_change(mo
 
 def test_the_history_still_lists_changes_beside_other_diagrams(monkeypatch):
     with_loan = copy.deepcopy(CLASS_DIAGRAM_MODEL)
-    with_loan["elements"]["loan-class"] = {"type": "Class", "name": "Loan", "attributes": [], "methods": []}
+    with_loan["nodes"].append({
+        "id": "loan-class", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+        "data": {"name": "Loan", "attributes": [], "methods": []},
+    })
     newest, first = _history_changes(
         monkeypatch,
         json.dumps(_as_the_editor_saves_it(with_loan)),
@@ -553,7 +558,7 @@ def test_a_pull_request_does_not_list_an_unreadable_head_as_removals():
 
 
 def test_deleting_every_class_is_still_listed_as_removals():
-    empty = {"type": "ClassDiagram", "elements": {}, "relationships": {}}
+    empty = {"version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": []}
     assert "class Author removed" in repo_model.describe_change(
         _as_the_editor_saves_it(CLASS_DIAGRAM_MODEL), _as_the_editor_saves_it(empty)
     )
@@ -736,7 +741,8 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     diagram each came from, or which diagrams have none."""
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
     envelope = _envelope()
-    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": {"elements": {}}}]
+    books = {"version": "4.0.0", "type": "ObjectDiagram", "nodes": [], "edges": []}
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": books}]
 
     link = json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])
 
@@ -744,7 +750,7 @@ def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
     assert link["diagrams"] == [
         {"type": "ClassDiagram", "id": "cd1", "title": "Library", "sha256": diagram_sha256(CLASS_DIAGRAM_MODEL),
          "buml_source": "buml/domain_model.py"},
-        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256({"elements": {}}),
+        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256(books),
          "buml_source": None},
     ]
 

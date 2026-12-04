@@ -7,26 +7,26 @@ import zipfile
 import pytest
 
 
+def _node(node_id, data):
+    return {'id': node_id, 'type': 'UserModelName', 'position': {'x': 0, 'y': 0},
+            'width': 200, 'height': 100, 'data': data}
+
+
 @pytest.mark.parametrize('count', [1, 2])
 def test_user_profile_download_contains_generated_json(client, count):
-    elements = {
-        f'user-{i}': {
-            'id': f'user-{i}', 'type': 'UserModelName', 'name': f'user_{i}',
-            'className': 'User', 'attributes': [f'name-{i}'],
+    nodes = [
+        _node(f'user-{i}', {
+            'name': f'user_{i}', 'className': 'User',
+            'attributes': [{'id': f'name-{i}', 'name': f'name = Person{i}',
+                            'personalization': {'content': {'adaptContentToUserProfile': True}}}],
             'personalization': {'presentation': {'language': f'language_{i}'},
                                 'gui': {'modality': {'readAloud': True}}},
-        }
+        })
         for i in range(1, count + 1)
-    }
-    elements.update({
-        f'name-{i}': {'id': f'name-{i}', 'type': 'UserModelAttribute', 'owner': f'user-{i}',
-                      'name': f'name = Person{i}',
-                      'personalization': {'content': {'adaptContentToUserProfile': True}}}
-        for i in range(1, count + 1)
-    })
+    ]
     response = client.post('/besser_api/generate-output', json={
         'title': 'Profiles', 'generator': 'jsonobject',
-        'model': {'type': 'UserDiagram', 'elements': elements, 'relationships': {}},
+        'model': {'version': '4.0.0', 'type': 'UserDiagram', 'nodes': nodes, 'edges': []},
     })
     assert response.status_code == 200, response.text
     assert response.content
@@ -57,10 +57,10 @@ def test_download_keeps_rules_captured_before_editor_merges_profile_boxes(client
     ]
     response = client.post('/besser_api/generate-output', json={
         'title': 'Profile', 'generator': 'jsonobject',
-        'model': {'type': 'UserDiagram', 'elements': {
-            'root': {'id': 'root', 'type': 'UserModelName', 'name': 'user_1', 'className': 'User',
-                     'attributes': [], 'profilePersonalizationRules': captured},
-        }, 'relationships': {}},
+        'model': {'version': '4.0.0', 'type': 'UserDiagram', 'nodes': [
+            _node('root', {'name': 'user_1', 'className': 'User',
+                           'attributes': [], 'profilePersonalizationRules': captured}),
+        ], 'edges': []},
     })
     assert response.status_code == 200, response.text
     assert response.json()['personalizationRules'] == captured

@@ -48,6 +48,7 @@ from besser.spec_driven_agent.errors import (
 )
 from besser.spec_driven_agent.execution.sandbox import sandbox_home
 from besser.spec_driven_agent.execution.shell_session import close_sessions_for
+from besser.spec_driven_agent.outcome import RunOutcome
 from besser.utilities.workspace_fs import (
     copy_plain_file, copytree_plain, is_plain_entry, is_plain_file, open_plain, open_plain_write, walk_plain,
     write_atomic_plain,
@@ -212,6 +213,8 @@ _MAX_DOWNLOAD_MANIFEST_BYTES = 16 * 1024
 
 # Error codes a run that goes on to deliver output is shown as warnings.
 _WARNING_CODES = frozenset({"INCOMPLETE", "COST_CAP", "TIMEOUT"})
+# The run record's warning when the operator's tier switch turned the shell off for the run.
+SHELL_SWITCHED_OFF_WARNING = "The server's operator switched the shell off, so the run had no shell tools."
 
 # Upper bound on queued SSE events so a runaway worker can't exhaust
 # memory. 2048 is comfortably above the steady-state queue depth (one
@@ -720,22 +723,6 @@ def run_summary_markdown(
         if rest > 0:
             lines.append(f"- and {rest} more")
     return lines
-
-
-def _verification_gaps(orchestrator: Any) -> list[tuple[str, str, bool]]:
-    """The orchestrator's ``verification_gaps``: each class of checks with no evidence at all.
-
-    Fails closed: a summary that could not be computed is itself a gap.
-    """
-    gaps = getattr(orchestrator, "verification_gaps", None)
-    if not callable(gaps):
-        return []
-    try:
-        found = gaps()
-    except Exception:
-        logger.warning("Could not tell which checks left no evidence", exc_info=True)
-        return [("checks", "the check summary could not be computed", False)]
-    return [run_record.as_gap(gap) for gap in found] if isinstance(found, list) else []
 
 
 def _issue_messages(recipe: dict) -> list[str]:
@@ -1528,10 +1515,13 @@ class SmartGenerationRunner:
         reserved_cancel_event: Optional[asyncio.Event] = None,
         base_run_id: Optional[str] = None,
         mode: str = "generate",
+        shell_switched_off: bool = False,
     ) -> None:
         self.request = request
         # The app's registry and thread pool (``app.state.spec_driven``).
         self._runtime = runtime
+        # The operator's tier kill switch named ``shell`` when this run started.
+        self._shell_switched_off = shell_switched_off
         # Resuming a prior run reuses its run_id so the client can keep
         # the same identifier across the crash. Fresh runs (including a
         # modify run seeded from a previous run) get a new UUID.
@@ -1566,6 +1556,8 @@ class SmartGenerationRunner:
         self._telemetry_participant = getattr(request, "telemetry_participant", None)
         self._summary_recorded = False
         self._t_orchestrator: Any = None
+        # How the run ended (``RunOutcome``), once the orchestrator returned with output.
+        self._t_outcome: Optional[RunOutcome] = None
         self._secret_values: tuple[str, ...] | None = None
         self._t_client: Any = None
         self._t_done_payload: Optional[dict] = None
@@ -2351,6 +2343,12 @@ class SmartGenerationRunner:
             skip_deterministic_generator = False
 
         settings = get_settings()
+        # The tier switch can only take the shell away, never turn it on.
+        shell_switched_off = settings.llm_enable_shell_tools and self._shell_switched_off
+        if shell_switched_off:
+            logger.warning("Run %s: the tier switch turned the shell off; the run starts without shell tools",
+                           self.run_id)
+            self._facts.warnings.append(SHELL_SWITCHED_OFF_WARNING)
         orchestrator = LLMOrchestrator(
             llm_client=client,
             domain_model=assembled.domain_model,
@@ -2403,7 +2401,7 @@ class SmartGenerationRunner:
             # user-steerable RCE / secret-exfil on a shared BYOK host. OFF by
             # default (BESSER_LLM_ENABLE_SHELL_TOOLS). The agent keeps every
             # static tool; only arbitrary `run_command` is withheld.
-            allow_shell_tools=settings.llm_enable_shell_tools,
+            allow_shell_tools=settings.llm_enable_shell_tools and not shell_switched_off,
             per_write_diagnostics=settings.llm_per_write_diagnostics,
             enable_import_smoke_check=settings.llm_enable_import_smoke_check,
             enable_requirements_ledger=settings.llm_enable_requirements_ledger,
@@ -2805,6 +2803,14 @@ class SmartGenerationRunner:
                 ))
             )
 
+            # A run that raised after Phase 3 began skipped the settlement at its exit.
+            if (getattr(self, "_late_internal_error", None)
+                    and getattr(orchestrator, "phase3_started_at", None) is not None):
+                orchestrator.settle_open_setup()
+            # How the run ended: the engine's one record of it, never its private state.
+            outcome = self._t_outcome = orchestrator.run_outcome()
+            stop_reason = outcome.stop
+
             # Compare against the orchestrator's EFFECTIVE caps, which
             # _apply_adaptive_budget() may have raised for from-scratch runs.
             # Using the original request caps would emit a spurious
@@ -2822,15 +2828,22 @@ class SmartGenerationRunner:
             # clock blew the cap must not report `incomplete: False` while this
             # block tells the user "Output may be incomplete".
             _cap_breach: Optional[str] = None
-            if final_cost > effective_cost_cap:
+            # Phase 2's pre-call cost fit stops on ``cost_cap`` before a request
+            # could pass the cap, so that stop usually leaves the spend under it.
+            if final_cost > effective_cost_cap or stop_reason == "cost_cap":
                 if getattr(client.usage, "billed_to_user", True):
+                    _spend = (
+                        f"${final_cost:.4f} > ${effective_cost_cap}"
+                        if final_cost > effective_cost_cap
+                        else f"${final_cost:.4f} spent; the next step would pass "
+                             f"${effective_cost_cap}"
+                    )
                     _cap_breach = (
-                        f"The run reached its cost cap (${final_cost:.4f} > "
-                        f"${effective_cost_cap}) and was stopped before it finished."
+                        f"The run reached its cost cap ({_spend}) "
+                        "and was stopped before it finished."
                     )
                     cap_message = (
-                        f"Cost cap reached (${final_cost:.4f} > "
-                        f"${effective_cost_cap}). "
+                        f"Cost cap reached ({_spend}). "
                         "Output may be incomplete."
                     )
                 else:
@@ -2862,21 +2875,16 @@ class SmartGenerationRunner:
             # was cut short (a provider rate-limit, the turn cap, a late
             # cancellation). Without this the run would be reported as an
             # unqualified success even though requested changes never ran.
-            stop_reason = getattr(orchestrator, "_phase2_stop_reason", "completed")
             # ``validation_required`` is the normal handoff into Phase 3 and
             # counts as a clean exit, as it does in the orchestrator.
             exited_cleanly = (
-                bool(getattr(orchestrator, "_phase2_exited_cleanly", True))
+                outcome.phase2_clean
                 or stop_reason == "validation_required"
             )
 
-            # A run that raised after Phase 3 began skipped the settlement at its exit.
-            if (getattr(self, "_late_internal_error", None)
-                    and getattr(orchestrator, "phase3_started_at", None) is not None):
-                orchestrator._settle_open_setup()
             # Blockers include requirements found missing, not only compile/startup
             # failures; a check that reached no conclusion is not confirmed, not a blocker.
-            _final_issues = getattr(orchestrator, "_validation_issues", None) or []
+            _final_issues = outcome.findings
             _unfixed_blockers = [
                 getattr(i, "message", str(i)) for i in _final_issues if is_completion_issue(i)
             ]
@@ -2888,13 +2896,13 @@ class SmartGenerationRunner:
                                  and getattr(i, "message", i) not in assembly_warnings)
             # Assembly warnings count even if the orchestrator dropped them.
             _unfixed_blockers = list(dict.fromkeys(_unfixed_blockers + assembly_warnings))
-            _gaps = _verification_gaps(orchestrator)
+            _gaps = [run_record.as_gap(gap) for gap in outcome.gaps]
 
             _late_err = getattr(self, "_late_internal_error", None)
             # Set only on a fix/modify run whose reported failure could not be
             # confirmed fixed (already a promoted blocker above); replaces the
             # generic incomplete wording.
-            _fix_msg = getattr(orchestrator, "_fix_target_message", None)
+            _fix_msg = outcome.fix_target_message
             # "Incomplete" means a known defect that stops the app working.
             # Assembly warnings carry the unverified prefix yet are a known
             # loss (a diagram never reached the generator), so add them.
@@ -2922,7 +2930,7 @@ class SmartGenerationRunner:
                 else:
                     # Phase 2 finished cleanly, but Phase 3 left unfixed blockers.
                     # A modify run names first a hard blocker its previous version did not have.
-                    _regressions = getattr(orchestrator, "_seed_regressions", None) or []
+                    _regressions = outcome.seed_regressions
                     incomplete_reason_msg = (
                         f"The app was generated, but {len(_unfixed_blockers)} unresolved "
                         "implementation or verification issue(s) remain. "
@@ -2938,7 +2946,7 @@ class SmartGenerationRunner:
                         ),
                     ))
             if not exited_cleanly:
-                api_err = (getattr(orchestrator, "_phase2_api_error", "") or "")[:160]
+                api_err = outcome.api_error[:160]
                 reason_text = {
                     "api_error": (
                         "The customization loop was cut short by a provider error"
@@ -2958,7 +2966,7 @@ class SmartGenerationRunner:
                     # The orchestrator's sentence names the window, the prefix and what to change.
                     "context_window": (
                         "The customization loop stopped before all requested changes were applied: "
-                        + (getattr(orchestrator, "_phase2_stop_detail", "")
+                        + (outcome.detail
                            or "the next request does not fit the model's context window.")
                     ),
                     "stuck_edit_loop": (
@@ -2975,6 +2983,9 @@ class SmartGenerationRunner:
                     ),
                     "cost_cap": (
                         "The run hit its cost cap before finishing every requested change."
+                        if getattr(client.usage, "billed_to_user", True) else
+                        "The run reached the free tier's per-run usage limit "
+                        "before finishing every requested change."
                     ),
                     "timeout": (
                         "The run hit its runtime cap before finishing every requested change."
@@ -3021,7 +3032,7 @@ class SmartGenerationRunner:
             # saw it and stopped; then the reason says so before anything Phase 3 left.
             cancelled = self._facts.stopped_by == run_record.CANCELLED
             cut_by_cancel = (cancelled and exited_cleanly
-                             and bool(getattr(orchestrator, "_phase3_interrupted", True)))
+                             and outcome.interrupted_cause is not None)
             self._cancel_cut_work = cut_by_cancel or (cancelled and not exited_cleanly)
             if cut_by_cancel:
                 incomplete = True
@@ -3081,9 +3092,7 @@ class SmartGenerationRunner:
                 # writes buml/ from the UPDATED model rather than the stale
                 # request export. None for generate/resume runs (and modify
                 # runs whose instruction implied no new domain entities).
-                entry.updated_project_export = getattr(
-                    orchestrator, "_updated_project_export", None
-                )
+                entry.updated_project_export = outcome.updated_project_export
                 await self._runtime.registry.put(self.run_id, entry)
                 self._facts.archive_written = is_plain_file(
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
@@ -3153,7 +3162,7 @@ class SmartGenerationRunner:
         try:
             frontend_repairs = ensure_frontend_scaffold(
                 result_path, app_name=self.request.project.name,
-                previous_app_name=getattr(self._t_orchestrator, "_seed_app_name", ""))
+                previous_app_name=self._t_outcome.seed_app_name if self._t_outcome else "")
             if frontend_repairs:
                 logger.info(
                     "spec-driven run %s frontend scaffold repairs: %s",
@@ -3411,7 +3420,7 @@ class SmartGenerationRunner:
         run built from, as a push writes it, a delivery marker and a commit message with the run's trailers."""
         files: dict[str, bytes] = {}
         try:
-            updated = getattr(self._t_orchestrator, "_updated_project_export", None)
+            updated = self._t_outcome.updated_project_export if self._t_outcome else None
             project = updated if isinstance(updated, dict) else self.request.project.model_dump(mode="json")
             files.update(repo_model.model_files({"project": project}))
         except Exception:
@@ -3630,7 +3639,7 @@ class SmartGenerationRunner:
         if not os.path.lexists(os.path.join(result_path, GENERATOR_OUTPUT_FILENAME)):
             return
         try:
-            updated = self._t_orchestrator._updated_project_export if self._t_orchestrator is not None else None
+            updated = self._t_outcome.updated_project_export if self._t_outcome else None
             diagram = generation_class_diagram(self.request.project, updated)
         except Exception:
             logger.warning("Run %s: its class diagram was not stored with the generator output",
@@ -3832,7 +3841,7 @@ class SmartGenerationRunner:
             if orchestrator is not None:
                 turns = int(getattr(orchestrator, "total_turns", 0) or 0)
                 try:
-                    issues = getattr(orchestrator, "_validation_issues", None) or []
+                    issues = (self._t_outcome or orchestrator.run_outcome()).findings
                     blockers_remaining = sum(1 for issue in issues if is_completion_issue(issue))
                     not_confirmed = sum(1 for issue in issues
                                         if is_not_confirmed(issue) and not is_configured_off(issue))

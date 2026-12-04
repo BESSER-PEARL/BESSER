@@ -35,6 +35,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Callable, Literal, Optional
 
+try:
+    import fcntl
+except ImportError:  # Windows: no flock
+    fcntl = None
+
 from besser.utilities.web_modeling_editor.backend.services.cleanup import TEMP_DIR_MAX_AGE_HOURS
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
@@ -42,6 +47,11 @@ from .run_record import FINISHED_UNCLEAN
 from .sse_events import ErrorEvent, format_sse
 
 logger = logging.getLogger(__name__)
+
+
+class RunStoreLocked(RuntimeError):
+    """Another store, in this process or another, already has this run store open."""
+
 
 RunStatus = Literal[
     "queued",
@@ -127,6 +137,29 @@ def default_store_path(settings: Optional[BackendSettings] = None) -> str:
     return configured or os.path.join(tempfile.gettempdir(), _DEFAULT_DB_NAME)
 
 
+def _lock_store(path: str) -> Optional[int]:
+    """Hold ``<path>.lock`` exclusively, so one store writes ``path``; the fd, or ``None`` without fcntl.
+
+    ``flock`` belongs to the open file, not the process: a second store in the
+    same process is refused too. Closing the fd, or the process exiting,
+    releases it.
+    """
+    if fcntl is None:
+        logger.warning("No file locking on this platform: nothing stops a second process opening %s", path)
+        return None
+    lock_path = f"{path}.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise RunStoreLocked(
+            f"The run store {path} is already open, by another process or store (lock {lock_path}); "
+            "a second opener would mark that process's live runs interrupted."
+        ) from None
+    return fd
+
+
 def _parse_frame(frame: bytes) -> tuple[str, dict]:
     """Return the event name and JSON body from one canonical SSE frame."""
     text = frame.decode("utf-8", errors="replace")
@@ -184,10 +217,15 @@ class SqliteRunEventStore:
         Runs a previous process left unfinished are marked ``interrupted`` and
         given a terminal frame; ``has_checkpoint(run_id)`` says whether each can
         be resumed (``False`` for all when omitted).
+
+        Raises ``RunStoreLocked`` when another store has the file open, before
+        anything is written to it.
         """
         self.path = path or default_store_path()
+        self._lock_fd: Optional[int] = None
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            self._lock_fd = _lock_store(self.path)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             self.path,
@@ -328,9 +366,23 @@ class SqliteRunEventStore:
             self.set_resume_available(run_id, can_resume)
 
     def close(self) -> None:
-        """Close the SQLite connection."""
+        """Close the SQLite connection, then release the store's lock."""
         with self._lock:
             self._conn.close()
+            if self._lock_fd is not None:
+                os.close(self._lock_fd)
+                self._lock_fd = None
+
+    def writable(self) -> bool:
+        """Whether a write transaction can start on the store now (for ``/health``)."""
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.rollback()
+            except sqlite3.Error:
+                logger.warning("The run store %s cannot be written", self.path, exc_info=True)
+                return False
+        return True
 
     def begin_run(self, run_id: str, *, resume: bool = False) -> RunRecord:
         """Create a queued run, or with ``resume`` reset an existing one and its events."""
@@ -1075,7 +1127,9 @@ class DurableRunManager:
             except asyncio.CancelledError:
                 raise
             try:
-                removed = self.store.sweep_expired(ttl_seconds)
+                # Off the loop: the store's lock and ``check_same_thread=False``
+                # connection make it safe, and a slow disk must not stall requests.
+                removed = await asyncio.to_thread(self.store.sweep_expired, ttl_seconds)
             except Exception:
                 # A transient SQLite failure must not permanently disable TTL
                 # cleanup for the lifetime of the backend process.

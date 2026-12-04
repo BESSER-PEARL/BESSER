@@ -16,6 +16,8 @@ from tests.spec_driven_agent.scripts import benchmark_shelf as bench  # noqa: E4
 from tests.spec_driven_agent.test_scripted_loop_structure import MAX_TURNS, TASKS, shelf_script  # noqa: E402
 
 SECRET = "sk-ant-SENTINEL-do-not-print-0123456789"
+# Admits a run after one at ~$0.025 (0.025 + 0.30 <= 0.34), not after two (0.05 + 0.30 > 0.34).
+PER_RUN_USD, TOTAL_USD = 0.30, 0.34
 FIELDS = {"task", "provider", "model", "repetition", "accepted", "outcome", "phase3_exit", "validation_warnings",
           "blockers", "wall_seconds", "first_progress_seconds", "provider_requests", "tool_calls", "tool_seconds",
           "compactions", "context_window_recoveries", "repair_attempts", "input_tokens", "output_tokens",
@@ -49,12 +51,17 @@ def run_main(argv, factory):
 
 @pytest.fixture(scope="module")
 def session(tmp_path_factory):
-    """Three runs asked for; the scripted run costs about $0.025, so the cap admits two at $0.03 each."""
+    """Three runs asked for; the scripted run costs about $0.025, so the total cap admits two at $0.30 each.
+
+    The per-run cap must pay for each request's input plus a MIN_OUTPUT_TOKENS reply at the model's
+    list price before it is sent (pre-call cost fit), so it is far above what the scripted run spends.
+    """
     mp = pytest.MonkeyPatch()
     mp.setenv("ANTHROPIC_API_KEY", SECRET)
     factory, out_file = Scripted(), tmp_path_factory.mktemp("live") / "runs.jsonl"
     try:
-        code, out, err = run_main(["--live", "--repeat", "3", "--max-usd-per-run", "0.03", "--max-usd-total", "0.07",
+        code, out, err = run_main(["--live", "--repeat", "3", "--max-usd-per-run", str(PER_RUN_USD),
+                                   "--max-usd-total", str(TOTAL_USD),
                                    "--max-turns", str(MAX_TURNS), "--out", str(out_file)], factory)
     finally:
         mp.undo()
@@ -66,7 +73,7 @@ def test_budget_hard_stop_does_not_start_a_third_run(session):
     assert session["code"] == 0
     assert len(session["records"]) == 2 and len(session["factory"].keys) == 2
     spent = sum(r["cost_usd"] for r in session["records"])
-    assert 0 < spent and spent + 0.03 > 0.07 >= spent
+    assert 0 < spent and spent + PER_RUN_USD > TOTAL_USD >= spent
     assert "stop:" in session["stderr"] and "total cap" in session["stderr"]
     assert session["stderr"].count("run ") >= 2 and "run 3:" not in session["stderr"]
 

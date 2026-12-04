@@ -196,7 +196,9 @@ def _tool_call_detail(tool_name: str, tool_input: object, blocks_in_turn: int) -
 
 
 
-# Tools that are read-only and shouldn't count for loop detection
+# Tools that are not loop-counted: loop detection ignores them. "Read-only" here
+# means only that; test_api retains scenarios and task_list changes the checklist.
+# What each tool writes is classified in tests/spec_driven_agent/test_tool_classification.py.
 _READONLY_TOOLS = frozenset({
     "read_file", "list_files", "search_in_files", "read_model", "validate_app", "test_api",
     # Checklist bookkeeping — marking several items done back-to-back is

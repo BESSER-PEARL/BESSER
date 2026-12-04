@@ -5,6 +5,7 @@ import locale
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -18,6 +19,9 @@ from besser.utilities.subprocess_env import (  # noqa: F401
     safe_subprocess_env as _safe_subprocess_env,
 )
 from besser.spec_driven_agent.execution.deadline import OUT_OF_TIME, current_deadline
+
+if sys.platform != "win32":
+    import resource  # POSIX only; apply_child_limits is never a preexec_fn on Windows
 
 
 class CommandStopped(subprocess.TimeoutExpired):
@@ -35,6 +39,59 @@ class CommandStopped(subprocess.TimeoutExpired):
 def timeout_cause(error: subprocess.TimeoutExpired, own: str) -> str:
     """What ended a command killed for time: the run's stop, else ``own`` (its own limit)."""
     return error.reason if isinstance(error, CommandStopped) else own
+
+
+# One worker process serves every run. When the container hits its memory
+# limit, the OOM killer must pick a run's process, not the worker: 1000 is the
+# maximum score, raising it needs no privilege, and children inherit it.
+_ON_LINUX = sys.platform.startswith("linux")
+_OOM_SCORE_ADJ_PATH = "/proc/self/oom_score_adj"
+_OOM_SCORE_ADJ_MAX = b"1000"
+
+# Per-process limits of every child the agent starts (POSIX), inherited by
+# everything it starts in turn. Soft = hard, so the child cannot raise them
+# back; each is clamped to the worker's own hard limit.
+# One file past 1 GiB is a runaway (`dd`, a log loop) filling the volume every run shares.
+CHILD_MAX_FILE_BYTES = 1 << 30
+# npm, vite and the JVM hold thousands of files open; macOS refuses more than the hard limit.
+CHILD_MAX_OPEN_FILES = 8192
+# CPU seconds per process: 3x the default run cap (2400 s wall clock), so a
+# multi-threaded build or a run-long session process (supervisor, pasta, the
+# served app) never reaches it, while a spinner that escaped its run's kill does.
+CHILD_MAX_CPU_SECONDS = 7200
+
+
+def _limit_resources() -> None:
+    """Set the three per-process limits on the calling (child) process."""
+    for which, limit in ((resource.RLIMIT_FSIZE, CHILD_MAX_FILE_BYTES),
+                         (resource.RLIMIT_NOFILE, CHILD_MAX_OPEN_FILES),
+                         (resource.RLIMIT_CPU, CHILD_MAX_CPU_SECONDS)):
+        hard = resource.getrlimit(which)[1]
+        if hard != resource.RLIM_INFINITY:
+            limit = min(limit, hard)
+        resource.setrlimit(which, (limit, limit))
+
+
+def apply_child_limits() -> None:
+    """``preexec_fn`` for every process the agent starts: on POSIX, set
+    :data:`CHILD_MAX_FILE_BYTES`, :data:`CHILD_MAX_OPEN_FILES` and
+    :data:`CHILD_MAX_CPU_SECONDS`; on Linux, also make it the OOM killer's
+    first choice.
+
+    Runs in the forked child of a multi-threaded worker, before ``exec``: only
+    async-signal-safe calls (no logging, locks or imports). A failure is
+    raised, so ``Popen`` refuses the spawn rather than start a child the
+    worker would outlive only by luck. ``tests/spec_driven_agent/test_spawn_limits.py``
+    fails on a spawn under this package that neither passes it nor is allowlisted.
+    """
+    _limit_resources()
+    if not _ON_LINUX:
+        return
+    fd = os.open(_OOM_SCORE_ADJ_PATH, os.O_WRONLY)
+    try:
+        os.write(fd, _OOM_SCORE_ADJ_MAX)
+    finally:
+        os.close(fd)
 
 
 # Workspace subdirectory holding the untruncated output of shell commands.
@@ -119,6 +176,7 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
     A stream past :data:`MAX_CAPTURE_BYTES` also kills the tree; only its
     head and tail are read back. ``input`` is fed on stdin, from a temp file for the same reason;
     without it stdin is empty, never the worker's own (a read would block until the timeout).
+    On POSIX the command starts through :func:`apply_child_limits`.
 
     Inside a run the timeout is cut to the time left before its cap, and a
     cancel kills the tree within a poll interval; either raises
@@ -141,7 +199,9 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
             stdin.seek(0)
         proc = subprocess.Popen(args, cwd=cwd, env=env, shell=shell,
                                 stdin=stdin if input is not None else subprocess.DEVNULL,
-                                stdout=out, stderr=err, **group)
+                                stdout=out, stderr=err,
+                                preexec_fn=None if os.name == "nt" else apply_child_limits,
+                                **group)
         ends_at = time.monotonic() + timeout
         flooded = False
         while True:

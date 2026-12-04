@@ -26,6 +26,7 @@ from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly
     CLASS_DIAGRAM_MODEL,
 )
 from tests.utilities.web_modeling_editor.backend._runtime import current_runtime
+from tests.utilities.web_modeling_editor.backend.spec_driven._fake_outcome import fake_run_outcome
 
 
 # ---------------------------------------------------------------------
@@ -140,6 +141,8 @@ class _FakeOrchestrator:
             json.dump({"instructions": instructions, "usage": {"input_tokens": 10}}, fh)
 
         return self.output_dir
+
+    run_outcome = fake_run_outcome
 
 
 class _FailingOrchestrator(_FakeOrchestrator):

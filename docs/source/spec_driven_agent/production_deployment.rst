@@ -77,12 +77,14 @@ registry if yours differs. It is the ``besser-wme-smartgen`` block of
    :start-at: besser-wme-smartgen:
    :end-before: # Agent simulator:
 
-and, at the top level, its volume and network:
+and, at the top level, its volumes and network:
 
 .. code-block:: yaml
 
    volumes:
      smartgen_workspace:
+       driver: local
+     smartgen_run_store:
        driver: local
 
    networks:
@@ -97,6 +99,83 @@ finished runs from it. Import writes the repo into it as a run, which is where
 the worker finds it when a modify run seeds from that repo. A read-only mount
 breaks import: the modify run cannot see the repo and rebuilds from scratch.
 The backend never runs generation, so it creates no other runs there.
+
+The durable run store (``BESSER_LLM_RUN_STORE_PATH``, the SQLite file every
+run's events are appended to) is on the worker's own volume,
+``smartgen_run_store:/var/lib/besser-run-store``, not under the run
+workspaces; the backend does not mount it. The sandbox masks that directory
+from every run, so keep the store in a directory of its own. On the default
+``local`` driver both volumes still sit on the host's Docker disk: a separate
+volume keeps the store out of the runs' tree, and only a separate filesystem
+(for example a ``local`` volume bound to another partition with
+``driver_opts``) keeps one run that fills the disk from stopping every run's
+events.
+
+.. note::
+
+   Moving the store from ``/workspace/runs/run_store.sqlite3`` (before this
+   layout) starts an empty store on the first deploy: the event history of
+   earlier runs, and their replay through ``?after=`` / ``Last-Event-ID``, is
+   not carried over. Their workspaces and downloads stay on
+   ``smartgen_workspace``. To keep the
+   history, stop the worker and copy ``run_store.sqlite3`` (with any
+   ``-wal`` / ``-shm`` files beside it) from the old volume into the new one
+   before starting it.
+
+Container limits
+----------------
+
+The worker carries ``mem_limit``, ``pids_limit`` and ``cpus``, like the agent
+simulator, with defaults read from ``./.env``: ``SMARTGEN_MEMORY_MB`` (16384),
+``SMARTGEN_PIDS_LIMIT`` (4096) and ``SMARTGEN_CPU_CORES`` (4). They are sized
+for ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (8) runs building at once (npm and Vite,
+``javac`` / ``kotlinc``, ``cargo``, the screen check's browser) plus
+``BESSER_LLM_SHELL_SESSION_MAX`` (10) shell sessions' running apps. Threads
+count against ``pids_limit``, and a JVM build starts dozens. Limits set too low
+kill legitimate builds, so raise them together with those two settings, and
+keep ``SMARTGEN_CPU_CORES`` at or below the host's core count: Docker refuses
+to start a container asking for more CPUs than the host has.
+
+Every process the agent starts (the shell sessions' sandboxes, the validators'
+sandboxes and the other commands it runs) writes the maximum
+``oom_score_adj``, 1000, before it executes, and its children inherit it. When
+the container reaches ``mem_limit``, the kernel's OOM killer then kills a
+run's process rather than the worker that serves every run. Raising the score
+needs no privilege; on a host where it cannot be written, the command fails
+to start rather than run without it.
+
+The same processes also start under three per-process limits, inherited by
+everything they start and set with soft equal to hard, so a run cannot raise
+them back:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
+
+   * - Limit
+     - Value
+     - Why
+   * - ``RLIMIT_FSIZE``
+     - 1 GiB
+     - One file past it is a runaway (a ``dd``, a log loop) filling the volume
+       every run shares. The write fails (``EFBIG``, or ``SIGXFSZ`` kills the
+       writer).
+   * - ``RLIMIT_NOFILE``
+     - 8192
+     - Enough for npm, Vite and JVM builds; lowered to the worker's own hard
+       limit where that is smaller.
+   * - ``RLIMIT_CPU``
+     - 7200 s
+     - CPU time per process, three times the default run cap of 2400 s, so a
+       build or a process that lives as long as the run never reaches it. A
+       ``BESSER_LLM_MAX_RUNTIME_SECONDS_HARD_CAP`` above it needs a larger
+       ``CHILD_MAX_CPU_SECONDS``.
+
+The values are ``CHILD_MAX_*`` in
+``besser/spec_driven_agent/execution/process.py``; each is clamped to the
+worker's own hard limit. A test fails when a new process start under
+``besser/spec_driven_agent`` skips these limits without an allowlisted reason
+(``tests/spec_driven_agent/test_spawn_limits.py``).
 
 Environment
 -----------
@@ -113,6 +192,17 @@ credentials ``BESSER_FREE_LLM_BASE_URL`` / ``_TOKEN`` / ``_MODEL`` /
 budget overrides (``BESSER_LLM_DEFAULT_MAX_COST_USD``,
 ``BESSER_LLM_DEFAULT_MAX_RUNTIME_SECONDS``,
 ``BESSER_LLM_MAX_RUNTIME_SECONDS_HARD_CAP``, ``BESSER_LLM_MAX_CONCURRENT_RUNS``).
+
+**CORS.** Both the backend and the worker set
+``CORS_ORIGINS=${CORS_ORIGINS:-https://editor.besser-pearl.org}``, so they
+grant credentialed cross-origin requests to the editor's public origin only.
+Without it they fall back to the code default (``DEFAULT_CORS_ORIGINS``), which
+also allows six ``localhost`` / ``127.0.0.1`` development origins. A deployment
+served from another URL sets ``CORS_ORIGINS`` (comma-separated) in ``./.env``;
+compose substitutes it into both services. Local development and the local
+``docker-compose.yml`` keep the code default. A test sends a preflight from
+``http://localhost:5173`` to each service's production allow-list and fails if
+it is granted (``tests/utilities/web_modeling_editor/backend/test_prod_cors.py``).
 
 **Never put in ./.env**, because the backend would pick them up:
 
@@ -293,3 +383,52 @@ Run these on the host, in the directory of its compose file:
 
 Expected: the same commit twice, the tool versions, ``sandbox OK``, ``private network``, both
 features ``true`` in the worker, ``False False`` in the backend, and ``200``.
+
+.. _spec-driven-tier-kill-switch:
+
+Switching a tier off, and rotating its token
+--------------------------------------------
+
+The keyless tiers (``free``, ``sponsored``) and the shell can be switched off
+without a redeploy or a restart, for example while one is being abused. Each
+service reads its kill-switch file (``BESSER_LLM_TIER_SWITCH_FILE``, see
+:doc:`configuration`) at every run start and resume. In the worker it is
+``/var/lib/besser-run-store/besser_tiers_off``, on the run-store volume, so it
+survives a watchtower recreate. The backend serves no runs through the editor,
+but its port answers too; there the file is in the container's temp directory
+and a recreate removes it.
+
+.. code-block:: bash
+
+   # Switch the free tier and the shell off (names: free, sponsored, shell)
+   docker compose exec -T besser-wme-smartgen sh -c 'echo "free shell" > /var/lib/besser-run-store/besser_tiers_off'
+   docker compose exec -T besser-wme-backend sh -c 'echo "free shell" > /tmp/besser_tiers_off'
+
+   # Switch everything back on
+   docker compose exec -T besser-wme-smartgen rm -f /var/lib/besser-run-store/besser_tiers_off
+   docker compose exec -T besser-wme-backend rm -f /tmp/besser_tiers_off
+
+From the next request, a run on a switched-off keyless tier answers ``503``
+with ``{"code": "tier_disabled", "tier": "free"}`` and ``Retry-After``; a run
+already going finishes. ``shell`` starts new runs without the shell tools and
+says so in the log and the run record. A file the service cannot read or
+parse switches all three tiers off and logs an error; each run start logs
+which tiers the file switches off (``Tier switch file ...`` in the worker's
+log).
+
+To rotate a keyless tier's token (``BESSER_FREE_LLM_TOKEN``, its ``_FALLBACK``
+and ``_SECONDARY`` variants, ``BESSER_SPONSORED_LLM_TOKEN``) or
+``BESSER_DEMO_TOKEN``:
+
+1. Switch the tier off as above, so no new run spends the old token.
+2. Issue a new token at the provider and revoke the old one there.
+3. Replace the value in the host's ``./.env``; never print it or paste it in
+   a ticket.
+4. ``docker compose up -d besser-wme-smartgen besser-wme-backend``: compose
+   substitutes ``./.env`` only when it creates a container, and this removes
+   the backend's switch file.
+5. Check that the tier works (``/besser_api/spec-driven/config`` lists the free
+   models; one short run on the tier), then remove the worker's switch file.
+
+A new ``BESSER_DEMO_TOKEN`` invalidates every demo link handed out with the
+old one.

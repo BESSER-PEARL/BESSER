@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 
 from besser.llm import anthropic_client, openai_client
 from besser.llm.catalog import load_model_catalog
-from besser.llm.pricing import is_free_local_model, price_basis, price_table_sha256
+from besser.llm.pricing import is_free_local_model, price_basis, price_table_sha256, resolve_route_kind
 from besser.llm.retry import (
     backoff_seconds as _backoff_seconds,
     is_quota_exhausted as _is_quota_exhausted,
@@ -124,11 +124,11 @@ TOKEN_BASIS = "input_tokens excludes cache reads and cache writes; total_tokens 
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
 
 
-def _price_record(rates: dict[str, float], source: str) -> dict[str, Any]:
-    """A rate as a usage summary records it: USD per 1M tokens, where it came from and the hash of
-    the table it was read from (none for a free or local model)."""
+def _price_record(rates: dict[str, float], source: str, route_kind: str) -> dict[str, Any]:
+    """A rate as a usage summary records it: USD per 1M tokens, where it came from, the kind of route
+    it was priced for and the hash of the table it was read from (none for a free or local model)."""
     record = {**{key: rates[key] for key in ("input", "output", "cache_write", "cache_read")},
-              "currency": "USD", "per_tokens": 1_000_000, "source": source}
+              "currency": "USD", "per_tokens": 1_000_000, "source": source, "route_kind": route_kind}
     table = price_table_sha256(source)
     if table:
         record["table_sha256"] = table
@@ -139,16 +139,18 @@ class UsageTracker:
     """Tracks token usage and estimated cost across all API calls."""
 
     def __init__(self, model: str, billed: bool = False, billed_to_user: bool = True,
-                 route: "str | None" = None):
+                 route: "str | None" = None, route_kind: "str | None" = None):
         self.model = model
-        self.billed = billed
+        # Who pays for the route (``besser.llm.pricing.ROUTE_KINDS``); it decides what may price at $0.
+        self.route_kind = resolve_route_kind(billed, route_kind)
+        self.billed = self.route_kind == "vendor"
         # False on the server-owned keyless route: the estimate still drives
         # the cost cap (it spends org credits) but is not the user's cost.
         self.billed_to_user = billed_to_user
         self.route = route
-        rates, source = price_basis(model, billed, route)
+        rates, source = price_basis(model, self.billed, route, self.route_kind)
         self.pricing = rates
-        self._price = _price_record(rates, source)
+        self._price = _price_record(rates, source, self.route_kind)
         self._primary_price = self._price
         # The model the next call without an override is billed as (the fallback after a switch).
         self._billing_model = model
@@ -238,8 +240,8 @@ class UsageTracker:
             self.estimated_token_calls += 1
         billed_as, price = self._billing_model, self._price
         if model and model != self.model:
-            override, source = price_basis(model, self.billed, self.route)
-            billed_as, price = model, _price_record(override, source)
+            override, source = price_basis(model, self.billed, self.route, self.route_kind)
+            billed_as, price = model, _price_record(override, source, self.route_kind)
             primary = self.pricing
             delta = (
                 inp * (override["input"] - primary["input"])
@@ -269,18 +271,20 @@ class UsageTracker:
             self._extra_cost_usd += float(usd)
             self.seeded_cost_usd += float(usd)
 
-    def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None) -> None:
+    def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None,
+                route_kind: "str | None" = None) -> None:
         """Bill tokens recorded from now on at ``model``'s rate; ``reason`` is why the run switched to it.
 
         Spend so far is kept: the counters are cumulative, so the difference
         between the old and new rate over them moves into the correction.
         """
         before = self.estimated_cost
-        self.billed = billed
+        self.route_kind = resolve_route_kind(billed, route_kind)
+        self.billed = self.route_kind == "vendor"
         self.route = route
-        rates, source = price_basis(model, billed, route)
+        rates, source = price_basis(model, self.billed, route, self.route_kind)
         self.pricing = rates
-        self._price = _price_record(rates, source)
+        self._price = _price_record(rates, source, self.route_kind)
         self._billing_model = model
         self.model_hops.append({"model": model, "reason": reason, "from_api_call": self.api_calls + 1})
         self._extra_cost_usd += before - self.estimated_cost
@@ -1943,6 +1947,10 @@ class OpenAIProvider(LLMProvider):
         default_headers: Extra headers sent on every request. Needed for
             gateways that authenticate out-of-band of the API key (e.g. an
             Access-protected endpoint expecting ``CF-Access-Client-*``).
+        server_paid_routes: Base URLs (this one or a fallback's) that the
+            server pays a gateway for: the keyless tiers and catalog gateways.
+            A model there is priced as billed unless its id says ``:free`` /
+            ``-free``. Any other non-vendor URL is self-hosted.
     """
 
     DEFAULT_MODEL = "gpt-4o"
@@ -1962,8 +1970,10 @@ class OpenAIProvider(LLMProvider):
         fallback: tuple[str, str, str] | None = None,
         free_route: bool = False,
         max_retries: int | None = None,
+        server_paid_routes: tuple[str, ...] = (),
     ):
         self._timeout = timeout if timeout is not None else _DEFAULT_SDK_TIMEOUT_SECONDS
+        self._server_paid_routes = frozenset(url for url in server_paid_routes if url)
         client_kwargs: dict[str, Any] = {
             "api_key": api_key,
             "timeout": self._timeout,
@@ -1988,9 +1998,10 @@ class OpenAIProvider(LLMProvider):
         # ``moonshotai/Kimi-K3``) draw org credits, so they stay priced and
         # capped; only the user is not billed.
         self._free_route = free_route
+        route_kind = self._route_kind(resolved_base)
         self._usage = UsageTracker(
-            self._model, billed=self._is_billed_route(resolved_base),
-            billed_to_user=not free_route, route=resolved_base,
+            self._model, billed=route_kind == "vendor",
+            billed_to_user=not free_route, route=resolved_base, route_kind=route_kind,
         )
         # Ordered fallback chain, used when the primary endpoint stays
         # unavailable past the retry budget. The switch is sticky for the run so
@@ -2047,10 +2058,13 @@ class OpenAIProvider(LLMProvider):
             return
         kwargs["extra_body"] = {**kwargs.get("extra_body", {}), "prompt_cache_key": self._prompt_cache_key}
 
-    def _is_billed_route(self, base_url: str | None) -> bool:
-        """Paid vendor API rather than a gateway / self-hosted endpoint."""
-        return (self._PAID_VENDOR or not base_url
-                or _is_official_openai_base_url(base_url))
+    def _route_kind(self, base_url: str | None) -> str:
+        """Who pays for calls to ``base_url``: ``besser.llm.pricing.ROUTE_KINDS``."""
+        if self._PAID_VENDOR or not base_url or _is_official_openai_base_url(base_url):
+            return "vendor"
+        if base_url in self._server_paid_routes:
+            return "server_paid_gateway"
+        return "self_hosted"
 
     def _has_fallback(self) -> bool:
         return self._fallback_step < len(self._fallback_chain)
@@ -2109,7 +2123,8 @@ class OpenAIProvider(LLMProvider):
             else "key_rejected" if past_endpoint is not None
             else "unavailable"
         )
-        self._usage.reprice(fb_model, self._is_billed_route(base_url), base_url, self.fallback_reason)
+        route_kind = self._route_kind(base_url)
+        self._usage.reprice(fb_model, route_kind == "vendor", base_url, self.fallback_reason, route_kind=route_kind)
         self._on_fallback = True
         return True
 
@@ -2850,6 +2865,17 @@ def _resolve_free_fallback_chain(chosen: str) -> list[tuple[str, str, str]]:
     return chain
 
 
+def _free_cloud_routes() -> tuple[str, ...]:
+    """The keyless tier's cloud endpoints (primary and secondary), which the server pays a gateway for.
+
+    The self-hosted ``BESSER_FREE_LLM_FALLBACK_*`` endpoint is left out: it is
+    the server's own hardware, so its models keep the self-hosted pricing.
+    """
+    settings = AgentSettings()
+    secondary = _resolve_free_secondary_config(settings)
+    return (settings.free_llm_base_url.strip(), secondary[0] if secondary else "")
+
+
 def free_pilot_model() -> str:
     """The keyless model a research-study session should default to, or ``""``.
 
@@ -3066,6 +3092,7 @@ def create_llm_client(
             base_url=sp_base_url,
             default_headers={"Authorization": f"Bearer {sp_token}"},
             fallback=_resolve_free_fallback_config(),
+            server_paid_routes=(sp_base_url,),
             **kwargs,
         )
 
@@ -3109,6 +3136,7 @@ def create_llm_client(
                 # A cloud endpoint like the primary, so it keeps the full chain.
                 fallback=_resolve_free_fallback_chain(secondary),
                 free_route=True,
+                server_paid_routes=_free_cloud_routes(),
                 **kwargs,
             )
         # An alt model rides the primary endpoint's credentials unchanged (same
@@ -3127,6 +3155,7 @@ def create_llm_client(
             # and sheds requests the same way, so it needs the chain too.
             fallback=_resolve_free_fallback_chain(chosen),
             free_route=True,
+            server_paid_routes=_free_cloud_routes(),
             **kwargs,
         )
     if provider in DEFAULT_MODELS:
@@ -3166,7 +3195,7 @@ def create_llm_client(
         return OpenAIProvider(
             api_key=api_key,
             model=model or load_model_catalog().default_model(provider),
-            base_url=gateway_url, **kwargs,
+            base_url=gateway_url, server_paid_routes=(gateway_url,), **kwargs,
         )
     raise ValueError(
         f"Unknown provider: {provider!r}. Supported providers: "

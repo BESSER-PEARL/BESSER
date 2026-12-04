@@ -1,8 +1,12 @@
 """Validation findings and severity policy shared by the agent and probes."""
 
+import logging
+import os
 import re as _re
 from dataclasses import dataclass
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -79,8 +83,15 @@ REQUIREMENT_UNSUPPORTED = "requirement unsupported:"
 
 
 def is_not_confirmed(issue) -> bool:
-    """A finding (or its message) that says a check reached no conclusion."""
-    return str(getattr(issue, "message", issue)).strip().lower().startswith(NOT_CONFIRMED_PREFIXES)
+    """A finding (or its message) that says a check reached no conclusion.
+
+    Fail closed: a message of no known shape (``is_known_finding``) is one too, unless it was
+    stored as a blocker (then ``blockerCount`` counts it, and it is not counted twice).
+    """
+    message = str(getattr(issue, "message", issue)).strip().lower()
+    if message.startswith(NOT_CONFIRMED_PREFIXES):
+        return True
+    return getattr(issue, "severity", None) != "blocker" and not is_known_finding(message)
 
 
 # Findings that do not show the app fails to work. The not-confirmed ones are no
@@ -386,16 +397,66 @@ _RUFF_LINE_RE = _re.compile(r"\b([EWFCNI]\d{2,4})\b")
 # and the same for cargo / kotlinc (see toolchain.py).
 _TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc) \[[^\]]*\]): \(\+\d+ more ")
 
+# Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
+_WARNING_PREFIXES = (
+    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
+    "endpoint coherence:", "entity coverage:", "frontend dependency:", "open account writes:",
+    "possibly missing module:", "reported-failure:", "requirement not provable:",
+    "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
+    # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.
+    "requirement changed by an earlier message:", "requirement changed by your newest message:",
+    "requirement still open from the previous run:",
+    # validate_app's label on a finding it shows the model but does not refuse (orchestrator.py).
+    "advisory, not a blocker:",
+)
+# Every finding shape ``_classify_issue`` has a row for (lower case). A message none opens and
+# no marker is in is unknown: counted not confirmed in production, an error under pytest, so a
+# new prefix cannot ship unclassified. Checked against the validator modules' prefixes by
+# tests/spec_driven_agent/test_finding_default.py.
+KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
+    "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
+    "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
+    "screen:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "missing module:", "mapper config:", "application startup:", "python contract:",
+    "api scenario:", "runtime gate:", "requirement:", "requirement partial:", REQUIREMENT_UNSUPPORTED,
+    "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
+    "read contract:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "tsc ",
+) + _WARNING_PREFIXES
+_KNOWN_FINDING_MARKERS = ("but it doesn't exist",)
+
+
+class UnclassifiedFinding(ValueError):
+    """A finding of no known shape, raised under pytest (``PYTEST_CURRENT_TEST``)."""
+
+
+def is_known_finding(message: str) -> bool:
+    """Whether ``_classify_issue`` has a row for ``message`` (``KNOWN_FINDING_PREFIXES``)."""
+    lower = message.strip().lower()
+    return lower.startswith(KNOWN_FINDING_PREFIXES) or any(marker in lower for marker in _KNOWN_FINDING_MARKERS)
+
+
+def _unclassified_finding(text: str) -> ValidationIssue:
+    """Fail closed on an unknown shape: a warning ``is_not_confirmed`` counts; raises under pytest."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise UnclassifiedFinding(
+            f"unclassified finding {text[:200]!r}: add its prefix to KNOWN_FINDING_PREFIXES and a row "
+            "to _classify_issue in besser/spec_driven_agent/validation/issues.py")
+    logger.warning("unclassified finding, counted not confirmed: %s", text[:200])
+    return ValidationIssue("warning", text)
+
 
 def _classify_issue(message: str) -> ValidationIssue:
     """Map a raw issue string to a ``ValidationIssue`` with severity.
 
     Heuristics keyed on the prefix our validators produce so the
-    classification is stable as new validators are added.
+    classification is stable as new validators are added. A prefix no row
+    knows is not a quiet warning: see ``_unclassified_finding``.
     """
     text = message.strip()
     lower = text.lower()
 
+    if not is_known_finding(text):
+        return _unclassified_finding(text)
     if lower.startswith(NOT_CONFIRMED_PREFIXES):
         return ValidationIssue("warning", text)
     # Could not check either, but an authorized dependency install settles it and
@@ -441,7 +502,7 @@ def _classify_issue(message: str) -> ValidationIssue:
     # declared id types / server-owned fields, or fakes success for an
     # unimplemented method. High-precision patterns only (see
     # contract_checks.py); the fuzzy ones carry an "(advisory)" prefix
-    # and fall through to the default warning below.
+    # and fall through to the plain warnings below.
     if lower.startswith("data contract:"):
         return ValidationIssue("blocker", text)
     # The backend's ORM / schemas disagree with a model change made since the
@@ -528,5 +589,5 @@ def _classify_issue(message: str) -> ValidationIssue:
     if text.startswith("tsc "):
         return ValidationIssue("warning", text)
 
-    # Unknown shape → conservative default: warning.
+    # The plain warnings (``_WARNING_PREFIXES``); an unknown shape was handled at the top.
     return ValidationIssue("warning", text)

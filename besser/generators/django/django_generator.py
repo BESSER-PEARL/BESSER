@@ -18,6 +18,7 @@ from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.generators.structural_utils import normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment, trace_source
+from besser.utilities.subprocess_env import safe_subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -732,9 +733,11 @@ JAZZMIN_SETTINGS = {{
                     )
                 shutil.rmtree(project_dir)
 
-            # startapp imports the new settings module; keep its .pyc files
-            # out of the generated tree.
-            subprocess_env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+            # The children get an allowlisted environment, never the server's
+            # secrets (provider keys, OAuth secrets). It also sets
+            # PYTHONDONTWRITEBYTECODE: startapp imports the new settings
+            # module; keep its .pyc files out of the generated tree.
+            subprocess_env = safe_subprocess_env()
             # `python -m django` is django-admin run by this interpreter, so it
             # works when the environment's scripts directory is not on PATH.
             if importlib.util.find_spec('django') is None:

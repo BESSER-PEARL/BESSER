@@ -10,6 +10,7 @@ pool down.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 
 import httpx
@@ -33,6 +34,14 @@ def quiet_lifespan(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "llm_run_store_path", str(tmp_path / "runs.sqlite3"))
     monkeypatch.setattr(get_settings(), "oauth_sessions_path", str(tmp_path / "oauth_states.enc"))
     monkeypatch.setattr(get_settings(), "user_tokens_path", str(tmp_path / "user_tokens.enc"))
+
+
+@contextlib.asynccontextmanager
+async def _lifespan_with_own_store(app: FastAPI, store_path):
+    """``app``'s lifespan on a run store of its own: two openers of one store file are refused."""
+    get_settings().llm_run_store_path = str(store_path)  # quiet_lifespan restores the original
+    async with app.router.lifespan_context(app):
+        yield
 
 
 def _spec_driven_app() -> FastAPI:
@@ -61,7 +70,7 @@ def test_lifespan_builds_the_runtime_and_shuts_its_pool_down(quiet_lifespan):
         runtime.durable_runs.store.close()
 
 
-def test_two_apps_do_not_share_runs_or_slots(quiet_lifespan):
+def test_two_apps_do_not_share_runs_or_slots(quiet_lifespan, tmp_path):
     first, second = _spec_driven_app(), _spec_driven_app()
     run_id = "c" * 32
 
@@ -72,7 +81,8 @@ def test_two_apps_do_not_share_runs_or_slots(quiet_lifespan):
         return response.json()["status"]
 
     async def scenario():
-        async with first.router.lifespan_context(first), second.router.lifespan_context(second):
+        async with _lifespan_with_own_store(first, tmp_path / "first.sqlite3"), \
+                _lifespan_with_own_store(second, tmp_path / "second.sqlite3"):
             one, two = first.state.spec_driven, second.state.spec_driven
             event = await one.active_runs.reserve(run_id)
             while one.slots.try_acquire():
@@ -98,7 +108,8 @@ def test_two_apps_do_not_share_sign_in_simulator_or_import_state(quiet_lifespan,
     first, second = _spec_driven_app(), _spec_driven_app()
 
     async def scenario():
-        async with first.router.lifespan_context(first), second.router.lifespan_context(second):
+        async with _lifespan_with_own_store(first, tmp_path / "first.sqlite3"), \
+                _lifespan_with_own_store(second, tmp_path / "second.sqlite3"):
             one, two = first.state, second.state
             while one.kg_consistency_slots.acquire(blocking=False):
                 pass

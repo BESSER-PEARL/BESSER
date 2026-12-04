@@ -331,6 +331,9 @@ MAX_COMMAND_TIMEOUT = 600
 _SANDBOX_REFUSAL = (
     "Refused: the shell sandbox is unavailable on this server, so this command was not run."
 )
+# ``cause`` of a refusal the server, not the model, is responsible for (no sandbox, a required
+# toolchain not installed). The loop guards step over it; a refusal without ``cause`` is the model's.
+HARNESS_CAUSE = "harness"
 
 # 1:1 typographic → ASCII map used by modify_file's fallback matching.
 # Models routinely type an ASCII apostrophe/quote/dash where the file has
@@ -2489,7 +2492,8 @@ class ToolExecutor:
             )
             generator.generate()
         except ImportError as exc:
-            return {"status": "error", "error": f"PyTorch is not installed in this environment ({exc})."}
+            return {"status": "error", "error": f"PyTorch is not installed in this environment ({exc}).",
+                    "cause": HARNESS_CAUSE}
         except Exception as exc:
             return {"status": "error", "error": f"PyTorch generation failed: {exc}"}
         return {"status": "ok", "files": self._track_generated_files(out, "generate_pytorch", generator)}
@@ -2513,7 +2517,8 @@ class ToolExecutor:
             )
             generator.generate()
         except ImportError as exc:
-            return {"status": "error", "error": f"TensorFlow is not installed in this environment ({exc})."}
+            return {"status": "error", "error": f"TensorFlow is not installed in this environment ({exc}).",
+                    "cause": HARNESS_CAUSE}
         except Exception as exc:
             return {"status": "error", "error": f"TensorFlow generation failed: {exc}"}
         return {"status": "ok", "files": self._track_generated_files(out, "generate_tensorflow", generator)}
@@ -3942,6 +3947,7 @@ class ToolExecutor:
             logger.error("run_command refused, sandbox unavailable: %s", exc)
             return {
                 "error": _SANDBOX_REFUSAL,
+                "cause": HARNESS_CAUSE,
                 "command": command,
                 "exit_code": None,
                 "success": False,

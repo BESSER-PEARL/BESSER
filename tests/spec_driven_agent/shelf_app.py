@@ -1,5 +1,6 @@
 """The Book/Library FastAPI app the #659 regeneration tests generate and change."""
 import json
+from pathlib import Path
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, DomainModel, IntegerType, Method, MethodImplementationType,
@@ -45,3 +46,50 @@ def generate_backend(workspace, model) -> None:
     """Run the backend generator into ``workspace`` the way Phase 1 does."""
     reply = json.loads(ToolExecutor(str(workspace), domain_model=model).execute(GENERATOR, {}))
     assert not reply.get("error"), reply
+
+
+# The Shelf comparison task's endpoints (benchmark_shelf.TASK). Declared on the app before the generated
+# routers are included, so /book/stats/ is not taken by /book/{book_id}/. SEED is the per-library map's start.
+_STATS_ROUTES = '''
+def _pages_per_library(database):
+    totals = SEED
+    for book in database.query(Book).filter(Book.library_id.isnot(None)).all():
+        totals[book.library.name] = totals.get(book.library.name, 0) + (book.pages or 0)
+    return totals
+
+
+@app.get("/book/stats/", tags=["Book"])
+def book_stats(database: Session = Depends(get_db)) -> dict:
+    return {"pages": sum(book.pages or 0 for book in database.query(Book).all())}
+
+
+@app.get("/shelf/stats/", tags=["Library"])
+def shelf_stats(database: Session = Depends(get_db)) -> dict:
+    return _pages_per_library(database)
+
+
+@app.get("/shelf/totals/", tags=["Library"])
+def shelf_totals(database: Session = Depends(get_db)) -> dict:
+    return _pages_per_library(database)
+
+
+'''
+_ROUTERS_ANCHOR = "app.include_router(library_router.router)\n"
+
+
+def _add_stats_routes(workspace, seed: str) -> None:
+    main = Path(workspace) / "backend" / "main_api.py"
+    text = main.read_text(encoding="utf-8")
+    assert text.count(_ROUTERS_ANCHOR) == 1, "the generated main_api.py changed: update the reference solution"
+    main.write_text(text.replace(_ROUTERS_ANCHOR, _STATS_ROUTES.replace("SEED", seed) + _ROUTERS_ANCHOR),
+                    encoding="utf-8")
+
+
+def apply_reference(workspace) -> None:
+    """Edit a prepared Shelf starter so that it satisfies the task: every library listed, empty ones with 0."""
+    _add_stats_routes(workspace, "{library.name: 0 for library in database.query(Library).all()}")
+
+
+def apply_omitting_empty_libraries(workspace) -> None:
+    """A plausible wrong solution: the per-library maps are built from books only, so empty libraries are missing."""
+    _add_stats_routes(workspace, "{}")

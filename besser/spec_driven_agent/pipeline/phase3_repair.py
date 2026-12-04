@@ -1434,6 +1434,12 @@ class Phase3RepairMixin:
             self._trace.write(EVENT_TURN_START, turn=self.total_turns, phase="phase3_fix")
             # Same compaction as Phase 2; the compacted history opens with the attempt's brief.
             messages = self._maybe_compact(messages, prefix_tokens=prefix_tokens, brief=brief)
+            # The repair call is not streamed and can wait minutes for a reply: say so on the
+            # run card once per later turn (a recovery retry inside the turn adds no step).
+            # Turn 1 keeps the attempt's "fixing N blockers" step, which the card would otherwise
+            # replace at once, since it shows only the latest step.
+            if turn > 1:
+                self._report_round_step(f"waiting for the model's repair reply (fix turn {turn})")
             try:
                 response, messages = self._infer_with_recovery(
                     messages,

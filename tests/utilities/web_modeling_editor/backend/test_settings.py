@@ -161,6 +161,8 @@ ROWS = [
     ("llm_run_store_path", "BESSER_LLM_RUN_STORE_PATH", None,
      _old_run_store_path,
      lambda s: s.llm_run_store_path or os.path.join(tempfile.gettempdir(), "x.db")),
+    ("llm_tier_switch_file", "BESSER_LLM_TIER_SWITCH_FILE", None,
+     lambda: _env_path("BESSER_LLM_TIER_SWITCH_FILE"), lambda s: s.llm_tier_switch_file),
     ("llm_enable_tracing", "BESSER_LLM_ENABLE_TRACING", True,
      lambda: _env_bool("BESSER_LLM_ENABLE_TRACING", True), lambda s: s.llm_enable_tracing),
     ("llm_enable_checkpointing", "BESSER_LLM_ENABLE_CHECKPOINTING", True,

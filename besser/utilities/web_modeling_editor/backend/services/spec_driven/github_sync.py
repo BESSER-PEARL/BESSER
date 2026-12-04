@@ -28,6 +28,7 @@ from typing import Optional
 import httpx
 import pygit2
 
+from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
 from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
@@ -871,6 +872,22 @@ def _ai_reading_provider(req: ImportGitHubRunRequest) -> str:
     return SPONSORED_PROVIDER if demo else FREE_TIER_PROVIDER
 
 
+class _AIReading:
+    """One import's AI reading, run in a worker thread under its own deadline.
+
+    The deadline has no time cap (the import bounds the wait); its ``cancel()``
+    stops the model call at the socket, so a reading the import stopped waiting
+    for does not keep spending on the server-paid tier.
+    """
+
+    def __init__(self):
+        self.deadline = Deadline(lambda: None)
+
+    @under_deadline
+    def propose(self, extract_dir, analysis, provider):
+        return propose_model_with_ai(extract_dir, analysis, provider)
+
+
 async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_analysis, owner, repo):
     """``(model, analysis, message)`` from the AI fallback reader; the message explains a missing model.
 
@@ -884,11 +901,12 @@ async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_anal
         logger.warning("import-github-run: no readable data classes in %s/%s and no %s model "
                        "for an AI reading", owner, repo, provider)
         return None, code_analysis, _AI_READING_UNAVAILABLE
-    # A copy: a timed-out reading keeps running in its thread and must not mark this response.
+    # A copy: a timed-out reading ends in its thread after this returns and must not mark this response.
     ai_analysis = dataclasses.replace(code_analysis)
+    reading = _AIReading()
     try:
         model = await asyncio.wait_for(
-            asyncio.to_thread(propose_model_with_ai, extract_dir, ai_analysis, provider),
+            asyncio.to_thread(reading.propose, extract_dir, ai_analysis, provider),
             timeout=AI_READ_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
@@ -898,6 +916,9 @@ async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_anal
     except Exception:
         logger.warning("import-github-run: AI reading of %s/%s failed", owner, repo, exc_info=True)
         model = None
+    finally:
+        # A timeout or a cancelled request leaves the thread running: stop its model call.
+        reading.deadline.cancel()
     if model is None:
         return None, code_analysis, (
             "This repo has no data classes BESSER can read directly, and the AI model "

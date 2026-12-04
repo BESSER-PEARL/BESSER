@@ -62,6 +62,7 @@ from besser.spec_driven_agent.execution.process import (
     MAX_CAPTURE_BYTES,
     CommandStopped,
     _safe_subprocess_env,
+    apply_child_limits,
     decode_output,
     run_bounded,
 )
@@ -371,12 +372,14 @@ class _SessionProcess:
             # The supervisor's argv ends the plan; its extra arg is the network wait.
             argv = [argv[0], "--info-fd", str(info_w), *argv[1:], str(NETWORK_WAIT_SECONDS)]
         try:
+            # The OOM score and rlimits set here are inherited by the supervisor and
+            # every command it starts, so the supervisor's own spawn needs no preexec.
             self.proc = _spawn(lambda: subprocess.Popen(
                 argv, cwd=cwd, env=_safe_subprocess_env(), stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=self._stderr, start_new_session=True,
-                pass_fds=() if info_w is None else (info_w,),
+                pass_fds=() if info_w is None else (info_w,), preexec_fn=apply_child_limits,
             ))
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             self._stderr.close()
             if info_r is not None:
                 os.close(info_r)

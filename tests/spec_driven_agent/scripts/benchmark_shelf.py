@@ -22,6 +22,7 @@ from unittest.mock import patch
 import httpx
 
 from besser.spec_driven_agent.agent import compaction
+from besser.spec_driven_agent.outcome import RunOutcome
 from besser.spec_driven_agent.pipeline import orchestrator
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.state.tracing import TRACE_FILENAME
@@ -162,6 +163,7 @@ def measure(provider: str, workspace: Path, reject_context: bool = False, varian
     agent.orchestrator = orch
     with offline_context():
         orch.run(REQUEST)
+    outcome = orch.run_outcome()
     run_seconds = time.monotonic() - started
     scenario = score_workspace(workspace)
     end_to_end_seconds = time.monotonic() - started
@@ -173,14 +175,14 @@ def measure(provider: str, workspace: Path, reject_context: bool = False, varian
         "overflow": overflow, "requests": len(transport.requests) + overflow.get("rejections", 0),
         "request_chars": overflow.get("rejections", 0) * overflow.get("rejected_chars", 0) + sum(
             sum(request_chars(r.kwargs).values()) for r in transport.requests),
-        "tool_calls": orch._tool_calls_executed(), "compactions": orch._compaction_count,
-        "repair_requests": len(agent.sent["phase3"]), "phase2_stop": orch._phase2_stop_reason,
+        "tool_calls": outcome.tool_calls, "compactions": outcome.compactions,
+        "repair_requests": len(agent.sent["phase3"]), "phase2_stop": outcome.stop,
         "loop_tool_seconds": sum(turn.tool_seconds for turn in trace.turns),
         "fixture_usage": {key: fixture_usage[key] for key in (
             "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "estimated_cost_usd")},
         "api_acceptance": scenario["status"], "diagnostics": scenario.get("assertion_failures") or scenario.get("error"),
-        "validation_warnings": [i.message for i in orch._validation_issues if i.severity == "warning"],
-        "blockers": [i.message for i in orch._validation_issues if i.severity == "blocker"],
+        "validation_warnings": [i.message for i in outcome.findings if i.severity == "warning"],
+        "blockers": [i.message for i in outcome.findings if i.severity == "blocker"],
     }
 
 
@@ -225,14 +227,14 @@ def cost_of(usage: dict) -> tuple[float, str]:
     return usage.get("estimated_cost_usd") or 0.0, "estimated"
 
 
-def run_outcome(orch, *, wall_seconds: float, max_usd: float, max_runtime: float, cost: float) -> str:
+def run_outcome(outcome: RunOutcome, *, wall_seconds: float, max_usd: float, max_runtime: float,
+                cost: float) -> str:
     """The run's outcome as the product derives it: ``RunFacts.stop`` fed the way the runner feeds it."""
-    stop_reason = getattr(orch, "_phase2_stop_reason", "completed")
-    exited_cleanly = bool(getattr(orch, "_phase2_exited_cleanly", True)) or stop_reason == "validation_required"
-    issues = getattr(orch, "_validation_issues", None) or []
-    unfixed = [getattr(i, "message", str(i)) for i in issues if is_completion_issue(i)]
+    stop_reason = outcome.stop
+    exited_cleanly = outcome.phase2_clean or stop_reason == "validation_required"
+    unfixed = [getattr(i, "message", str(i)) for i in outcome.findings if is_completion_issue(i)]
     cap_breach = cost > max_usd or wall_seconds > max_runtime
-    gaps = orch.verification_gaps() if callable(getattr(orch, "verification_gaps", None)) else []
+    gaps = outcome.gaps
     facts = RunFacts()
     facts.stop(stop_reason=stop_reason, cancelled=False, cap_breach=cap_breach, timed_out=wall_seconds > max_runtime,
                incomplete=(not exited_cleanly) or bool(unresolved_defects(unfixed)) or cap_breach,
@@ -289,7 +291,7 @@ def live_run(task_name, provider, model, repetition, *, key, max_usd, max_turns,
             if first_event is None:
                 first_event = time.monotonic() - started
 
-        orch = client = None
+        orch = client = outcome = None
         try:
             client = client_factory(provider=provider, api_key=key, model=model)
             record["model"] = getattr(client, "model", None) or record["model"]
@@ -301,16 +303,19 @@ def live_run(task_name, provider, model, repetition, *, key, max_usd, max_turns,
             if after_build:
                 after_build(orch)
             orch.run(task.text)
-            record["phase2_stop"] = orch._phase2_stop_reason
+            outcome = orch.run_outcome()
+            record["phase2_stop"] = outcome.stop
         except Exception as error:  # a provider or harness failure is a result of this run, not of the session
             record["outcome"] = "error"
             record["error"] = f"{type(error).__name__}: {str(error).replace(key, '[REDACTED]')}"[:500]
+        if outcome is None and orch is not None:  # the run raised: what it left behind
+            outcome = orch.run_outcome()
         record["wall_seconds"] = time.monotonic() - started
         record["first_progress_seconds"] = first_event
         usage = client.usage.summary() if client is not None else {}
         record["cost_usd"], record["cost_basis"] = cost_of(usage)
         if "outcome" not in record:
-            record["outcome"] = run_outcome(orch, wall_seconds=record["wall_seconds"], max_usd=max_usd,
+            record["outcome"] = run_outcome(outcome, wall_seconds=record["wall_seconds"], max_usd=max_usd,
                                             max_runtime=timeout_seconds or orch.max_runtime_seconds,
                                             cost=record["cost_usd"])
         scored = time.monotonic()
@@ -322,16 +327,17 @@ def live_run(task_name, provider, model, repetition, *, key, max_usd, max_turns,
         record["accepted"] = scenario.get("status") == "passed"
         if not record["accepted"]:
             record["scorer_diagnostics"] = scenario.get("assertion_failures") or scenario.get("error") or scenario
-        warnings = [i.message for i in getattr(orch, "_validation_issues", []) if i.severity == "warning"]
-        blockers = [i.message for i in getattr(orch, "_validation_issues", []) if i.severity == "blocker"]
+        findings = outcome.findings if outcome else ()
+        warnings = [i.message for i in findings if i.severity == "warning"]
+        blockers = [i.message for i in findings if i.severity == "blocker"]
         record.update(
-            phase3_exit=getattr(orch, "_phase3_exit_reason", None),
+            phase3_exit=outcome.phase3_exit if outcome else None,
             validation_warnings=warnings, blockers=blockers,
             blocker_count=len(blockers), warning_count=len(warnings),
             provider_requests=usage.get("api_calls", 0),
-            tool_calls=orch._tool_calls_executed() if orch else 0,
+            tool_calls=outcome.tool_calls if outcome else 0,
             tool_seconds=sum(t.tool_seconds for run in _runs(workspace) for t in run.turns),
-            compactions=getattr(orch, "_compaction_count", 0),
+            compactions=outcome.compactions if outcome else 0,
             input_tokens=usage.get("input_tokens", 0), output_tokens=usage.get("output_tokens", 0),
             cache_read_tokens=usage.get("cache_read_tokens", 0), cache_creation_tokens=usage.get("cache_creation_tokens", 0),
             **trace_counts(workspace), **edit_metrics(workspace))

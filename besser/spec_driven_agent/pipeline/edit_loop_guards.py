@@ -22,6 +22,10 @@ from besser.spec_driven_agent.pipeline.constants import _EDIT_TOOLS
 
 logger = logging.getLogger(__name__)
 
+# Tool calls in a row the server could not run (``cause: harness``) before Phase 2 stops:
+# one may be a transient start failure, three is a server that cannot run the tool.
+_HARNESS_REFUSAL_STOP_AT = 3
+
 
 class EditLoopGuardsMixin:
     """_apply_edit_loop_guards and friends; see the module docstring."""
@@ -103,6 +107,17 @@ class EditLoopGuardsMixin:
         logger.warning("Repeat rejection on %s (%d): %s", path, seen, text[:80])
         messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         return False
+
+    def _stop_phase2_if_harness_unavailable(self) -> bool:
+        """End Phase 2 once ``_HARNESS_REFUSAL_STOP_AT`` calls in a row were refused by the
+        server, not the model: no prompt fixes a missing sandbox, so more turns only spend."""
+        if self._harness_refusals_in_a_row < _HARNESS_REFUSAL_STOP_AT:
+            return False
+        logger.warning("Phase 2: %d tool calls in a row could not run on this server; stopping",
+                       self._harness_refusals_in_a_row)
+        self._phase2_stop_reason = "harness_unavailable"
+        self._phase2_stop_detail = f"{self._harness_refusals_in_a_row} harness refusals in a row"
+        return True
 
     def _is_stuck(self) -> bool:
         recent = self._recent_tool_calls[-self._LOOP_THRESHOLD:]

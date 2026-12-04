@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
+import re
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -29,6 +31,49 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
 
 logger = logging.getLogger(__name__)
+
+#: What the kill-switch file can switch off: the keyless tiers (a request's ``provider``) and the shell.
+SWITCHABLE_TIERS = frozenset({"free", "sponsored", "shell"})
+#: The kill-switch file's name next to the run store, when ``BESSER_LLM_TIER_SWITCH_FILE`` is unset.
+TIER_SWITCH_FILE_NAME = "besser_tiers_off"
+# A list of three names fits in far less; a bigger file is not one an operator wrote.
+_TIER_SWITCH_MAX_BYTES = 4096
+
+
+def tier_switch_path(settings: BackendSettings) -> str:
+    """``BESSER_LLM_TIER_SWITCH_FILE``, or ``besser_tiers_off`` in the run store's directory."""
+    return settings.llm_tier_switch_file or os.path.join(
+        os.path.dirname(default_store_path(settings)), TIER_SWITCH_FILE_NAME)
+
+
+def switched_off_tiers(settings: BackendSettings) -> frozenset[str]:
+    """The tiers the kill-switch file switches off, read now (never cached).
+
+    No file: none. The file lists tier names separated by whitespace or commas.
+    A file that cannot be read or holds anything else switches every tier off
+    (fail closed); the error log names the path, never the content.
+    """
+    path = tier_switch_path(settings)
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(_TIER_SWITCH_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return frozenset()
+    except OSError as exc:
+        logger.error("Tier switch file %s is unreadable (%s); every tier is switched off",
+                     path, type(exc).__name__)
+        return SWITCHABLE_TIERS
+    try:
+        names = frozenset(re.split(r"[\s,]+", raw.decode("utf-8").strip())) - {""}
+    except UnicodeDecodeError:
+        names = frozenset({"?"})
+    if len(raw) > _TIER_SWITCH_MAX_BYTES or not names <= SWITCHABLE_TIERS:
+        logger.error("Tier switch file %s is malformed (allowed names: %s); every tier is switched off",
+                     path, ", ".join(sorted(SWITCHABLE_TIERS)))
+        return SWITCHABLE_TIERS
+    if names:
+        logger.info("Tier switch file switches off: %s", ", ".join(sorted(names)))
+    return names
 
 
 class RunSlots:

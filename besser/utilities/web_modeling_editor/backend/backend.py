@@ -23,6 +23,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response as StarletteResponse
 
 from besser.llm.catalog import load_model_catalog
+from besser.spec_driven_agent.execution.sandbox import sandbox_selftest_error, sandbox_supported_platform
+from besser.spec_driven_agent.settings import AgentSettings
 from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.web_modeling_editor.backend.middleware import setup_middleware
 
@@ -224,8 +226,9 @@ async def lifespan(app: FastAPI):
     log_text2speech_environment(logger)
 
     # Run an immediate cleanup of stale temp files left from previous runs,
-    # then schedule a background task that repeats every hour.
-    cleanup_old_temp_files()
+    # then schedule a background task that repeats every hour. In a thread:
+    # walking and deleting on a slow disk must not hold the event loop.
+    await asyncio.to_thread(cleanup_old_temp_files)
     cleanup_task = schedule_cleanup()
 
     # Routes reach this state through the dependencies in dependencies.py.
@@ -353,11 +356,34 @@ async def generation_error_handler(request, exc):
     return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
-# Health check endpoint
+def _sandbox_is_mandatory() -> bool:
+    """Same decision as ``sandboxed_command()``: elsewhere shell commands run unconfined by design."""
+    policy = (AgentSettings().llm_shell_sandbox or "auto").strip().lower()
+    return sandbox_supported_platform() and policy != "off"
+
+
+def _unavailable_reason() -> Optional[str]:
+    """Why this process cannot serve its work, or ``None``; for the log, never the response."""
+    if get_settings().llm_enable_shell_tools and _sandbox_is_mandatory():
+        sandbox_error = sandbox_selftest_error()
+        if sandbox_error:
+            return f"shell tools are enabled but the sandbox cannot start: {sandbox_error}"
+    runtime = getattr(app.state, "spec_driven", None)
+    if runtime is None or not runtime.durable_runs.store.writable():
+        return "the spec-driven run store cannot be written"
+    return None
+
+
+# Health check endpoint. The public body is the status alone; the reason is logged.
+# (The docstring is the OpenAPI description, pinned by .github/scripts/check_openapi.py.)
 @app.get("/health")
 async def health_check():
     """Simple health check for load balancers and monitoring."""
     logger.debug("Health check requested")
+    reason = await asyncio.to_thread(_unavailable_reason)
+    if reason:
+        logger.warning("Health check: unavailable, %s", reason)
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
     return {"status": "ok"}
 
 

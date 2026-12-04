@@ -714,7 +714,9 @@ Findings are classified into three severities:
        and ``kotlinc``, which are counts, not defects. The lint selects no
        cosmetic rule, so no ``ruff`` finding is ``style``.
    * - ``warning``
-     - Everything else, including endpoint-coherence findings (report-only for
+     - Every other prefix the classifier knows (``KNOWN_FINDING_PREFIXES`` in
+       ``validation/issues.py``; a prefix it does not know is not confirmed, below),
+       including endpoint-coherence findings (report-only for
        now), ``task unverified:`` (a checklist item nothing closed: no
        passing check and no ``task_list`` done, or the model recorded it as
        ``blocked``, whose reason is shown; the finding says whether the files
@@ -795,7 +797,16 @@ severity a finding was built or stored with:
   passed on the previous version and fails now (see
   :ref:`modifying a previous run <spec-driven-modify-mode>` and
   :ref:`the recipe <spec-driven-recipe-size>`): not this run's to repair, and
-  the app is not verified while they are open.
+  the app is not verified while they are open;
+- a finding whose prefix the classifier does not know (none of
+  ``KNOWN_FINDING_PREFIXES`` in ``validation/issues.py``, and no ``... but it
+  doesn't exist``): a ``warning``, logged at warning level, counted in
+  ``notConfirmedCount`` rather than passing as a plain warning that counts
+  nowhere. One stored as a ``blocker`` stays a blocker. Under pytest it raises
+  ``UnclassifiedFinding`` instead, so a new prefix cannot ship unclassified:
+  give it a row in ``_classify_issue`` and an entry in that tuple;
+  ``tests/spec_driven_agent/test_finding_default.py`` checks every prefix of the
+  validator modules (``fixtures/calibration/finding_prefixes.json``) is one.
 
 ``requirement unsupported:`` is the judge saying implemented while the verifier
 found the cited code does not do it: every line it cites was found whole and none

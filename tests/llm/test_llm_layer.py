@@ -97,8 +97,12 @@ def test_a_client_error_is_not_retried(server):
 
 @pytest.fixture
 def sleeps(monkeypatch):
+    from besser.llm import retry
+
     waits = []
     monkeypatch.setattr(time, "sleep", waits.append)
+    # The backoff's +/-20% jitter at its midpoint, so the recorded waits are exact.
+    monkeypatch.setattr(retry, "_uniform", lambda low, high: 1.0)
     return waits
 
 
@@ -233,13 +237,15 @@ def test_an_http_date_retry_after_is_honoured_and_capped():
     assert retry.retry_after_seconds(_rate_limited({"retry-after": "soon"})) is None
 
 
-def test_a_retry_after_in_the_past_falls_back_to_exponential_backoff():
+def test_a_retry_after_in_the_past_falls_back_to_exponential_backoff(monkeypatch):
     """Clock skew puts an HTTP-date Retry-After in the past: it parsed to 0 s, so
     every retry went back to back. A zero hint is no hint."""
     from email.utils import format_datetime
     from datetime import datetime, timedelta, timezone
 
     from besser.llm import retry
+
+    monkeypatch.setattr(retry, "_uniform", lambda low, high: 1.0)  # both sides draw the same jitter
 
     past = format_datetime(datetime.now(timezone.utc) - timedelta(minutes=1), usegmt=True)
     for attempt in range(3):

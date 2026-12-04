@@ -94,10 +94,11 @@ PROVIDER_ERROR, INTERNAL_ERROR, CANCELLED = "provider error", "internal error", 
 STUCK, HANDED_OFF = "repeated edits did not land", "handed off to validation"
 OUTPUT_LIMIT = "output limit"
 CONTEXT_WINDOW = "context window"
+HARNESS_UNAVAILABLE = "harness unavailable"
 _STOP_REASONS = {"max_turns": TURN_LIMIT, "api_error": PROVIDER_ERROR, "cancelled": CANCELLED,
                  "cost_cap": COST_LIMIT, "timeout": TIME_LIMIT, "stuck_edit_loop": STUCK,
                  "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT,
-                 "context_window": CONTEXT_WINDOW}
+                 "context_window": CONTEXT_WINDOW, "harness_unavailable": HARNESS_UNAVAILABLE}
 
 # ``stop_message``: the run card's sentence for each way a run ends, without its variable parts.
 _STOP_MESSAGES = {
@@ -114,6 +115,9 @@ _STOP_MESSAGES = {
     CONTEXT_WINDOW: ("The next request did not fit the model's context window, so it was not sent and the "
                      "customization loop stopped before finishing every requested change. Use a model with "
                      "a larger context window, or a smaller diagram or request."),
+    HARNESS_UNAVAILABLE: ("The server could not run the agent's commands (its shell sandbox or a required "
+                          "toolchain is unavailable), so the customization loop stopped before finishing every "
+                          "requested change. This is a server fault, not the model's; try again later."),
 }
 _UNRESOLVED = ("The app was generated, but unresolved implementation or verification issues remain; "
                "it is not verified complete.")
@@ -342,7 +346,7 @@ class RunFacts:
             self.outcome = "cancelled"
         elif self.stopped_by in (TIME_LIMIT, COST_LIMIT, TURN_LIMIT):
             self.outcome = "budget_stop"
-        elif self.stopped_by in (PROVIDER_ERROR, INTERNAL_ERROR):
+        elif self.stopped_by in (PROVIDER_ERROR, INTERNAL_ERROR, HARNESS_UNAVAILABLE):
             self.outcome = "failed"
         else:
             self.outcome = ("completed_with_blockers" if incomplete or blocker_count

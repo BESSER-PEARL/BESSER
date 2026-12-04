@@ -369,7 +369,22 @@ Storage and lifecycle
 
 - ``BESSER_LLM_RUN_STORE_PATH`` -- Path of the SQLite durable-run store
   (default: ``besser_spec_driven_runs.sqlite3`` in the system temp directory).
-  Point it at a persistent volume so runs survive a container restart.
+  Point it at a persistent volume so runs survive a container restart. One
+  process at a time: a second process opening the same file fails at startup
+  (``RunStoreLocked``, lock file ``<path>.lock``).
+- ``BESSER_LLM_TIER_SWITCH_FILE`` -- The per-tier kill switch (default:
+  ``besser_tiers_off`` in the run store's directory, so a deploy that sets
+  ``BESSER_LLM_RUN_STORE_PATH`` needs no other change). The file is read at
+  every run start and resume, never cached. No file: every tier is on. The
+  file lists tier names separated by spaces, commas or new lines: ``free`` and
+  ``sponsored`` refuse a run on that keyless tier with ``503``, detail
+  ``{"code": "tier_disabled", "tier": "<tier>"}`` and a ``Retry-After``
+  header, before a concurrency slot is taken; ``shell`` starts new runs with
+  the shell tools off (a warning in the server log and in the run record's
+  ``warnings``). A file that cannot be read, or holds any other word, switches
+  all three off and logs an error. The switch only ever disables: it never
+  turns on what ``BESSER_LLM_ENABLE_SHELL_TOOLS`` or the tier configuration
+  leaves off. Runbook: :ref:`spec-driven-tier-kill-switch`.
 - ``BESSER_LLM_RUN_WORKSPACE_ROOT`` -- Persistent parent directory for run
   workspaces and checkpoints (default: the OS temp directory).
 - ``BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS`` (``30``) -- How long each run's

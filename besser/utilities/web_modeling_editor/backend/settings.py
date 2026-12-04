@@ -196,6 +196,11 @@ class BackendSettings(BaseSettings):
     llm_run_store_path: _AbsPath = Field(
         None, validation_alias="BESSER_LLM_RUN_STORE_PATH",
         description="SQLite file of the durable run store (unset: the system temp dir). Read per call.")
+    # Only ever disables: no content of the file turns a tier or the shell on.
+    llm_tier_switch_file: _AbsPath = Field(
+        None, validation_alias="BESSER_LLM_TIER_SWITCH_FILE",
+        description="Kill-switch file naming the tiers to switch off (free, sponsored, shell); its content "
+                    "is read at each run start and resume (unset: besser_tiers_off next to the run store).")
 
     # -- Spec-Driven Agent: feature flags ----------------------------------
     llm_enable_tracing: _Flag = Field(

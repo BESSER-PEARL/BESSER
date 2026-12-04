@@ -149,6 +149,24 @@ class Deadline:
                 self._on_cancel.remove(callback)
 
 
+class CostCapReached(DeadlineReached):
+    """An LLM call was not sent: the dollars left under its cost limit buy less than the
+    smallest reply. Not a cancel, so a repair attempt ends as on its own cost check."""
+
+    def __init__(self, reason: str, *, cap_spent: bool = True):
+        super().__init__(reason)
+        # False when only Phase 2's share is short, not the run's whole cap.
+        self.cap_spent = cap_spent
+
+
+def fit_max_tokens(usd_left: float, usd_per_mtok: float) -> "int | None":
+    """Output tokens ``usd_left`` buys at ``usd_per_mtok`` (USD per 1M output tokens);
+    None on a $0 rate, where the dollars do not bound the reply."""
+    if usd_per_mtok <= 0:
+        return None
+    return max(0, int(usd_left * 1_000_000 / usd_per_mtok))
+
+
 def current_deadline() -> "Deadline | None":
     """The deadline of the run this thread works for, or None outside a run."""
     return _current.get()

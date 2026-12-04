@@ -56,7 +56,11 @@ The state the spec-driven runs share lives in one ``SpecDrivenRuntime``
 - ``registry`` -- the ``SmartRunRegistry`` of finished runs awaiting download,
   push or a modify run;
 - ``durable_runs`` -- the ``DurableRunManager`` and its SQLite event store
-  (``BESSER_LLM_RUN_STORE_PATH``);
+  (``BESSER_LLM_RUN_STORE_PATH``). One process writes a store: opening it takes
+  an exclusive lock on ``<store>.lock``, and a second opener fails at startup
+  with ``RunStoreLocked`` instead of marking the first process's live runs
+  interrupted. The lock goes when the store closes or the process exits (on
+  Windows, which has no ``flock``, a warning is logged and nothing is locked);
 - ``slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS`` cap on runs and GitHub
   imports;
 - ``active_runs`` -- the cancel event of each live run;
@@ -500,7 +504,14 @@ These two are declared on the application itself rather than through a router,
 so the paths below are complete as written:
 
 - ``GET /health`` -- liveness probe for load balancers and monitoring. Note it
-  has **no** ``/besser_api`` prefix.
+  has **no** ``/besser_api`` prefix. It answers 200 ``{"status": "ok"}``, or
+  503 ``{"status": "unavailable"}`` when shell tools are enabled
+  (``BESSER_LLM_ENABLE_SHELL_TOOLS``), the sandbox is mandatory (Linux, with
+  ``BESSER_LLM_SHELL_SANDBOX`` not ``off``) and it cannot start, or when the
+  spec-driven run store cannot be written. Where shell commands run unconfined
+  by design (another platform, or the policy set to ``off``) a failing sandbox
+  selftest does not make it unavailable. The body carries the
+  status only; the reason is logged at warning level.
 - ``GET /besser_api/`` -- API root: API version, the running BESSER version
   (``besser_version``) and, when the Docker image was built with ``GIT_SHA``,
   its commit (``besser_build``), the list of supported generator keys, and a
@@ -823,10 +834,8 @@ testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 - ``POST /github/gist/create`` -- Share a model as a GitHub gist
 
 Every GitHub endpoint except the OAuth flow and logout reads the session from
-the ``X-GitHub-Session`` header, never from the URL. For one release,
-``/github/auth/status`` and the star endpoints still accept the deprecated
-``session_id`` query parameter when the header is absent (and logout when its
-body is), with a warning in the server log.
+the ``X-GitHub-Session`` header, never from the URL; a ``session_id`` query
+parameter is ignored, so a request carrying only that is unauthenticated.
 
 Every repository BESSER writes has one layout, defined in
 ``services/deployment/repo_model.py``: the model in ``buml/diagrams.json`` (a V2
@@ -1172,6 +1181,13 @@ durable-run storage paths -- are documented in one place, with the agent:
 :doc:`spec_driven_agent/configuration`. The caps, flags, run lifecycle and
 demo token are on ``BackendSettings``; the rest are on the agent's
 ``AgentSettings`` (``besser/spec_driven_agent/settings.py``).
+
+- ``BESSER_LLM_TIER_SWITCH_FILE`` (unset: ``besser_tiers_off`` next to the run
+  store) -- the per-tier kill switch: listing ``free``, ``sponsored`` and/or
+  ``shell`` in this file switches them off from the next run start or resume,
+  with no restart; a run on a switched-off keyless tier answers ``503``
+  (``{"code": "tier_disabled", "tier": ...}``, ``Retry-After``). Runbook:
+  :ref:`spec-driven-tier-kill-switch`.
 
 **Telemetry, research study mode (all optional):**
 

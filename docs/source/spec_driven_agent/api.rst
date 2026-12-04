@@ -118,7 +118,10 @@ Endpoints
        ``ai_reading_offered: true`` with a ``message`` offering the reading.
        A failed or timed-out reading falls back to the Pydantic or dataclass
        models when there are any, else returns no proposal and a
-       ``message``. A body carrying the valid demo secret (``demo_token``,
+       ``message``. A reading that times out (90 s), or whose request is
+       cancelled, has its model call closed at the connection rather than
+       left running on the server-paid tier.
+       A body carrying the valid demo secret (``demo_token``,
        from a ``?demo=`` link) is read by the sponsored model instead; a
        wrong secret falls back to the keyless one. An import takes a
        ``BESSER_LLM_MAX_CONCURRENT_RUNS`` slot while it runs and answers

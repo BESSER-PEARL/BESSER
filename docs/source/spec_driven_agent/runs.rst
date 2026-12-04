@@ -47,8 +47,17 @@ not repaired, so the run is reported as handed off, never as plainly
 completed. A run cut at a share with no checklist at all (the planning pass
 failed or was skipped) is reported as handed off too, as nothing shows the work
 it was doing was finished. Only a Phase 2 that reaches the cap itself (a
-Phase 1 that ran past it, or one reply that spent past it) stops as ``timeout``
-or ``cost_cap``.
+Phase 1 that ran past it, or a cost cap whose dollars left cannot pay for the
+next request) stops as ``timeout`` or ``cost_cap``.
+Spend is also checked before each customize and repair request, not only
+between them: the request's ``max_tokens`` is capped to what the dollars left
+under the limit of its phase (Phase 2's share, or the whole cap for repair) buy
+at the route's output price, after its estimated input (priced at the higher of
+the input and cache-write rates, so cache reads never make it optimistic). When
+they buy less than 4,096 output tokens (``MIN_OUTPUT_TOKENS``) the request is
+not sent: Phase 2 stops as above, and a repair attempt ends as on its own cost
+check. One request can then pass the cap only by the error of its input
+estimate. A route priced at $0 sends its requests unchanged.
 Phase 3's time share is held back while Phase 2 runs and released when Phase 2
 returns, so the formatting between the phases has it too. The quarter is ``_PHASE3_BUDGET_SHARE``,
 sized from recorded runs: where Phase 3 repaired, it made a median quarter of
@@ -655,7 +664,11 @@ both while it runs and afterwards (see :doc:`../web_editor`):
   the tool calls of the fix attempt that followed, and on each re-check which
   blockers were fixed, which still fail and which are new. When a run goes
   back to a better earlier tree, the last round says so and lists what the
-  delivered app still has.
+  delivered app still has. A repair request is not streamed and can wait
+  minutes for the model's reply, so each later turn of a fix attempt is
+  announced first with a ``step`` (``"Fix attempt 1: waiting for the model's
+  repair reply (fix turn 2)"``); the first turn keeps the attempt's own
+  ``"fixing N blockers"`` step, and a retry inside the same turn adds none.
 - **Who wrote which lines.** *View files* reads the run's Agent Trace record
   (see :ref:`spec-driven-agent-trace`) from the ZIP and marks each line as
   written by the AI, from a BESSER generator, edited by a person between runs,
@@ -727,14 +740,17 @@ keys, always in this order:
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
-  ``output limit`` or ``handed off to validation``), ``stop_message`` (the run
+  ``output limit``, ``harness unavailable`` or ``handed off to validation``), ``stop_message`` (the run
   card's sentence for that ending, without its variable parts), ``outcome`` and
   ``outcome_before_no_change`` (see ``changed_files``).
   ``turn limit`` means the customization loop made every tool call of the
   budget (auto-fix off, so no share was kept) or reached the runaway guard on
   turns; ``time limit`` and ``cost limit`` mean the cap itself, never only
   Phase 2's share of it; ``output limit`` means the model's replies were cut off at its output limit
-  more often than the four recoveries a run allows. A handoff stays ``handed off
+  more often than the four recoveries a run allows; ``harness unavailable`` means
+  three tool calls in a row were refused because the server could not run them (its
+  shell sandbox or a required toolchain is missing), and its ``outcome`` is ``failed``,
+  like ``provider error`` and ``internal error``. A handoff stays ``handed off
   to validation`` while a checklist item is still open or blocked after
   validation, and its ``outcome`` is then never ``completed``. A run whose
   customization was skipped because the scaffold already covered the request
@@ -857,7 +873,10 @@ rate of ``model``: ``input``, ``output``, ``cache_write`` and ``cache_read`` in
 public price table), ``builtin_table`` or ``default`` (the gpt-4o rate of a
 model nobody priced). ``table_sha256`` names the version of the table the rate
 was read from: the vendored table, the catalog's rates, or the built-in table
-(for ``builtin_table`` and ``default``); a ``free_local`` rate has none. Only when they apply:
+(for ``builtin_table`` and ``default``); a ``free_local`` rate has none.
+``route_kind`` says who pays for the route the rate was priced for: ``vendor``,
+``server_paid_gateway`` (only a ``:free`` / ``-free`` id is $0 there) or
+``self_hosted`` (see :doc:`models`). Only when they apply:
 ``by_model``, when another model was billed (a fallback or a per-call planning
 model), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
@@ -908,6 +927,13 @@ does not have (``not_verified`` and ``checks_off`` list classes, comma-separated
 ``cancelled``, ``budget_stop`` or ``failed``. The ``done`` event carries the same ``outcome``, except
 that a ``no_change`` run's is the outcome it would otherwise have (its ``changedFileCount`` is 0);
 the run's stored status and its telemetry ``run_summary`` derive from it. Neither line carries the request or the key.
+The runner derives all of these from one record the engine builds when the run returns,
+``RunOutcome`` (``besser/spec_driven_agent/outcome.py``, from ``LLMOrchestrator.run_outcome()``):
+why Phase 2 stopped (``StopReason``, a closed set of ten values; a value outside it fails the run
+instead of reading ``completed``), whether it ended cleanly, why Phase 3 ended and whether it was
+interrupted, the final findings and the gaps. The run log's ``run_end`` record carries the turns,
+the estimated cost and the number of findings, and, for a fresh or a resumed run, the number of
+unresolved blockers.
 They are written by the ``besser.spec_driven.runs`` logger, which the backend
 gives a handler of its own at startup: its other ``INFO`` records have none.
 

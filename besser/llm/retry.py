@@ -8,6 +8,7 @@ the response's headers, and the provider's message in ``str(error)``.
 
 from __future__ import annotations
 
+import random
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -21,6 +22,12 @@ MAX_BACKOFF = 5.0  # seconds, cap for ordinary (5xx/timeout) retries
 # throttle hard and only recover after several seconds. The same value caps a
 # server's Retry-After.
 RATELIMIT_MAX_BACKOFF = 30.0  # seconds
+# Spread of the exponential backoff (+/-20%), so clients throttled together do not all retry
+# at the same instant and hit the provider together again. A server's Retry-After is not jittered.
+BACKOFF_JITTER = 0.2
+
+# The draw behind the jitter; a test pins it with ``monkeypatch.setattr(retry, "_uniform", ...)``.
+_uniform = random.uniform
 
 # A status in the text only counts next to a status word: a bare "401" or
 # "500" also occurs inside token counts ("140133 tokens", "205000 tokens").
@@ -125,9 +132,11 @@ def _seconds_until(http_date: str) -> float | None:
 def backoff_seconds(error: Exception, attempt: int) -> float:
     """Seconds to wait before the next retry.
 
-    Honors a server-provided ``Retry-After`` above zero (capped), otherwise uses
-    exponential backoff. Rate-limit (429) responses get a higher ceiling
-    so a throttled provider isn't abandoned after a sub-second wait.
+    Honors a server-provided ``Retry-After`` above zero (capped, never
+    shortened by jitter), otherwise uses exponential backoff with
+    +/-``BACKOFF_JITTER``, never above the cap. Rate-limit (429) responses get
+    a higher ceiling so a throttled provider isn't abandoned after a
+    sub-second wait.
     """
     retry_after = retry_after_seconds(error)
     rate_limited = is_rate_limit(error)
@@ -136,4 +145,6 @@ def backoff_seconds(error: Exception, attempt: int) -> float:
     if retry_after:
         return min(retry_after, RATELIMIT_MAX_BACKOFF)
     cap = RATELIMIT_MAX_BACKOFF if rate_limited else MAX_BACKOFF
-    return min(INITIAL_BACKOFF * (2 ** attempt), cap)
+    # Jitter the capped value, so retries at the cap are spread too (below it, never above).
+    delay = min(INITIAL_BACKOFF * (2 ** attempt), cap)
+    return min(delay * _uniform(1 - BACKOFF_JITTER, 1 + BACKOFF_JITTER), cap)

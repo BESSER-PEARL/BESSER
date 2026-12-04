@@ -24,6 +24,7 @@ from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import (
     CommandStopped,
     _safe_subprocess_env,
+    apply_child_limits,
     run_bounded,
     timeout_cause,
 )
@@ -266,10 +267,12 @@ def _collect_ruff_issues(
             # depends on where the server process happens to have been started.
             cwd=output_dir,
             env=_safe_subprocess_env(),
+            # Ruff parses model-written code: it gets the per-process limits too.
+            preexec_fn=None if os.name == "nt" else apply_child_limits,
         )
     except subprocess.TimeoutExpired:
         return [_check_did_not_run("ruff", "timed out after 30s")], warned_missing
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return [_check_did_not_run("ruff", f"could not be launched: {exc}")], warned_missing
 
     # --exit-zero means findings alone never set a non-zero status, so a

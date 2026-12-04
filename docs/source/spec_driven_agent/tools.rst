@@ -541,7 +541,14 @@ What it does:
   Linux host whose kernel forbids unprivileged user namespaces. The model,
   and any validation finding, sees only "the shell sandbox is unavailable on
   this server"; the cause and the override are written to the server log
-  only.
+  only. Such a refusal, like a generator whose optional toolchain (PyTorch,
+  TensorFlow) is not installed, carries ``cause: "harness"`` in the tool result
+  and the run log: the loop guards that watch for a flailing model do not count
+  it, and three of them in a row (reads in between neither count nor break the
+  row; any other call does) end the customization loop with the stop
+  ``harness_unavailable`` (the run record's ``harness unavailable``, a ``failed``
+  run). The Phase 3 repair loop and the fix cycle do not count them either, but
+  are bounded only by their own budgets.
 - **The session ends with the run.** Every process in it is killed when the
   run finishes, fails, is cancelled or times out, when its run folder is
   removed, and when the worker process exits or restarts (the session's

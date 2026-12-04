@@ -46,7 +46,11 @@ import tempfile
 import time
 from dataclasses import dataclass
 
-from besser.spec_driven_agent.execution.process import _safe_subprocess_env, run_bounded
+from besser.spec_driven_agent.execution.process import (
+    _safe_subprocess_env,
+    apply_child_limits,
+    run_bounded,
+)
 from besser.spec_driven_agent.settings import AgentSettings
 
 logger = logging.getLogger(__name__)
@@ -75,6 +79,10 @@ _TELEMETRY_DIR_DEFAULT = "/app/telemetry"
 # Same for the incident log: it names other runs, and a run id fetches output.
 _INCIDENT_DIR_ENV = "BESSER_INCIDENT_LOG_DIR"
 _INCIDENT_DIR_DEFAULT = "/app/incidents"
+# And the durable run store's directory: it holds every run's events. Under
+# the run workspaces' root it is hidden with them; docker-compose.prod.yml puts
+# it on a volume of its own. Same variable as BackendSettings.llm_run_store_path.
+_RUN_STORE_PATH_ENV = "BESSER_LLM_RUN_STORE_PATH"
 
 _SANDBOX_TIMEOUT = 30
 
@@ -239,6 +247,11 @@ def _mount_args(workspace: str, writable: "list[str] | None" = None) -> list[str
         masked = os.path.realpath((os.environ.get(env_name) or "").strip() or default)
         if os.path.isdir(masked) and not any(_within(masked, h) for h in hidden):
             args += ["--tmpfs", masked]
+    store = (os.environ.get(_RUN_STORE_PATH_ENV) or "").strip()
+    if store:
+        store_dir = os.path.dirname(os.path.realpath(store))
+        if os.path.isdir(store_dir) and not any(_within(store_dir, h) for h in hidden):
+            args += ["--tmpfs", store_dir]
     home = sandbox_home(workspace)
     args += ["--bind", home, home, "--setenv", "HOME", home]
     # rustup finds its toolchains under $HOME/.rustup; keep the image's
@@ -389,8 +402,9 @@ def start_pasta(pid: int, stderr) -> subprocess.Popen:
         return subprocess.Popen(
             pasta_argv(pasta, pid, _loopback_nameserver()), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=stderr, env=_safe_subprocess_env(),
+            preexec_fn=apply_child_limits,
         )
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise SandboxUnavailable(f"pasta could not be executed: {exc}") from None
 
 
@@ -452,7 +466,7 @@ def _network_selftest(bwrap: str) -> tuple[bool, str]:
                      "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
                      "--", sys.executable, "-I", "-S", "-c", probe],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-                    pass_fds=(info_w,),
+                    pass_fds=(info_w,), preexec_fn=apply_child_limits,
                 )
             finally:
                 os.close(info_w)

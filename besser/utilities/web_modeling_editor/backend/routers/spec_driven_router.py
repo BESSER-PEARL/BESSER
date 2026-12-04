@@ -77,6 +77,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     modify_base,
     run_download_dir,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
     MAX_GENERATED_CODE_BYTES,
@@ -110,6 +111,8 @@ _MAX_SQLITE_SEQUENCE = (1 << 63) - 1
 _DOWNLOAD_CHUNK_SIZE = 65536
 # A run's clean-up (removing installed dependencies) takes a few seconds.
 _CLEAN_UP_RETRY_AFTER_SECONDS = 5
+# An operator switched a tier off; nothing says when it comes back, so ask clients to wait a while.
+_TIER_DISABLED_RETRY_AFTER_SECONDS = 600
 
 # Any character that could break a Content-Disposition header if naively
 # interpolated (CR, LF, double quote, backslash, control chars) is
@@ -339,6 +342,22 @@ def _require_demo_token(request: SmartGenerateRequest) -> None:
         )
 
 
+def _refuse_switched_off_tier(request: SmartGenerateRequest, settings) -> bool:
+    """Read the tier kill switch now; 503 when it switched off the request's keyless tier.
+
+    Returns whether it switched the shell off, which the run then starts without.
+    """
+    switched_off = switched_off_tiers(settings)
+    if request.provider in switched_off:
+        logger.warning("Refused a %s-tier run: the tier is switched off", request.provider)
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "tier_disabled", "tier": request.provider},
+            headers={"Retry-After": str(_TIER_DISABLED_RETRY_AFTER_SECONDS)},
+        )
+    return "shell" in switched_off
+
+
 def _run_stream_response(
     durable_runs: DurableRunManager, run_id: str, after_sequence: int = 0,
 ) -> StreamingResponse:
@@ -417,6 +436,9 @@ async def smart_generate(
                     )
                     return _run_stream_response(runtime.durable_runs, existing_run_id)
 
+    # The operator's kill switch, read at every start (a retry above rejoins a run already started).
+    shell_switched_off = _refuse_switched_off_tier(request, settings)
+
     # Reserve a concurrency slot BEFORE allocating any resources.
     # ``slots.try_acquire`` is non-blocking: the client sees an
     # immediate 429 when the server is saturated, never a hung SSE
@@ -457,6 +479,7 @@ async def smart_generate(
         reserved_cancel_event=cancel_event,
         base_run_id=request.base_run_id,
         mode=request.mode,
+        shell_switched_off=shell_switched_off,
     )
 
     async def after_release() -> None:
@@ -810,6 +833,9 @@ async def resume_smart_gen(
     # analysis does not read the pattern above as path validation.
     run_id = uuid.UUID(hex=run_id).hex
 
+    # The operator's kill switch, read at every resume, before anything is held.
+    shell_switched_off = _refuse_switched_off_tier(request, settings)
+
     # Atomically reserve the checkpoint/run ID before the global slot.
     # This prevents the original run and a resume (or two resumes) from
     # sharing one workspace and checkpoint.
@@ -861,6 +887,7 @@ async def resume_smart_gen(
         runtime=runtime,
         resume_run_id=run_id,
         reserved_cancel_event=cancel_event,
+        shell_switched_off=shell_switched_off,
     )
     source = _stream_with_slot_release(
         runner.generate_and_stream(),

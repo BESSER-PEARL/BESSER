@@ -43,6 +43,7 @@ from besser.spec_driven_agent.agent.compaction import (
     # here as well as from compaction, and assert the two agree so the
     # orchestrator's budget cannot drift from the compactor's.
     COMPACT_TOKEN_THRESHOLD,  # noqa: F401
+    MIN_OUTPUT_TOKENS,
     _estimate_tokens,
     _fit_margin,
     effective_threshold,
@@ -61,6 +62,7 @@ from besser.spec_driven_agent.planning.model_rules import (
 )
 from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.run_recap import request_text
+from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
     evict_superseded_file_bodies,
@@ -157,9 +159,14 @@ from besser.spec_driven_agent.agent.runbook import (
     remove_run_folder_bound_files,
     unreferenced_new_files,
 )
-from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, clip_bulk_body, ends_shell_session
+from besser.spec_driven_agent.agent.tool_executor import (
+    HARNESS_CAUSE,
+    ToolExecutor,
+    clip_bulk_body,
+    ends_shell_session,
+)
 from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS, _SHELL_TOOLS, dumps_for_model
-from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
+from besser.spec_driven_agent.execution.deadline import CostCapReached, Deadline, fit_max_tokens, under_deadline
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
 from besser.spec_driven_agent.validation.docker_context import (
@@ -637,6 +644,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # so the uniform-tool ``_is_stuck`` heuristic stays independent
         # of it.
         self._recent_modify_targets: list[tuple[str, str | None]] = []
+        # Tool calls in a row refused with ``cause: harness`` (_stop_phase2_if_harness_unavailable).
+        self._harness_refusals_in_a_row = 0
         # Path most recently warned about — prevents the per-file
         # reminder from firing turn after turn while the LLM is still
         # working on the SAME file. Resets when a different file or
@@ -781,11 +790,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # because those are about Phase 3 quality, not run completion.
         self._phase2_exited_cleanly: bool = False
         # Why Phase 2 stopped: "completed" when the LLM signalled end_turn or
-        # the scaffold already covered the request; otherwise one of
-        # "api_error", "cost_cap", "timeout", "cancelled", "max_turns" (set
-        # only when the loop used every turn). Empty until Phase 2 ends. The
-        # runner reads this to decide whether to warn the user that the
-        # downloaded output may be incomplete.
+        # the scaffold already covered the request; otherwise another
+        # ``StopReason`` value ("cancelled", "context_window", "api_error",
+        # "validation_required", "output_limit", "max_turns", "timeout",
+        # "cost_cap", "stuck_edit_loop", "harness_unavailable"). Empty until Phase 2 ends. Callers
+        # read it through ``run_outcome()``, never directly.
         self._phase2_stop_reason: str = ""
         # Which branch produced that reason, when the reason alone is
         # ambiguous. "validation_required" is set both by the end_turn blocker
@@ -1032,13 +1041,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._trace.write(EVENT_PHASE_ENTER, phase="phase3")
         self._run_phase3_validation()
         self._settle_open_setup()
-        self._trace.write(
-            EVENT_PHASE_EXIT,
-            phase="phase3",
-            unresolved_blockers=sum(1 for i in self._validation_issues if is_completion_issue(i)),
-            not_confirmed=sum(1 for i in self._validation_issues if is_not_confirmed(i)),
-            exit_reason=self._phase3_exit_reason,
-        )
+        self._trace_phase3_exit()
 
         elapsed = time.monotonic() - self._start_time
         logger.info(
@@ -1058,15 +1061,32 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         self._finish_checkpoint()
 
+        self._trace_run_end(elapsed)
+
+        return self.output_dir
+
+    def _trace_phase3_exit(self) -> None:
+        """The Phase 3 exit record, the same for a fresh and a resumed run."""
+        self._trace.write(
+            EVENT_PHASE_EXIT,
+            phase="phase3",
+            unresolved_blockers=sum(1 for i in self._validation_issues if is_completion_issue(i)),
+            not_confirmed=sum(1 for i in self._validation_issues if is_not_confirmed(i)),
+            exit_reason=self._phase3_exit_reason,
+        )
+
+    def _trace_run_end(self, elapsed: float, **extra: Any) -> None:
+        """The run's last trace record, the same for a fresh and a resumed run; its blocker count is
+        the final one (a resume's end checks run after its Phase 3 exit)."""
         self._trace.write(
             EVENT_RUN_END,
+            **extra,
             elapsed_seconds=round(elapsed, 2),
             total_turns=self.total_turns,
             estimated_cost_usd=float(self.client.usage.estimated_cost),
             validation_issues=len(self._validation_issues),
+            unresolved_blockers=sum(1 for i in self._validation_issues if is_completion_issue(i)),
         )
-
-        return self.output_dir
 
     # ==================================================================
     # Resume entry point
@@ -1251,17 +1271,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._trace.write(EVENT_PHASE_ENTER, phase="phase3")
         self._run_phase3_validation()
         self._settle_open_setup()
-        self._trace.write(
-            EVENT_PHASE_EXIT, phase="phase3",
-            exit_reason=self._phase3_exit_reason,
-        )
+        self._trace_phase3_exit()
         self._modify_end_checks()
 
         elapsed = time.monotonic() - self._start_time
         self._save_recipe(instructions, elapsed)
         self._remove_snapshot()
         self._finish_checkpoint()
-        self._trace.write(EVENT_RUN_END, resumed=True, elapsed_seconds=round(elapsed, 2))
+        self._trace_run_end(elapsed, resumed=True)
         return self.output_dir
 
     # ==================================================================
@@ -2333,7 +2350,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 response, messages = self._infer_with_recovery(
                     messages,
                     lambda history: self._send_fitted(system, self.tools, prefix_tokens, history,
-                                                      lambda: self._chat_turn(system, history)),
+                                                      lambda: self._chat_turn(system, history),
+                                                      cost_limit=cost_limit),
                     lambda history: self._maybe_compact(history, recover_overflow=True,
                                                         prefix_tokens=prefix_tokens))
             except InvalidApiKeyError:
@@ -2341,6 +2359,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # not a misleading INTERNAL/api_error or a fake "incomplete
                 # success".
                 raise
+            except CostCapReached as e:
+                # Not sent: the dollars left would not pay for the smallest reply.
+                logger.warning("Phase 2 stopped before turn %d: %s", turn + 1, e)
+                self._stop_phase2_on_spend(cap_spent=e.cap_spent)
+                break
             except DeadlineReached as e:
                 logger.warning("Phase 2 stopped on turn %d: %s", turn + 1, e)
                 if e.cancelled:
@@ -2591,7 +2614,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # high-salience reminder as a separate user message
                 # BEFORE the next LLM call, so the model sees it at
                 # response-time (not buried inside a tool_result blob).
-                if self._apply_edit_loop_guards(messages, where="phase 2"):
+                if self._stop_phase2_if_harness_unavailable() or self._apply_edit_loop_guards(
+                        messages, where="phase 2"):
                     break
 
                 # Save a checkpoint at the end of every full turn so a
@@ -2687,9 +2711,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             self._hand_off_phase2_share(
                 "time", f"{self.max_runtime_seconds * _PHASE3_BUDGET_SHARE:.0f} of {self.max_runtime_seconds} s")
 
-    def _stop_phase2_on_spend(self) -> None:
-        """Phase 2 spent the cost cap, or only its share of it."""
-        if self.client.usage.estimated_cost >= self.max_cost_usd:
+    def _stop_phase2_on_spend(self, cap_spent: bool = False) -> None:
+        """Phase 2 spent the cost cap, or only its share of it. ``cap_spent``: what is
+        left of the cap cannot pay for the next request (``CostCapReached``)."""
+        if cap_spent or self.client.usage.estimated_cost >= self.max_cost_usd:
             self._phase2_stop_reason = "cost_cap"
         else:
             self._hand_off_phase2_share(
@@ -2886,7 +2911,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # a failed call records only ``status: error`` with no reason, and the
     # failure cannot be diagnosed afterwards.
     _TRACE_DIAG_TEXT = ("error", "note", "advice", "warning", "matched_by",
-                        "did_you_mean", "diagnostic_message", "rejection_kind", "edit_recovery")
+                        "did_you_mean", "diagnostic_message", "rejection_kind", "edit_recovery", "cause")
     _TRACE_DIAG_MAX_CHARS = 400
 
     def _emit_progress(self, turn: int, tool: str, status: str,
@@ -3225,6 +3250,22 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             clip_bulk_body(execution.payload, cap)
         result = execution.to_json()
         success = execution.succeeded
+        # A call the server could not run is no step of the model's: neither _is_stuck nor the
+        # per-file streak sees it, and Phase 2 stops on a run of them instead. A read between
+        # refusals neither counts nor resets (it fixes nothing, and reads may run in parallel
+        # with run_command; anything else runs serially with it, so the count is deterministic).
+        harness = not success and execution.payload.get("cause") == HARNESS_CAUSE
+        if harness:
+            self._harness_refusals_in_a_row += 1
+        elif tool_name not in _READONLY_TOOLS:
+            self._harness_refusals_in_a_row = 0
+        if harness:
+            loop_key = None
+            entry = (tool_name, target_path)
+            for index in range(len(self._recent_modify_targets) - 1, -1, -1):
+                if self._recent_modify_targets[index] == entry:
+                    del self._recent_modify_targets[index]
+                    break
 
         if loop_key is not None:
             self._recent_tool_calls.append((loop_key, success))
@@ -6062,17 +6103,29 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return max(COMPACT_RESERVE_TOKENS, int(getattr(self.client, "max_tokens", 0) or 0))
 
     def _send_fitted(self, system: str, tools: list[dict], prefix_tokens: int, history: list[dict],
-                     send: Callable[[], dict]) -> dict:
-        """Send one loop request with ``max_tokens`` fitted to a known served window.
+                     send: Callable[[], dict], cost_limit: float | None = None) -> dict:
+        """Send one loop request with ``max_tokens`` fitted to a known served window
+        and to the dollars left under ``cost_limit`` (default: the run's cost cap).
 
         Raises ``ContextBudgetExceeded`` instead of sending a request the window
-        cannot hold. Records how much of the served window is left for the
+        cannot hold, and ``CostCapReached`` instead of one the dollars left cannot
+        pay a reply for. Records how much of the served window is left for the
         results of the tools the reply calls (``_result_share``).
         """
         with fitted_output(self.client, system, tools, history):
-            # What a cut-off reply was cut at: the client's own value is restored on exit.
-            self._sent_max_tokens = getattr(self.client, "max_tokens", None)
-            response = send()
+            windowed = getattr(self.client, "max_tokens", None)
+            affordable = self._cost_fitted_max_tokens(windowed, prefix_tokens, history, cost_limit)
+            if affordable != windowed:
+                logger.info("Output reservation fitted to the dollars left: max_tokens %d -> %d",
+                            windowed, affordable)
+                self.client.max_tokens = affordable
+            try:
+                # What a cut-off reply was cut at: the client's own value is restored on exit.
+                self._sent_max_tokens = getattr(self.client, "max_tokens", None)
+                response = send()
+            finally:
+                if affordable != windowed:
+                    self.client.max_tokens = windowed
         self._result_room_tokens = None
         model = getattr(self.client, "model", None)
         window = served_window(model)
@@ -6085,6 +6138,42 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             self._result_room_tokens = (window - output_reserve(model, self._compaction_reserve(), prefix_tokens)
                                         - used - _fit_margin(used))
         return response
+
+    def _cost_fitted_max_tokens(self, requested: Any, prefix_tokens: int, history: list[dict],
+                                cost_limit: float | None) -> Any:
+        """``requested`` capped at the output tokens the dollars left under ``cost_limit`` buy
+        after this request's input, so one call cannot overshoot the limit by its reservation.
+
+        The input is priced at the higher of the route's input and cache-write rates, with the
+        window fit's margin: cache reads and guessed usage never make the estimate optimistic.
+        A $0 route, a client without a price or an int ``max_tokens``, or no limit: unchanged.
+
+        Raises:
+            CostCapReached: they buy less than ``MIN_OUTPUT_TOKENS`` (or ``requested`` when smaller).
+        """
+        limit = self.max_cost_usd if cost_limit is None else cost_limit
+        usage = getattr(self.client, "usage", None)
+        rates = getattr(usage, "pricing", None)
+        if limit is None or not isinstance(requested, int) or not isinstance(rates, dict):
+            return requested
+        output_rate = rates.get("output", 0.0)
+        input_rate = max(rates.get("input", 0.0), rates.get("cache_write", 0.0))
+        if output_rate <= 0:   # the dollars do not bound the reply ($0 route: request unchanged)
+            return requested
+        input_tokens = prefix_tokens + _estimate_tokens(history)
+        input_tokens += _fit_margin(input_tokens)
+        spent_after_input = usage.estimated_cost + input_tokens * input_rate / 1_000_000
+        affordable = fit_max_tokens(limit - spent_after_input, output_rate)
+        if affordable >= requested:
+            return requested
+        needed = min(requested, MIN_OUTPUT_TOKENS)
+        if affordable >= needed:
+            return affordable
+        cap_left = (limit if self.max_cost_usd is None else self.max_cost_usd) - spent_after_input
+        raise CostCapReached(
+            f"Request not sent: ${max(0.0, limit - usage.estimated_cost):.4f} left under the ${limit:.2f} "
+            f"cost limit buys under {needed:,} reply tokens beside the request's ~{input_tokens:,} input tokens.",
+            cap_spent=fit_max_tokens(cap_left, output_rate) < needed)
 
     def _compact_threshold(self) -> int:
         """The compaction threshold this run's model resolves to now."""
@@ -6536,6 +6625,41 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         booted, reports = self._runtime_evidence()
         return bool(booted) or any(report.get("boot") == "ok" or report.get("status") == "passed"
                                    for report in reports)
+
+    def run_outcome(self) -> RunOutcome:
+        """How this run ended, built once ``run``, ``resume`` or ``modify`` returned or raised.
+
+        Reads the state directly, so a renamed attribute raises here and a stop reason outside
+        ``StopReason`` raises ``ValueError``: neither can read as ``completed``. The gaps fail
+        closed: a summary that could not be computed is itself a gap.
+        """
+        try:
+            gaps = tuple(self.verification_gaps())
+        except Exception:
+            logger.warning("Could not tell which checks left no evidence", exc_info=True)
+            gaps = (("checks", "the check summary could not be computed", False),)
+        return RunOutcome(
+            stop=StopReason(self._phase2_stop_reason) if self._phase2_stop_reason else None,
+            detail=self._phase2_stop_detail,
+            api_error=self._phase2_api_error,
+            phase2_clean=self._phase2_exited_cleanly,
+            phase3_exit=self._phase3_exit_reason,
+            interrupted_cause=self._phase3_interrupt_detail if self._phase3_interrupted else None,
+            findings=tuple(self._validation_issues),
+            gaps=gaps,
+            generator=self._generator_used,
+            seed_regressions=tuple(self._seed_regressions),
+            api_scenarios=dict(self._api_scenarios),
+            fix_target_message=self._fix_target_message,
+            updated_project_export=self._updated_project_export,
+            seed_app_name=self._seed_app_name,
+            compactions=self._compaction_count,
+            tool_calls=self._tool_calls_executed(),
+        )
+
+    def settle_open_setup(self) -> None:
+        """The Phase 3 exit settlement, for a run that raised after Phase 3 began and so skipped it."""
+        self._settle_open_setup()
 
     def verification_gaps(self) -> list[tuple[str, str, bool]]:
         """Each class of checks that left no evidence at all on the delivered tree, with why.

@@ -53,9 +53,10 @@ def test_a_runtime_no_check_can_start_is_completed_and_says_its_runtime_was_not_
 
     assert facts.outcome == "completed"
     assert facts.stop_message == f"The app was generated, but its runtime could not be checked: {RUNTIME_NOT_CHECKABLE}."
+    # A limit of the program's kind, not a check the operator turned off (origin/development 585ffc4b1).
     assert _section(facts)["not_verified"] == [{"check": "runtime", "reason": RUNTIME_NOT_CHECKABLE,
-                                                "configured_off": True}]
-    assert " checks_off=runtime " in run_record.end_line("r1", facts)  # the done event's checksOff
+                                                "configured_off": False, "kind_limit": True}]
+    assert " not_checkable=runtime " in run_record.end_line("r1", facts)
 
 
 def test_findings_that_could_not_be_confirmed_are_completed_and_counted():

@@ -114,6 +114,8 @@ class ActiveRuns:
         self._events: dict[str, asyncio.Event] = {}
         # Runs whose stream has ended but whose clean-up still holds the id.
         self._cleaning_up: set[str] = set()
+        # ``run_id`` -> "finish now" event: the run stops working and goes to its final checks.
+        self._finish: dict[str, asyncio.Event] = {}
         self._lock = asyncio.Lock()
 
     async def reserve(self, run_id: str) -> Optional[asyncio.Event]:
@@ -123,6 +125,7 @@ class ActiveRuns:
             if run_id in self._events:
                 return None
             self._events[run_id] = event
+            self._finish[run_id] = asyncio.Event()
         return event
 
     async def release(self, run_id: str, event: asyncio.Event) -> bool:
@@ -132,6 +135,7 @@ class ActiveRuns:
                 return False
             self._events.pop(run_id, None)
             self._cleaning_up.discard(run_id)
+            self._finish.pop(run_id, None)
             return True
 
     def mark_cleaning_up(self, run_id: str, event: asyncio.Event) -> None:
@@ -148,6 +152,19 @@ class ActiveRuns:
         """Signal a live run to stop at its next turn; False when no such run is live."""
         async with self._lock:
             event = None if run_id in self._cleaning_up else self._events.get(run_id)
+        if event is None:
+            return False
+        event.set()
+        return True
+
+    def finish_event(self, run_id: str) -> Optional[asyncio.Event]:
+        """The "finish now" event of a reserved run, or None."""
+        return self._finish.get(run_id)
+
+    async def request_finish(self, run_id: str) -> bool:
+        """Ask a live run to finish now; False when no such run is live."""
+        async with self._lock:
+            event = None if run_id in self._cleaning_up else self._finish.get(run_id)
         if event is None:
             return False
         event.set()

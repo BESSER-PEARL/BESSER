@@ -98,6 +98,26 @@ class StepEvent(BaseSseEvent):
     elapsedSeconds: Optional[float] = None
 
 
+ChecklistState = Literal["open", "done", "blocked", "dropped"]
+
+
+class ChecklistItem(BaseModel):
+    """One item of the agent's checklist (the ``task_list`` tool's items)."""
+
+    id: int
+    text: str
+    state: ChecklistState
+
+
+class ChecklistEvent(BaseSseEvent):
+    """The agent's checklist, whole, each time it changes: when planning seeds it, after a
+    Phase 2 turn that changed it, and after a validation round settled items from the code.
+    ``items`` is capped (``run_progress.MAX_CHECKLIST_ITEMS``) and each text clipped."""
+
+    event: Literal["checklist"] = "checklist"
+    items: list[ChecklistItem] = Field(default_factory=list)
+
+
 class TextDeltaEvent(BaseSseEvent):
     """A streaming text delta from the underlying LLM response.
 
@@ -268,6 +288,16 @@ class VerificationReport(BaseModel):
     counts: VerificationCounts = Field(default_factory=VerificationCounts)
 
 
+class UpdatedModel(BaseModel):
+    """The project model a modify run's model sync changed, offered to the editor."""
+
+    # ``GET`` it for ``{run_id, project_export}``: the generation request's project with the
+    # synced class diagram, the model the GitHub push writes. Kept as long as the download.
+    url: str
+    # What model sync added, the ``modelChanges`` lines ending "added from the request".
+    changes: list[str] = Field(default_factory=list)
+
+
 class DoneEvent(BaseSseEvent):
     """Terminal event on successful completion.
 
@@ -304,6 +334,9 @@ class DoneEvent(BaseSseEvent):
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
+    # True when the user asked the run to finish early ("Finish now"): it stopped working,
+    # ran its final checks on what it had, and its open checklist items are not done. Additive.
+    finishedEarly: bool = False
     # 0 on a run that was cut short (the loop did not finish, or a cancel stopped
     # Phase 3), so clients use their cut-short copy. Otherwise, with
     # ``incomplete`` true: the unresolved blockers. With ``incomplete`` false:
@@ -333,9 +366,13 @@ class DoneEvent(BaseSseEvent):
     unverifiedReason: Optional[str] = None
     # The classes of checks (``requirements``, ``runtime``, ``build``) this server has
     # switched off: the requirements check, the startup check, the build check or shell
-    # tools, and ``runtime`` for a server the run built that no check can start. No edit
-    # can change either, so it never sets ``unverified``; the editor may say it once. Additive.
+    # tools, and ``runtime`` when ``notCheckable`` is set (the editor renders only this list
+    # so far). No edit can change it, so it never sets ``unverified``; the editor may say it once. Additive.
     checksOff: list[str] = Field(default_factory=list)
+    # Why no check can run what the run built, a limit of its kind and not a server
+    # setting ("no check can start this kind of backend", "no check can run this kind of
+    # program"); None otherwise. Like ``checksOff`` it never sets ``unverified``. Additive.
+    notCheckable: Optional[str] = None
     # How the run ended, the run record's ``outcome``: ``completed``,
     # ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
     # ``budget_stop`` or ``failed``. The run's stored status and its telemetry
@@ -376,6 +413,8 @@ class DoneEvent(BaseSseEvent):
     changedFiles: list[str] = Field(default_factory=list)
     changedFileCount: int = 0
     modelChanges: list[str] = Field(default_factory=list)
+    # Set only when model sync changed the project model; older editors ignore it. Additive.
+    updatedModel: Optional[UpdatedModel] = None
 
 
 ErrorCode = Literal[

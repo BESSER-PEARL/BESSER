@@ -484,8 +484,9 @@ def test_a_quote_that_is_not_in_the_file_is_unverified(evidence):
 
 
 def test_missing_and_partial_are_not_touched_by_the_check():
+    shown = {"operation": "web_app/backend/routers/booking.py", "outcome": "saves a booking without an employee"}
     out = ledger.verify_evidence(
-        [_verdict("missing"), _verdict("partial")], FIXTURE,
+        [_verdict("missing"), {**_verdict("partial"), ledger.COUNTEREXAMPLE: shown}], FIXTURE,
     )
     assert [v["status"] for v in out] == ["missing", "partial"]
 
@@ -713,9 +714,8 @@ def test_a_requirement_the_judge_skipped_is_unverified_not_missing():
 # --------------------------------------------------------- issues + severity
 
 
-# A partial blocks only with a counterexample a tester could run (test_requirement_partial_counterexample).
-PAID_TWICE = counterexample("POST /bills/1/pay on a bill that is already paid", "409, the bill is paid once",
-                            "200 and a second payment recorded", "backend/routers/bill.py: pay_bill")
+# A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
+PAID_TWICE = counterexample("POST /bills/{id}/pay", "records a second payment on a bill that is already paid")
 
 
 def test_a_partial_requirement_without_a_counterexample_is_not_confirmed():

@@ -83,6 +83,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     create_run_workspace,
     run_changes,
     run_download_dir,
+    run_updated_project_export,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
     read_run_json,
@@ -276,7 +277,7 @@ async def push_run_to_github(
         # instruction added domain entities stores it on the registry
         # entry) so the pushed buml/ matches the code. Fall back to the
         # request's projectExport for every other run.
-        synced_export = getattr(entry, "updated_project_export", None)
+        synced_export = run_updated_project_export(entry)
         # The run's export is the bare generation payload: put it in the editor's envelope
         # (trace, versions, assistant chat and usage; BESSER#853).
         run_export = repo_model.in_editor_envelope(synced_export, req.projectExport) if synced_export else None

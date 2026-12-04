@@ -434,3 +434,28 @@ def test_each_switched_off_check_is_recognised(message):
 
     assert is_configured_off(message)
     assert not is_configured_off("validation unverified: frontend build [web] did not run completely (timed out)")
+
+
+def test_a_program_no_check_can_run_is_a_limit_of_its_kind_not_a_server_setting(monkeypatch):
+    from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_RUNNABLE
+
+    class CommandLineTool(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._validation_issues = []
+
+        def verification_gaps(self):
+            return [("runtime", RUNTIME_NOT_RUNNABLE, True)]
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", CommandLineTool)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    try:
+        done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+        assert done["checksOff"] == ["runtime"] and done["notCheckable"] == RUNTIME_NOT_RUNNABLE
+        assert done["unverified"] is False
+        run = done["recipe"]["run"]
+        assert run["outcome"] == "completed"
+        assert run["not_verified"] == [{"check": "runtime", "reason": RUNTIME_NOT_RUNNABLE,
+                                        "configured_off": False, "kind_limit": True}]
+    finally:
+        _cleanup()

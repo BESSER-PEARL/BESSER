@@ -150,7 +150,10 @@ The three phases
    the frontend" on the checklist, and Phase 3 reports a blocker if the output
    ends with no frontend files. With no GUI model, the item names the classes that have
    backend routes, says that a narrower UI scope in the request wins, and
-   closes only once a routed app with at least one entity screen exists. A new project with both a class model and an agent model
+   closes only once a routed app with at least one entity screen exists: a component named
+   for a class, or a generic one whose entity metadata names it (a file that only links to
+   a class's route is no screen). Phase 3 checks every closed item that has a check again
+   on the tree the run ends with. A new project with both a class model and an agent model
    gets a checklist item to connect them (with a GUI model, only when a
    screen uses the agent or the run targets the agent; the generated web app
    includes the agent only when a screen uses it, as in the editor's own web
@@ -384,11 +387,16 @@ reading a trace and wondering why a run did what it did.
        not done, so it holds the gate like an open one, and the report lists it
        as not done. When open or blocked items remain once the nudges are spent,
        Phase 2 hands off to validation rather than finishing, so the run is never
-       ``completed`` with them. An item the user did not ask for is closed
+       ``completed`` with them, unless every file a blocked item without a check
+       names was written and one of them was deleted after the block: that item is
+       then done, closed by no check, and the report lists it on its own line with
+       the agent's reason for blocking it. An edit after the block does not close it
+       (another item's work may write the same file). An item the user did not ask for is closed
        honestly with ``task_list(drop=[{id, reason}])`` rather
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
-       confirmed.
+       confirmed, and so, in one line with their count and ids, are the items
+       closed with no check and no evidence.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for

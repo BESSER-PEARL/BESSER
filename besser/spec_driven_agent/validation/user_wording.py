@@ -77,7 +77,7 @@ _PATH_PARAM = re.compile(r"^\{.*\}$")
 _REQUIREMENT = re.compile(r"^R(?P<id>\d+) — (?P<rest>.*)$", re.S)
 # What ``requirements_ledger.ledger_issues`` puts after a requirement's text; its note comes last, as " (...)".
 _REQUIREMENT_ENDS = (" — the cited evidence ", " is not implemented", "; inspect and complete the missing behaviour",
-                     " — counterexample: ", " — judged partial without a counterexample")
+                     " — counterexample: ", " — judged partial, but ")
 # An absolute path in a check's reason: a server's workspace, never the user's.
 _ABSOLUTE_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/](?:[^\s'\"\\/]+[\\/])+[^\s'\")]*")
 _ROUTE = re.compile(r"\b(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>/\S*)")
@@ -92,6 +92,9 @@ _SEED_WORKFLOW = re.compile(re.escape(REGRESSION_TO_CONFIRM) + r"api scenario (?
 _TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked"
                    r"|was implemented, not tested): "
                    r"(?P<text>.*?)\.(?: |$)", re.S)
+# ``LLMOrchestrator._collect_task_issues``'s one line for the items closed with no check.
+_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items? (?:was|were) closed with no check: "
+                              r"(?P<ids>[\d, ]+)\.")
 # What an unconfirmed item's message says about it, said for the user.
 _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it done)"),
                ("was implemented, not tested", " (implemented; no test called it)"),
@@ -107,6 +110,9 @@ _ACCOUNT_EXPOSURE = re.compile(r"^(?:open account writes:|authorization: .*(?:an
                                r"|the token of an account))")
 # What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
 _TASK_BLOCKED = "The agent recorded it as blocked:"
+# Its line for a blocked item closed once a file it names was deleted.
+_TASK_DELETED_AFTER_BLOCK = re.compile(r"A file it names was deleted after the agent recorded the item as blocked "
+                                       r"\((?P<reason>.*)\)\. No check confirmed the rest\.", re.S)
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
                           r"(?: \((?P<reason>.*?)\))?(?: - |$)")
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
@@ -313,12 +319,20 @@ def user_finding(message: str) -> Finding:
     for prefix in ("requirement unverified:", "requirement unsupported:", "requirement partial:", "requirement:"):
         if lower.startswith(prefix):
             return _requirement(text, prefix)
+    if word_only := _TASKS_WORD_ONLY.match(text):
+        count = int(word_only.group("count"))
+        # Already one line for its items: merged with no other.
+        return Finding(f"{count} planned change{'s were' if count > 1 else ' was'} marked done and confirmed by "
+                       f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).")
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
         # An item the agent recorded as blocked is, by its own account, not done.
         unverified = lower.startswith("task unverified:") and _TASK_BLOCKED not in text
         note = (next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified
                 else " (the agent recorded it as blocked)" if _TASK_BLOCKED in text else "")
+        if deleted := _TASK_DELETED_AFTER_BLOCK.search(text):
+            note = (" (a file it names was deleted after the agent recorded it as blocked: "
+                    f"{_cut(deleted.group('reason'), _MAX_REQUIREMENT)})")
         return Finding(("A planned change could not be confirmed as done" if unverified
                         else "A planned change is not done")
                        + (f": {_cut(task.group('text'), _MAX_REQUIREMENT)}{note}" if task else "."),

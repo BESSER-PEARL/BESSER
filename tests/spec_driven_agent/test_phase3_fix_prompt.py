@@ -141,9 +141,8 @@ def test_behaviour_sections_are_sent_only_for_behavioural_blockers(tmp_path, blo
     assert (manifest in message) is behavioural
 
 
-# A partial blocks only with a counterexample a tester could run (test_requirement_partial_counterexample).
-BOOKING_CASE = counterexample('POST /bookings/ {"guest": 1, "room": 2}', "201 and the booking is stored",
-                              "500 Internal Server Error", "backend/routers/booking.py: create_booking")
+# A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
+BOOKING_CASE = counterexample("POST /bookings/", "answers 500 Internal Server Error and stores no booking")
 
 
 def test_a_requirement_text_is_quoted_once_and_blockers_cite_its_id(tmp_path):
@@ -172,9 +171,8 @@ def test_a_requirement_text_is_quoted_once_and_blockers_cite_its_id(tmp_path):
     message = _first_message(call)
     assert "- requirement: R1 is not implemented (no check found)" in message
     assert "is not done: R1 (text in the requirements ledger)." in message
-    assert ("- requirement partial: R2 — counterexample: POST /bookings/ {\"guest\": 1, \"room\": 2} -> "
-            "expected 201 and the booking is stored, actual 500 Internal Server Error "
-            "(backend/routers/booking.py: create_booking); make that case give the expected result; inspect") in message
+    assert ("- requirement partial: R2 — counterexample: POST /bookings/: answers 500 Internal Server Error "
+            "and stores no booking; inspect") in message
 
 
 def test_a_partial_without_a_counterexample_is_not_sent_to_the_fix_prompt():

@@ -8,11 +8,13 @@ change the rate (``test_requirement_partial_omitted_stdlib``): the re-judge stil
 No repair can retire such a partial: there is nothing to make pass, and an attempt without an edit
 is never judged again. Each one cost a repair attempt and still blocked.
 
-Now the judge must give, with every partial, the request or action, the result expected and the
-one the code gives, and the file responsible. The shape is checked in code: a partial without a
-well-formed counterexample is ``requirement unverified:``, not confirmed (counted in
-``notConfirmedCount``, never a blocker, never repaired); one with a counterexample blocks as
-before and the counterexample reaches the fix prompt. ``missing`` is unchanged.
+Now the judge must give, with every partial, a counterexample: the route or file that shows the gap
+and what it does wrong (``operation``, ``outcome``: the shape origin/development gave the same rule,
+which this branch had built with four parts). It is checked in code (``verify_evidence``): a partial
+whose counterexample names no route or file of the app, or whose outcome only may happen, is
+``requirement unverified:``, not confirmed (counted in ``notConfirmedCount``, never a blocker, never
+repaired); one with a counterexample blocks as before and the counterexample reaches the fix prompt.
+``missing`` is unchanged.
 
 Every Shelf live run (9 of 9) also carried ``requirement unverified: R8`` for "The behavior of the
 new endpoints is verified by exercising the API.", a sentence telling the builder how to work. Such
@@ -98,24 +100,19 @@ RECORDED = {
 # Scripted (not recorded): a partial with a case a tester could run.
 OVERLAP = RECORDED["R1 race window"][0]
 REAL_COUNTEREXAMPLE = {
-    "input": ("POST /appointment/ {\"doctor\": 1, \"start\": \"2026-12-07T09:30:00\", \"durationMinutes\": 30} "
-              "while doctor 1 has a scheduled appointment at 09:00 for 60 minutes"),
-    "expected": "409 or 422, nothing stored",
-    "actual": "201 Created and a second overlapping appointment stored",
-    "location": "backend/routers/appointment.py: create_appointment",
+    "operation": "POST /appointment/",
+    "outcome": ("answers 201 Created and stores an appointment from 09:30 to 10:00 while doctor 1 has a "
+                "scheduled one from 09:00 to 10:00"),
 }
-RENDERED = ("POST /appointment/ {\"doctor\": 1, \"start\": \"2026-12-07T09:30:00\", \"durationMinutes\": 30} while "
-            "doctor 1 has a scheduled appointment at 09:00 for 60 minutes -> expected 409 or 422, nothing stored, "
-            "actual 201 Created and a second overlapping appointment stored "
-            "(backend/routers/appointment.py: create_appointment)")
+RENDERED = ("POST /appointment/: answers 201 Created and stores an appointment from 09:30 to 10:00 while "
+            "doctor 1 has a scheduled one from 09:00 to 10:00")
 
 
 
-def counterexample(request: str, expected: str, actual: str, location: str) -> dict:
-    """A verdict's well-formed counterexample, to merge into a scripted ``partial`` verdict
-    (shared by the tests that pin a partial blocker)."""
-    return {ledger.COUNTEREXAMPLE_FIELD: {"input": request, "expected": expected, "actual": actual,
-                                          "location": location}}
+def counterexample(operation: str, outcome: str) -> dict:
+    """A verdict's counterexample, to merge into a scripted ``partial`` verdict (shared by the
+    tests that pin a partial blocker). It blocks once ``verify_evidence`` finds the route or file."""
+    return {ledger.COUNTEREXAMPLE: {"operation": operation, "outcome": outcome}}
 
 
 # The two process sentences of the live tasks: the Shelf run's extracted R8, the Clinic request's own words.
@@ -160,11 +157,11 @@ def _blockers(messages: list[str]) -> list[str]:
 def test_a_recorded_partial_without_a_counterexample_is_not_confirmed(name):
     requirement, answer = RECORDED[name]
     verdict, = _judged(requirement, answer)
-    assert verdict["status"] == "partial" and ledger.COUNTEREXAMPLE_FIELD not in verdict
+    assert verdict["status"] == "partial" and ledger.COUNTEREXAMPLE not in verdict
 
     message, = ledger.ledger_issues([verdict])
     assert message.startswith(f"requirement unverified: R{requirement['id']} — {requirement['text']}"
-                              f"{ledger.PARTIAL_WITHOUT_COUNTEREXAMPLE}")
+                              " — judged partial, but the gap is not shown")
     issue = _classify_issue(message)
     assert issue.severity == "warning" and is_not_confirmed(issue) and not is_completion_issue(issue)
     assert requirement_status(message) is None, "never a requirement blocker the repair loop compares"
@@ -173,23 +170,24 @@ def test_a_recorded_partial_without_a_counterexample_is_not_confirmed(name):
 
 
 @pytest.mark.parametrize("counterexample", [
-    pytest.param({"input": "two concurrent POST /appointment/ for doctor 1 at 09:00",
-                  "expected": "one refused with 409", "actual": "both may be created in the race window",
-                  "location": "backend/scheduling.py: assert_no_overlap"}, id="hedged-actual"),
-    pytest.param({"input": "n/a", "expected": "409", "actual": "201", "location": ""}, id="placeholder-input"),
-    pytest.param({"input": "POST /appointment/ overlapping", "expected": "409", "actual": "<actual result>",
-                  "location": "backend/routers/appointment.py"}, id="template-actual"),
-    pytest.param({"input": "", "expected": "409", "actual": "201", "location": "x.py"}, id="empty-input"),
-    pytest.param({"input": "POST /appointment/ overlapping", "expected": "409 Conflict",
-                  "actual": "409 conflict", "location": "x.py"}, id="expected-is-actual"),
-    pytest.param({"input": "GET /appointment/", "expected": "", "actual": "200", "location": "x.py"},
-                 id="no-expected"),
+    pytest.param({"operation": "backend/routers/appointment.py",
+                  "outcome": "two overlapping appointments may both be created in the race window"},
+                 id="hedged-outcome"),
+    pytest.param({"operation": "n/a", "outcome": "201"}, id="placeholder-operation"),
+    pytest.param({"operation": "the scheduling code", "outcome": "stores an overlapping appointment"},
+                 id="names-nothing-of-the-app"),
+    pytest.param({"operation": "backend/routers/booking.py", "outcome": "stores an overlapping appointment"},
+                 id="no-such-file"),
     pytest.param("201 Created", id="not-an-object"),
 ])
-def test_a_counterexample_nobody_could_run_does_not_make_a_partial_block(counterexample):
+def test_a_counterexample_that_shows_no_gap_does_not_make_a_partial_block(tmp_path, counterexample):
+    (tmp_path / "backend" / "routers").mkdir(parents=True)
+    (tmp_path / "backend" / "routers" / "appointment.py").write_text(
+        "def create_appointment(data, database):\n    database.add(data)\n", encoding="utf-8")
     _, answer = RECORDED["R1 race window"]
-    verdict, = _judged(OVERLAP, {**answer, ledger.COUNTEREXAMPLE_FIELD: counterexample})
-    assert ledger.counterexample_text(verdict) == ""
+    verdict, = ledger.verify_evidence(_judged(OVERLAP, {**answer, ledger.COUNTEREXAMPLE: counterexample}),
+                                      str(tmp_path))
+    assert verdict["status"] == "unverified" and verdict[ledger.GAP_NOT_SHOWN]
     message, = ledger.ledger_issues([verdict])
     assert message.startswith("requirement unverified:") and _blockers([message]) == []
 
@@ -234,8 +232,8 @@ def test_a_run_whose_only_findings_are_partials_without_a_counterexample(tmp_pat
 
 def test_a_partial_with_a_counterexample_blocks_and_the_fix_prompt_names_the_case():
     _, answer = RECORDED["R1 race window"]
-    verdict, = _judged(OVERLAP, {**answer, ledger.COUNTEREXAMPLE_FIELD: REAL_COUNTEREXAMPLE})
-    assert ledger.counterexample_text(verdict) == RENDERED
+    verdict, = _judged(OVERLAP, {**answer, ledger.COUNTEREXAMPLE: REAL_COUNTEREXAMPLE})
+    assert ledger.render_counterexample(verdict[ledger.COUNTEREXAMPLE]) == RENDERED
 
     message, = ledger.ledger_issues([verdict])
     assert message.startswith(f"requirement partial: R1 — {OVERLAP['text']}{ledger.COUNTEREXAMPLE_MARKER}{RENDERED}")
@@ -250,17 +248,18 @@ def test_a_partial_with_a_counterexample_blocks_and_the_fix_prompt_names_the_cas
     report = verification_states({"requirements": [verdict]})
     unenforced, = report["shippedUnenforced"]
     assert unenforced.id == "R1" and unenforced.why.startswith(
-        "the delivered code implements it only partly: POST /appointment/")
+        "the delivered code implements it only partly; POST /appointment/")
 
 
 @pytest.mark.parametrize("counterexample", [None, REAL_COUNTEREXAMPLE], ids=["without", "with"])
 def test_a_missing_verdict_still_blocks(counterexample):
     answer = {"status": "missing", "evidence": [], "note": "no overlap check found"}
     if counterexample:
-        answer[ledger.COUNTEREXAMPLE_FIELD] = counterexample
+        answer[ledger.COUNTEREXAMPLE] = counterexample
     verdict, = _judged(OVERLAP, answer)
     message, = ledger.ledger_issues([verdict])
-    assert message == f"requirement: R1 — {OVERLAP['text']} is not implemented (no overlap check found)"
+    shown = f"{ledger.COUNTEREXAMPLE_MARKER}{RENDERED}" if counterexample else ""
+    assert message == f"requirement: R1 — {OVERLAP['text']} is not implemented{shown} (no overlap check found)"
     assert _blockers([message]) == [message]
 
 
@@ -278,7 +277,7 @@ def test_the_focused_round_partial_carries_its_own_counterexample(tmp_path, monk
     orch._requirements = [dict(OVERLAP)]
     answers = [{"status": "partial", "evidence": [], "note": "bal_stdlib.py was omitted"},
                {"status": "partial", "evidence": [], "note": "no overlap check in create_appointment",
-                ledger.COUNTEREXAMPLE_FIELD: dict(REAL_COUNTEREXAMPLE)}]
+                ledger.COUNTEREXAMPLE: dict(REAL_COUNTEREXAMPLE)}]
     monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, digest, client, **kwargs: [
         dict(OVERLAP, **answers.pop(0))])
 
@@ -302,7 +301,7 @@ def test_an_edit_judges_a_blocking_partial_again_and_no_edit_does_not(tmp_path, 
     def judge(requirements, digest, client, **kwargs):
         judged.append([item["id"] for item in requirements])
         return [dict(OVERLAP, status="partial", evidence=[], note="no overlap check",
-                     **{ledger.COUNTEREXAMPLE_FIELD: dict(REAL_COUNTEREXAMPLE)})]
+                     **{ledger.COUNTEREXAMPLE: dict(REAL_COUNTEREXAMPLE)})]
 
     monkeypatch.setattr(ledger, "judge_coverage", judge)
     first = orch._collect_requirement_issues()

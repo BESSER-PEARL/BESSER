@@ -88,18 +88,17 @@ def test_affirmative_verdicts_whose_citation_was_not_located_are_not_blockers(tm
     assert all(is_not_confirmed(m) and _classify_issue(m).severity == "warning" for m in messages)
 
 
-_COUNTEREXAMPLE = {"input": "POST /orders/1/cancel on a shipped order", "expected": "409, the order stays shipped",
-                   "actual": "200 and the order is cancelled", "location": "backend/routers/order.py: cancel_order"}
+_COUNTEREXAMPLE = {"operation": "POST /orders/{id}/cancel", "outcome": "cancels an order that was shipped"}
 
 
 @pytest.mark.parametrize("status, counterexample, prefix", [
     ("missing", None, "requirement:"), ("partial", _COUNTEREXAMPLE, "requirement partial:")])
 def test_a_missing_or_partial_verdict_still_blocks(status, counterexample, prefix):
-    """A partial blocks only with a counterexample a tester could run; a missing one always."""
+    """A partial blocks only with a counterexample that shows the gap; a missing one always."""
     verdict = {"id": 4, "text": "An order can be cancelled.", "kind": "behaviour",
                "status": status, "evidence": "", "note": ""}
     if counterexample:
-        verdict[ledger.COUNTEREXAMPLE_FIELD] = counterexample
+        verdict[ledger.COUNTEREXAMPLE] = counterexample
     message, = ledger.ledger_issues([verdict])
     assert message.startswith(prefix)
     assert not is_not_confirmed(message)

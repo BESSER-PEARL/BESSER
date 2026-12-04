@@ -18,7 +18,6 @@ from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.validation.issues import is_not_confirmed
-from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 
 SPEC = "Detect aggressive messages sent to an account."
 REQUIREMENT = {"id": 1, "text": "The system detects aggressive messages", "kind": "action"}
@@ -85,13 +84,10 @@ def _judge(monkeypatch, *answers):
     return digests
 
 
-# A partial blocks only with a counterexample a tester could run (test_requirement_partial_counterexample).
-PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE, **counterexample(
-    "POST /message/ {\"content\": \"I hate you\"} to account 1, then GET /account/1/risk",
-    "the message is listed as aggressive", "200 with an empty list of aggressive messages",
-    "backend/risk_service.py: detect")}
+PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE,
+           "counterexample": {"operation": "backend/routers/message.py", "outcome": "stores every message unflagged"}}
 # The same verdict without a counterexample, as the judge gave it in r11-p81.
-PARTIAL_WITHOUT_CASE = {key: value for key, value in PARTIAL.items() if key != ledger.COUNTEREXAMPLE_FIELD}
+PARTIAL_WITHOUT_CASE = {key: value for key, value in PARTIAL.items() if key != ledger.COUNTEREXAMPLE}
 IMPLEMENTED = {"status": "implemented", "evidence": [{"path": "backend/risk_service.py", "line": LOGIC}],
                "note": "detect() filters messages with AGGRESSIVE_RE"}
 
@@ -130,22 +126,23 @@ def test_a_second_partial_without_a_counterexample_is_not_confirmed(orch, monkey
 
 
 REPLIES = {"status": "partial", "evidence": "", "note": "the detection ignores replies; backend/routers/message.py"}
-REPLY_CASE = counterexample("POST /message/ {\"content\": \"I hate you\", \"reply_to\": 1}",
-                            "the reply is listed as aggressive", "the reply is not listed",
-                            "backend/routers/message.py")
 
 
 def test_a_partial_naming_no_omitted_file_gets_no_extra_call(orch, monkeypatch):
-    digests = _judge(monkeypatch, {**REPLIES, **REPLY_CASE})
+    digests = _judge(monkeypatch, {"status": "partial", "evidence": "",
+                                   "note": "the detection ignores replies; backend/routers/message.py",
+                                   "counterexample": {"operation": "backend/routers/message.py",
+                                                      "outcome": "ignores replies"}})
     issues = orch._collect_requirement_issues()
     assert len(digests) == 1
     assert any(issue.startswith("requirement partial:") for issue in issues)
 
 
 def test_a_partial_naming_no_omitted_file_without_a_counterexample_is_not_confirmed(orch, monkeypatch):
-    digests = _judge(monkeypatch, REPLIES)
+    # A partial that shows no gap is judged once more (origin/development c1e3543a5); the same answer stays unconfirmed.
+    digests = _judge(monkeypatch, REPLIES, REPLIES)
     issues = orch._collect_requirement_issues()
-    assert len(digests) == 1
+    assert len(digests) == 2
     assert len(issues) == 1 and is_not_confirmed(issues[0])
 
 

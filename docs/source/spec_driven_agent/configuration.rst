@@ -344,7 +344,9 @@ never changes: ``associations``, ``new_enumerations``,
 ``llm_error``, the ``error_code`` above. A failure and the elements added are also
 a line of the *This run* section of ``BESSER_GENERATION.md``, and the elements a
 synced run added are listed in the ``done`` event's ``modelChanges`` (see
-:doc:`api`).
+:doc:`api`). The synced model itself is kept with the run's download: the
+``done`` event's ``updatedModel`` says where to fetch it, so the editor can
+offer it to a project that is not pushed to GitHub.
 
 Every recipe also says, in ``model_drift``, what the delivered code has that the
 run's class model (after model sync) lacks, so a regeneration from the model would

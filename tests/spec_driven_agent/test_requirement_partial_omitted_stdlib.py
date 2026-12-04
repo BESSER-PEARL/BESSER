@@ -183,13 +183,10 @@ def test_a_partial_resting_on_the_omitted_library_is_judged_again_with_it(tmp_pa
     assert orch._requirement_verdicts[0]["status"] != "partial"
 
 
-# Scripted (not recorded): partials naming a case a tester could run, which block
+# Scripted (not recorded): partials whose counterexample shows the gap, which block
 # (test_requirement_partial_counterexample). The recorded verdicts above name none.
-R15_CASE = counterexample("PUT /appointment/1/ {\"status\": \"completed\"} on an existing appointment",
-                          "200 and the appointment reads back as completed", "500 Internal Server Error",
-                          "backend/routers/appointment.py: update_appointment")
-R12_CASE = counterexample('POST /appointment/ {"status": "archived"}', "422, nothing stored",
-                          "201 Created with status 'archived'", "backend/routers/appointment.py: create_appointment")
+R15_CASE = counterexample("backend/routers/appointment.py", "update_appointment answers 500 for status completed")
+R12_CASE = counterexample("backend/routers/appointment.py", "create_appointment stores status 'archived'")
 
 
 def test_the_recorded_second_partial_with_the_library_shown_is_not_confirmed(tmp_path, monkeypatch):
@@ -211,12 +208,13 @@ def test_a_second_partial_with_a_counterexample_keeps_the_blocker(tmp_path, monk
 
 
 def test_the_recorded_partial_naming_no_omitted_file_gets_no_extra_call(tmp_path, monkeypatch):
-    """Kept run R12 as recorded: the judge's objection names no file it was not shown, so no extra
-    call; and it names no counterexample, so it is not confirmed."""
+    """Kept run R12 as recorded: the judge's objection names no file it was not shown and no
+    counterexample, so it is judged once more (a partial that shows no gap, origin/development
+    c1e3543a5); the same answer is not confirmed."""
     orch = _orchestrator(tmp_path, R12)
-    digests = _judge(monkeypatch, R12, R12_PARTIAL)
+    digests = _judge(monkeypatch, R12, R12_PARTIAL, R12_PARTIAL)
     issues = orch._collect_requirement_issues()
-    assert len(digests) == 1
+    assert len(digests) == 2
     assert _partials(issues) == []
     assert len(issues) == 1 and is_not_confirmed(issues[0])
 

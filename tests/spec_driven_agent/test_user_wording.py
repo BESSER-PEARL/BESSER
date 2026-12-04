@@ -86,11 +86,9 @@ def _requirement(status, kind="rule", **extra):
                            "note": "[citation 1 (backend/routers/order.py): declares data]", **extra}])[0]
 
 
-# A partial blocks only with a counterexample a tester could run (test_requirement_partial_counterexample).
-NEGATIVE_TOTAL = counterexample('POST /order/ {"total": -5}', "422, nothing stored", "201 Created with total -5",
-                                "backend/routers/order.py: create_order")
-ADMIN_ONLY = counterexample("DELETE /orders/1 as a non-admin user", "403, the order is kept",
-                            "204 and the order is deleted", "backend/routers/routes.py: delete_order")
+# A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
+NEGATIVE_TOTAL = counterexample("POST /order/", "stores an order with total -5")
+ADMIN_ONLY = counterexample("DELETE /orders/{id}", "deletes the order for a non-admin user")
 
 
 CASES = [

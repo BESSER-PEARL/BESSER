@@ -44,6 +44,7 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     ImportGitHubRunResponse,
     PushSmartToGitHubRequest,
     PushSmartToGitHubResponse,
+    RunModelResponse,
     SmartGenerateRequest,
     SmartPreviewRequest,
     SmartPreviewResponse,
@@ -76,6 +77,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     archived_recipe_text,
     modify_base,
     run_download_dir,
+    run_updated_project_export,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
 from besser.utilities.workspace_fs import open_plain
@@ -694,6 +696,7 @@ async def smart_gen_config(settings: SettingsDep) -> dict:
             "event_replay_enabled": True,
             "cancel_abandoned_runs": settings.llm_cancel_abandoned_runs,
             "disconnected_grace_seconds": settings.llm_disconnected_grace_seconds,
+            "finish_now_enabled": True,
         },
         "supported_providers": ["anthropic", "openai", "mistral", "nebius"],
         # The key dialog's providers and models, from the model catalog
@@ -993,6 +996,34 @@ async def cancel_smart_gen(
 
 
 # ---------------------------------------------------------------------
+# POST /besser_api/spec-driven/finish/{run_id}
+# ---------------------------------------------------------------------
+
+
+@router.post("/spec-driven/finish/{run_id}")
+@handle_endpoint_errors("finish_smart_gen")
+async def finish_smart_gen(
+    runtime: SpecDrivenRuntimeDep,
+    run_id: str = Path(
+        ...,
+        pattern=r"^[a-f0-9]{32}$",
+        description="Hex run ID returned in the `start` SSE event",
+    ),
+) -> dict:
+    """Ask a live spec-driven run to stop working and run its final checks on what it has.
+
+    At its next turn boundary the run's work phase hands off to validation, which checks and
+    packages the result as usual; the run ends with a ``done`` event carrying
+    ``finishedEarly: true``. Once validation has started the request changes nothing.
+
+    Returns ``{"status": "finishing"}`` when a live run was found and asked,
+    ``{"status": "not_found"}`` when none is live under that ID.
+    """
+    asked = await runtime.active_runs.request_finish(run_id)
+    return {"status": "finishing" if asked else "not_found", "runId": run_id}
+
+
+# ---------------------------------------------------------------------
 # GET /besser_api/spec-driven/download/{run_id}
 # ---------------------------------------------------------------------
 
@@ -1064,6 +1095,28 @@ async def download_smart(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/spec-driven/download/{run_id}/model", response_model=RunModelResponse)
+@handle_endpoint_errors("download_smart_model")
+async def download_smart_model(
+    runtime: SpecDrivenRuntimeDep,
+    run_id: str = Path(
+        ...,
+        pattern=r"^[a-f0-9]{32}$",
+        description="Hex run ID of a `done` SSE event that carried `updatedModel`",
+    ),
+) -> dict:
+    """The project model a modify run's model sync changed, for the editor to offer.
+
+    The same export the GitHub push writes for the run, kept as long as its
+    download. 404 when the run is unknown or expired, or changed no model.
+    """
+    entry = await runtime.registry.get(run_id)
+    export = await asyncio.to_thread(run_updated_project_export, entry) if entry is not None else None
+    if export is None:
+        raise HTTPException(status_code=404, detail="This run changed no model, or it has expired")
+    return {"run_id": run_id, "project_export": export}
 
 
 # ---------------------------------------------------------------------

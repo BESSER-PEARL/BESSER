@@ -48,6 +48,11 @@ class _Shell:
         elif command.startswith("cp "):
             source, target = command.split()[1:]
             (self.workspace / target).write_bytes((self.workspace / source).read_bytes())
+        elif command.startswith("mv "):
+            source, target = command.split()[1:]
+            (self.workspace / source).rename(self.workspace / target)
+        elif command.startswith("rm "):
+            (self.workspace / command.split()[1]).unlink()
         return ShellResult(0, "", "", persistent=True)
 
 
@@ -150,3 +155,23 @@ def test_python_modules_imported_by_a_dotted_path_and_package_files_are_not_list
     _call(orchestrator, "write_file", path="backend/discount_rules.py", content="RATE = 2\n")
 
     assert _recipe(orchestrator, tmp_path)["unreferenced_new_files"] == ["backend/discount_rules.py"]
+
+
+def test_files_a_shell_command_created_renamed_or_deleted_are_among_the_changed_files(simple_library_book_model,
+                                                                                    tmp_path):
+    """A shell rename and a migration a command wrote were missing from the run's changed files."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import run_changes
+
+    orchestrator = _orchestrator(simple_library_book_model, tmp_path)
+    _call(orchestrator, "run_command", command="mv frontend/src/App.jsx frontend/src/Root.jsx")
+    _call(orchestrator, "run_command", command=f"cp {PAGE} frontend/src/pages/Copy.jsx")
+    _call(orchestrator, "run_command", command="cp frontend/package.json frontend/scratch.txt")
+    _call(orchestrator, "run_command", command="rm frontend/scratch.txt")  # made and removed by commands
+
+    recipe = _recipe(orchestrator, tmp_path)
+
+    moved = [APP, "frontend/src/Root.jsx", "frontend/src/pages/Copy.jsx"]
+    assert recipe["shell_added_or_removed_files"] == sorted(moved)
+    assert recipe["shell_edited_files"] == []
+    assert set(moved) <= set(run_changes(recipe)["changedFiles"])
+    assert set(moved) <= set(recipe["history"][-1]["files_touched"])

@@ -4744,8 +4744,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # at removal, its related records could never be deleted or moved.
                 tasks.append(
                     f"Report the modeled rule '{constraint.name}' of {cls} - OCL: "
-                    f"{constraint.expression}. Each {end.type.name} belongs to one {cls} and needs it "
-                    f"first, so a {cls} exists before any of its {end.name}: never refuse creating or "
+                    f"{constraint.expression}. Each {end.type.name} needs a {cls} first, so a {cls} "
+                    f"can exist before any of its {end.name}: never refuse creating or "
                     f"editing a {cls}, or deleting or moving one of its {end.name}, because of this "
                     f"minimum, and show a {cls} below it as incomplete wherever it is listed. A later "
                     f"step that needs a complete {cls} (submitting, confirming or starting it) may "

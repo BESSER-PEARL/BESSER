@@ -111,3 +111,29 @@ def test_the_stored_status_follows_the_outcome(outcome, status):
 
     frame = format_sse(DoneEvent(runId="f" * 32, downloadUrl="/d", fileName="r.zip", isZip=True, outcome=outcome))
     assert _stored_status(frame) == status
+
+
+class _CommandLineToolOrchestrator(_SplitOrchestrator):
+    """A finished run that built a program no check can run."""
+
+    def verification_gaps(self):
+        from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_RUNNABLE
+        return [("runtime", RUNTIME_NOT_RUNNABLE, True)]
+
+
+def test_a_program_no_check_can_run_still_tells_the_editor_and_telemetry(monkeypatch, telemetry_dir):
+    """The editor renders ``checksOff`` only: a run whose runtime nothing ran must keep ``runtime``
+    there (beside ``notCheckable``), or its card says nothing about it; telemetry keeps the reason."""
+    from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_RUNNABLE
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _CommandLineToolOrchestrator)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _ClientWithTokens())
+    frames = asyncio.run(_collect_frames(SmartGenerationRunner(_telemetry_request(), runtime=current_runtime())))
+
+    [done] = [_parse_frame(f) for f in frames if _parse_frame(f)["event"] == "done"]
+    assert done["checksOff"] == ["runtime"] and done["notCheckable"] == RUNTIME_NOT_RUNNABLE
+    assert done["unverified"] is False
+
+    [summary] = [e for e in _read_events(telemetry_dir, "study-sess-1") if e["kind"] == "run_summary"]
+    assert summary["payload"]["checks_off"] == ["runtime"]
+    assert summary["payload"]["not_checkable"] == RUNTIME_NOT_RUNNABLE

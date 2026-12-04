@@ -762,18 +762,19 @@ keys, always in this order:
   started), ``records`` (no record could be created through the API) or
   ``build`` (the frontend was never built). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
-  and changes neither the outcome nor the ``stop_message``. It is also true for
-  ``runtime`` with the reason ``no check can start this kind of backend`` (a
-  server no check starts, see :ref:`spec-driven-not-verified`), or ``no check can
-  run this kind of program`` (a command-line tool or another program): the outcome stays
-  as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
+  and changes neither the outcome nor the ``stop_message``. ``runtime`` with the
+  reason ``no check can start this kind of backend`` (a server no check starts, see
+  :ref:`spec-driven-not-verified`), or ``no check can run this kind of program`` (a
+  command-line tool or another program), is a limit of the kind of program, not a
+  server setting: it carries ``"kind_limit": true`` and ``configured_off`` false. The
+  outcome stays as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
   was generated, but its runtime could not be checked: no check can start this
   kind of backend.`` A finished run with
   another entry and no blocker ends ``completed_unverified``, and its
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
 - ``workflows_run``: the API workflows that ran against the app (passed or
-  failed). 0 means no requirement was confirmed by running the app; the outcome
+  failed), a modify run's replayed ones that passed included. 0 means no requirement was confirmed by running the app; the outcome
   does not count it (see :ref:`spec-driven-not-verified`), and
   ``BESSER_GENERATION.md`` then has a *Not run* line.
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
@@ -814,10 +815,12 @@ item keeps its id from run to run; ``kind`` is the verification report's
 (``requirement``, ``check``, ``api_workflow``); ``state`` is ``not_met``,
 ``failed`` or ``not_confirmed`` (the report's checked-and-not-met, ran-and-failed
 and not-confirmed items, uncapped), ``blocker`` (a blocker the report lists no item
-for) or ``closed``. A modify run carries its seed's entries on: one it no longer
-has is ``closed`` with ``closed_in_run``, and one that comes back is open again
-and keeps its ``first_seen_run``. Open entries come first, then the ones closed
-by this run, then older closed ones, at most 100 in all, each ``what`` at most 200
+for), ``dropped`` or ``closed``. A modify run carries its seed's entries on: one it no longer
+has is ``closed`` with ``closed_in_run``, unless it names a checklist item this
+run dropped: then it is ``dropped`` with that item's ``reason``, since nothing did
+or checked it. One that comes back is open again and keeps its ``first_seen_run``.
+Open entries come first, then the ones dropped or closed by this run, then older
+dropped and closed ones, at most 100 in all, each ``what`` at most 200
 characters. ``BESSER_GENERATION.md`` and ``AGENTS.md`` still list each run's own.
 
 The recipe's ``secret_findings`` is the number of secrets packaging redacted or
@@ -933,12 +936,16 @@ that passed on the previous version once on the delivered tree, unless the run
 kept one under the same id. One that fails now is ``regression to confirm: api
 scenario <id> passed on the previous version and fails now: ...``: not confirmed,
 never a blocker and never repaired, since the requested change may have meant it.
+One that passes and created a record it read back settles a create the startup
+check could not try on that route, as a workflow of the run does.
 One whose first failing request is about what this run's request removed or
 renamed is instead retired by the request (``api_scenarios_retired`` with
 ``retired_by: request``) and left out of the report: a class the model change
 removed or renamed named in its path, an attribute of it in its body on a path
 naming its class, or a file
-the run removed that a requirement the request replaces cited, named in its path.
+the run removed that a requirement the request replaces cited, or that a checklist
+item of this run deleted with ``delete_file`` and then closed, named in its path
+(an item that only names the file does not retire it).
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

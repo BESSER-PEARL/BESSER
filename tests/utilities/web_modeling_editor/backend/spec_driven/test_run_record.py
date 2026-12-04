@@ -707,6 +707,27 @@ def test_open_items_keep_their_id_and_record_when_they_opened_and_closed():
     assert reopened["state"] == "not_met" and "closed_in_run" not in reopened and reopened["first_seen_run"] == r1
 
 
+def test_an_open_item_whose_checklist_item_this_run_dropped_is_dropped_not_closed():
+    """An edit dropped the seeded item of an open rule as out of scope; the ledger recorded it as
+    closed in that run, although nothing was done or checked."""
+    task = "Report the modeled rule 'lines_at_least_1' of Order - OCL: context Order inv lines_at_least_1"
+    seed = [{"id": "oi-0123456789ab", "kind": "check", "state": "not_confirmed",
+             "what": f"A planned change could not be confirmed as done: {task} (the agent marked it done)",
+             "first_seen_run": "1" * 32, "last_seen_run": "1" * 32},
+            {"id": "oi-ba9876543210", "kind": "requirement", "state": "not_met", "what": "Orders can be exported",
+             "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    dropped = [{"id": 1, "text": task + ". Never refuse creating an Order.", "reason": "Out of scope for this edit."}]
+
+    ledger = {entry["id"]: entry for entry in runner_module.open_items_ledger({}, seed, "2" * 32, dropped)}
+
+    assert ledger["oi-0123456789ab"]["state"] == "dropped"
+    assert ledger["oi-0123456789ab"]["reason"] == "Out of scope for this edit."
+    assert "closed_in_run" not in ledger["oi-0123456789ab"]
+    assert (ledger["oi-ba9876543210"]["state"], ledger["oi-ba9876543210"]["closed_in_run"]) == ("closed", "2" * 32)
+    again = {entry["id"]: entry for entry in runner_module.open_items_ledger({}, list(ledger.values()), "3" * 32)}
+    assert again["oi-0123456789ab"]["state"] == "dropped" and again["oi-0123456789ab"]["reason"]
+
+
 def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator):
     base_dir = _make_base_dir(tmp_path)
     recipe_path = os.path.join(base_dir, ".besser_recipe.json")
@@ -872,6 +893,15 @@ def test_the_section_counts_the_workflows_that_ran_against_the_app():
     assert section["workflows_run"] == 2
     assert run_record.run_section(run_record.RunFacts(), SimpleNamespace(), provider="openai", models=[],
                                   request_chars=1)["workflows_run"] == 0
+
+
+def test_the_workflows_an_edit_replayed_on_the_delivered_tree_ran_against_the_app():
+    """An edit that replayed the previous version's passing workflows said no test workflow ran."""
+    orchestrator = SimpleNamespace(_api_scenarios={}, _replayed_seed_workflows=[
+        {"scenario": {}, "report": {"status": "passed"}, "revision": "r"}])
+    section = run_record.run_section(run_record.RunFacts(), orchestrator, provider="openai", models=[],
+                                     request_chars=1)
+    assert section["workflows_run"] == 1
 
 
 def test_the_section_splits_tokens_and_cost_by_phase(monkeypatch):

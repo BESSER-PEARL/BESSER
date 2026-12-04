@@ -9,6 +9,7 @@ also goes into GitHub pushes, public ones included.
 
 from besser.utilities.provenance import generation_provenance_markdown
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+    build_verification_report,
     run_summary_markdown,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
@@ -123,3 +124,15 @@ def test_a_run_no_workflow_ran_against_says_so_where_it_is_summarised():
     ran = "\n".join(run_summary_markdown(
         {"requirements": [requirement], "run": {**run, "workflows_run": 1}}, VerificationReport()))
     assert "Not run:" not in ran
+
+
+def test_a_run_whose_workflows_ran_has_no_line_saying_its_runtime_went_unconfirmed():
+    """An edit that replayed passing workflows has no ``api_scenarios`` of its own: its report
+    still said no API workflow was run against the app."""
+    requirement = {"id": 1, "text": "Orders can be listed", "status": "implemented", "verification": "verified"}
+    recipe = {"requirements": [requirement], "run": {"mode": "modify", "workflows_run": 2}}
+    report = build_verification_report(recipe)
+    assert not [item for item in report.notVerified if item.what == "runtime behaviour of the delivered app"]
+    recipe["run"]["workflows_run"] = 0
+    report = build_verification_report(recipe)
+    assert [item for item in report.notVerified if item.what == "runtime behaviour of the delivered app"]

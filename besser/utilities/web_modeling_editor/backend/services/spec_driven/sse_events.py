@@ -351,9 +351,13 @@ class DoneEvent(BaseSseEvent):
     unverifiedReason: Optional[str] = None
     # The classes of checks (``requirements``, ``runtime``, ``build``) this server has
     # switched off: the requirements check, the startup check, the build check or shell
-    # tools, and ``runtime`` for a server the run built that no check can start. No edit
-    # can change either, so it never sets ``unverified``; the editor may say it once. Additive.
+    # tools, and ``runtime`` when ``notCheckable`` is set (the editor renders only this list
+    # so far). No edit can change it, so it never sets ``unverified``; the editor may say it once. Additive.
     checksOff: list[str] = Field(default_factory=list)
+    # Why no check can run what the run built, a limit of its kind and not a server
+    # setting ("no check can start this kind of backend", "no check can run this kind of
+    # program"); None otherwise. Like ``checksOff`` it never sets ``unverified``. Additive.
+    notCheckable: Optional[str] = None
     # How the run ended, the run record's ``outcome``: ``completed``,
     # ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
     # ``budget_stop`` or ``failed``. The run's stored status and its telemetry

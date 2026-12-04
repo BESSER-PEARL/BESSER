@@ -723,7 +723,13 @@ Findings are classified into three severities:
        rule the generators could not enforce, a derived attribute, or the
        initial value of a derived enumeration attribute; they are marked when
        the checklist is seeded, so a run resumed from a checkpoint written
-       before that mark existed does not report them) on its word alone. It is
+       before that mark existed does not report them) on its word alone. A
+       passing workflow verifies the first two, closed or not: a step that
+       expected a refusal and got one whose body names the rule, and a read, on
+       the class's routes, of each derived attribute with a value other than
+       null and its default that no request of the workflow sent. An edit does
+       not seed again a rule item whose identical text the previous run verified,
+       and records it in the recipe's ``settled_checklist_items`` for the next edit. It is
        not confirmed (below); on a fix run it is not promoted to the reported
        failure even when it names the reported entity. A
        missing behavior behind it is still caught by the build, startup and
@@ -764,7 +770,8 @@ Not confirmed
 Severity follows the kind of evidence. A **blocker** is an observed failure (the
 code does not parse, import or build, the app does not boot, a request returned a
 server error, a workflow or read-back failed, a modeled operation answers HTTP
-501), the judge's own verdict that a requirement is ``missing`` or ``partial``,
+501), the judge's own verdict that a requirement is ``missing``, or ``partial`` with a
+counterexample that names a route the app declares or a page calls, or a file it has (below),
 or a citation the verifier refuted (``requirement unsupported:``, below).
 A finding that says a check reached no conclusion is **not confirmed**: a
 ``warning`` that never makes the run incomplete, is not counted in
@@ -875,12 +882,14 @@ stays reserved for a known defect. The classes are:
   the workspace holds no backend the probe drives, as a Django or Flask app)
   records the class with the reason "no check can start this kind of backend",
   and one that built another program (an ``other`` target, such as a
-  command-line tool) with "no check can run this kind of program", marked like a
-  check switched off (below): no edit can give it evidence, so it never makes the
+  command-line tool) with "no check can run this kind of program", a limit of its
+  kind (``kind_limit`` in the run record, ``notCheckable`` in the ``done`` event),
+  not a check switched off: no edit can give it evidence, so it never makes the
   run not verified, and its run record's ``stop_message`` says the runtime could
   not be checked. The verification report's line on the app's runtime gives that
-  reason instead of "no API workflow was run", and the progress steps do not
-  announce a backend start;
+  reason instead of "no API workflow was run", ``BESSER_GENERATION.md`` leaves out
+  the "Not run" line and, for a program, the count of requirements confirmed
+  through the app's API, and the progress steps do not announce a backend start;
 - *records*: the probe started the backend, no entity came back created, and no
   workflow created a record and read it back ("no record could be created through
   the API"); a single refused create stays a finding not confirmed;
@@ -1198,6 +1207,18 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   its counts, with its warning: the request retired it, and the requirement in its
   new form, if any, is judged and reported on its own.
 
+The judge gives a ``partial`` or ``missing`` verdict a ``counterexample``
+(``operation``: a route or a file; ``outcome``: what it does wrong or lacks). A
+``partial`` whose counterexample names a route is kept only when the app declares that
+route (a Python route, matched as the API check below does; in an app with none, a named
+route is taken as it is) or a frontend file calls it with that method (a call to a route
+nobody serves is the gap itself); one that names no route is kept when it names a file
+the app has. Any other is recorded as ``unverified`` with ``gap_not_shown``, a
+``requirement unverified:`` finding that is not confirmed. A verdict recorded before
+the field existed has none, so a stored ``partial`` replays as ``unverified``. The
+report lists an unmet requirement with its counterexample (an older verdict with its
+note).
+
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
 ``not_provable`` (see below) or ``out_of_scope``. ``open_since_previous_run`` and
@@ -1251,11 +1272,19 @@ its edits with three lines of context; the unchanged generator lines left out,
 and the places where generator lines were removed, are marked. A file over 1,500
 lines is not compared (its share is unknown) and is shown whole. Files cut, left
 out or shown as edits are listed; a partial, missing or unverified verdict naming
-one is judged once more with that file shown whole. The focused round shows up to
+one is judged once more with that file shown whole. After the files a verdict names,
+the round is shown the files it is about by the app's structure: the tests when the
+verdict cites nothing or names a test, a server-rendered app's templates and static
+files, and the files that declare routes (mounted routers, a router of pages, URL
+patterns). Tests and HTML templates are shown only there: neither is judged source, so
+neither is citable. The focused round shows up to
 ten distinct files, taken from each requirement's files in turn, so one
 requirement's files cannot crowd out another's. That focused answer replaces the
 verdict only when it is a verified "implemented"; otherwise a missing or partial
-from it proves no absence, so the checked verdict keeps its status, and it takes
+from it proves no absence, so the checked verdict keeps its status (but an
+``unverified`` answer, or an ``implemented`` one without a citation, turns a
+``partial`` into ``unverified``, and a ``partial`` whose counterexample shows the gap
+settles one whose first answer showed none), and it takes
 the focused judge's citation (when it gave one), note and inspection paths, which
 name the files that judge saw. The exception is a refuted citation (``requirement
 unsupported:``), whose file that round shows whole: a missing or partial answer about
@@ -1302,8 +1331,10 @@ missing or partial for either kind stays a blocker.
 
 The recipe records, for each implemented requirement, ``verification`` and a
 ``verification_note`` giving its API half and its screens half apart. The API half
-is exercised only when a ``test_api`` call that passed on the final tree hit a route
-whose request runs the cited code: its decorator, its handler (also one registered
+is exercised only when a ``test_api`` call that passed on the final tree, in a step that
+checked its result (an ``expected_status`` or ``expected_fields``; a step that only calls
+the route proves it answered), hit a route whose request runs the cited code (a modify
+run's workflows of the previous version count when their replay on the delivered tree passed): its decorator, its handler (also one registered
 with ``add_api_route``), or a function of the same file the handler calls or names in
 ``Depends(...)`` (not a parameter, variable or nested function of the handler with
 that name), under the literal ``prefix=`` of its router (a router whose prefix

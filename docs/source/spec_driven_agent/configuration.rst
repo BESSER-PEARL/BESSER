@@ -270,7 +270,7 @@ Context and token budgets
   threshold for models with a known window, so a million-token model does
   not send prompts of that size every turn. A blank value is 200000. Models
   measured to serve a smaller window than they advertise (self-hosted
-  ``qwen3``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
+  ``qwen3``, ``qwen4``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
   clamped to that window minus the reserve, below both values regardless.
 - ``TIKTOKEN_CACHE_DIR`` -- Where ``tiktoken`` keeps the ``cl100k_base`` file
   the compaction threshold counts tokens with. The Docker images fetch it at

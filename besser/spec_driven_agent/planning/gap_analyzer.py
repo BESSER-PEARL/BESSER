@@ -45,6 +45,7 @@ import logging
 import re
 from typing import Any, Callable
 
+from besser.spec_driven_agent.agent.compaction import fitted_output
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
 from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
 from besser.spec_driven_agent.planning.target import Target
@@ -1191,22 +1192,25 @@ def _call_planner(llm_client, user_prompt: str,
 
     def _chat(prompt: str, model_override: str | None):
         messages = [{"role": "user", "content": prompt}]
-        if structured:
-            return llm_client.chat(
-                system=_SYSTEM_PROMPT,
-                messages=messages,
-                tools=[_SUBMIT_TASKS_TOOL],
-                force_tool="submit_tasks",
-                model_override=model_override,
-            )
-        return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=[])
+        tools = [_SUBMIT_TASKS_TOOL] if structured else []
+        # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
+        with fitted_output(llm_client, _SYSTEM_PROMPT, tools, messages, model_override):
+            if structured:
+                return llm_client.chat(
+                    system=_SYSTEM_PROMPT,
+                    messages=messages,
+                    tools=tools,
+                    force_tool="submit_tasks",
+                    model_override=model_override,
+                )
+            return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=tools)
 
     response = None
     if _refused("the planning call"):
         return None
     try:
         response = _chat(user_prompt, planning_model)
-    except Exception:
+    except Exception as first_error:
         if planning_model:
             # The cheap sibling may not exist on this gateway — retry
             # once on the primary model before giving up.
@@ -1218,11 +1222,11 @@ def _call_planner(llm_client, user_prompt: str,
                 return None
             try:
                 response = _chat(user_prompt, None)
-            except Exception:
-                logger.warning("Gap analyzer LLM call failed; no checklist")
+            except Exception as error:
+                logger.warning("Gap analyzer LLM call failed; no checklist: %s", error)
                 return None
         else:
-            logger.warning("Gap analyzer LLM call failed; no checklist")
+            logger.warning("Gap analyzer LLM call failed; no checklist: %s", first_error)
             return None
 
     tasks = _extract_tasks(response)

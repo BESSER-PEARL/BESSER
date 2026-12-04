@@ -198,7 +198,7 @@ def _tool_call_detail(tool_name: str, tool_input: object, blocks_in_turn: int) -
 
 # Tools that are read-only and shouldn't count for loop detection
 _READONLY_TOOLS = frozenset({
-    "read_file", "list_files", "search_in_files", "validate_app", "test_api",
+    "read_file", "list_files", "search_in_files", "read_model", "validate_app", "test_api",
     # Checklist bookkeeping — marking several items done back-to-back is
     # exactly what the end_turn gate asks for, never a stuck loop.
     "task_list",
@@ -238,6 +238,9 @@ _CALLS_PER_TURN = 4
 # Executed tool calls per fix attempt (ten turns of four). No tool is forced: an
 # attempt ends when the model ends its turn.
 _PHASE3_FIX_CALLS = 10 * _CALLS_PER_TURN
+# Executed calls with no source change and no new result (Phase 2's no-progress rule) that end a
+# fix attempt: a quarter of it. Phase 2's ``_PHASE2_STAGNANT_CALLS`` would be half an attempt.
+_PHASE3_STAGNANT_CALLS = _PHASE3_FIX_CALLS // 4
 # Sent when a fix attempt stops with listed creates not yet read back.
 _PHASE3_CREATE_EVIDENCE_REMINDER = (
     "<system-reminder>These listed creates still have no read-back: {paths}. "

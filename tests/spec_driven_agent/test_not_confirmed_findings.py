@@ -4,7 +4,8 @@ A run used to end "with blockers" because the judge said a requirement IS implem
 citation could not be located word for word (a quote with other quote marks, a line cut short).
 Nothing had failed: the check reached no conclusion. Such findings are now *not confirmed*:
 listed for the user, never a blocker, never sent to repair and never counted in ``blockerCount``.
-A ``missing`` or ``partial`` verdict and an observed server failure still block.
+A ``missing`` verdict, a ``partial`` one with a counterexample a tester could run, and an observed
+server failure still block; a ``partial`` without a counterexample is not confirmed.
 """
 
 from __future__ import annotations
@@ -87,13 +88,30 @@ def test_affirmative_verdicts_whose_citation_was_not_located_are_not_blockers(tm
     assert all(is_not_confirmed(m) and _classify_issue(m).severity == "warning" for m in messages)
 
 
-@pytest.mark.parametrize("status, prefix", [("missing", "requirement:"), ("partial", "requirement partial:")])
-def test_a_missing_or_partial_verdict_still_blocks(status, prefix):
-    message, = ledger.ledger_issues([{"id": 4, "text": "An order can be cancelled.", "kind": "behaviour",
-                                      "status": status, "evidence": "", "note": ""}])
+_COUNTEREXAMPLE = {"input": "POST /orders/1/cancel on a shipped order", "expected": "409, the order stays shipped",
+                   "actual": "200 and the order is cancelled", "location": "backend/routers/order.py: cancel_order"}
+
+
+@pytest.mark.parametrize("status, counterexample, prefix", [
+    ("missing", None, "requirement:"), ("partial", _COUNTEREXAMPLE, "requirement partial:")])
+def test_a_missing_or_partial_verdict_still_blocks(status, counterexample, prefix):
+    """A partial blocks only with a counterexample a tester could run; a missing one always."""
+    verdict = {"id": 4, "text": "An order can be cancelled.", "kind": "behaviour",
+               "status": status, "evidence": "", "note": ""}
+    if counterexample:
+        verdict[ledger.COUNTEREXAMPLE_FIELD] = counterexample
+    message, = ledger.ledger_issues([verdict])
     assert message.startswith(prefix)
     assert not is_not_confirmed(message)
     assert [b.message for b in _blockers([message])] == [message]
+
+
+def test_a_partial_verdict_without_a_counterexample_is_not_confirmed():
+    message, = ledger.ledger_issues([{"id": 4, "text": "An order can be cancelled.", "kind": "behaviour",
+                                      "status": "partial", "evidence": "", "note": ""}])
+    assert message.startswith("requirement unverified:")
+    assert is_not_confirmed(message)
+    assert _blockers([message]) == []
 
 
 @pytest.mark.parametrize("message", [

@@ -332,7 +332,7 @@ def test_the_edit_loop_guard_does_not_erase_the_attempts_writes(orch, monkeypatc
         return responses[0]
 
     monkeypatch.setattr(orch.client, "chat", chat)
-    monkeypatch.setattr(orch, "_execute_tool_blocks", lambda blocks, turn: [])
+    monkeypatch.setattr(orch, "_execute_tool_blocks", lambda blocks, turn, **kwargs: [])
     monkeypatch.setattr(orch, "_apply_edit_loop_guards", lambda messages, where: True)
     monkeypatch.setattr(orch, "_save_phase3_checkpoint", lambda: None)
     # Two successful writes recorded by the executor during this attempt.
@@ -342,7 +342,7 @@ def test_the_edit_loop_guard_does_not_erase_the_attempts_writes(orch, monkeypatc
     ])
     before = len(orch.tool_calls_log)
 
-    def executed(blocks, turn):
+    def executed(blocks, turn, **kwargs):
         orch.tool_calls_log.append(
             {"turn": turn, "tool": "modify_file", "input": {}, "success": True})
         return []
@@ -381,7 +381,7 @@ def test_one_truncated_fix_turn_asks_for_less_instead_of_ending_phase3(orch, mon
         seen.append(list(kwargs["messages"]))
         return responses.pop(0)
 
-    def executed(blocks, turn):
+    def executed(blocks, turn, **kwargs):
         orch.tool_calls_log.append(
             {"turn": turn, "tool": "modify_file", "input": {}, "success": True})
         return []
@@ -406,9 +406,9 @@ def test_the_fix_loop_compacts_its_history_like_phase2(orch, monkeypatch):
         seen.append(kwargs["messages"])
         return {"stop_reason": "tool_use", "content": []}
 
-    monkeypatch.setattr(orch, "_maybe_compact", lambda messages: compacted)
+    monkeypatch.setattr(orch, "_maybe_compact", lambda messages, **kwargs: compacted)
     monkeypatch.setattr(orch.client, "chat", chat)
-    monkeypatch.setattr(orch, "_execute_tool_blocks", lambda blocks, turn: [])
+    monkeypatch.setattr(orch, "_execute_tool_blocks", lambda blocks, turn, **kwargs: [])
     monkeypatch.setattr(orch, "_apply_edit_loop_guards", lambda messages, where: True)
     monkeypatch.setattr(orch, "_save_phase3_checkpoint", lambda: None)
 

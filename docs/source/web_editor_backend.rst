@@ -1159,8 +1159,8 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   :doc:`utilities/object_diagram_generator`). The backend Docker image sets both.
 
 - ``JAVA_TOOL_OPTIONS`` -- Set in both Docker images to the JVM flags that mitigate CVE-2026-114938
-  (``-XX:-UseBASE64Intrinsics -XX:UseAVX=2``). The worker passes it to the apps it compiles and runs; the
-  Alloy Analyzer is started with the same flags. The image build fails when Java is older than the fixed release.
+  (``-XX:-UseBASE64Intrinsics -XX:UseAVX=2``). Where it is set, the worker gives the apps it compiles and runs these same flags,
+  never the host's value; the Alloy Analyzer is started with the same flags. The image build fails when Java is older than the fixed release.
 
 **Spec-Driven Agent (all optional):**
 

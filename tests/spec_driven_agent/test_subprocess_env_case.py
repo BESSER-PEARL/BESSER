@@ -94,3 +94,16 @@ def test_the_jvm_mitigation_flags_reach_generated_apps(monkeypatch):
     monkeypatch.setattr(os, "environ", {"JAVA_TOOL_OPTIONS": flags})
 
     assert _safe_subprocess_env().get("JAVA_TOOL_OPTIONS") == flags
+
+
+def test_children_get_only_the_harness_jvm_flags(monkeypatch):
+    """JAVA_TOOL_OPTIONS used to be passed through unchecked: whatever the host
+    set (a -javaagent, a -D...Password) reached, and was printable by, the
+    agent's commands. It exists for the CVE flags alone, so only those pass."""
+    from besser.utilities.subprocess_env import JVM_MITIGATION_TOOL_OPTIONS
+
+    host_value = "-javaagent:/tmp/agent.jar -Djavax.net.ssl.keyStorePassword=hunter2"
+    monkeypatch.setattr(os, "environ", {"JAVA_TOOL_OPTIONS": host_value})
+
+    assert _safe_subprocess_env()["JAVA_TOOL_OPTIONS"] == JVM_MITIGATION_TOOL_OPTIONS
+    assert "UseBASE64Intrinsics" in JVM_MITIGATION_TOOL_OPTIONS

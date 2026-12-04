@@ -22,8 +22,13 @@ Endpoints
      - POST
      - Start a run; streams SSE, returns a download URL on completion. A
        request carrying an ``Idempotency-Key`` header that matches a recent
-       start attaches to that run's stream (replayed from the beginning)
-       instead of starting a second run.
+       start (15 minutes) with the same body and API key attaches to that
+       run's stream (replayed from the beginning) instead of starting a second
+       run. The same key with another body or key is refused with ``422`` and
+       names no run. A start refused before any work (a rejected key, a
+       malformed project) forgets its key; when the server already holds
+       10,000 keys inside their 15 minutes, a new start runs without one
+       rather than evicting another caller's.
    * - ``/spec-driven/preview``
      - POST
      - Pre-flight plan (primary model + target generator). No API key, no
@@ -373,7 +378,12 @@ SSE event types
        the model, update its checklist, run a generator). Carries the turn
        number, the tool name, a ``status`` (``executing``, ``done`` or
        ``error``), an optional ``summary`` and a short non-content
-       ``detail``.
+       ``detail``. Current workers assign an opaque ``callId`` when execution starts.
+   * - ``tool_finished``
+     - The executor returned, failed or skipped an admitted tool after cancellation.
+       The frame carries ``turn``, ``tool``, ``callId`` and a status of
+       ``done``, ``error`` or ``skipped``. Match the start by ID, including
+       on replay. A missing completion leaves the outcome unknown.
    * - ``model_update``
      - The model serving this run changed mid-run — the fallback chain took
        over after the primary failed or hit its quota. Carries ``model``,
@@ -384,7 +394,10 @@ SSE event types
    * - ``cost``
      - Periodic cost / runtime / turn-count tick (``usd``, ``turns``,
        ``elapsedSeconds``, and ``servedModel`` when the provider reports
-       which model answered).
+       which model answered). ``droppedEvents`` counts the text deltas and
+       cost ticks left out because the reader fell behind; ``lostEvents``
+       counts run, phase, tool, findings or model events lost the same way.
+       Each is absent while zero.
    * - ``done``
      - Success. Carries ``downloadUrl``, ``fileName``, the run recipe, a file
        count and top-level listing, ``tokensUsed``, ``blockerCount``,

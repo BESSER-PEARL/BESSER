@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
@@ -66,6 +67,8 @@ class ActiveRuns:
 
     def __init__(self) -> None:
         self._events: dict[str, asyncio.Event] = {}
+        # Runs whose stream has ended but whose clean-up still holds the id.
+        self._cleaning_up: set[str] = set()
         self._lock = asyncio.Lock()
 
     async def reserve(self, run_id: str) -> Optional[asyncio.Event]:
@@ -83,12 +86,23 @@ class ActiveRuns:
             if self._events.get(run_id) is not event:
                 return False
             self._events.pop(run_id, None)
+            self._cleaning_up.discard(run_id)
             return True
+
+    def mark_cleaning_up(self, run_id: str, event: asyncio.Event) -> None:
+        """The run's stream has ended: it is no longer live, but keeps its id until ``release``."""
+        # Event loop thread only, no await: atomic with respect to the methods above.
+        if self._events.get(run_id) is event:
+            self._cleaning_up.add(run_id)
+
+    def is_cleaning_up(self, run_id: str) -> bool:
+        """True while a finished run's clean-up still holds ``run_id``."""
+        return run_id in self._cleaning_up
 
     async def request_cancellation(self, run_id: str) -> bool:
         """Signal a live run to stop at its next turn; False when no such run is live."""
         async with self._lock:
-            event = self._events.get(run_id)
+            event = None if run_id in self._cleaning_up else self._events.get(run_id)
         if event is None:
             return False
         event.set()
@@ -106,9 +120,15 @@ class SpecDrivenRuntime:
     # Long runs stay off asyncio's default pool (``min(32, cpu + 4)`` threads),
     # which the quick ``to_thread`` endpoints (conversion, exports) also use.
     executor: ThreadPoolExecutor
-    #: ``Idempotency-Key`` -> ``(run_id, created_at)`` of recent run starts.
-    idempotent_runs: dict[str, tuple[str, float]] = field(default_factory=dict)
+    #: ``Idempotency-Key`` -> ``(run_id, request fingerprint, created_at)`` of recent run starts.
+    idempotent_runs: dict[str, tuple[str, str, float]] = field(default_factory=dict)
     idempotency_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: Keys the request fingerprints, so the map holds no plain hash of a credential.
+    idempotency_secret: bytes = field(default_factory=lambda: secrets.token_bytes(32))
+    #: Starts whose key was not recorded because every slot held a key inside its TTL.
+    idempotency_keys_not_recorded: int = 0
+    #: The map was full at the last start: the warning is logged once per full spell.
+    idempotency_map_full: bool = False
     #: Work detached from any run (``spawn``), kept referenced until it ends.
     background: set = field(default_factory=set)
 

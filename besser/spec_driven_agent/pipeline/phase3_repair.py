@@ -27,11 +27,13 @@ import shutil
 import time
 from collections import Counter
 
+from besser.spec_driven_agent.agent.compaction import _count_tokens, estimate_prefix_tokens, served_window
+from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.agent.edit_apply import gutter_line
 from besser.spec_driven_agent.agent.history_eviction import (
     without_rejected_edit_drafts,
 )
-from besser.spec_driven_agent.errors import DeadlineReached, InvalidApiKeyError
+from besser.spec_driven_agent.errors import ContextBudgetExceeded, DeadlineReached, InvalidApiKeyError
 from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints,
@@ -46,6 +48,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     _MAX_TOOLCHAIN_FIX_ITERATIONS,
     _PHASE3_CREATE_EVIDENCE_REMINDER,
     _PHASE3_FIX_CALLS,
+    _PHASE3_STAGNANT_CALLS,
     _ROLLBACK_DISCARD_DIR,
     _ROLLBACK_PRESERVED,
     _RUNTIME_FAILED,
@@ -121,6 +124,17 @@ _PROBE_INPUT_RE = re.compile(r"attempted input: .*?(?=\. Th(?:is|ese) )", re.S)
 _ADDRESS_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
 # Characters of the current text of the files the blockers name, pasted into a fix prompt.
 _FIX_PROMPT_FILE_CHARS = 24_000
+# Share of a known served window the whole serialized model may take in the repair
+# prompt. Past it the prompt carries a recap and read_model answers the rest. On a
+# 32k window the schemas (~3k tokens), the fix request, the history and a 4k reply
+# need the other 90%; a 1M window keeps the whole section for any real model, and
+# gpt-4o (128k) keeps it to ~100 classes, so today's default models are unchanged.
+_REPAIR_MODEL_WINDOW_SHARE = 0.10
+_MODEL_RECAP_NOTE = (
+    "The model is too large for this model's context window, so it is recapped below: every class, "
+    "enumeration, association with its multiplicities and generalization. read_model with a class "
+    "name returns its attributes and types, methods, association ends and constraints; the fix "
+    "request details the classes its findings name.")
 
 
 def clip_finding(text: str) -> str:
@@ -263,6 +277,28 @@ def _edited_paths(calls: list[dict]) -> list[str]:
             paths.pop(path, None)
             paths[path] = None
     return list(paths)
+
+
+def _reduced_fix_prompt(parts: list[str], context: tuple[int, int], files: tuple[int, int],
+                        seeded: list[str], excerpts: list[str]) -> str:
+    """A fix prompt for a window that cannot hold the whole one.
+
+    The instructions, every finding in full, the edit scope and the toolchain
+    commands stay. The workspace context (``parts[context]``) and the file bodies
+    and excerpts (``parts[files]``) become references the model can re-read.
+    """
+    (context_at, context_end), (files_at, files_end) = context, files
+    references = [f"- {rel} (whole file)" for rel in seeded] + [
+        "- " + block.strip().splitlines()[0].rstrip(":") for block in excerpts]
+    context_note = ["## Current files and handlers",
+                    "Left out to fit the model's context window: list_files, search_in_files and "
+                    "read_file show the files, routes and handlers; read_model shows the domain "
+                    "model's classes.", ""] if context_end > context_at else []
+    files_note = ["", "The files these blockers name, left out to fit the model's context window. "
+                      "Read each with read_file before editing it (offset/limit for the lines named):",
+                  *references] if references else []
+    return "\n".join(parts[:context_at] + context_note + parts[context_end:files_at] + files_note
+                     + parts[files_end:])
 
 
 class Phase3RepairMixin:
@@ -1190,8 +1226,9 @@ class Phase3RepairMixin:
         A fresh conversation whose prompt carries the files the run has
         edited, the previous attempt's outcome and, within a character budget,
         the current text of the files its blockers name. It ends when the model
-        ends its turn or the per-attempt turn budget is spent; no tool is
-        forced. Tool calls run through ``_execute_tool_blocks`` so they are
+        ends its turn, the per-attempt turn budget is spent, or
+        ``_PHASE3_STAGNANT_CALLS`` calls change no source and bring no new result;
+        no tool is forced. Tool calls run through ``_execute_tool_blocks`` so they are
         recorded like Phase 2's.
 
         The prompt lists the current blockers in priority order, capped
@@ -1222,6 +1259,8 @@ class Phase3RepairMixin:
         requirements = self._requirements_for_validation()
         system = self._phase3_fix_system_prompt(requirements)
         prompt_parts: list[str] = [self._dependencies_note, ""] if self._dependencies_note else []
+        # The workspace context the reduced prompt (``_reduced_fix_prompt``) points to instead.
+        context_at = len(prompt_parts)
         prompt_parts += [
             "## Current files and symbols (use these paths; do not invent models/ or schemas/ folders)",
             build_inventory(self.output_dir, self.domain_model, self._generator_used or "existing workspace"),
@@ -1241,6 +1280,8 @@ class Phase3RepairMixin:
             )
             if mutation_manifest:
                 prompt_parts.extend([mutation_manifest, ""])
+        prompt_parts.extend(self._focus_model_detail(blockers, scope))
+        context_end = len(prompt_parts)
         if self._recent_tool_failures:
             prompt_parts.extend([
                 "## Recent rejected operations (do not repeat unchanged requests)",
@@ -1288,6 +1329,7 @@ class Phase3RepairMixin:
         self.executor.forget_shown_results()
         seeded = {} if verification_only else self._seed_named_files(
             [rel for issue in sorted(blockers, key=self._repair_priority) for rel, _ in named.get(issue.message, [])])
+        files_at = len(prompt_parts)
         if seeded:
             prompt_parts.extend(["", "The files these blockers name, as read_file returns them now (each read_id "
                                      "is valid for replace_file_lines; quote old_text without the line-number "
@@ -1302,6 +1344,7 @@ class Phase3RepairMixin:
                 "here exactly — never abbreviate with '...':"
             )
             prompt_parts.extend(excerpts)
+        files_end = len(prompt_parts)
 
         prompt_parts.append("")
         prompt_parts.append(
@@ -1356,16 +1399,28 @@ class Phase3RepairMixin:
             )
 
         fix_prompt = "\n".join(prompt_parts)
+        # What overflow recovery and a compaction carry instead: the same instructions,
+        # findings, scope and commands, with the bulk replaced by references.
+        brief = _reduced_fix_prompt(prompt_parts, (context_at, context_end), (files_at, files_end),
+                                    list(seeded), excerpts)
         messages: list[dict] = [{"role": "user", "content": fix_prompt}]
+        opening = messages[0]
 
         edits = 0                 # successful write-tool calls this attempt
         # needed_for is offered only while the attempt's edits are limited.
         tools = with_scope_widening(self.tools) if scope is not None else self.tools
+        prefix_tokens = estimate_prefix_tokens(system, tools)
         unconfirmed_at_reminder: set | None = None
         truncations = 0           # "emit less" retries after a max_tokens stop
         # Executed tool calls this attempt may make; its turns are guarded at the same number.
         cap = _PHASE3_FIX_CALLS
         calls_before = self._tool_calls_executed()
+        # Phase 2's no-progress rule: calls since the source last changed that brought no new
+        # read, result or task/scenario state (``_record_novel_*``), and what that stretch saw.
+        last_revision, stalled_calls = self._workspace_revision(), 0
+        seen_reads: set = set()
+        seen_results: set = set()
+        seen_plans: set = set()
         turn = 0
         while True:
             stop_reason = self._phase3_stop_requested()
@@ -1377,19 +1432,26 @@ class Phase3RepairMixin:
             turn += 1
             self.total_turns += 1
             self._trace.write(EVENT_TURN_START, turn=self.total_turns, phase="phase3_fix")
-            # Same compaction as Phase 2; the blockers ride in its work state.
-            messages = self._maybe_compact(messages)
-            request_messages = without_rejected_edit_drafts(messages)
+            # Same compaction as Phase 2; the compacted history opens with the attempt's brief.
+            messages = self._maybe_compact(messages, prefix_tokens=prefix_tokens, brief=brief)
             try:
-                response = self.client.chat(
-                    system=system, messages=request_messages, tools=tools,
-                )
+                response, messages = self._infer_with_recovery(
+                    messages,
+                    lambda history: self._send_fitted(system, tools, prefix_tokens, history, lambda: self.client.chat(
+                        system=system, messages=without_rejected_edit_drafts(history), tools=tools)),
+                    lambda history: self._shrink_fix_history(history, opening, brief, prefix_tokens, list(seeded)))
             except InvalidApiKeyError:
                 # Same rule as Phase 2: an auth failure must PROPAGATE so the
                 # runner reports INVALID_KEY. Swallowed here it would read as
                 # "repair interrupted", which tells the user nothing about the
                 # one thing they can fix.
                 raise
+            except ContextBudgetExceeded as exc:
+                # Not sent: the served window cannot hold this attempt's request even reduced.
+                logger.warning("Phase 3: fix turn %d not sent: %s", turn, exc)
+                self._phase3_interrupted = True
+                self._phase3_interrupt_detail = str(exc)
+                return edits
             except Exception as exc:
                 # Surface the failure instead of silently exiting the fix
                 # loop — callers and logs need to see why validation bailed.
@@ -1455,7 +1517,8 @@ class Phase3RepairMixin:
             # Through the Phase 2 path, so the trace, recipe and sidecar see
             # these calls; the raw executor would leave no record of them.
             logged_before = len(self.tool_calls_log)
-            tool_results = self._execute_tool_blocks(tool_blocks, self.total_turns - 1)
+            remaining = min(self._call_budget(), calls_before + cap) - self._tool_calls_executed()
+            tool_results = self._execute_tool_blocks(tool_blocks, self.total_turns - 1, remaining=remaining)
             edits += sum(
                 1 for entry in self.tool_calls_log[logged_before:]
                 if entry["tool"] in _WRITE_TOOLS_ON_RECORD and entry["success"]
@@ -1475,8 +1538,40 @@ class Phase3RepairMixin:
                 # that DID write would report zero writes to the outer cycle,
                 # the trace and the log.
                 return edits
+            revision = self._workspace_revision()
+            if revision != last_revision:
+                seen_reads.clear()
+                seen_results.clear()
+                seen_plans.clear()
+            novel_read = self._record_novel_inspections(tool_blocks, tool_results, seen_reads)
+            novel_result = self._record_novel_results(tool_blocks, tool_results, seen_results)
+            plan = self._repair_obligations_revision()
+            novel_plan = plan not in seen_plans
+            seen_plans.add(plan)
+            stalled_calls = (0 if revision != last_revision or novel_read or novel_result or novel_plan
+                             else stalled_calls + len(tool_blocks))
+            last_revision = revision
+            if stalled_calls >= _PHASE3_STAGNANT_CALLS:
+                logger.warning("Phase 3: fix attempt ended: no source change and no new result for %d tool calls",
+                               stalled_calls)
+                return edits
             if self._may_save_phase3_checkpoint():
                 self._save_phase3_checkpoint()
+
+    def _shrink_fix_history(self, history: list[dict], opening: dict, brief: str, prefix_tokens: int,
+                            seeded: list[str]) -> list[dict]:
+        """The smaller history of a repair attempt's one recovery inference.
+
+        The attempt's prompt (``opening``) in its reduced form ``brief``, then the
+        overflow compaction every loop shares, carrying that brief. The prompt
+        alone is the whole first-turn history, so compaction by itself frees nothing.
+        """
+        if history and history[0] is opening and opening["content"] != brief:
+            history = [{"role": "user", "content": brief}, *history[1:]]
+            # The seeded file bodies are no longer in the conversation.
+            self.executor.forget_shown_results()
+            self.executor.forget_full_views(seeded)
+        return self._maybe_compact(history, recover_overflow=True, prefix_tokens=prefix_tokens, brief=brief)
 
     def _unconfirmed_creates(self, blockers: list[ValidationIssue]) -> set[tuple[str, str]]:
         """Listed ``create unverified`` (backend, path) pairs no current scenario read back."""
@@ -1524,13 +1619,16 @@ class Phase3RepairMixin:
             parts.extend(["## Prior inspection handoff", self._phase2_inspection_handoff, ""])
         if self.domain_model is not None:
             serialized = serialize_domain_model(self.domain_model)
+            full = to_prompt_json(serialized)
+            recapped = not self._model_section_fits(full)
             parts.extend([
                 "## Domain model and conversion losses",
                 "conversion_issues are NOT implemented constraints. Recover their "
                 "intended behavior using actual relationship names; the original "
                 "request takes precedence over conflicting model expressions.",
                 *([DROPPED_RULES_NOTE] if DROPPED in serialized else []),
-                to_prompt_json(serialized), "",
+                *([_MODEL_RECAP_NOTE] if recapped else []),
+                to_prompt_json(model_recap(serialized, set())) if recapped else full, "",
             ])
         if requirements:
             parts.extend([
@@ -1538,6 +1636,28 @@ class Phase3RepairMixin:
                 _requirements_ledger.render_requirements(requirements),
             ])
         return "\n".join(parts).rstrip("\n")
+
+    def _model_section_fits(self, section: str) -> bool:
+        """Whether the whole serialized model may go in the repair prompt: always on an
+        unknown window, else within ``_REPAIR_MODEL_WINDOW_SHARE`` of the served window."""
+        window = served_window(getattr(self.client, "model", None))
+        return (window is None or not any(tool["name"] == "read_model" for tool in self.tools)
+                or _count_tokens(section) <= window * _REPAIR_MODEL_WINDOW_SHARE)
+
+    def _focus_model_detail(self, blockers: list[ValidationIssue], scope: set[str] | None) -> list[str]:
+        """Prompt lines with the full model detail of the classes the blockers or the
+        attempt's files name, when the system prompt carries only the model recap."""
+        if self.domain_model is None:
+            return []
+        serialized = serialize_domain_model(self.domain_model)
+        if self._model_section_fits(to_prompt_json(serialized)):
+            return []
+        text = "\n".join([issue.message for issue in blockers] + sorted(scope or ())).lower()
+        focus = {cls.name for cls in self.domain_model.get_classes()
+                 if re.search(rf"(?<![a-z0-9]){re.escape(cls.name.lower())}(?![a-z0-9])", text)}
+        details = model_recap(serialized, focus).get("details")
+        return ["## Domain model detail of the classes these blockers name (read_model shows any other)",
+                to_prompt_json(details), ""] if details else []
 
     def _seed_named_files(self, paths: list[str]) -> dict[str, str]:
         """``{path: prompt block}``: the files the blockers name, in order, read through

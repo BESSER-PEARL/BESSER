@@ -28,6 +28,7 @@ import re
 import shutil
 import tempfile
 import time
+import threading
 import uuid
 import zipfile
 import zlib
@@ -77,8 +78,10 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     EVIDENCE_REFUTED,
     EXTRACTION_RETURNED_NOTHING,
     INHERITED,
+    INSTRUCTION_KIND,
     NOT_PROVABLE,
     RETIRED_IN_RUN,
+    counterexample_text,
     render_evidence,
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
@@ -158,6 +161,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     StepEvent,
     TextDeltaEvent,
     ToolCallEvent,
+    ToolFinishedEvent,
     VerificationCounts,
     VerificationItem,
     VerificationReport,
@@ -215,6 +219,20 @@ _WARNING_CODES = frozenset({"INCOMPLETE", "COST_CAP", "TIMEOUT"})
 # each event in well under that), while still capping worst-case
 # memory at a few MB.
 _EVENT_QUEUE_MAXSIZE = 2048
+# A full queue makes the worker wait for room rather than drop a run, phase,
+# tool, findings or model event. Bounded so a reader that stopped without
+# saying so cannot hold the worker forever; past it the event is lost, logged at
+# error and counted (``CostEvent.lostEvents``). The durable store takes an event
+# in milliseconds.
+_EVENT_PUT_TIMEOUT_SECONDS = 30.0
+# How often a waiting worker checks whether the reader has gone.
+_EVENT_PUT_POLL_SECONDS = 0.25
+# How long a worker that gave up waits to learn whether its put went in first:
+# the cancel lands on the loop's next turn. Past it the loop no longer runs.
+_EVENT_PUT_SETTLE_SECONDS = 1.0
+# The only events a full queue may drop: a gap in prose or a missed cost tick
+# is repaired by the next one, a lost tool or phase event is not.
+_COALESCIBLE_EVENTS = (TextDeltaEvent, CostEvent)
 
 # Build-output dirs + runtime/artifact FILE globs that must never reach the
 # download zip OR a GitHub push. Fed to shutil.ignore_patterns (used by both
@@ -372,6 +390,8 @@ _NOT_EXTRACTED = ("The requirements of your request could not be extracted, so t
                   "against them")
 # The ``why`` of a requirement whose cited code the check found is not an implementation of it.
 _UNSUPPORTED = "the code the check was pointed at does not do this"
+# The ``why`` of a partial verdict that named no case a tester could run: not confirmed, not a defect.
+_PARTIAL_UNCONFIRMED = "the check judged it partly implemented but named no failing case to test"
 # A modify run's requirement the previous run had also left unmet.
 _OPEN_BEFORE = "open since the previous run; this request did not concern it"
 _CHANGED_LATER = "a newer message changes or removes it"
@@ -841,7 +861,7 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         status = verdict.get("status")
         # A newer message changed or removed it: its new form, if any, is judged on its own, and
         # the old form is no result of this app, met or not.
-        if verdict.get(RETIRED_IN_RUN):
+        if verdict.get(RETIRED_IN_RUN) or verdict.get("kind") == INSTRUCTION_KIND:
             continue
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
@@ -862,10 +882,13 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         elif status == "unverified" and verdict.get(EVIDENCE_REFUTED):
             item = _item("requirement", ident, what, why=_UNSUPPORTED)
             unenforced.append(item)
+        elif status == "partial" and not counterexample_text(verdict):
+            item = _item("requirement", ident, what, why=_PARTIAL_UNCONFIRMED)
+            not_verified.append(item)
         elif status in ("missing", "partial"):
             reason = (("the delivered app has what it excludes" if verdict.get("kind") == ABSENCE_KIND
                        else "the delivered code does not implement it") if status == "missing"
-                      else "the delivered code implements it only partly")
+                      else f"the delivered code implements it only partly: {counterexample_text(verdict)}")
             note = _CITATION_NOTE_RE.sub("", note).strip()
             item = _item("requirement", ident, what, why=f"{reason}{f'; {note}' if note else ''}")
             unenforced.append(item)
@@ -1417,6 +1440,13 @@ _BASE_EXPIRED_MESSAGE = (
     "The previous generation has expired, so there is nothing to edit — rebuilding from scratch "
     "instead. Re-run to seed a fresh base for future edits."
 )
+# A resume refused for a missing or unreadable checkpoint; never the path, which stays in the log.
+_NO_READABLE_CHECKPOINT_MESSAGE = (
+    "This run has no readable checkpoint, so there is nothing to resume. Start a fresh run."
+)
+_WORKER_FILE_MISSING_MESSAGE = (
+    "The run could not read a file it needs, so it was stopped. Start a fresh run."
+)
 
 
 def modify_base(entry: Optional[SmartRunEntry]) -> tuple[Optional[str], Optional[str]]:
@@ -1511,6 +1541,10 @@ class SmartGenerationRunner:
             raise ValueError("run_id and resume_run_id must identify the same run")
         self.run_id = resume_run_id or run_id or uuid.uuid4().hex
         self._resume_run_id = resume_run_id
+        # Set once a resume's checkpoint is accepted, before its worker starts
+        # and before the frame that follows; until then the resume can still
+        # be refused and must not replace the stored run.
+        self.resume_accepted = False
         self._reserved_cancel_event = reserved_cancel_event
         # Incremental modify. When ``mode == "modify"`` and
         # ``base_run_id`` still resolves to a live registry entry, this
@@ -1604,6 +1638,12 @@ class SmartGenerationRunner:
             run_record.run_log.info(run_record.end_line(
                 self.run_id, self._facts, usage=getattr(self._t_client, "usage", None)))
             self._record_run_summary()
+
+    @property
+    def refused_before_work(self) -> bool:
+        """After the stream ends: True when the run was refused before its LLM client existed,
+        so it spent nothing and built nothing (bad key, malformed project, no workspace)."""
+        return self._t_client is None
 
     async def release_disk(self) -> None:
         """Drop what a packaged run installed and built; called once its slot is free.
@@ -1989,12 +2029,19 @@ class SmartGenerationRunner:
 
         # ---- 5. Build the orchestrator with thread-safe callbacks ------
         # Bounded queue so a runaway orchestrator can't pile up events
-        # faster than the SSE consumer drains them. On full, events are
-        # dropped rather than blocking the worker thread — with a log
-        # line so we can detect the condition.
+        # faster than the SSE consumer drains them. When it is full the
+        # worker waits for room (bounded, see _EVENT_PUT_TIMEOUT_SECONDS):
+        # run, phase, tool, findings and model events are never dropped while
+        # the consumer reads. Only text deltas and cost ticks are dropped, and
+        # every drop is counted and reported (``CostEvent.droppedEvents``); one
+        # of the others that still finds no room is lost (``CostEvent.lostEvents``).
         queue: asyncio.Queue[Optional[BaseSseEvent]] = asyncio.Queue(
             maxsize=_EVENT_QUEUE_MAXSIZE,
         )
+        # Set when the drain stops reading: a waiting worker gives up at once.
+        consumer_gone = threading.Event()
+        drops = {"count": 0, "reported": 0, "lost": 0, "lost_reported": 0}
+        drop_lock = threading.Lock()
         # Flag — mutated from the worker thread inside ``on_progress``.
         # Python assignments to dict entries are atomic with respect to
         # the GIL, so we don't need a lock for a one-shot toggle.
@@ -2005,40 +2052,98 @@ class SmartGenerationRunner:
         # so the ``model_update`` event can carry the previous name too.
         model_state: dict[str, str] = {"current": llm_model}
 
+        def _count_drop(event: BaseSseEvent, why: str) -> None:
+            with drop_lock:
+                drops["count"] += 1
+                first = drops["count"] == 1
+            if first:
+                logger.warning("Run %s: dropped a %s event (%s); later drops are counted in droppedEvents",
+                               self.run_id, type(event).__name__, why)
+
+        def _count_lost(event: BaseSseEvent, why: str) -> None:
+            """A run, phase, tool, findings or model event the stream will never carry."""
+            with drop_lock:
+                drops["lost"] += 1
+            logger.error("Run %s: lost a %s event (%s); counted in lostEvents",
+                         self.run_id, type(event).__name__, why)
+
+        def _with_drop_count(event: BaseSseEvent) -> BaseSseEvent:
+            """A cost tick carries the drop and loss counts, so the reader knows its stream has gaps."""
+            with drop_lock:
+                count, lost = drops["count"], drops["lost"]
+            if not (count or lost) or not isinstance(event, CostEvent):
+                return event
+            drops["reported"], drops["lost_reported"] = count, lost
+            return event.model_copy(update={"droppedEvents": count or None, "lostEvents": lost or None})
+
         def _put(event: BaseSseEvent) -> None:
             if isinstance(event, PhaseEvent):
                 # Stamped as the phase starts, not when the consumer gets to it.
                 event = event.model_copy(update=self._run_totals())
             elif isinstance(event, StepEvent):
                 event = event.model_copy(update={"elapsedSeconds": self._run_totals()["elapsedSeconds"]})
-            try:
-                loop.call_soon_threadsafe(_put_in_loop, event)
-            except RuntimeError:
-                # Event loop is closed (e.g. client aborted). Drop
-                # silently — the consumer is already gone.
-                pass
+            if isinstance(event, _COALESCIBLE_EVENTS):
+                try:
+                    loop.call_soon_threadsafe(_put_droppable, event)
+                except RuntimeError:
+                    pass  # The loop is closed: nothing reads this run any more.
+            else:
+                _put_kept(event)
 
-        def _put_in_loop(event: BaseSseEvent) -> None:
-            """Runs on the main event loop; safe to call put_nowait here."""
+        def _put_droppable(event: BaseSseEvent) -> None:
+            """On the loop: queue a text delta or cost tick, or count it dropped."""
             try:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
-                # Drop the oldest event and retry once. Losing a cost
-                # tick or a tool_call is fine; what matters is that
-                # the worker keeps making progress and the consumer
-                # doesn't see the queue stall.
-                try:
-                    queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    return
+                _count_drop(event, "event queue full")
+
+        def _put_kept(event: BaseSseEvent) -> None:
+            """From the worker thread: wait for room rather than lose the event."""
+            if consumer_gone.is_set():
+                return
+            try:
+                on_loop = asyncio.get_running_loop() is loop
+            except RuntimeError:
+                on_loop = False
+            if on_loop:
+                # The loop cannot wait on itself.
                 try:
                     queue.put_nowait(event)
                 except asyncio.QueueFull:
-                    logger.warning(
-                        "spec-driven event queue full even after drop; "
-                        "event of type %s was dropped",
-                        type(event).__name__,
-                    )
+                    _count_lost(event, "event queue full on the event loop")
+                return
+            # The put task's own end says whether the event went in: the future
+            # ``run_coroutine_threadsafe`` returns can still read pending (and
+            # cancel) after the put has finished.
+            put: dict[str, Any] = {}
+            settled = threading.Event()
+
+            def settle(task: asyncio.Task) -> None:
+                put["delivered"] = not task.cancelled() and task.exception() is None
+                settled.set()
+
+            def start() -> None:
+                put["task"] = loop.create_task(queue.put(event))
+                put["task"].add_done_callback(settle)
+
+            try:
+                loop.call_soon_threadsafe(start)
+            except RuntimeError:
+                return  # The loop is closed: nothing reads this run any more.
+            deadline = time.monotonic() + _EVENT_PUT_TIMEOUT_SECONDS
+            while not settled.wait(_EVENT_PUT_POLL_SECONDS):
+                if consumer_gone.is_set() or time.monotonic() >= deadline:
+                    try:
+                        # After ``start`` (same thread, FIFO): a put still waiting
+                        # for room is cancelled; one that went in stays in.
+                        loop.call_soon_threadsafe(lambda: put["task"].cancel())
+                    except RuntimeError:
+                        return
+                    if not settled.wait(_EVENT_PUT_SETTLE_SECONDS):
+                        return  # The loop no longer runs: nothing reads this run any more.
+                    break
+            if not put["delivered"] and not consumer_gone.is_set():
+                _count_lost(event, f"no room for {_EVENT_PUT_TIMEOUT_SECONDS:.0f} s")
 
         # Text-flow state: each LLM turn is a separate message, and the
         # model's next message starts with no whitespace ("...create the
@@ -2082,6 +2187,29 @@ class SmartGenerationRunner:
                 issueCount=len(issues),
                 restored=restored,
             ))
+
+        phase_lock = threading.Lock()
+
+        def open_customize() -> None:
+            with phase_lock:
+                if not phase_state["customize_sent"]:
+                    phase_state["customize_sent"] = True
+                    _put(
+                        PhaseEvent(
+                            phase="customize",
+                            message="LLM customising generator output",
+                        )
+                    )
+
+        def on_tool_activity(turn: int, tool: str, call_id: str, status: str, detail: str | None) -> None:
+            if status == "executing":
+                if text_state["emitted"]:
+                    text_state["emitted"] = False
+                    text_state["break_pending"] = True
+                open_customize()
+                _put(ToolCallEvent(turn=turn, tool=tool, callId=call_id, detail=detail))
+            else:
+                _put(ToolFinishedEvent(turn=turn, tool=tool, callId=call_id, status=status))
 
         def on_progress(turn: int, tool: str, status: str,
                         detail: str | None = None) -> None:
@@ -2181,14 +2309,10 @@ class SmartGenerationRunner:
             # turn >= 1 means we're inside the LLM customization loop.
             # Emit the `customize` phase marker once, before the first
             # tool_call, so the frontend can show the transition.
-            if not phase_state["customize_sent"]:
-                phase_state["customize_sent"] = True
-                _put(
-                    PhaseEvent(
-                        phase="customize",
-                        message="LLM customising generator output",
-                    )
-                )
+            open_customize()
+            if tool == "__customize_step__":
+                _put(StepEvent(phase="customize", message=status))
+                return
             _put(ToolCallEvent(turn=turn, tool=tool, status="executing",
                                detail=detail or None))
 
@@ -2245,6 +2369,7 @@ class SmartGenerationRunner:
             max_runtime_seconds=self.request.max_runtime_seconds,
             max_turns=self.request.max_turns,
             on_progress=on_progress,
+            on_tool_activity=on_tool_activity,
             on_text=on_text,
             on_phase_details=on_phase_details,
             on_findings=on_findings,
@@ -2305,6 +2430,37 @@ class SmartGenerationRunner:
         )
         self._t_orchestrator = orchestrator
 
+        # ---- 5b. A resume checks its checkpoint before any worker starts --
+        # The resume route keeps the stored run as it was until this passes.
+        if self._resume_run_id:
+            refusal: Optional[ErrorEvent] = None
+            try:
+                await self._runtime.run_blocking(orchestrator.check_resumable, self.request.instructions)
+            except (CheckpointMismatchError, EmptyInstructionsError) as exc:
+                logger.warning("Run %s: resume refused: %s", self.run_id, exc)
+                refusal = ErrorEvent(code="BAD_REQUEST", message=str(exc))
+            except FileNotFoundError as exc:
+                # An OS error names the file; the caller gets a fixed message, the log the path.
+                logger.warning("Run %s: resume refused: %s", self.run_id, exc)
+                refusal = ErrorEvent(code="BAD_REQUEST", message=_NO_READABLE_CHECKPOINT_MESSAGE)
+            except Exception:
+                logger.exception("Run %s: could not check the checkpoint to resume", self.run_id)
+                refusal = ErrorEvent(code="INTERNAL", message="Internal server error")
+            if refusal is not None:
+                if self._reserved_cancel_event is None:
+                    await self._runtime.active_runs.release(self.run_id, cancel_event)
+                self._cleanup_temp_dir()
+                yield self._sse(refusal)
+                return
+            self.resume_accepted = True
+            try:
+                yield self._sse(StepEvent(phase="select", message="Resuming from the saved checkpoint"))
+            except BaseException:
+                # Closed here, before the drain loop's own clean-up exists.
+                if self._reserved_cancel_event is None:
+                    await self._runtime.active_runs.release(self.run_id, cancel_event)
+                raise
+
         # ---- 6. Spawn the worker + the cost emitter --------------------
         async def cost_emitter() -> None:
             while True:
@@ -2313,12 +2469,12 @@ class SmartGenerationRunner:
                 except asyncio.CancelledError:
                     raise
                 try:
-                    queue.put_nowait(CostEvent(
+                    _put_droppable(CostEvent(
                         **self._run_totals(),
                         servedModel=getattr(client.usage, "served_model", None),
                     ))
                 except Exception:
-                    pass
+                    logger.debug("Cost tick failed for run %s", self.run_id, exc_info=True)
 
         async def run_orchestrator() -> str:
             try:
@@ -2337,23 +2493,14 @@ class SmartGenerationRunner:
                 )
             finally:
                 # Sentinel: tells the drain loop to stop waiting for
-                # events. If this ever fails, log loudly — the drain
-                # loop would otherwise hang until the worker_task
-                # completion race path fires, which is less deterministic.
+                # events. On a full queue no event is evicted for it: the
+                # drain loop also stops when the worker task ends, and its
+                # clean-up delivers what is still queued.
                 try:
                     queue.put_nowait(None)
                 except asyncio.QueueFull:
-                    # Clear one slot and retry; a single slot is always
-                    # enough for the sentinel even if everything else
-                    # is queued up.
-                    try:
-                        queue.get_nowait()
-                        queue.put_nowait(None)
-                    except Exception:
-                        logger.error(
-                            "Failed to enqueue spec-driven sentinel; "
-                            "drain loop will fall back to worker-done race path"
-                        )
+                    logger.info("Run %s: event queue full at the end; the drain "
+                                "stops on the worker instead of the sentinel", self.run_id)
                 except Exception:
                     logger.exception(
                         "Unexpected error enqueueing spec-driven sentinel"
@@ -2473,7 +2620,7 @@ class SmartGenerationRunner:
                     if event is None:
                         # Sentinel: worker put it after finishing.
                         break
-                    yield self._sse(event)
+                    yield self._sse(_with_drop_count(event))
                 else:
                     # Worker finished (or crashed) without a sentinel.
                     # Cancel the pending get_task; suppress only the
@@ -2481,6 +2628,12 @@ class SmartGenerationRunner:
                     get_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await get_task
+                    # What the worker queued before it ended still precedes
+                    # its result (a full queue had no room for the sentinel).
+                    while not queue.empty():
+                        event = queue.get_nowait()
+                        if event is not None:
+                            yield self._sse(_with_drop_count(event))
                     break
 
             # ---- 8. Collect worker result or exception -----------------
@@ -2493,9 +2646,13 @@ class SmartGenerationRunner:
                 worker_exception = exc
                 yield self._sse(ErrorEvent(code="BAD_REQUEST", message=str(exc)))
             except FileNotFoundError as exc:
-                # resume() with no checkpoint on disk.
+                # An OS error names the file; the caller gets a fixed message, the log the path.
+                logger.warning("Run %s: the worker could not find a file: %s", self.run_id, exc)
                 worker_exception = exc
-                yield self._sse(ErrorEvent(code="BAD_REQUEST", message=str(exc)))
+                yield self._sse(ErrorEvent(
+                    code="BAD_REQUEST",
+                    message=_NO_READABLE_CHECKPOINT_MESSAGE if self._resume_run_id else _WORKER_FILE_MISSING_MESSAGE,
+                ))
             except InvalidApiKeyError as exc:
                 worker_exception = exc
                 yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))
@@ -2539,6 +2696,8 @@ class SmartGenerationRunner:
             aborted = True
             raise
         finally:
+            # Nothing reads the queue from here on: a waiting worker stops waiting.
+            consumer_gone.set()
             for helper in (emitter_task, disconnect_task, watchdog_task):
                 await _stop_helper_task(helper, self.run_id)
 
@@ -2571,7 +2730,13 @@ class SmartGenerationRunner:
                     break
                 if leftover is None:
                     continue
-                yield self._sse(leftover)
+                yield self._sse(_with_drop_count(leftover))
+            if drops["count"]:
+                logger.warning("Run %s: %d text or cost event(s) dropped because the reader fell behind",
+                               self.run_id, drops["count"])
+            if not aborted and (drops["count"] > drops["reported"] or drops["lost"] > drops["lost_reported"]):
+                yield self._sse(_with_drop_count(CostEvent(
+                    **self._run_totals(), servedModel=getattr(client.usage, "served_model", None))))
 
             # Terminal events are mutually exclusive: CANCELLED (or
             # TIMEOUT when the watchdog fired) is emitted ONLY when the
@@ -2632,12 +2797,12 @@ class SmartGenerationRunner:
             # Emit a final cost snapshot so the client always sees the
             # exact end-of-run usage, not the last periodic tick.
             yield self._sse(
-                CostEvent(
+                _with_drop_count(CostEvent(
                     usd=_user_facing_cost(client.usage, final_cost),
                     turns=getattr(orchestrator, "total_turns", 0),
                     elapsedSeconds=round(elapsed, 2),
                     servedModel=getattr(client.usage, "served_model", None),
-                )
+                ))
             )
 
             # Compare against the orchestrator's EFFECTIVE caps, which
@@ -2789,6 +2954,12 @@ class SmartGenerationRunner:
                         "were cut off at its output limit too often"
                         + (f" ({api_err})" if api_err else "")
                         + " before all requested changes were applied."
+                    ),
+                    # The orchestrator's sentence names the window, the prefix and what to change.
+                    "context_window": (
+                        "The customization loop stopped before all requested changes were applied: "
+                        + (getattr(orchestrator, "_phase2_stop_detail", "")
+                           or "the next request does not fit the model's context window.")
                     ),
                     "stuck_edit_loop": (
                         "The customization loop stopped because repeated edits "
@@ -3726,7 +3897,10 @@ class SmartGenerationRunner:
             # and download outlive a failed resume, so the user can retry with
             # the right input. The 24 h temp cleanup removes it.
             logger.warning("Run %s: resume failed; keeping its workspace for another resume", self.run_id)
-            self._drop_dependencies_of_kept_workspace()
+            if self.resume_accepted:
+                # Refused before that, the attempt installed nothing: the workspace and
+                # its checkpoint stay byte for byte as the previous attempt left them.
+                self._drop_dependencies_of_kept_workspace()
             return
         from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 

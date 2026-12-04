@@ -1,6 +1,5 @@
 """Tests for context compaction in the LLM orchestrator."""
 
-import json
 import os
 
 import pytest
@@ -135,18 +134,73 @@ class TestCompaction:
             output_dir=str(tmp_path),
         )
 
-    def test_no_compaction_when_small(self, simple_model, tmp_path):
+    def test_no_compaction_when_small(self, simple_model, tmp_path, monkeypatch):
         orch = self._make_orchestrator(simple_model, tmp_path)
         messages = [
             {"role": "user", "content": "hello"},
             {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
         ]
+        monkeypatch.setattr(orch, "_compaction_work_state", lambda: pytest.fail("unneeded state reconstruction"))
         result = orch._maybe_compact(messages)
         assert len(result) == len(messages)  # unchanged
         assert orch._compaction_count == 0
 
+    @pytest.mark.parametrize("reject_retry", [False, True])
+    def test_served_window_overflow_shortens_history_once(self, simple_model, tmp_path, reject_retry):
+        from besser.spec_driven_agent.errors import ContextWindowExceeded
+        orch = self._make_orchestrator(simple_model, tmp_path)
+        objective = "Keep the library model's original ISBN contract."
+        history = [{"role": "user", "content": objective}]
+        for i in range(12):
+            history.extend([{"role": "assistant", "content": "Earlier file data " * 1200},
+                            {"role": "user", "content": f"Continue with file {i}"}])
+        attempts = []
+
+        def infer(messages):
+            attempts.append(messages)
+            if len(attempts) == 1 or reject_retry:
+                raise ContextWindowExceeded("served window is smaller")
+            return {"stop_reason": "end_turn"}
+
+        if reject_retry:
+            with pytest.raises(ContextWindowExceeded):
+                orch._infer_with_recovery(history, infer)
+        else:
+            response, kept = orch._infer_with_recovery(history, infer)
+            assert response["stop_reason"] == "end_turn" and kept is attempts[1]
+        assert len(attempts) == 2 and orch._compaction_count == 1
+        assert history[0]["content"] == objective
+        assert objective in attempts[1][0]["content"]
+        assert attempts[1][-1] == history[-1]
+        assert _estimate_tokens(attempts[1]) < _estimate_tokens(history)
+
+    def test_cancel_during_window_rejection_stops_before_recovery(self, simple_model, tmp_path):
+        from besser.spec_driven_agent.errors import ContextWindowExceeded, DeadlineReached
+        orch = self._make_orchestrator(simple_model, tmp_path)
+        def reject(messages):
+            orch.deadline.cancel()
+            raise ContextWindowExceeded("served window is smaller")
+        with pytest.raises(DeadlineReached) as stopped:
+            orch._infer_with_recovery([{"role": "user", "content": "Keep going"}], reject)
+        assert stopped.value.cancelled and orch._compaction_count == 0
+
+    def test_overflow_without_reducible_history_propagates_on_first_request(self, simple_model, tmp_path):
+        from besser.spec_driven_agent.errors import ContextWindowExceeded
+        orch = self._make_orchestrator(simple_model, tmp_path)
+        attempts = []
+
+        def reject(messages):
+            attempts.append(messages)
+            raise ContextWindowExceeded("fixed prompt exceeds served window")
+
+        with pytest.raises(ContextWindowExceeded):
+            orch._infer_with_recovery([{"role": "user", "content": "Original objective"}], reject)
+        assert len(attempts) == 1
+
     def test_compaction_when_large(self, simple_model, tmp_path):
         orch = self._make_orchestrator(simple_model, tmp_path)
+        events = []
+        orch.on_progress = lambda *event: events.append(event)
         # Create messages that exceed the token threshold
         big_content = "x" * (COMPACT_TOKEN_THRESHOLD * 5)  # Way over threshold
         messages = [
@@ -165,6 +219,7 @@ class TestCompaction:
         result = orch._maybe_compact(messages)
         assert len(result) < len(messages)  # compacted
         assert orch._compaction_count == 1
+        assert any(e[1] == "__customize_step__" and "tokens" in e[2] for e in events)
         # Recent messages preserved
         assert result[-1] == messages[-1]
 

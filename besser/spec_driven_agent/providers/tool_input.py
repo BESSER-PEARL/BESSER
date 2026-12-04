@@ -4,12 +4,37 @@ Models sometimes send an array or object argument as a JSON string, often
 wrapping the whole input again (common on some Claude models for forced
 tool calls). Decoding is schema-guided and provider-neutral: only a string where the schema allows no
 string is touched, and only when it decodes to the declared shape.
+
+A whole input that is not an object (a JSON string of the object, an array,
+a number) is decoded once more or replaced by the ``INVALID_ARGUMENTS_KEY``
+marker, so every consumer of a block's ``input`` gets a dict.
 """
 
 import json
 from typing import Any
 
+from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY
+
 _CONTAINERS = {"array": list, "object": dict}
+
+# JSON type names for the marker's message, by the Python type json.loads gives.
+_JSON_TYPE_NAMES = {str: "a string", list: "an array", int: "a number", float: "a number",
+                    bool: "a boolean", type(None): "null"}
+
+
+def tool_input_object(value: Any) -> dict:
+    """``value`` as a tool call's input object: a dict as is, a string holding
+    one decoded (some models encode the arguments twice), anything else the
+    ``INVALID_ARGUMENTS_KEY`` marker the executor answers with an error."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, dict):
+        return value
+    kind = _JSON_TYPE_NAMES.get(type(value), type(value).__name__)
+    return {INVALID_ARGUMENTS_KEY: f"they decode to {kind}, not to an object"}
 
 
 def _types(schema: dict) -> set[str]:
@@ -54,13 +79,15 @@ def coerce_to_schema(value: Any, schema: Any, key: str | None = None) -> Any:
 
 
 def normalize_tool_blocks(content: list, tools: list[dict] | None) -> list:
-    """Coerce every ``tool_use`` block's input against the tool it names."""
+    """Make every ``tool_use`` block's input an object, coerced against the tool it names."""
     schemas = {t.get("name"): t.get("input_schema") for t in tools or []}
     for block in content or []:
         if getattr(block, "type", None) != "tool_use":
             continue
         schema = schemas.get(getattr(block, "name", None))
         current = getattr(block, "input", None)
+        if not isinstance(current, dict):
+            current = block.input = tool_input_object(current)
         if isinstance(schema, dict) and isinstance(current, dict):
             fixed = coerce_to_schema(current, schema)
             if fixed != current:

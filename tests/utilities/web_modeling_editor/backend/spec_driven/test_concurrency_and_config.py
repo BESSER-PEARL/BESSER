@@ -294,6 +294,98 @@ def test_resume_returns_409_when_run_id_is_already_active(monkeypatch):
     response = asyncio.run(_exercise())
     assert response.status_code == 409
     assert "already active" in response.json()["detail"].lower()
+    assert "retry-after" not in response.headers
+
+
+async def _drive_run_through_clean_up(runtime: SpecDrivenRuntime, run_id: str, during_run, during_clean_up) -> None:
+    """Stream one reserved run to its end, calling ``during_run`` while it is live and
+    ``during_clean_up`` while its clean-up (``release_disk``) is still in progress."""
+    cancel_event = await runtime.active_runs.reserve(run_id)
+    assert cancel_event is not None and runtime.slots.try_acquire()
+    clean_up_started, clean_up_may_end = asyncio.Event(), asyncio.Event()
+
+    async def frames():
+        yield b"event: start\ndata: {}\n\n"
+        yield b"event: done\ndata: {}\n\n"
+
+    async def release_disk():
+        clean_up_started.set()
+        await clean_up_may_end.wait()
+
+    stream = router_module._stream_with_slot_release(
+        frames(), runtime, run_reservation=(run_id, cancel_event), after_release=release_disk,
+    )
+    await stream.__anext__()
+    await during_run(cancel_event)
+    async for _ in stream:
+        pass
+    await clean_up_started.wait()
+    await during_clean_up(cancel_event)
+    clean_up_may_end.set()
+    await asyncio.gather(*runtime.background)
+    assert runtime.active_runs._events == {}
+
+
+async def _post(path: str, **kwargs) -> httpx.Response:
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=BASE_URL) as client:
+        return await client.post(path, **kwargs)
+
+
+def test_a_cancel_answers_cancelled_only_while_the_run_is_live():
+    """Once the stream ended, a cancel answers ``not_found`` as for any finished run:
+    the editor would otherwise report a run that ended on its own as stopped by the user."""
+    runtime, run_id = current_runtime(), "c" * 32
+    answers: dict[str, dict] = {}
+
+    async def cancel(cancel_event, when):
+        response = await _post(f"/besser_api/spec-driven/cancel/{run_id}")
+        answers[when] = {**response.json(), "flag": cancel_event.is_set()}
+        cancel_event.clear()
+
+    asyncio.run(_drive_run_through_clean_up(
+        runtime, run_id,
+        lambda event: cancel(event, "run"),
+        lambda event: cancel(event, "clean-up"),
+    ))
+    assert answers["run"] == {"status": "cancelled", "runId": run_id, "flag": True}
+    assert answers["clean-up"] == {"status": "not_found", "runId": run_id, "flag": False}
+
+
+def test_resume_during_the_clean_up_answers_409_with_a_retry_hint():
+    runtime, run_id = current_runtime(), "d" * 32
+    responses: list[httpx.Response] = []
+
+    async def no_op(_cancel_event):
+        return None
+
+    async def resume(_cancel_event):
+        responses.append(await _post(f"/besser_api/spec-driven/resume/{run_id}", json=_build_project_body()))
+
+    asyncio.run(_drive_run_through_clean_up(runtime, run_id, no_op, resume))
+    [response] = responses
+    assert response.status_code == 409
+    detail = response.json()["detail"].lower()
+    assert "clean-up" in detail and "already active" not in detail
+    assert int(response.headers["retry-after"]) > 0
+
+
+def test_a_failing_clean_up_is_logged_and_still_frees_the_run_id(caplog):
+    """A clean-up error other than OSError (an executor shut down) is logged with
+    the run id, not left to asyncio's 'Task exception was never retrieved'."""
+    runtime, run_id = current_runtime(), "e" * 32
+
+    async def release_disk():
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    async def exercise() -> None:
+        cancel_event = await runtime.active_runs.reserve(run_id)
+        await router_module._release_run_after_cleanup(runtime, (run_id, cancel_event), release_disk)
+
+    with caplog.at_level(logging.ERROR, logger=router_module.logger.name):
+        asyncio.run(exercise())
+    assert runtime.active_runs._events == {}
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert run_id in record.getMessage()
 
 
 def test_release_when_at_max_does_not_crash():

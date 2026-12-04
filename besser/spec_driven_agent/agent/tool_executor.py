@@ -39,6 +39,7 @@ from besser.utilities.provenance import get_besser_version
 # The canonical set, shared with get_tools_for() so the advertised list and the
 # dispatch gate can never disagree about which tools are shell tools.
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
+from besser.spec_driven_agent.agent.model_inspection import inspect_model
 from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
@@ -78,6 +79,7 @@ from besser.spec_driven_agent.agent.edit_apply import (
     stray_gutter_line,
     strip_read_display,
 )
+from besser.spec_driven_agent.model_serializer import serialize_domain_model
 from besser.spec_driven_agent.planning.agent_wiring import gui_uses_agent
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.providers.tool_input import coerce_to_schema
@@ -271,6 +273,47 @@ class ToolExecutionResult:
     def to_json(self) -> str:
         return dumps_for_model(self.payload)
 
+
+# The bulk bodies a non-read result may carry, which end of each a clip keeps,
+# and how to get the rest. read_file clips itself (``result_chars_cap``) so its
+# read_id never authorizes unseen lines.
+_BULK_BODIES = {
+    "stdout": ("head", "full_output_path, when present, holds all of it; read it with offset/limit"),
+    "stderr": ("tail", "full_output_path, when present, holds all of it; read it with offset/limit"),
+    "files": ("head", "use search_in_files, or read_file on a path"),
+    "matches": ("head", "narrow the pattern or set file_glob"),
+}
+
+
+def clip_bulk_body(payload: dict[str, Any], limit: int) -> None:
+    """Clip ``payload``'s bulk bodies to ``limit`` characters in all, in place.
+
+    Status fields (status, error, exit_code, paths, ids) are never touched.
+    Each clipped body gets a ``<key>_clipped`` note: how much was shown of how
+    much, and how to get the rest.
+    """
+    for key, (end, rest) in _BULK_BODIES.items():
+        body = payload.get(key)
+        size = len(body) if isinstance(body, str) else len(dumps_for_model(body)) if isinstance(body, list) else 0
+        if size <= limit:
+            limit -= size
+            continue
+        if isinstance(body, str):
+            payload[key] = body[:limit] if end == "head" else body[len(body) - limit:]
+        else:
+            kept: list = []
+            for item in body:
+                if len(dumps_for_model(kept + [item])) > limit:
+                    break
+                kept.append(item)
+            payload[key] = kept
+        shown = len(payload[key]) if isinstance(body, str) else len(kept)
+        unit = "characters" if isinstance(body, str) else "entries"
+        payload[f"{key}_clipped"] = (f"showing the {'first' if end == 'head' else 'last'} {shown:,} of "
+                                     f"{len(body):,} {unit} (what the model's context window has room "
+                                     f"for now); for the rest, {rest}")
+        limit = 0
+
 # The file tools' arguments that carry code or text to match.
 _EDIT_BODY_KEYS = ("content", "old_text", "new_text")
 # task_list's earlier shape, still accepted: action=list|done|add|drop|blocked|mixed.
@@ -385,9 +428,13 @@ _RUN_RECORD_PREFIX = ".besser_"
 
 
 def _is_run_record(rel_path: str) -> bool:
-    """True for a workspace-relative path at or under a run record."""
-    top = rel_path.replace("\\", "/").split("/", 1)[0]
-    return top.startswith(_RUN_RECORD_PREFIX) or top == TRACE_DIRNAME
+    """True for a workspace-relative path at or under a run record.
+
+    Compared case-insensitively: on a case-insensitive filesystem (macOS,
+    Windows) ``.BESSER_CHECKPOINT.JSON`` is the checkpoint itself.
+    """
+    top = rel_path.replace("\\", "/").split("/", 1)[0].casefold()
+    return top.startswith(_RUN_RECORD_PREFIX) or top == TRACE_DIRNAME.casefold()
 
 
 # Run records a shell command must leave as they were: replayed on resume, and
@@ -1037,10 +1084,13 @@ class ToolExecutor:
         # attached to a write. See _cross_file_findings.
         self._reported_findings: dict[str, set[tuple]] = {}
         # (path, offset, limit) -> (content digest, read_id, start, end) of a read
-        # whose result is still in the conversation, and the requests last
-        # answered with a stub. See _read_file_once; forget_shown_results.
+        # whose result is still in the conversation, and the request the last
+        # read call answered with a stub. See _read_file_once; forget_shown_results.
         self._shown_reads: dict[tuple, tuple[str, str, int, int]] = {}
-        self._stubbed_reads: set[tuple] = set()
+        self._last_stubbed_read: tuple | None = None
+        # Characters of a read_file body the conversation has room for now, set
+        # by the orchestrator per batch on a known served window (None: MAX_FILE_READ).
+        self.result_chars_cap: int | None = None
         # The files a Phase 3 fix attempt may write (None: any), and the writes
         # outside them a call justified with ``needed_for``, for the trace.
         self._edit_scope: set[str] | None = None
@@ -1077,7 +1127,7 @@ class ToolExecutor:
         """The conversation no longer holds earlier tool results (compaction,
         eviction, a fresh repair conversation, a resume): show them in full."""
         self._shown_reads.clear()
-        self._stubbed_reads.clear()
+        self._last_stubbed_read = None
         self._reported_findings.clear()
 
     def forget_full_views(self, paths) -> None:
@@ -1278,6 +1328,7 @@ class ToolExecutor:
         """
         return [
             {"id": t["id"], "text": t["text"], "done": bool(t["done"]),
+             **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
              **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "_action_contract", "unchecked") if key in t}}
@@ -1864,7 +1915,7 @@ class ToolExecutor:
         return "ok"
 
     def execute_typed(
-        self, tool_name: str, arguments: dict
+        self, tool_name: str, arguments: dict, *, offered_tools: list[dict] | None = None
     ) -> ToolExecutionResult:
         """Execute a tool and return a machine-readable harness outcome.
 
@@ -1907,6 +1958,10 @@ class ToolExecutor:
         if not handler:
             payload = {"error": f"Unknown tool: {tool_name}"}
             return ToolExecutionResult("error", payload)
+        if offered_tools is not None and not any(tool["name"] == tool_name for tool in offered_tools):
+            return ToolExecutionResult("error", {"error": (
+                f"{tool_name} is not available in this phase. Choose a tool from the current menu."
+            )})
         if isinstance(arguments, dict) and INVALID_ARGUMENTS_KEY in arguments:
             return ToolExecutionResult("error", {"error": (
                 f"{tool_name} was not run: its arguments were not valid JSON "
@@ -2637,32 +2692,31 @@ class ToolExecutor:
                          if view[:2] == (key, digest) and view[2] == 1 and view[3] >= last), None)
 
     def _read_file_once(self, args: dict) -> dict:
-        """read_file, except for an identical re-read of unchanged content.
+        """read_file, except for a re-read of lines an earlier result still shows.
 
-        Same path, offset and limit, same content, and the earlier result
-        still in the conversation (until forget_shown_results): a short stub
-        instead of the text again. A recorded edit loop re-read one unchanged
-        3,167-token file 16 times. The same request right after a stub gets
-        the full text: the model insisted.
+        An earlier read still in the conversation (until forget_shown_results)
+        of the same content whose lines cover the requested ones, whatever its
+        offset and limit: a short stub naming that read instead of the text
+        again. A recorded edit loop re-read one unchanged 3,167-token file 16
+        times. The same request as the read call just before, when that call
+        got a stub, gets the full text: the model insisted.
         """
         key = (self._rel_key(args["path"]), args.get("offset") or 0, args.get("limit"))
-        shown = self._shown_reads.get(key)
+        insisted, self._last_stubbed_read = key == self._last_stubbed_read, None
         # A frozen path is not editable, so the stub's read_id would be no use.
-        if (shown and key not in self._stubbed_reads and shown[1] in self._read_views
-                and not self._frozen(key[0])
-                and shown[0] == self._named_file_digest(args["path"])):
-            self._stubbed_reads.add(key)
-            _, read_id, start, end = shown
+        covering = None if insisted or self._frozen(key[0]) else self._covering_read(key)
+        if covering:
+            self._last_stubbed_read = key
+            read_id, start, end, wanted = covering
             return {
                 "unchanged": True, "read_id": read_id, "start_line": start, "end_line": end,
                 "note": (
-                    f"{key[0]} lines {start}-{end} are unchanged since read_id {read_id}, whose "
-                    "result is still in this conversation; that read_id is still valid for "
-                    "replace_file_lines. Re-reading is not needed. To get the text again "
-                    "anyway, repeat this exact call."
+                    f"{key[0]} lines {wanted[0]}-{wanted[1]} are unchanged since read_id {read_id} "
+                    f"(lines {start}-{end}), whose result is still in this conversation; that read_id "
+                    "is still valid for replace_file_lines. Re-reading is not needed. To get the text "
+                    "again anyway, repeat this exact call next."
                 ),
             }
-        self._stubbed_reads.discard(key)
         result = self._read_file(args)
         view = self._read_views.get(result.get("read_id"))
         if view is not None:
@@ -2672,6 +2726,31 @@ class ToolExecutor:
                 if len(self._shown_reads) > _SHOWN_READS_MAX:
                     del self._shown_reads[next(iter(self._shown_reads))]
         return result
+
+    def _covering_read(self, key: tuple) -> tuple[str, int, int, tuple[int, int]] | None:
+        """(read_id, start, end, requested lines) of a shown read of the file's current
+        content whose lines cover what ``key`` (path, offset, limit) asks for; else None."""
+        rel, offset, limit = key
+        if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 1)):
+            return None  # read_file reports the bad argument
+        with self._bookkeeping_lock:
+            if not any(path == rel for path, _, _ in self._shown_reads):
+                return None
+        try:
+            with open_plain(self._safe_path(rel), "r", root=self.workspace, encoding="utf-8") as handle:
+                content = handle.read()
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+        total = len(content.split("\n"))
+        start, end = min(offset, total) + 1, total if limit is None else min(offset + limit, total)
+        if start > end:
+            return None
+        digest = self._content_digest(content)
+        with self._bookkeeping_lock:
+            shown = [value for (path, _, _), value in self._shown_reads.items() if path == rel]
+            live = set(self._read_views)
+        return next(((read_id, first, last, (start, end)) for seen, read_id, first, last in reversed(shown)
+                     if seen == digest and read_id in live and first <= start and end <= last), None)
 
     def _read_file(self, args: dict) -> dict:
         """
@@ -2714,12 +2793,15 @@ class ToolExecutor:
         )
 
         # Only complete, actually displayed lines are eligible for a range
-        # edit. Never authorize the unseen tail of a truncated read.
-        truncated = len(selected) > MAX_FILE_READ
+        # edit. Never authorize the unseen tail of a truncated read. On a known
+        # served window the cap is also what the conversation has room for.
+        cap = MAX_FILE_READ if self.result_chars_cap is None else min(MAX_FILE_READ, self.result_chars_cap)
+        requested_chars = len(selected)
+        truncated = requested_chars > cap
         clipped = False
         if truncated:
-            # A break AT the cap keeps a line of exactly MAX_FILE_READ, as _unreadable_line does.
-            boundary = selected.rfind("\n", 0, MAX_FILE_READ + 1)
+            # A break AT the cap keeps a line of exactly the cap, as _unreadable_line does.
+            boundary = selected.rfind("\n", 0, cap + 1)
             if boundary >= 0:
                 selected = selected[:boundary]
                 end = start + selected.count("\n") + 1
@@ -2727,7 +2809,7 @@ class ToolExecutor:
                 # The first line alone exceeds the cap. Show it clipped and move
                 # past it, or every read names this same offset again.
                 clipped = True
-                selected = (selected[:MAX_FILE_READ]
+                selected = (selected[:cap]
                             + f" ... [line {start + 1} clipped: {len(lines[start])} chars]")
                 end = start + 1
 
@@ -2743,7 +2825,11 @@ class ToolExecutor:
                               "whole; change it with modify_file, not a range edit or a rewrite.")
         elif truncated:
             result["truncated"] = True
-            result["content"] += "\n... [truncated; read the next range to continue]"
+            result["content"] += (
+                f"\n... [truncated: showing lines {start + 1}-{end} of {total_lines:,}, {len(selected):,} of "
+                f"{requested_chars:,} characters"
+                + (" (what the model's context window has room for now)" if cap < MAX_FILE_READ else "")
+                + f"; read_file with offset={end} continues]")
             result["hint"] = f"Read continues at offset={end}; unseen lines cannot be edited with this read_id."
         known = args["path"].replace("\\", "/").strip()
         self._known_paths.add(known)
@@ -3663,6 +3749,16 @@ class ToolExecutor:
             result["note"] = "Other files still import what was deleted: change or remove those imports."
         return result
 
+    def _read_model(self, args: dict) -> dict:
+        """The domain model's overview, or one class or enumeration in full (``inspect_model``)."""
+        refusal = self._require_domain_model("read_model")
+        if refusal:
+            return refusal
+        name = args.get("name")
+        if name is not None and not isinstance(name, str):
+            return {"error": "name must be a string: a class or enumeration name."}
+        return inspect_model(serialize_domain_model(self.domain_model), (name or "").strip() or None)
+
     def _search_in_files(self, args: dict) -> dict:
         """Search for a pattern across workspace files."""
         from besser.spec_driven_agent.agent.prompt_builder import is_bulk_file
@@ -3724,7 +3820,10 @@ class ToolExecutor:
                                     "text": line.rstrip()[:200],
                                 })
                                 if len(matches) >= 50:
-                                    return {"matches": matches, "truncated": True}
+                                    return {"matches": matches, "truncated": True, "hint": (
+                                        f"Only the first 50 matches are shown, up to {rel_path} line {i}. "
+                                        "For the rest, narrow the pattern or set file_glob to a file name "
+                                        "pattern, or read_file the files listed.")}
                 except (OSError, UnicodeDecodeError):
                     continue
 
@@ -4053,6 +4152,8 @@ class ToolExecutor:
         "modify_file": _modify_file,
         "search_in_files": _search_in_files,
         "delete_file": _delete_file,
+        # Model
+        "read_model": _read_model,
         # Execution
         "run_command": _run_command,
         # Validation

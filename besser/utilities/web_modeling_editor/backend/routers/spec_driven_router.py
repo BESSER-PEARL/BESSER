@@ -22,6 +22,8 @@ events, and never stored on disk.
 # annotations against a decorated endpoint's ``__globals__``, which
 # ``handle_endpoint_errors``' wrapper points at the decorator module.
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import mimetypes
@@ -106,6 +108,8 @@ router = APIRouter(prefix="/besser_api", tags=["spec-driven"])
 _MAX_SQLITE_SEQUENCE = (1 << 63) - 1
 
 _DOWNLOAD_CHUNK_SIZE = 65536
+# A run's clean-up (removing installed dependencies) takes a few seconds.
+_CLEAN_UP_RETRY_AFTER_SECONDS = 5
 
 # Any character that could break a Content-Disposition header if naively
 # interpolated (CR, LF, double quote, backslash, control chars) is
@@ -211,34 +215,103 @@ async def _stream_with_slot_release(
         except Exception:
             logger.exception("Could not deliver the terminal error frame")
     finally:
-        # Closing the runner waits for its worker to stop, so the slot and the
-        # run id are free only once nothing spends on them any more.
+        # Closing the runner waits for its worker to stop, so the slot is free
+        # only once nothing spends on it any more.
         await inner.aclose()
+        runtime.slots.release()
+        if run_reservation is not None:
+            # Finished: a cancel now answers not_found, a resume still waits for the clean-up.
+            runtime.active_runs.mark_cleaning_up(*run_reservation)
+        # On its own: slow clean-up holds neither the slot nor the run's status.
+        runtime.spawn(_release_run_after_cleanup(runtime, run_reservation, after_release))
+
+
+async def _release_run_after_cleanup(
+    runtime: SpecDrivenRuntime,
+    run_reservation: Optional[tuple[str, asyncio.Event]],
+    after_release: Optional[Callable[[], Awaitable[None]]],
+) -> None:
+    """Run the clean-up, then free the run id.
+
+    The clean-up rewrites the workspace (installed dependencies, the checkpoint),
+    so the run id, which a resume must reserve, stays taken until it is done.
+    """
+    try:
+        if after_release is not None:
+            await after_release()
+    except Exception:
+        # Nothing awaits this task: without this the error is only asyncio's
+        # "Task exception was never retrieved".
+        logger.exception(
+            "Run %s: clean-up after the stream failed",
+            run_reservation[0] if run_reservation is not None else "(unreserved)",
+        )
+    finally:
         if run_reservation is not None:
             await runtime.active_runs.release(*run_reservation)
-        runtime.slots.release()
-        if after_release is not None:
-            # On its own: slow clean-up holds neither the slot nor the run's status.
-            runtime.spawn(after_release())
 
 
 # ---------------------------------------------------------------------
 # POST /besser_api/spec-driven/generate  (SSE stream)
 # ---------------------------------------------------------------------
 
-# ``Idempotency-Key`` -> ``(run_id, created_at)`` lives on the runtime. Starting
-# a run is a non-idempotent POST, and behind a TLS-inspecting proxy that is
-# exactly the request that fails ("Failed to fetch", no run to reconnect to). A
-# client-generated key makes the retry attach to the run the first attempt
-# started. In-process and best-effort on purpose: a missed hit costs one
-# duplicate run, not corruption, and the durable store stays the source of truth.
+# ``Idempotency-Key`` -> ``(run_id, fingerprint, created_at)`` lives on the
+# runtime. Starting a run is a non-idempotent POST, and behind a TLS-inspecting
+# proxy that is exactly the request that fails ("Failed to fetch", no run to
+# reconnect to). A client-generated key makes the retry attach to the run the
+# first attempt started. A key replays a run only to the same request with the
+# same credential (the fingerprint), so a key alone never hands over a run.
+# In-process and best-effort on purpose: a missed hit costs one duplicate run,
+# not corruption, and the durable store stays the source of truth.
+# Only the TTL frees a key: evicting one under pressure would let anyone push a
+# victim's key out with a flood of fresh ones. A start refused before any work
+# forgets its key (nothing to replay), and a start that finds every slot taken
+# runs without one (``_record_idempotency_key``).
 _IDEMPOTENCY_TTL_SECONDS = 900
+# Far above the starts one process sees in the TTL; bounds memory if a client floods keys.
+_IDEMPOTENCY_MAX_KEYS = 10_000
 
 
-def _prune_idempotency_keys(keys: dict[str, tuple[str, float]], now: float) -> None:
-    for key, (_, created_at) in list(keys.items()):
+def _prune_idempotency_keys(keys: dict[str, tuple[str, str, float]], now: float) -> None:
+    for key, (_, _, created_at) in list(keys.items()):
         if now - created_at > _IDEMPOTENCY_TTL_SECONDS:
             keys.pop(key, None)
+
+
+def _record_idempotency_key(runtime: SpecDrivenRuntime, key: str, run_id: str, fingerprint: str) -> bool:
+    """Claim ``key`` for ``run_id``; False when every slot holds a key inside its TTL.
+
+    Call under ``runtime.idempotency_lock``. The first start of a full spell is
+    logged at warning with the running count; the start itself goes ahead.
+    """
+    now = time.time()
+    _prune_idempotency_keys(runtime.idempotent_runs, now)
+    if len(runtime.idempotent_runs) >= _IDEMPOTENCY_MAX_KEYS:
+        runtime.idempotency_keys_not_recorded += 1
+        if not runtime.idempotency_map_full:
+            runtime.idempotency_map_full = True
+            logger.warning(
+                "Idempotency-Key map full (%d keys inside their TTL): this start runs without "
+                "replay on retry; %d start(s) so far not recorded",
+                len(runtime.idempotent_runs), runtime.idempotency_keys_not_recorded,
+            )
+        return False
+    runtime.idempotency_map_full = False
+    runtime.idempotent_runs[key] = (run_id, fingerprint, now)
+    return True
+
+
+def _request_fingerprint(request: SmartGenerateRequest, secret: bytes) -> str:
+    """Keyed hash of the canonical request body and of its credentials.
+
+    The body's secrets serialise masked, so the API key and demo token are
+    hashed separately; neither is stored, only this digest.
+    """
+    body = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    digest = hmac.new(secret, body.encode("utf-8"), hashlib.sha256)
+    for credential in (request.resolved_api_key(), request.resolved_demo_token()):
+        digest.update(b"\0" + hashlib.sha256(credential.encode("utf-8")).digest())
+    return digest.hexdigest()
 
 
 def _require_demo_token(request: SmartGenerateRequest) -> None:
@@ -296,13 +369,17 @@ async def smart_generate(
     ``phase`` / ``tool_call`` / ``text`` / ``cost`` / ``model_update``
     (mid-run outage-fallback model switch) → optional
     ``error(COST_CAP|TIMEOUT)`` warning → terminal ``done`` (carrying a
-    one-time ``downloadUrl``) or terminal ``error``.
+    ``downloadUrl``) or terminal ``error``.
 
     The ``api_key`` field in the request body is a ``SecretStr`` and is
     never logged, never echoed in events, and never stored. The download
-    URL returned in the ``done`` event is single-use — the first GET
-    against ``/spec-driven/download/{runId}`` serves the file; subsequent GETs
-    return 404.
+    URL returned in the ``done`` event can be fetched repeatedly until the
+    archive TTL sweep removes the output (``BESSER_LLM_ARCHIVE_TTL_SECONDS``);
+    after that ``/spec-driven/download/{runId}`` returns 404.
+
+    A retry carrying the same ``Idempotency-Key`` replays the run the key
+    started, but only for the same request body and API key; the key reused
+    for a different request is refused with 422.
     """
     # Authorisation before anything is allocated: a sponsored-tier run spends
     # the org's own credits and needs the demo secret.
@@ -312,21 +389,33 @@ async def smart_generate(
     # one. Checked before the slot is acquired so a retry cannot 429 against
     # the very run it is trying to rejoin.
     idem_key = (idempotency_key or "").strip()[:200]
+    fingerprint = _request_fingerprint(request, runtime.idempotency_secret) if idem_key else ""
     if idem_key:
         async with runtime.idempotency_lock:
             _prune_idempotency_keys(runtime.idempotent_runs, time.time())
             known = runtime.idempotent_runs.get(idem_key)
             if known is not None:
-                existing_run_id = known[0]
-                if runtime.durable_runs.get_run(existing_run_id) is not None:
+                existing_run_id, known_fingerprint, _ = known
+                if runtime.durable_runs.get_run(existing_run_id) is None:
+                    # The run aged out of the store; let this request start a
+                    # fresh one under the same key.
+                    runtime.idempotent_runs.pop(idem_key, None)
+                elif not hmac.compare_digest(known_fingerprint, fingerprint):
+                    # Not a retry of that start: refuse without naming its run.
+                    logger.warning("Refused an Idempotency-Key reused for a different request")
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "This Idempotency-Key was already used for a different request. "
+                            "Send a new key for a new run."
+                        ),
+                    )
+                else:
                     logger.info(
                         "Idempotent retry for run %s — replaying from sequence 0",
                         existing_run_id,
                     )
                     return _run_stream_response(runtime.durable_runs, existing_run_id)
-                # The run aged out of the store; let this request start a
-                # fresh one under the same key.
-                runtime.idempotent_runs.pop(idem_key, None)
 
     # Reserve a concurrency slot BEFORE allocating any resources.
     # ``slots.try_acquire`` is non-blocking: the client sees an
@@ -351,7 +440,8 @@ async def smart_generate(
         # that arrives while startup is still in flight waits for this run
         # rather than opening a second one.
         async with runtime.idempotency_lock:
-            runtime.idempotent_runs[idem_key] = (run_id, time.time())
+            if not _record_idempotency_key(runtime, idem_key, run_id, fingerprint):
+                idem_key = ""
     cancel_event = await runtime.active_runs.reserve(run_id)
     if cancel_event is None:  # UUID collision is fantastically unlikely.
         runtime.slots.release()
@@ -368,11 +458,20 @@ async def smart_generate(
         base_run_id=request.base_run_id,
         mode=request.mode,
     )
+
+    async def after_release() -> None:
+        if idem_key and runner.refused_before_work:
+            # Refused before any work: a retry has nothing to rejoin.
+            async with runtime.idempotency_lock:
+                if runtime.idempotent_runs.get(idem_key, ("",))[0] == run_id:
+                    runtime.idempotent_runs.pop(idem_key, None)
+        await runner.release_disk()
+
     source = _stream_with_slot_release(
         runner.generate_and_stream(),
         runtime,
         run_reservation=(run_id, cancel_event),
-        after_release=runner.release_disk,
+        after_release=after_release,
     )
     try:
         await runtime.durable_runs.start(
@@ -694,6 +793,10 @@ async def resume_smart_gen(
     never existed, was swept, or completed cleanly — in which case its
     checkpoint was intentionally deleted on success).
 
+    A resume refused after the stream opened (changed project or
+    instructions, unreadable checkpoint, rejected key) streams its error to
+    this caller only: the stored run keeps its status, events and outcome.
+
     The run_id path pattern matches hex[32] to keep malformed IDs out
     of the filesystem scan performed by ``_locate_run_temp_dir``.
     """
@@ -707,26 +810,37 @@ async def resume_smart_gen(
     # analysis does not read the pattern above as path validation.
     run_id = uuid.UUID(hex=run_id).hex
 
-    temp_dir = _locate_run_temp_dir(run_id)
-    if temp_dir is None:
+    # Atomically reserve the checkpoint/run ID before the global slot.
+    # This prevents the original run and a resume (or two resumes) from
+    # sharing one workspace and checkpoint.
+    cancel_event = await runtime.active_runs.reserve(run_id)
+    if cancel_event is None and runtime.active_runs.is_cleaning_up(run_id):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The previous attempt of this run is still finishing its clean-up. "
+                "Retry in a few seconds."
+            ),
+            headers={"Retry-After": str(_CLEAN_UP_RETRY_AFTER_SECONDS)},
+        )
+    if cancel_event is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This spec-driven generation run is already active or being resumed."
+            ),
+        )
+
+    # Checked while holding the run id: nothing else writes the workspace now,
+    # so the stream's own checks find the checkpoint this one found.
+    if _locate_run_temp_dir(run_id) is None:
+        await runtime.active_runs.release(run_id, cancel_event)
         raise HTTPException(
             status_code=404,
             detail=(
                 "No recoverable workspace for this run_id. The crashed "
                 "run's temp directory has either been swept or the run "
                 "completed cleanly. Start a fresh run via /spec-driven/generate."
-            ),
-        )
-
-    # Atomically reserve the checkpoint/run ID before the global slot.
-    # This prevents the original run and a resume (or two resumes) from
-    # sharing one workspace and checkpoint.
-    cancel_event = await runtime.active_runs.reserve(run_id)
-    if cancel_event is None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "This spec-driven generation run is already active or being resumed."
             ),
         )
 
@@ -754,10 +868,37 @@ async def resume_smart_gen(
         run_reservation=(run_id, cancel_event),
         after_release=runner.release_disk,
     )
+    # The stored run (status, frames, its ``done``) is replaced only once the
+    # runner has accepted the checkpoint. Until then its frames are held here.
+    held: list[bytes] = []
+    try:
+        async for frame in source:
+            held.append(frame)
+            if runner.resume_accepted:
+                break
+    except BaseException:
+        cancel_event.set()
+        await source.aclose()
+        raise
+    if not runner.resume_accepted:
+        # Refused (checkpoint, project, key or request): the previous attempt
+        # stays as it was, and only this caller is told why.
+        logger.info("Run %s: resume refused; the stored run is unchanged", run_id)
+        return _held_stream_response(held, run_id)
+
+    async def _held_then_live() -> AsyncIterator[bytes]:
+        try:
+            for frame in held:
+                yield frame
+            async for frame in source:
+                yield frame
+        finally:
+            await source.aclose()
+
     try:
         await runtime.durable_runs.start(
             run_id,
-            source,
+            _held_then_live(),
             resume=True,
             cancel=cancel_event.set,
             on_abandoned=(
@@ -766,12 +907,22 @@ async def resume_smart_gen(
             resume_available=lambda: _locate_run_temp_dir(run_id) is not None,
             disconnect_grace_seconds=settings.llm_disconnected_grace_seconds,
         )
-    except Exception:
-        await runtime.active_runs.release(run_id, cancel_event)
-        runtime.slots.release()
+    except BaseException:
+        # Closing the runner stops its worker and frees the slot and run id.
+        cancel_event.set()
+        await source.aclose()
         raise
+    return _run_stream_response(runtime.durable_runs, run_id)
+
+
+def _held_stream_response(frames: list[bytes], run_id: str) -> StreamingResponse:
+    """Stream frames that were not stored (a refused resume) to this caller only."""
+    async def _frames() -> AsyncIterator[bytes]:
+        for frame in frames:
+            yield frame
+
     return StreamingResponse(
-        runtime.durable_runs.subscribe(run_id),
+        _frames(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

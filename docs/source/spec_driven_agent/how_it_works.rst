@@ -327,6 +327,25 @@ reading a trace and wondering why a run did what it did.
        by default, see :doc:`configuration`), stale file bodies are stubbed
        in batches before any of this, which keeps most runs below the
        threshold.
+   * - Context-window fit
+     - On a known served window every gap-analysis, customization and repair
+       request is checked before it is sent: the system prompt, tool schemas
+       and history (measured as compaction measures them, plus 12 tokens of
+       framing per message block), the reply and a margin of 5% (at least
+       1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
+       is left; where the prefix leaves too little, history and reply share
+       it, the reply getting half. When less than 4,096 tokens would remain
+       for the reply, the request is not sent. Customization then stops with
+       the ``context_window`` stop reason, naming the window, the size of the
+       instructions and tool definitions, and what to change (a model with a
+       larger window, a smaller diagram or request); a repair attempt ends the
+       same way. A history that can shrink gets the one recovery inference
+       first. In repair that recovery, and any compaction, keeps the
+       attempt's instructions, findings, edit scope and toolchain commands,
+       and replaces the pasted file bodies and workspace listings with
+       references the model can re-read. When even the newest exchange holds
+       more than the rejected request could, the recovery summarizes it too.
+       An unknown window keeps the configured ``max_tokens``.
    * - Truncation recovery
      - When a response is cut off at the output-token limit, the partial turn
        is discarded rather than executed — nothing lands half-written on disk —

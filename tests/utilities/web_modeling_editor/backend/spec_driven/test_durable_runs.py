@@ -31,6 +31,8 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     ErrorEvent,
     PhaseEvent,
     StartEvent,
+    ToolCallEvent,
+    ToolFinishedEvent,
     format_sse,
 )
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
@@ -166,6 +168,8 @@ def test_subscriber_disconnect_does_not_stop_producer_and_replay_is_exact():
             yield _start(run_id)
             await continue_producer.wait()
             yield format_sse(PhaseEvent(phase="generate", message="building"))
+            yield format_sse(ToolCallEvent(turn=1, tool="read_file", callId="one"))
+            yield format_sse(ToolFinishedEvent(turn=1, tool="read_file", callId="one", status="done"))
             yield _done(run_id)
 
         await manager.start(run_id, source())
@@ -188,8 +192,9 @@ def test_subscriber_disconnect_does_not_stop_producer_and_replay_is_exact():
         record = manager.get_run(run_id)
         assert record is not None
         assert record.status == "succeeded"
-        assert [event["sequence"] for event in replayed] == [2, 3]
-        assert [event["event"] for event in replayed] == ["phase", "done"]
+        assert [event["sequence"] for event in replayed] == [2, 3, 4, 5]
+        assert [event["event"] for event in replayed] == ["phase", "tool_call", "tool_finished", "done"]
+        assert replayed[1]["callId"] == replayed[2]["callId"] == "one"
         store.close()
 
     asyncio.run(exercise())

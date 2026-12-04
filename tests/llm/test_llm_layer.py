@@ -203,3 +203,47 @@ def test_the_old_import_path_re_exports_the_same_objects():
     for name in _OLD_NAMES:
         assert getattr(llm_utils, name) is getattr(llm, name), name
 
+
+
+def _rate_limited(headers):
+    return types.SimpleNamespace(status_code=429, response=types.SimpleNamespace(headers=headers))
+
+
+def test_retry_after_ms_is_honoured_before_retry_after():
+    """OpenAI and Anthropic send ``retry-after-ms``; it was ignored for the
+    coarser (or absent) ``retry-after``."""
+    from besser.llm import retry
+
+    assert retry.retry_after_seconds(_rate_limited({"retry-after-ms": "1500", "retry-after": "2"})) == 1.5
+    assert retry.backoff_seconds(_rate_limited({"retry-after-ms": "250"}), attempt=3) == 0.25
+
+
+def test_an_http_date_retry_after_is_honoured_and_capped():
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    from besser.llm import retry
+
+    soon = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=12), usegmt=True)
+    assert 9 <= retry.retry_after_seconds(_rate_limited({"retry-after": soon})) <= 12
+    late = format_datetime(datetime.now(timezone.utc) + timedelta(hours=1), usegmt=True)
+    assert retry.backoff_seconds(_rate_limited({"retry-after": late}), attempt=0) == retry.RATELIMIT_MAX_BACKOFF
+    past = format_datetime(datetime.now(timezone.utc) - timedelta(minutes=1), usegmt=True)
+    assert retry.retry_after_seconds(_rate_limited({"retry-after": past})) == 0.0
+    assert retry.retry_after_seconds(_rate_limited({"retry-after": "soon"})) is None
+
+
+def test_a_retry_after_in_the_past_falls_back_to_exponential_backoff():
+    """Clock skew puts an HTTP-date Retry-After in the past: it parsed to 0 s, so
+    every retry went back to back. A zero hint is no hint."""
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    from besser.llm import retry
+
+    past = format_datetime(datetime.now(timezone.utc) - timedelta(minutes=1), usegmt=True)
+    for attempt in range(3):
+        assert retry.backoff_seconds(_rate_limited({"retry-after": past}), attempt) == \
+            retry.backoff_seconds(_rate_limited({}), attempt) > 0
+    assert retry.backoff_seconds(_rate_limited({"retry-after-ms": "0"}), attempt=2) == \
+        retry.backoff_seconds(_rate_limited({}), attempt=2)

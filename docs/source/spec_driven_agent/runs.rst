@@ -93,7 +93,12 @@ When a run hits a cap it still returns whatever it has produced so far — the
 cap is surfaced as a non-terminal warning before the final result, not as a
 hard failure.
 
-The budgets are checked at turn boundaries: tool calls first, then
+The worker admits tool calls in model order up to the remaining allowance before
+scheduling a batch. Excess calls receive a skipped result, preserving call IDs
+in the conversation and the share reserved for repair. Queued tools check for
+cancellation again before dispatch.
+
+The budgets are also checked at turn boundaries: tool calls first, then
 cancellation, then elapsed time, then spend — and the cost check runs *before*
 the next request is sent, so Phase 2 cannot overshoot its share by one more
 billable call. A single warning is logged at 80% of Phase 2's cost share. While
@@ -195,6 +200,10 @@ their checkpoint when the client re-supplies the request body. Resume relies on
 the checkpoint written after every tool-use turn (see :doc:`how_it_works`): it
 refuses to resume against a project whose fingerprint has changed, and seeds
 the already-spent cost so a crash-and-resume cycle cannot double the bill.
+A run stays in flight until the clean-up after its stream (removing what it
+installed, which rewrites its checkpoint) has finished, so a resume sent in
+that moment answers ``409`` with a ``Retry-After`` header (a cancel sent then
+answers ``not_found``, as for any finished run); retry it after that delay.
 The resumed run continues the interrupted one: the same checklist (shown again
 in its prompt), requirements, generator-file tags, routed stack and record of
 successful writes, a modify run's model change and seed-run findings, and a
@@ -204,9 +213,44 @@ attempt's entry instead of adding one.
 A resume that fails (a changed project, a rejected key, a provider error)
 leaves the interrupted run's workspace, checkpoint and download in place, so
 it can be resumed again with the right input until the 24-hour temp cleanup
-removes it. Likewise a run that fails or is cancelled after writing a
+removes it. A resume refused before its checkpoint is accepted (a changed
+project or instructions, an unreadable checkpoint, a malformed key or project)
+also leaves the stored run as it was: its status, its events and its ``done``
+frame, and its workspace and checkpoint byte for byte (installed dependencies
+included). The refusal is streamed only to the caller that asked, without
+sequence numbers, and names no server path. The resume response opens only
+after the checkpoint is accepted, so a resume waits that long before its
+stream starts. The previous attempt's frames are replaced only once the checkpoint is
+accepted, which the new attempt's stream shows as a ``step`` "Resuming from the
+saved checkpoint". Likewise a run that fails or is cancelled after writing a
 checkpoint keeps its workspace, so an abandoned run that reports
 ``resumeAvailable: true`` can be resumed.
+
+Every run, phase, tool, findings and model event of a run reaches its event
+log: when the store falls behind, the worker waits for it (up to 30 seconds per
+event) instead of dropping one. Only text deltas and cost ticks are dropped when
+it is full; the ``cost`` frames then carry ``droppedEvents``, the number left
+out so far, and the server logs a warning. An event of the other kinds that
+still finds no room after its 30 seconds is lost: it is logged at error with
+its kind, and the ``cost`` frames carry ``lostEvents``, the number lost so far
+(absent when none were), since the stream then misses real progress.
+
+.. _spec-driven-run-access:
+
+Who can act on a run
+~~~~~~~~~~~~~~~~~~~~
+
+No spec-driven route checks who is calling. The run id is the only authority:
+whoever holds it can read the run's status, replay its events, download its
+output, cancel it, resume it, seed a modify run from it, preview a change
+against it and push its files to GitHub (to a repository of the pusher's own
+GitHub session). A run id is a ``uuid4`` (122 random bits), so it cannot be
+guessed, but it travels in URL paths (status, events, download, cancel,
+resume), and so in proxy and server access logs, and in request bodies
+(``base_run_id`` of a modify run or preview, ``run_id`` of a push). Treat it
+like a bearer token: share a run id only with someone who may do all of the
+above. Whether runs should also be bound to an account is a maintainer
+decision.
 
 .. _spec-driven-run-evidence:
 

@@ -86,8 +86,7 @@ class PhaseUpdateEvent(BaseSseEvent):
 class StepEvent(BaseSseEvent):
     """What the current phase is doing now, while one of its steps runs.
 
-    Emitted during ``validate``: each check round, requirement judge call and
-    fix attempt, where one step can take minutes. A step lasts until the next
+    Covers history compaction, check rounds, requirement judging and fix attempts. A step lasts until the next
     step, phase or terminal event. ``elapsedSeconds`` is the run's elapsed
     time when the step started, measured like the ``cost`` event, so a client
     can show how long the step has been running from the ``cost`` ticks.
@@ -120,6 +119,7 @@ class ToolCallEvent(BaseSseEvent):
     event: Literal["tool_call"] = "tool_call"
     turn: int
     tool: str
+    callId: Optional[str] = None
     status: ToolCallStatus = "executing"
     summary: Optional[str] = None
     # What the call was about (path / action / ids) plus how many calls the model
@@ -127,6 +127,14 @@ class ToolCallEvent(BaseSseEvent):
     # the durable store (e.g. many task_list calls: bookkeeping or a
     # livelock?). Never contains file content.
     detail: Optional[str] = None
+
+
+class ToolFinishedEvent(BaseSseEvent):
+    event: Literal["tool_finished"] = "tool_finished"
+    turn: int
+    tool: str
+    callId: str
+    status: Literal["done", "error", "skipped"]
 
 
 class ModelUpdateEvent(BaseSseEvent):
@@ -164,6 +172,13 @@ class CostEvent(BaseSseEvent):
     turns: int
     elapsedSeconds: float
     servedModel: Optional[str] = None
+    # Text deltas and cost ticks this stream has left out so far because its
+    # reader fell behind (the next one repairs the gap). None when none were.
+    droppedEvents: Optional[int] = None
+    # Run, phase, tool, findings or model events lost so far: the reader did not
+    # take one within the runner's wait bound. The stream is missing real
+    # progress, not just live text. None when none were.
+    lostEvents: Optional[int] = None
 
 
 class FindingsEvent(BaseSseEvent):

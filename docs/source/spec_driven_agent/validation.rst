@@ -682,7 +682,7 @@ Findings are classified into three severities:
        app's code (its models, database, API or a helper), while a greeting
        or a fixed fact may keep a fixed reply; the citation is the line that
        reads or writes the records);
-       partial requirements; a checklist item whose deterministic check fails (an action
+       partial requirements with a counterexample (below); a checklist item whose deterministic check fails (an action
        handler still a stub, a requested route the app does not declare, a
        missing frontend; a stub already reported as an ``action contract:``
        is not reported a second time) and unimplemented action contracts;
@@ -764,8 +764,8 @@ Not confirmed
 Severity follows the kind of evidence. A **blocker** is an observed failure (the
 code does not parse, import or build, the app does not boot, a request returned a
 server error, a workflow or read-back failed, a modeled operation answers HTTP
-501), the judge's own verdict that a requirement is ``missing`` or ``partial``,
-or a citation the verifier refuted (``requirement unsupported:``, below).
+501), the judge's own verdict that a requirement is ``missing``, or ``partial``
+with a counterexample a tester could run, or a citation the verifier refuted (``requirement unsupported:``, below).
 A finding that says a check reached no conclusion is **not confirmed**: a
 ``warning`` that never makes the run incomplete, is not counted in
 ``blockerCount``, is never sent to repair, and is listed for the user in the
@@ -775,7 +775,8 @@ severity a finding was built or stored with:
 - ``requirement unverified:`` — the judge said the requirement is implemented and
   its citation could not be located in the code (a quote that differs from the
   file, a line cut short, the right line named in the wrong file), the judge
-  itself answered unverified, or the judge, the requirement extraction or Phase 3
+  itself answered unverified, the judge answered partial without a counterexample
+  a tester could run (see below), or the judge, the requirement extraction or Phase 3
   did not run (stopped, or out of time or budget);
 - ``create unverified:`` and ``action unverified:`` — the probe's own guessed
   request was refused (a 4xx, a login it could not pass, a record it could not set
@@ -1200,7 +1201,9 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
 
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
-``not_provable`` (see below) or ``out_of_scope``. ``open_since_previous_run`` and
+``not_provable`` (see below) or ``out_of_scope``. A non-implemented verdict may carry
+the judge's ``counterexample`` (``input``, ``expected``, ``actual``, ``location``).
+``open_since_previous_run`` and
 ``changed_by_newer_message`` mark an unmet one as described above
 (``changed_by_earlier_message`` too for one retired earlier), and
 ``verification`` says what checked an implemented one (below). Its life cycle,
@@ -1298,7 +1301,53 @@ absence is not sent to the focused round:
 
 A ``not_provable`` requirement is a warning, ``requirement not provable:``, never a
 blocker; the report lists it as not verified, with its note. A judge verdict of
-missing or partial for either kind stays a blocker.
+missing, or partial with a counterexample, for either kind stays a blocker.
+
+A ``partial`` verdict is a blocker only with a counterexample a tester could run.
+The judge is asked for one with every partial (the ``counterexample`` of its verdict,
+in the first judgment and the focused round alike): the concrete request (method,
+path and JSON body) or user action, the observable result the requirement demands
+(``expected``) and the one the code gives (``actual``), and the file and function
+responsible (``location``). Its prompt says that stylistic or implementation-detail
+objections, files it was not shown and "cannot be sure" are not partial. The shape is
+checked in code, never by a model: the input and both results must be present and no
+placeholder ("n/a", "unknown", "<...>", "..."), the actual result must state what
+happens (no "may", "might", "possibly", "cannot be sure") and must differ from the
+expected one. Then:
+
+- With a counterexample, the finding is ``requirement partial:``, a blocker as
+  before; the counterexample is in its text (after ``— counterexample:``), so the
+  Phase 3 fix prompt names the case to make pass, and the report lists it as shipped
+  unenforced with the counterexample.
+- Without one (none, empty, or failing the check), the finding is
+  ``requirement unverified:`` with ``judged partial without a counterexample a tester
+  could run``: not confirmed, counted in ``notConfirmedCount``, never a blocker and
+  never repaired; the report lists it as not verified. The verdict keeps its
+  ``partial`` status in the recipe.
+- A ``missing`` verdict blocks as before, with or without a counterexample.
+
+When the focused round keeps a partial on its own note, the partial carries the
+focused judge's counterexample, or none. Counterexamples are not run against the app.
+
+The extraction may label a sentence that tells the builder how to work, test or
+report ("verify the behavior by exercising the API", "test it", "explain what you
+did") ``instruction``. Such an item stays in the ledger for traceability, is never
+sent to the judge (its verdict is ``out_of_scope`` with a note saying so) and gives
+no finding and no line of the verification report. A sentence about what the app
+itself must do ("read the values from the database") is a requirement, not an
+instruction.
+
+The extraction often leaves that kind empty, so the judge may answer ``instruction``
+too, in the first judgment and the focused round; its prompt gives the recorded
+process sentences as examples and "read values from the database" and "preserve the
+existing CRUD API" as requirements to judge. The answer takes the same path as the
+extraction's kind (the verdict's ``kind`` becomes ``instruction``), but only where a
+check in code allows it: never for an item the extraction gave a behaviour kind, one
+traced to the model (``ref``, a conversion issue), one naming a route, an HTTP method,
+a status code or a model element, or one with no word about working or verifying
+(verify, test, exercise, explain, demonstrate). Otherwise it stays ``unverified``, its
+note saying why. The run record counts the items set aside (``counts.instructions``,
+absent while zero), and the run report's Outcome section shows the count.
 
 The recipe records, for each implemented requirement, ``verification`` and a
 ``verification_note`` giving its API half and its screens half apart. The API half

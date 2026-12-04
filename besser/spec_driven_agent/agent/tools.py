@@ -1,11 +1,12 @@
 """
 Tool definitions for the LLM-augmented generator.
 
-Four categories:
+Five categories:
 1. **Generator tools** — BESSER's built-in code generators
 2. **File tools** — read, write, modify, search files in the workspace
-3. **Execution tools** — run commands, install deps, test code
-4. **Validation tools** — check the application, test its API, keep the checklist
+3. **Model tools** — look up the run's domain model
+4. **Execution tools** — run commands, install deps, test code
+5. **Validation tools** — check the application, test its API, keep the checklist
 """
 
 import json
@@ -198,6 +199,28 @@ FILE_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+
+# ======================================================================
+# Model tools
+# ======================================================================
+
+MODEL_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "read_model",
+        "description": (
+            "Look up the domain model. No name: every class, enumeration and association. A "
+            "class name: its typed attributes, methods, parents, inherited members, association "
+            "ends (role, multiplicity, navigability, composition), generalizations and OCL "
+            "constraints. An enumeration: its literals. Unknown names get the closest ones."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+]
+
 # ======================================================================
 # Execution tools — the key differentiator from a simple code writer
 # ======================================================================
@@ -374,6 +397,7 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
     return (
         GENERATOR_TOOLS
         + FILE_TOOLS
+        + MODEL_TOOLS
         + EXECUTION_TOOLS
         + VALIDATION_TOOLS
     )
@@ -386,6 +410,7 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
 _TOOL_MODEL_REQUIREMENTS: dict[str, frozenset[str]] = {
     # Generators: from their registry entry
     **{tool.name: tool.requires for tool in agent_tools()},
+    "read_model": frozenset({"domain"}),
 }
 
 

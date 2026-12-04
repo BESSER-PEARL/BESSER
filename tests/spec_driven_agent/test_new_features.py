@@ -1,6 +1,5 @@
 """Tests for new orchestrator features: parallel execution, snapshot/rollback, fix_error, modules."""
 
-import json
 import os
 import time
 
@@ -56,7 +55,6 @@ class TestParallelExecution:
     def test_parallel_execution_multiple_tools(self, simple_model, tmp_path):
         """Multiple tool calls in one turn are executed in parallel."""
         turn_counter = {"n": 0}
-        execution_log = []
 
         class ParallelClient:
             model = "mock-model"
@@ -527,6 +525,15 @@ class TestFixErrorBudgets:
 
         assert expected in result
         assert "completed" not in result
+
+    def test_one_large_fix_reply_cannot_exceed_its_call_budget(self, simple_model, tmp_path):
+        calls = [_list_files_reply(i)["content"][0] for i in range(45)]
+        client = _ScriptedFixClient([{"stop_reason": "tool_use", "content": calls}])
+        orch = self._orchestrator(simple_model, tmp_path, client)
+        result = orch.fix_error(self.ERROR)
+        assert orch._tool_calls_executed() == 40
+        assert len(client.cost_before_calls) == 1
+        assert "tool-call budget" in result
 
     def test_turn_limit_is_reported(self, simple_model, tmp_path):
         client = _ScriptedFixClient([_list_files_reply(n) for n in range(20)])

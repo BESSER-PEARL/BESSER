@@ -193,7 +193,6 @@ SWAP_POINTS = {
 
 @needs_mkfifo
 @pytest.mark.parametrize("tool,args,point", [
-    # A range other than the setup read's, or it is an "unchanged" stub.
     ("read_file", {"limit": 1}, "isfile"),
     ("read_file", {"limit": 1}, "read_check"),
     ("modify_file", {"old_text": "alpha = 1", "new_text": "alpha = 2"}, "read_check"),
@@ -203,6 +202,8 @@ SWAP_POINTS = {
 def test_a_fifo_swapped_in_after_a_check_does_not_block(monkeypatch, setup, tool, args, point):
     executor, workspace, _ = setup
     call(executor, "read_file", path="x.txt")  # write_file needs a full read first
+    if tool == "read_file":
+        executor.forget_shown_results()  # else the setup read covers it: an "unchanged" stub
     target = str(workspace / "x.txt")
     owner, attr, concerns = SWAP_POINTS[point](target)
     fifo_after(monkeypatch, owner, attr, target, concerns)

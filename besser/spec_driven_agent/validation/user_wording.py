@@ -76,7 +76,8 @@ _CHECK_NAMES = (
 _PATH_PARAM = re.compile(r"^\{.*\}$")
 _REQUIREMENT = re.compile(r"^R(?P<id>\d+) — (?P<rest>.*)$", re.S)
 # What ``requirements_ledger.ledger_issues`` puts after a requirement's text; its note comes last, as " (...)".
-_REQUIREMENT_ENDS = (" — the cited evidence ", " is not implemented", "; inspect and complete the missing behaviour")
+_REQUIREMENT_ENDS = (" — the cited evidence ", " is not implemented", "; inspect and complete the missing behaviour",
+                     " — counterexample: ", " — judged partial without a counterexample")
 # An absolute path in a check's reason: a server's workspace, never the user's.
 _ABSOLUTE_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/](?:[^\s'\"\\/]+[\\/])+[^\s'\")]*")
 _ROUTE = re.compile(r"\b(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>/\S*)")

@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from besser.generators.registry import GENERATORS
+from besser.spec_driven_agent.planning.requirements_ledger import INSTRUCTION_KIND
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.validation.issues import (
     RUNTIME_DEPENDENCIES_NOT_INSTALLED,
@@ -92,9 +93,11 @@ FINISHED, TIME_LIMIT, COST_LIMIT, TURN_LIMIT = "finished", "time limit", "cost l
 PROVIDER_ERROR, INTERNAL_ERROR, CANCELLED = "provider error", "internal error", "cancelled"
 STUCK, HANDED_OFF = "repeated edits did not land", "handed off to validation"
 OUTPUT_LIMIT = "output limit"
+CONTEXT_WINDOW = "context window"
 _STOP_REASONS = {"max_turns": TURN_LIMIT, "api_error": PROVIDER_ERROR, "cancelled": CANCELLED,
                  "cost_cap": COST_LIMIT, "timeout": TIME_LIMIT, "stuck_edit_loop": STUCK,
-                 "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT}
+                 "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT,
+                 "context_window": CONTEXT_WINDOW}
 
 # ``stop_message``: the run card's sentence for each way a run ends, without its variable parts.
 _STOP_MESSAGES = {
@@ -108,6 +111,9 @@ _STOP_MESSAGES = {
     HANDED_OFF: "The customization loop handed off to validation before finishing every requested change.",
     OUTPUT_LIMIT: ("The model's replies were cut off at its output limit too often, so the customization "
                    "loop stopped before finishing every requested change."),
+    CONTEXT_WINDOW: ("The next request did not fit the model's context window, so it was not sent and the "
+                     "customization loop stopped before finishing every requested change. Use a model with "
+                     "a larger context window, or a smaller diagram or request."),
 }
 _UNRESOLVED = ("The app was generated, but unresolved implementation or verification issues remain; "
                "it is not verified complete.")
@@ -447,6 +453,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "files_edited": edited,
             "blockers": facts.blocker_count,
             "not_confirmed": facts.not_confirmed,
+            **_instruction_count(orchestrator),
         },
         "changed_files": facts.changed_files,
         "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
@@ -463,6 +470,14 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "ended_at": utc_now(),
         "seed_source": facts.seed_source,
     }
+
+
+def _instruction_count(orchestrator: Any) -> dict:
+    """``{"instructions": n}``: the ledger items set aside as instructions to the builder (by the
+    extraction or the judge), never judged and never a finding; absent while there are none."""
+    count = sum(1 for verdict in getattr(orchestrator, "_requirement_verdicts", None) or ()
+                if isinstance(verdict, dict) and verdict.get("kind") == INSTRUCTION_KIND)
+    return {"instructions": count} if count else {}
 
 
 def start_line(run_id: str, facts: RunFacts, *, provider: str, model: Optional[str], generator: Optional[str]) -> str:

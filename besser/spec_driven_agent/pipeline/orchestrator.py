@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable
@@ -43,8 +44,13 @@ from besser.spec_driven_agent.agent.compaction import (
     # orchestrator's budget cannot drift from the compactor's.
     COMPACT_TOKEN_THRESHOLD,  # noqa: F401
     _estimate_tokens,
+    _fit_margin,
     effective_threshold,
+    estimate_prefix_tokens,
+    fitted_output,
     maybe_compact,
+    output_reserve,
+    served_window,
     _summarize_messages,
 )
 from besser.spec_driven_agent.planning.model_change import model_summary
@@ -89,6 +95,8 @@ from besser.spec_driven_agent.state.checkpoint import (
 )
 from besser.spec_driven_agent.errors import (
     CheckpointMismatchError,
+    ContextBudgetExceeded,
+    ContextWindowExceeded,
     DeadlineReached,
     EmptyInstructionsError,
     InvalidApiKeyError,
@@ -149,8 +157,8 @@ from besser.spec_driven_agent.agent.runbook import (
     remove_run_folder_bound_files,
     unreferenced_new_files,
 )
-from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, ends_shell_session
-from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS, dumps_for_model
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, clip_bulk_body, ends_shell_session
+from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS, _SHELL_TOOLS, dumps_for_model
 from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
@@ -335,6 +343,25 @@ from besser.spec_driven_agent.settings import AgentSettings
 # BESSER_LLM_HISTORY_EVICTION is set (it does not lower cost on a caching provider).
 _HISTORY_EVICTION_ENABLED = AgentSettings().llm_history_eviction
 
+# On a known served window each tool result enters the history clipped to its
+# share of what the served window has left (``_result_share``). Characters per
+# token is the estimator's own fallback ratio (code runs ~4.8, so this under-fills).
+_CHARS_PER_TOKEN = 4
+# The floor of that share: ~80 lines of code. A smaller read shows less than one
+# function; the compaction before the next request frees older history instead.
+_MIN_RESULT_CHARS = 4_000
+
+
+def _history_budget(model: str | None, reserve: int, prefix_tokens: int) -> tuple[int, int]:
+    """(output reserve, history limit) of a loop whose fixed prefix is ``prefix_tokens``.
+
+    With a measured prefix on a known window the reserve is fitted
+    (``output_reserve``), so history and reply share what the prefix leaves.
+    """
+    if prefix_tokens:
+        reserve = output_reserve(model, reserve, prefix_tokens)
+    return reserve, effective_threshold(model, reserve=reserve, prefix_tokens=prefix_tokens)
+
 
 # Told to a run resumed after packaging removed what it had installed.
 DEPENDENCIES_REMOVED_NOTE = (
@@ -418,6 +445,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         followup_states_nothing_new: bool = False,
         assembly_issues: list[dict] | None = None,
         gui_left_out: bool = False,
+        on_tool_activity: Callable[[int, str, str, str, str | None], None] | None = None,
     ):
         self.client = llm_client
         self.domain_model = domain_model
@@ -464,6 +492,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.max_turns = max_turns or self.MAX_TURNS
         self.max_cost_usd = max_cost_usd
         self.max_runtime_seconds = max_runtime_seconds
+        self.on_tool_activity = on_tool_activity
         self.on_progress = on_progress
         self.on_text = on_text
         self.on_phase_details = on_phase_details
@@ -619,6 +648,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # repeat count already acted on.
         self._repeat_escalations: dict[str, int] = {}
         self._compaction_count = 0
+        # History-budget tokens the last fitted request left for its tools' results (None: unknown window).
+        self._result_room_tokens: int | None = None
+        self._result_chars_cap: int | None = None  # this batch's per-result share (``_result_share``)
         self._generator_used: str | None = None
         # When Phase 1 selected a generator but the generator FAILED,
         # the reason ("<generator>: <error>") is stored here and woven
@@ -1055,6 +1087,39 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             nn_model=self.nn_model,
         )
 
+    def check_resumable(self, instructions: str) -> Checkpoint:
+        """Load the checkpoint ``resume`` would continue, or raise why it cannot.
+
+        Reads only; callers check before starting a resume, so a refused one
+        changes nothing.
+
+        Raises
+        ------
+        EmptyInstructionsError
+            The instructions are empty.
+        FileNotFoundError
+            No readable checkpoint in the output dir — nothing to resume.
+        CheckpointMismatchError
+            The checkpoint's project fingerprint disagrees with the
+            current project/instructions. We refuse rather than silently
+            resuming against a different spec.
+        """
+        validate_specification(instructions)
+        checkpoint = load_checkpoint(self.output_dir)
+        if checkpoint is None:
+            # The message reaches the caller: the workspace path stays in the server log.
+            logger.warning("No readable checkpoint at %s; nothing to resume", self.output_dir)
+            raise FileNotFoundError("No readable checkpoint; nothing to resume")
+
+        expected = self._compute_project_fingerprint(instructions)
+        if expected != checkpoint.project_fingerprint:
+            raise CheckpointMismatchError(
+                "Checkpoint fingerprint does not match the supplied "
+                "project/instructions — refusing to resume. Start a "
+                "fresh run if you changed the model or the request."
+            )
+        return checkpoint
+
     @ends_shell_session
     @under_deadline
     def resume(self, instructions: str) -> str:
@@ -1065,30 +1130,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         checkpoints contain state, not a conversation to replay: they go
         directly to fresh validation against the current files.
 
-        Raises
-        ------
-        FileNotFoundError
-            No checkpoint in the output dir — nothing to resume.
-        ValueError
-            The checkpoint's project fingerprint disagrees with the
-            current project/instructions. We refuse rather than silently
-            resuming against a different spec.
+        Raises what ``check_resumable`` raises.
         """
-        validate_specification(instructions)
+        checkpoint = self.check_resumable(instructions)
         self._instructions = instructions
-        checkpoint = load_checkpoint(self.output_dir)
-        if checkpoint is None:
-            raise FileNotFoundError(
-                f"No checkpoint at {self.output_dir}; nothing to resume"
-            )
-
-        expected = self._compute_project_fingerprint(instructions)
-        if expected != checkpoint.project_fingerprint:
-            raise CheckpointMismatchError(
-                "Checkpoint fingerprint does not match the supplied "
-                "project/instructions — refusing to resume. Start a "
-                "fresh run if you changed the model or the request."
-            )
 
         # Re-hydrate the counters that drive Phase 2 semantics.
         self._start_time = time.monotonic()
@@ -1497,7 +1542,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # with no GUI model) lets the LLM pick it, Phase 1 fails,
             # and the run silently degrades to expensive from-scratch
             # generation.
-            from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
             selectable_names = get_available_generator_names(
                 has_domain_model=self.domain_model is not None,
                 has_gui_model=self.gui_model is not None,
@@ -2028,7 +2072,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if self._test_api_tool is None:
             return
         try:
-            self._test_api_offered = bool(self._probeable_backends())
+            # Retained scenarios can still be inspected or corrected during repair
+            # when the backend has moved or temporarily cannot be discovered.
+            self._test_api_offered = bool(self._api_scenarios or self._probeable_backends())
         except Exception:
             logger.warning("Backend discovery failed; test_api stays offered", exc_info=True)
             self._test_api_offered = True
@@ -2224,6 +2270,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             + "Never announce the app is functional before verification."
         )
 
+        prefix_tokens = estimate_prefix_tokens(system, self.tools)
         _cost_warning_fired = False
         start_turn = self._resume_from_turn if resumed else 0
         # Clear resume state so a subsequent run() on the same instance
@@ -2258,7 +2305,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The runner sets the underlying flag when a user POSTs to
             # /cancel-smart-gen/{run_id}. Bail out at the next turn
             # boundary rather than killing the worker thread.
-            if self._should_continue is not None and not self._should_continue():
+            if self.deadline.cancelled:
                 logger.warning("Cancellation requested — stopping Phase 2 loop")
                 self._phase2_stop_reason = "cancelled"
                 break
@@ -2280,10 +2327,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.info("LLM generation turn %d (%d of %d tool calls made)",
                         turn + 1, self._tool_calls_executed(), call_limit)
 
-            messages = self._maybe_compact(messages)
+            messages = self._maybe_compact(messages, prefix_tokens=prefix_tokens)
 
             try:
-                response = self._chat_turn(system, messages)
+                response, messages = self._infer_with_recovery(
+                    messages,
+                    lambda history: self._send_fitted(system, self.tools, prefix_tokens, history,
+                                                      lambda: self._chat_turn(system, history)),
+                    lambda history: self._maybe_compact(history, recover_overflow=True,
+                                                        prefix_tokens=prefix_tokens))
             except InvalidApiKeyError:
                 # Auth failures must PROPAGATE so the runner reports INVALID_KEY,
                 # not a misleading INTERNAL/api_error or a fake "incomplete
@@ -2295,6 +2347,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self._phase2_stop_reason = "cancelled"
                 else:
                     self._stop_phase2_on_time()
+                break
+            except ContextBudgetExceeded as e:
+                # Not sent: the served window cannot hold it. A provider error would hide what to change.
+                logger.warning("Phase 2 stopped before turn %d: %s", turn + 1, e)
+                self._phase2_stop_reason = "context_window"
+                self._phase2_stop_detail = str(e)
                 break
             except Exception as e:
                 logger.error("LLM API call failed on turn %d: %s", turn + 1, e)
@@ -2313,6 +2371,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Every turn's cost, the closing end_turn reply included. The token
             # counters show a run that re-bills its history (a low cache hit rate).
             self._trace_cost_update(turn + 1)
+            if self.deadline.cancelled:
+                self._phase2_stop_reason = "cancelled"
+                break
             if not _cost_warning_fired and current_cost > cost_limit * 0.8:
                 logger.warning(
                     "Cost at 80%% of Phase 2's share: $%.4f / $%.4f",
@@ -2433,8 +2494,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
                 tool_blocks = _tool_use_blocks(response["content"])
                 calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
-                tool_results = self._execute_tool_blocks(tool_blocks, turn)
+                remaining = call_limit - self._tool_calls_executed()
+                tool_results = self._execute_tool_blocks(tool_blocks, turn, remaining=remaining)
                 messages.append({"role": "user", "content": tool_results})
+                cancelled = self.deadline.cancelled
+                if cancelled or len(tool_blocks) >= remaining:
+                    if cancelled:
+                        self._phase2_stop_reason = "cancelled"
+                    else:
+                        self._end_phase2_work_share(call_limit)
+                    self._save_checkpoint_for_turn(turn + 1, messages, instructions)
+                    break
                 revision = self._workspace_revision()
                 source_changed = revision != last_progress_revision
                 if source_changed:
@@ -2675,7 +2745,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _truncation_retry_prompt(self) -> dict:
         """The user turn asking a truncated model to emit less (Phase 2 and 3)."""
-        current_max_tokens = getattr(self.client, "max_tokens", None)
+        # The limit the cut-off request was sent with (fitted to the window), else the client's.
+        current_max_tokens = getattr(self, "_sent_max_tokens", None) or getattr(self.client, "max_tokens", None)
         return {"role": "user", "content": [{
             "type": "text",
             "text": (
@@ -2879,39 +2950,43 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # same path inside one turn must not run concurrently: each does
     # read -> transform -> write, so racing them silently drops the earlier
     # edit (last writer wins).
+    _GENERATOR_NAMES = frozenset(tool["name"] for tool in GENERATOR_TOOLS)
     _WRITE_TOOLS = frozenset({"modify_file", "replace_file_lines", "write_file", "delete_file"})
+    # Tools that read the whole workspace rather than one path. In a batch that
+    # writes, each sees exactly the writes the model put before it.
+    _WORKSPACE_READ_TOOLS = frozenset({"list_files", "search_in_files"})
 
-    def _serial_key(self, block) -> str:
-        """Group key for execution: writes to one path share a key (so they run
-        in order), everything else gets a unique key (so it stays parallel)."""
+    def _serial_key(self, block, written_paths: frozenset[str] = frozenset()) -> str:
+        """Group shell calls together and order file access on paths written in this batch."""
         name = getattr(block, "name", "")
         args = getattr(block, "input", None)
         # Shell calls share the workspace, its venv and the probe's state file;
         # run in parallel they killed each other's processes and crossed ports.
         if name in _SHELL_TOOLS:
             return "shell"
-        if name in self._WRITE_TOOLS and isinstance(args, dict):
+        if (name in self._WRITE_TOOLS or name == "read_file") and isinstance(args, dict):
             path = args.get("path")
             if isinstance(path, str) and path.strip():
                 normalized = os.path.normcase(
                     os.path.normpath(path.replace("\\", "/").strip())
                 ).replace("\\", "/")
-                return "path:" + normalized
+                key = "path:" + normalized
+                if name != "read_file" or key in written_paths:
+                    return key
         return "id:" + str(getattr(block, "id", id(block)))
 
-    def _execute_tool_blocks(self, tool_blocks: list, turn: int) -> list[dict]:
+    def _execute_tool_blocks(self, tool_blocks: list, turn: int, *, remaining: int | None = None) -> list[dict]:
         """
         Execute tool call blocks, in parallel where that is SAFE.
 
-        Blocks are grouped by write target: calls that write the same path run
-        sequentially in the order the model emitted them, while independent
-        groups still run concurrently. Without this, two ``modify_file`` calls
-        on one file in a single turn each read the pre-turn content and the
-        second write overwrites the first edit.
+        For a path written in this batch, reads and writes run in model order;
+        a search or listing sees the writes before it and none after it.
+        Independent file groups still run concurrently.
 
         Args:
             tool_blocks: List of tool_use content blocks from the LLM response.
             turn: Current turn number.
+            remaining: Maximum calls this batch may dispatch, in the model's order.
 
         Returns:
             List of tool_result dicts, ordered to match ``tool_blocks``.
@@ -2923,7 +2998,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._blocks_in_turn = len(tool_blocks)
         # Calls finish (and are traced) out of order; this keeps the model's.
         self._batch_index = {id(block): index for index, block in enumerate(tool_blocks)}
-        return self._run_tool_blocks(tool_blocks, turn)
+        self._result_chars_cap = self.executor.result_chars_cap = self._result_share(len(tool_blocks))
+        try:
+            if remaining is None or len(tool_blocks) <= remaining:
+                return self._run_tool_blocks(tool_blocks, turn)
+
+            # Admit in model order before validation reordering or parallel dispatch.
+            remaining = max(0, remaining)
+            logger.warning("Tool-call budget admits %d of %d calls in turn %d", remaining, len(tool_blocks), turn + 1)
+            results = self._run_tool_blocks(tool_blocks[:remaining], turn)
+            results.extend(self._skipped_tool(block, "tool-call budget reached") for block in tool_blocks[remaining:])
+            return results
+        finally:
+            self._result_chars_cap = self.executor.result_chars_cap = None
+
+    def _result_share(self, calls: int) -> int | None:
+        """Characters each of ``calls`` results may bring into the history: an equal share
+        of what the last fitted request left of the served window, at least
+        ``_MIN_RESULT_CHARS``. None on an unknown window: the tools' fixed caps apply."""
+        room, self._result_room_tokens = getattr(self, "_result_room_tokens", None), None
+        if room is None:
+            return None
+        return max(_MIN_RESULT_CHARS, room * _CHARS_PER_TOKEN // max(1, calls))
+
+    @staticmethod
+    def _skipped_tool(block, reason: str) -> dict:
+        return {"type": "tool_result", "tool_use_id": block.id,
+                "content": dumps_for_model({"status": "skipped", "error": reason})}
 
     def _run_tool_blocks(self, tool_blocks: list, turn: int) -> list[dict]:
         """``_execute_tool_blocks`` without the per-turn bookkeeping, so the
@@ -2932,33 +3033,51 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
 
         if len(tool_blocks) == 1:
-            return [self._execute_single_tool(tool_blocks[0], turn)]
+            return [self._run_one_tool(tool_blocks[0], turn)]
 
         # Validation must see the completed batch, not race an in-flight edit.
         validation_names = {"validate_app", "test_api", "task_list"}
         validations = [b for b in tool_blocks if getattr(b, "name", None) in validation_names]
         if validations:
             results = self._run_tool_blocks([b for b in tool_blocks if b not in validations], turn)
-            results.extend(self._execute_single_tool(b, turn) for b in validations)
+            results.extend(self._run_one_tool(b, turn) for b in validations)
             order = {b.id: index for index, b in enumerate(tool_blocks)}
             return sorted(results, key=lambda result: order[result["tool_use_id"]])
 
-        # A shell call sees every write the model emitted before it, and no
-        # write runs during it: the batch is cut into stages at each shell call
-        # that has a write before or after it. Reads stay parallel within a stage.
-        names = [getattr(b, "name", None) for b in tool_blocks]
-        first_shell = next((i for i, name in enumerate(names) if name in _SHELL_TOOLS), None)
-        if first_shell is not None and any(name in self._WRITE_TOOLS for name in names):
-            if first_shell:
-                return (self._run_tool_blocks(tool_blocks[:first_shell], turn)
-                        + self._run_tool_blocks(tool_blocks[first_shell:], turn))
-            next_write = next((i for i, name in enumerate(names) if name in self._WRITE_TOOLS), len(names))
-            return (self._run_tool_blocks(tool_blocks[:next_write], turn)
-                    + self._run_tool_blocks(tool_blocks[next_write:], turn))
+        # A generator can replace several files. Complete work on either side
+        # of it in model order. Shell calls also need this barrier around writes.
+        names = [getattr(block, "name", None) for block in tool_blocks]
+        exclusive = self._GENERATOR_NAMES
+        if not self._WRITE_TOOLS.isdisjoint(names):
+            exclusive = exclusive | _SHELL_TOOLS
+        if not exclusive.isdisjoint(names):
+            results = []
+            start = 0
+            for index, name in enumerate(names):
+                if name in exclusive:
+                    results.extend(self._run_tool_blocks(tool_blocks[start:index], turn))
+                    results.append(self._run_one_tool(tool_blocks[index], turn))
+                    start = index + 1
+            results.extend(self._run_tool_blocks(tool_blocks[start:], turn))
+            return results
 
+        # A search or listing is a barrier between the writes on either side
+        # of it. Consecutive workspace reads hold no write, so they stay parallel.
+        if not self._WRITE_TOOLS.isdisjoint(names) and not self._WORKSPACE_READ_TOOLS.isdisjoint(names):
+            first = next(i for i, name in enumerate(names) if name in self._WORKSPACE_READ_TOOLS)
+            end = first
+            while end < len(names) and names[end] in self._WORKSPACE_READ_TOOLS:
+                end += 1
+            results = self._run_tool_blocks(tool_blocks[:first], turn)
+            results.extend(self._run_tool_blocks(tool_blocks[first:end], turn))
+            results.extend(self._run_tool_blocks(tool_blocks[end:], turn))
+            return results
+
+        written_paths = frozenset(self._serial_key(b) for b in tool_blocks
+                                  if getattr(b, "name", None) in self._WRITE_TOOLS)
         groups: dict[str, list] = {}
         for block in tool_blocks:
-            groups.setdefault(self._serial_key(block), []).append(block)
+            groups.setdefault(self._serial_key(block, written_paths), []).append(block)
 
         serialized = sum(1 for blocks in groups.values() if len(blocks) > 1)
         if serialized:
@@ -2973,21 +3092,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Sequential within a group so same-path edits compose. Keep one
             # result per call even if tracing/progress code around a tool raises
             # unexpectedly; a sibling result must never disappear.
-            results: list[dict] = []
-            for block in blocks:
-                try:
-                    results.append(self._execute_single_tool(block, turn))
-                except Exception as exc:
-                    logger.exception(
-                        "Tool orchestration failed for %s",
-                        getattr(block, "name", "?"),
-                    )
-                    results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": dumps_for_model({"error": f"Execution failed: {exc}"}),
-                    })
-            return results
+            return [self._run_one_tool(block, turn) for block in blocks]
 
         tool_results: list[dict] = []
         with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_WORKERS) as pool:
@@ -3013,8 +3118,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         tool_results.sort(key=lambda r: block_id_order.get(r["tool_use_id"], 0))
         return tool_results
 
+    def _run_one_tool(self, block, turn: int) -> dict:
+        try:
+            return self._execute_single_tool(block, turn)
+        except Exception as exc:
+            logger.exception("Tool orchestration failed for %s", getattr(block, "name", "?"))
+            return {"type": "tool_result", "tool_use_id": block.id,
+                    "content": dumps_for_model({"error": f"Execution failed: {exc}"})}
+
     def _execute_single_tool(self, block, turn: int) -> dict:
         """Execute a single tool call and return the tool_result dict."""
+        if self.deadline.cancelled:
+            return self._skipped_tool(block, "the run was cancelled")
         # "" for a call that names no tool: the executor refuses it by name.
         tool_name = getattr(block, "name", None) or ""
         logger.info("Executing tool: %s", tool_name)
@@ -3066,17 +3181,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if len(self._recent_modify_targets) > _window:
             self._recent_modify_targets = self._recent_modify_targets[-_window:]
 
-        if self.on_progress:
-            # `detail` carries WHAT the call was about plus this turn's batch
-            # count; the durable run store keeps only the stream.
-            self._emit_progress(
-                turn + 1, tool_name, "executing",
-                _tool_call_detail(tool_name, block.input,
-                                  getattr(self, "_blocks_in_turn", 1)),
-            )
+        activity = self.on_tool_activity
+        detail = (_tool_call_detail(tool_name, block.input, getattr(self, "_blocks_in_turn", 1))
+                  if activity or self.on_progress else None)
+        call_id = uuid.uuid4().hex if activity else ""
+
+        def publish(status: str) -> None:
+            if activity:
+                try:
+                    activity(turn + 1, tool_name, call_id, status, detail)
+                except Exception:
+                    logger.debug("Tool activity callback raised", exc_info=True)
+
+        if activity:
+            publish("executing")
+        elif self.on_progress:
+            self._emit_progress(turn + 1, tool_name, "executing", detail)
 
         started = time.monotonic()
-        execution = self.executor.execute_typed(tool_name, block.input)
+        if self.deadline.cancelled:
+            publish("skipped")
+            return self._skipped_tool(block, "the run was cancelled")
+        try:
+            execution = self.executor.execute_typed(tool_name, block.input, offered_tools=self.tools)
+        except Exception:
+            publish("error")
+            raise
+        publish("done" if execution.succeeded else "error")
         seconds = round(time.monotonic() - started, 3)
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
@@ -3088,6 +3219,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 execution.payload["checklist_closed"] = closed
                 logger.info("Auto-closed %d verified checklist item(s): %s",
                             len(closed), [item["id"] for item in closed])
+        # read_file clips itself, so its read_id never covers lines the model did not see.
+        cap = getattr(self, "_result_chars_cap", None)
+        if cap is not None and tool_name != "read_file":
+            clip_bulk_body(execution.payload, cap)
         result = execution.to_json()
         success = execution.succeeded
 
@@ -3155,6 +3290,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # How many calls the model batched into this turn (1 = no batching).
             blocks_in_turn=getattr(self, "_blocks_in_turn", 1),
             batch_index=getattr(self, "_batch_index", {}).get(id(block), 0),
+            **({"call_id": call_id} if call_id else {}),
             # What the model was told, redacted and bounded.
             result=_trace_result_excerpt(result),
             # WHY it failed, and which edit tier matched when it succeeded —
@@ -3902,7 +4038,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                 # they write ``npm ci`` back.
                                 content = content.replace("npm ci", "npm install")
                                 if sweep:
-                                    with open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
+                                    with harness_writes(self.output_dir, "dockerfile_repair", EXCLUDED_OUTPUT_NAMES), \
+                                            open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
                                         f.write(content)
                                     logger.info("Auto-fixed: %s: npm ci -> npm install (no lock file)", rel)
                         # COPY of a package-lock.json that does not exist is a
@@ -3915,7 +4052,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         ):
                             stripped = _strip_missing_lockfile_copy(content)
                             if stripped != content and sweep:
-                                with open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
+                                with harness_writes(self.output_dir, "dockerfile_repair", EXCLUDED_OUTPUT_NAMES), \
+                                        open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
                                     f.write(stripped)
                                 logger.info(
                                     "Auto-fixed: %s: dropped COPY of a "
@@ -3937,7 +4075,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     fpath = os.path.join(root, fname)
                     rel = os.path.relpath(fpath, self.output_dir).replace("\\", "/")
                     try:
-                        for note in pin_requirements_file(fpath, self.output_dir):
+                        # A deterministic repair: the pinned lines are the harness's, not the model's.
+                        with harness_writes(self.output_dir, "dependency_pin", EXCLUDED_OUTPUT_NAMES):
+                            notes = pin_requirements_file(fpath, self.output_dir)
+                        for note in notes:
                             logger.info("Auto-fixed: %s: %s", rel, note)
                     except Exception:
                         logger.warning("dependency pin check failed for %s", rel, exc_info=True)
@@ -4120,12 +4261,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 for path in missing_copy_manifests(fpath, content, build_contexts):
                     target = os.path.dirname(path)
                     inside = os.path.realpath(target).startswith(workspace + os.sep)
-                    if (os.path.basename(path) == "requirements.txt" and inside
-                            and os.path.isdir(target) and (not write or _ensure_requirements_txt(target))):
-                        restored.add(path)
-                        if write:
-                            logger.info("Auto-fixed: restored missing %s",
-                                        os.path.relpath(path, self.output_dir))
+                    if not (os.path.basename(path) == "requirements.txt" and inside and os.path.isdir(target)):
+                        continue
+                    if write:
+                        # A deterministic repair: its lines are the harness's, not the model's.
+                        with harness_writes(self.output_dir, "scaffold_requirements_restore", EXCLUDED_OUTPUT_NAMES):
+                            written = _ensure_requirements_txt(target)
+                        if not written:
+                            continue
+                        logger.info("Auto-fixed: restored missing %s", os.path.relpath(path, self.output_dir))
+                    restored.add(path)
         return restored
 
     def _install_scaffold_frontend_dependencies(self) -> None:
@@ -4826,7 +4971,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             with self._traced_llm_call("requirements_judge") as call:
                 verdicts = _requirements_ledger.judge_coverage(
                     to_judge, digest, self.client, original_spec=self._instructions,
-                    can_call=self._verification_call_allowed,
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
                 if verdicts:
@@ -4965,6 +5110,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 repair = _requirements_ledger.judge_coverage(
                     to_rejudge, focused_digest, self.client, original_spec=self._instructions,
                     previous_verdicts=[checked[rid] for rid in focus], can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names(),
                 )
                 call.update(_judge_outcome(to_rejudge, repair), round=round_number)
                 repaired = _requirements_ledger.verify_evidence(repair or [], self.output_dir, imports)
@@ -4974,7 +5120,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
             for item, verified in zip(repair or [], repaired):
                 rid = item["id"]
-                if rid in valid_ids:
+                # An instruction to the builder the guard let through: recorded, never judged.
+                if rid in valid_ids or item.get("kind") == _requirements_ledger.INSTRUCTION_KIND:
                     replacements[rid] = item
                     continue
                 base = {key: value for key, value in first[rid].items()
@@ -4994,6 +5141,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                      "inspection_paths": item.get("inspection_paths", []),
                                      "note": f"{where}: {item.get('note') or 'no note'}"
                                              + (f" {reason}" if reason else "")}
+                if status == item.get("status") == "partial":
+                    # A partial kept on the re-judge's note blocks on the re-judge's counterexample, or none.
+                    replacements[rid].pop(_requirements_ledger.COUNTEREXAMPLE_FIELD, None)
+                    if item.get(_requirements_ledger.COUNTEREXAMPLE_FIELD):
+                        replacements[rid][_requirements_ledger.COUNTEREXAMPLE_FIELD] = item[
+                            _requirements_ledger.COUNTEREXAMPLE_FIELD]
                 checked[rid] = verified
             # A file this round did not show whole (left out or cut), named by an answer that is
             # not a verified implemented. The schema files a focused digest shows are not.
@@ -5007,6 +5160,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             focus = {rid: [*paths, *_requirements_ledger.named_digest_gaps(answers[rid], frozenset(files)), *focus[rid]]
                      for rid, paths in named.items()}
         return replacements
+
+    def _model_element_names(self) -> frozenset[str]:
+        """The domain model's type names: a requirement naming one is never an instruction to the builder."""
+        return frozenset(getattr(element, "name", "") for element in
+                         getattr(getattr(self, "domain_model", None), "types", None) or ())
 
     def _requirements_still_verified(self, scope: str,
                                      imports: _requirements_ledger.ImportIndex) -> dict[int, dict]:
@@ -5613,14 +5771,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             note = f"\n\nThe model's last note: {llm_explanation}" if llm_explanation else ""
             return f"Fix cycle stopped: {reason} ({progress}).{note}"
 
+        # Interactive repair is a fresh request with its own ten-turn window.
+        call_limit = self._tool_calls_executed() + min(self._call_budget(), max_fix_turns * _CALLS_PER_TURN)
         for turn in range(max_fix_turns):
             budget_stop = self._budget_stop_reason()
             if budget_stop:
                 return stopped(budget_stop, turn)
+            remaining = call_limit - self._tool_calls_executed()
+            if remaining <= 0:
+                return stopped("the fix cycle tool-call budget was spent", turn)
             self.total_turns += 1
 
             try:
-                response = self._chat_turn(system, messages)
+                response, messages = self._infer_with_recovery(messages, lambda history: self._chat_turn(system, history))
             except InvalidApiKeyError:
                 # The caller must report the bad key, not a fix summary.
                 raise
@@ -5632,6 +5795,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
             # Fix-cycle calls can trigger the outage fallback too.
             self._notify_model_switch()
+
+            if self.deadline.cancelled:
+                return stopped("the run was cancelled", turn)
 
             # Capture LLM's text explanation
             for block in response.get("content", []):
@@ -5655,7 +5821,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
             messages.append({"role": "assistant", "content": response["content"]})
             tool_blocks = _tool_use_blocks(response["content"])
-            tool_results = self._execute_tool_blocks(tool_blocks, self.total_turns - 1)
+            tool_results = self._execute_tool_blocks(tool_blocks, self.total_turns - 1, remaining=remaining)
+            if self.deadline.cancelled:
+                return stopped("the run was cancelled", turn + 1)
             messages.append({"role": "user", "content": tool_results})
 
             # Per-file modify-loop guard (mirrors Phase 2). The fix
@@ -5782,7 +5950,32 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
         )
 
-    def _maybe_compact(self, messages: list[dict]) -> list[dict]:
+    def _infer_with_recovery(self, messages: list[dict], infer: Callable[[list[dict]], dict],
+                             shrink: Callable[[list[dict]], list[dict]] | None = None) -> tuple[dict, list[dict]]:
+        """Retry one rejected inference with a smaller history. Tools only run after this returns.
+
+        A request the pre-send check refused (``ContextBudgetExceeded``) is that one
+        rejection; when its prefix alone leaves no room, no history helps and it
+        propagates. ``shrink`` makes the smaller history (default: overflow compaction).
+        """
+        try:
+            return infer(messages), messages
+        except ContextWindowExceeded as error:
+            if reason := self.deadline.stop_reason():
+                raise self.deadline.reached(reason) from None
+            if self._budget_stop_reason():
+                raise
+            if isinstance(error, ContextBudgetExceeded) and not error.history_can_help:
+                raise
+            smaller = (shrink or (lambda history: self._maybe_compact(history, recover_overflow=True)))(messages)
+            if smaller is messages or _estimate_tokens(smaller) >= _estimate_tokens(messages):
+                raise
+            if reason := self.deadline.stop_reason():
+                raise self.deadline.reached(reason) from None
+        return infer(smaller), smaller
+
+    def _maybe_compact(self, messages: list[dict], *, recover_overflow: bool = False,
+                       prefix_tokens: int = 0, brief: str | None = None) -> list[dict]:
         """Evict stale file bodies, then delegate to the compaction module.
 
         With history eviction on (``BESSER_LLM_HISTORY_EVICTION``), stale file
@@ -5791,29 +5984,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         compaction threshold every stale body is stubbed at once, however
         young, which often avoids the lossy summary below; the newest read of
         a file not edited since is kept. The files stay on disk, re-readable.
+        ``brief`` opens a compacted history verbatim (see ``maybe_compact``).
         """
         model = getattr(self.client, "model", None)
-        reserve = self._compaction_reserve()
+        reserve, history_limit = _history_budget(model, self._compaction_reserve(), prefix_tokens)
+        estimated_tokens = _estimate_tokens(messages)
         evicted = 0
         if _HISTORY_EVICTION_ENABLED:
             original = messages
-            before = _estimate_tokens(messages)
+            before = estimated_tokens
             messages, evicted = evict_superseded_file_bodies(messages)
             reason = "superseded"
-            if (_estimate_tokens(messages) if evicted else before) >= effective_threshold(model, reserve=reserve):
+            if evicted:
+                estimated_tokens = _estimate_tokens(messages)
+            if recover_overflow or estimated_tokens >= history_limit:
                 messages, more = evict_superseded_file_bodies(
                     messages, stale_after_turns=0, batch_share=0, min_batch_chars=0)
                 if more:
                     evicted, reason = evicted + more, "threshold"
+                    estimated_tokens = _estimate_tokens(messages)
             if evicted:
                 # write_file needs the whole file seen; a stubbed last copy is not seen.
                 self.executor.forget_full_views(unseen_after_eviction(original, messages))
                 self._eviction_count = getattr(self, "_eviction_count", 0) + 1
-                after = _estimate_tokens(messages)
                 logger.info("Eviction (%s): stubbed %d file body/bodies, history ~%d -> ~%d tokens",
-                            reason, evicted, before, after)
+                            reason, evicted, before, estimated_tokens)
                 self._trace.write(EVENT_EVICTION, turn=self.total_turns, stubbed=evicted,
-                                  reason=reason, tokens_before=before, tokens_after=after)
+                                  reason=reason, tokens_before=before, tokens_after=estimated_tokens)
         result, did_compact = maybe_compact(
             messages=messages,
             tool_calls_log=self.tool_calls_log,
@@ -5837,12 +6034,22 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # compaction unable to see the checklist the end_turn gate is
             # blocking on, the blockers it is meant to be fixing, or the
             # non-negotiable id/server-owned-field rules.
-            work_state=self._compaction_work_state(),
+            work_state=self._compaction_work_state,
+            estimated_tokens=estimated_tokens,
+            recover_overflow=recover_overflow,
+            history_limit=history_limit,
+            brief=brief,
         )
         if did_compact:
             self._compaction_count += 1
+            after = _estimate_tokens(result)
             self._trace.write(EVENT_COMPACTION, turn=self.total_turns,
-                              tokens_before=_estimate_tokens(messages), tokens_after=_estimate_tokens(result))
+                              tokens_before=estimated_tokens, tokens_after=after, history_limit=history_limit,
+                              prefix_tokens=prefix_tokens, provider_overflow=recover_overflow)
+            step = "__validation_step__" if self.phase3_started_at is not None else "__customize_step__"
+            self._emit_progress(self.total_turns, step,
+                                f"Summarized earlier work. Estimated history size fell from "
+                                f"{estimated_tokens:,} to {after:,} tokens.")
         if did_compact or evicted:
             result = self._drop_stale_thinking(result, "the history was compacted")
             # Earlier read results may be gone: no "unchanged since" stubs.
@@ -5853,6 +6060,31 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Output headroom of the next response: the run's raised max_tokens,
         not only the COMPACT_RESERVE_TOKENS floor."""
         return max(COMPACT_RESERVE_TOKENS, int(getattr(self.client, "max_tokens", 0) or 0))
+
+    def _send_fitted(self, system: str, tools: list[dict], prefix_tokens: int, history: list[dict],
+                     send: Callable[[], dict]) -> dict:
+        """Send one loop request with ``max_tokens`` fitted to a known served window.
+
+        Raises ``ContextBudgetExceeded`` instead of sending a request the window
+        cannot hold. Records how much of the served window is left for the
+        results of the tools the reply calls (``_result_share``).
+        """
+        with fitted_output(self.client, system, tools, history):
+            # What a cut-off reply was cut at: the client's own value is restored on exit.
+            self._sent_max_tokens = getattr(self.client, "max_tokens", None)
+            response = send()
+        self._result_room_tokens = None
+        model = getattr(self.client, "model", None)
+        window = served_window(model)
+        if window is not None:
+            # Room in the served window beside the prefix and the next reply. Not the
+            # compaction threshold: that is a cost policy, and compaction runs before
+            # the next request anyway.
+            used = prefix_tokens + _estimate_tokens(
+                history + [{"role": "assistant", "content": response.get("content") or []}])
+            self._result_room_tokens = (window - output_reserve(model, self._compaction_reserve(), prefix_tokens)
+                                        - used - _fit_margin(used))
+        return response
 
     def _compact_threshold(self) -> int:
         """The compaction threshold this run's model resolves to now."""
@@ -5872,7 +6104,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _compaction_work_state(self) -> dict:
         """Open work a compaction must not summarize away."""
         return {
-            "tasks": self.executor.open_tasks() + self.executor.blocked_tasks(),
+            "tasks": self.executor.task_snapshot(),
             "blockers": [i.message for i in self._validation_issues
                          if i.severity == "blocker"],
             "contract_rules": self._data_contract_rules(),
@@ -6420,7 +6652,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         produced; a later ``delete_file`` takes a path out again."""
         written = set(self.executor._generator_files)
         for call in self.tool_calls_log:
-            path = (call.get("input") or {}).get("path")
+            arguments = call.get("input")
+            path = arguments.get("path") if isinstance(arguments, dict) else None
             if call.get("success") is False or not isinstance(path, str) or not path.strip():
                 continue
             rel = posixpath.normpath(path.strip().replace("\\", "/"))

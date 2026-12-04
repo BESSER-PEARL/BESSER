@@ -300,3 +300,16 @@ def test_replay_recorded_runs(tmp_path, monkeypatch, capsys):
         assert executed[4][0] > 0
     with capsys.disabled():
         print("\n" + "\n".join(rows))
+
+
+def test_one_batch_cannot_spend_the_calls_reserved_for_repair(tmp_path, monkeypatch):
+    _no_app_boot(monkeypatch, [CREATE_500])
+    writes = [("write_file", {"path": f"change{i}.py", "content": "value = 1\n"}) for i in range(8)]
+    repairs = [("write_file", {"path": f"repair{i}.py", "content": "value = 2\n"}) for i in range(8)]
+    agent, entry = _run(tmp_path, writes, 8, max_turns=1, phase3_calls=repairs)
+    orch = agent.orchestrator
+    assert entry["blockers"] == [CREATE_500]
+    assert sorted(p for p in entry["tree"] if p.startswith("change")) == [
+        f"change{i}.py" for i in range(orch._phase2_call_limit())]
+    assert agent.sent["phase3"], "Phase 2 left no calls for repair"
+    assert orch._tool_calls_executed() == orch._call_budget()

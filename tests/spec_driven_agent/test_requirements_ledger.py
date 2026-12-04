@@ -20,6 +20,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
+from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator, _classify_issue
 from besser.spec_driven_agent.state.generator_output import (
     GENERATOR_OUTPUT_FILENAME, GeneratorOutputError, load_generator_output, store_generator_output)
@@ -712,10 +713,23 @@ def test_a_requirement_the_judge_skipped_is_unverified_not_missing():
 # --------------------------------------------------------- issues + severity
 
 
+# A partial blocks only with a counterexample a tester could run (test_requirement_partial_counterexample).
+PAID_TWICE = counterexample("POST /bills/1/pay on a bill that is already paid", "409, the bill is paid once",
+                            "200 and a second payment recorded", "backend/routers/bill.py: pay_bill")
+
+
+def test_a_partial_requirement_without_a_counterexample_is_not_confirmed():
+    """The mirror of the partial below."""
+    issue, = ledger.ledger_issues([
+        {"id": 2, "text": "Bills can be paid", "status": "partial", "note": "no refusal when paid"}])
+    assert issue.startswith("requirement unverified:")
+    assert _classify_issue(issue).severity == "warning"
+
+
 def test_missing_and_partial_requirements_block_and_unverified_ones_are_not_confirmed():
     issues = ledger.ledger_issues([
         {"id": 1, "text": "Room numbers are unique", "status": "missing", "note": "no unique constraint"},
-        {"id": 2, "text": "Bills can be paid", "status": "partial", "note": "no refusal when paid"},
+        {"id": 2, "text": "Bills can be paid", "status": "partial", "note": "no refusal when paid", **PAID_TWICE},
         {"id": 3, "text": "Bookings can be cancelled", "status": "unverified", "evidence": "x.py:cancel"},
         {"id": 4, "text": "Bookings are created", "status": "implemented", "evidence": "y.py"},
     ])

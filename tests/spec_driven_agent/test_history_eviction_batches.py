@@ -350,8 +350,10 @@ def test_in_a_whole_run_the_prefix_is_rewritten_only_at_a_recorded_batch(tmp_pat
     monkeypatch.setattr(orchestrator_module, "_HISTORY_EVICTION_ENABLED", True)
     monkeypatch.setattr(LLMOrchestrator, "_runtime_probe_issues", lambda self: [])
     router, other = "backend/routers/book.py", "backend/routers/library.py"
-    rereads = [("read_file", {"path": router, "offset": 0, "limit": 1000 + n}) for n in range(4)]
-    rereads += [("read_file", {"path": other, "offset": 0, "limit": 1000 + n}) for n in range(2)]
+    # A re-read of lines a shown read covers is a stub; repeating it right away gets the body
+    # again. So four bodies of the router and two of the other file, as before.
+    rereads = [("read_file", {"path": router})] * 7
+    rereads += [("read_file", {"path": other})] * 3
     edit = ("modify_file", {"path": router, "old_text": "from fastapi import",
                             "new_text": "# Book routes.\nfrom fastapi import"})
     agent = ScriptedAgent(str(tmp_path), [("list_files", {}), *rereads, ("list_files", {}),

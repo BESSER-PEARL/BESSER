@@ -2,10 +2,11 @@ from besser.BUML.metamodel.ocl.ocl import (
     OperationCallExpression, LoopExp, IfExp, IteratorExp,
     IntegerLiteralExpression, RealLiteralExpression,
     BooleanLiteralExpression, StringLiteralExpression,
-    DateLiteralExpression, InfixOperator, PropertyCallExpression,
-    TypeExp, VariableExp,
+    DateLiteralExpression, EnumLiteralExpression, InfixOperator,
+    PropertyCallExpression, TypeExp, VariableExp,
 )
 from besser.BUML.metamodel.structural.structural import Property
+from .error_handling import BOCLSyntaxError
 from .BOCLVisitor import BOCLVisitor
 from .BOCLParser import BOCLParser
 
@@ -550,6 +551,24 @@ class BOCLVisitorImpl(BOCLVisitor):
         )
         oce.source = type_exp
         return oce
+
+    def visitEnumLiteralExpr(self, ctx: BOCLParser.EnumLiteralExprContext):
+        """``Enumeration::LITERAL``, resolved against the domain model's enumerations."""
+        enum_name, literal_name = ctx.ID(0).getText(), ctx.ID(1).getText()
+        enumerations = self.dm.get_enumerations() if self.dm is not None else set()
+        enumeration = next((e for e in enumerations if e.name == enum_name), None)
+        if enumeration is None:
+            raise BOCLSyntaxError(
+                [f"Enumeration '{enum_name}' not found in the domain model"],
+                missing_element=enum_name,
+            )
+        literal = next((lit for lit in enumeration.literals if lit.name == literal_name), None)
+        if literal is None:
+            raise BOCLSyntaxError(
+                [f"Enumeration '{enum_name}' has no literal '{literal_name}'"],
+                missing_element=f"{enum_name}.{literal_name}",
+            )
+        return EnumLiteralExpression("enum", literal)
 
     def visitDateFuncExpr(self, ctx: BOCLParser.DateFuncExprContext):
         func_name = ctx.ID().getText()

@@ -10,8 +10,8 @@ brings Spec-Driven runs you can finish early, with the agent's checklist on the
 run card, an offer of the model a run changed, resuming an interrupted run and
 a "Changes go to" target for the assistant, plus BPMN, Component and Deployment
 diagrams in the v4 format and many converter and generator fixes. Read
-`Breaking changes and upgrading`_ before you deploy. Deploy the modeling agent
-alongside.
+`Breaking changes and upgrading`_ before you deploy: the modeling agent goes
+first, then the backend and the editor together.
 
 Breaking changes and upgrading
 ------------------------------
@@ -25,7 +25,8 @@ Breaking changes and upgrading
   and CI jobs must send v4. The wire format of every diagram type is described
   in the `UML v4 wire shape
   <https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__
-  document (``docs/source/migrations/uml-v4-shape.md``), and
+  document (``docs/source/migrations/uml-v4-shape.md``, summarised in
+  :doc:`../../migrations/uml-v4`), and
   :doc:`../../web_editor_backend` states the contract. To bring a stored v3
   model to v4, open it in the editor once (it migrates it) and export it
   again.
@@ -36,15 +37,22 @@ Breaking changes and upgrading
   does not work. **Tabs that are open during the deploy must be reloaded**; an
   old tab keeps sending v3 until it is.
 * **Existing projects migrate in the browser.** The first time the new editor
-  opens a project saved in the old format, it converts every diagram to v4. A
-  **backup copy of the project is kept** before the conversion, and the project
-  can be restored from it. A diagram that **cannot be migrated opens
-  read-only**: the canvas says so, the assistant says it cannot edit it, its
-  stored model stays untouched and is kept in a project export. Nothing is
-  overwritten.
+  opens a project saved in the old format, it converts every diagram to v4.
+  Before the conversion the editor copies the stored project **into this
+  browser's local storage only**, under ``besser_project_<id>_v3backup``. Do
+  not count on that copy: it is skipped when the storage is nearly full, it is
+  removed when the editor needs the space, and the editor has no button to
+  restore it (restoring is a console snippet, described on the editor's
+  local-projects page). **Keep the original file or export of any project you
+  cannot lose, and if a migrated project looks wrong, re-import that original
+  file.** A diagram that **cannot be migrated opens read-only**: the canvas
+  says so, the assistant says it cannot edit it, its stored model stays
+  untouched and is kept in a project export. Nothing is overwritten.
 * **Imports, templates and files** saved in the old format are migrated the
-  same way when they are loaded. A project whose diagram cannot be migrated is
-  imported with that diagram read-only instead of being rejected.
+  same way when they are loaded, but **no pre-migration backup is taken** of
+  them: the file you imported is the original. A project whose diagram cannot
+  be migrated is imported with that diagram read-only instead of being
+  rejected.
 * **Python API.** The metamodel gains BPMN, reply actions and richer GUI
   inputs. The editor library ``@besser/wme`` (3.0.0) is the React Flow
   library and replaces the old ``packages/editor`` engine.
@@ -59,9 +67,10 @@ Highlights
   undo per gesture, keyboard zoom and canvas shortcuts, a compact properties
   pane that opens on a double click or the edit button, an auto-layout button
   that runs in a web worker and places edges on facing sides, SVG and PNG
-  export of every shaped node, agent card and code block, in dark mode too.
+  export of every shaped node, agent card and code block.
   The old Apollon engine is gone and the editor library is renamed to
-  ``BesserEditor``.
+  ``BesserEditor``. Canvas controls sit on a bar at the right edge, classes
+  can be resized taller, and an association class is added in one click.
 * **Projects in the v4 format.** Diagrams are stored as ``{nodes, edges}``
   with the element data on ``node.data``. Templates, the assistant's edits,
   traces, the GitHub integration and the Spec-Driven runs all use it. The
@@ -75,8 +84,9 @@ Highlights
   has a BPMN section.
 * **Spec-Driven: finish a run early.** The running run card has a **Finish
   now** button. The run stops its work, makes no repair turn and keeps the
-  result of what it has, also for a run you stopped. A request that does not
-  reach the run says so.
+  result of what it has. A request that does not reach the run says so.
+  Separately, a run you **stopped** after it wrote files keeps its result as
+  the base of the next edit instead of being thrown away.
 * **Spec-Driven: the agent's checklist and steps.** The run card says what the
   agent does while it plans and works and streams the agent's checklist. A
   blocked item counts as unfinished work, and items closed with no check are
@@ -105,15 +115,32 @@ Highlights
 * **Generators.** A ``TestCaseGenerator`` (*Python Test Cases* in the Generate
   menu), Django OCL validation through ``clean()``, a Supabase generator, new
   GUI input, alert and form components in the React generator, agent reply
-  actions and per-agent YAML configuration, and an optional config editor in
-  the editor.
+  actions and an optional per-agent YAML configuration (``config_yaml`` of the
+  BAF generator, sent by the editor as ``configYaml``), and an optional config
+  editor in the editor.
 * **Agents and personalization.** Reasoning primitives and several named LLMs
   per agent, an agent's initial state stored as a property, profile boxes that
   link across hidden containers, and the personalization editor translated
   into Luxembourgish, German, French, Spanish and Catalan.
 * **Imports keep your layout.** Importing B-UML or a project ``.py`` into a
-  diagram that exists keeps the layout of its classes, and a new one is laid
-  out without overlap.
+  diagram that exists keeps the layout of its classes; a ``.py`` import lays
+  out the classes of a new diagram without overlap.
+* **Locks stored in the model.** A node, an edge or a whole diagram can be
+  locked. The editor stores the lock in the model (``locked: true``), refuses
+  every edit that would change a locked element or a locked diagram, and
+  shares the lock with collaborators. The backend ignores the field. See
+  :doc:`../../migrations/uml-v4`.
+* **BPMN, Component and Deployment, agentic.** BPMN gains agentic tasks,
+  lanes and pools and agentic gateways with a governance policy; Component and
+  Deployment diagrams gain stereotypes, presets and agentic icons.
+* **Agent diagrams.** A2A notation badges on states and transitions, and the
+  modeling agent reads the editor's reasoning states.
+* **Knowledge Graph and traceability.** The Knowledge Graph editor has the
+  chrome of the React Flow editors, and traceability records v4 models under
+  the backend's element ids.
+* **GitHub repositories.** The repository summary flags a repository pushed in
+  the old format with ``legacy_format: true`` (empty counts); opening it in the
+  editor upgrades it.
 * **Safer crash screen.** The editor offers a backup download of every stored
   project, asks before the reset deletes them, keeps a safety copy and can open
   without the last project.
@@ -125,7 +152,9 @@ Fixes
   cycles, non-list rows, unknown BPMN edge types and diagrams or agent
   configurations in the v3 shape are answered with 400 and a message, not 500
   or an empty answer. An agent diagram without states is reported on
-  single-diagram generation and skipped in project flows.
+  single-diagram generation and skipped in project flows; when a GUI needs an
+  agent and none of the project's agents has states (Docker Compose, web app
+  generation and deploy), the answer is a clear 400.
 * **Round trips.** Class descriptions, method contracts, association
   orientation, class layout, object diagrams against their class diagram,
   diagram titles and ids, project names with spaces, the project description,
@@ -145,6 +174,16 @@ Fixes
   connecting from selected borders, library-wide production builds that keep
   self-registering nodes, and an export of the stored model of a diagram that
   could not be migrated.
+
+Known limitations
+-----------------
+
+* **Object-instance methods are dropped on migration.** A v3 object diagram
+  could hold ``ObjectMethod`` rows, which UML does not allow on an instance.
+  The migration drops them (the editor logs a warning) and the v4 object node
+  does not carry them. Define such behaviour on the class.
+* **The browser backup is best effort**, see
+  `Breaking changes and upgrading`_.
 
 Cross-repository changes
 ------------------------

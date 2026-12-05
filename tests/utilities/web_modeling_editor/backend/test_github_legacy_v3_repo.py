@@ -10,6 +10,8 @@ data merge (a save racing a change to a v3 file goes to a pull request).
 
 import json
 
+import pytest
+
 from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
     project_holds_legacy_diagrams,
@@ -136,3 +138,42 @@ def test_a_merge_that_would_bring_a_v3_diagram_into_a_v4_model_is_left_for_a_pul
     theirs["project"]["diagrams"]["ClassDiagram"].append({"id": "cd2", "title": "Old", "model": V3_CLASS_MODEL})
 
     assert repo_model.ModelMerge(_v4_envelope()).merge(json.dumps(base), json.dumps(theirs)) is None
+
+
+_MALFORMED_V4_ENVELOPES = {
+    "non_object_data": [{"id": "a", "type": "class", "data": [1]}],
+    "non_string_edge_source": None,
+}
+
+
+def _malformed_v4_envelope(case: str) -> dict:
+    envelope = _v4_envelope()
+    model = envelope["project"]["diagrams"]["ClassDiagram"][0]["model"] = {
+        "version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": [],
+    }
+    if case == "non_object_data":
+        model["nodes"] = [{"id": "a", "type": "class", "data": [1]}]
+    else:
+        model["nodes"] = [{"id": "a", "type": "class", "data": {"name": "A"}}]
+        model["edges"] = [{"id": "e", "type": "ClassInheritance", "source": 1, "target": "a", "data": {}}]
+    return envelope
+
+
+@pytest.mark.parametrize("case", sorted(_MALFORMED_V4_ENVELOPES))
+def test_a_malformed_v4_model_is_not_legacy_and_never_raises(case):
+    envelope = _malformed_v4_envelope(case)
+    assert project_holds_legacy_diagrams(envelope) is False
+    assert project_holds_legacy_diagrams(envelope["project"]) is False
+
+
+@pytest.mark.parametrize("case", sorted(_MALFORMED_V4_ENVELOPES))
+def test_the_repo_summary_of_a_malformed_v4_model_does_not_raise(case):
+    summary = repo_model.summarize(_malformed_v4_envelope(case))
+    assert summary["legacy_format"] is False
+
+
+@pytest.mark.parametrize("case", sorted(_MALFORMED_V4_ENVELOPES))
+def test_a_merge_with_a_malformed_v4_theirs_does_not_raise(case):
+    base = _v4_envelope()
+    theirs = _malformed_v4_envelope(case)
+    repo_model.ModelMerge(_v4_envelope()).merge(json.dumps(base), json.dumps(theirs))

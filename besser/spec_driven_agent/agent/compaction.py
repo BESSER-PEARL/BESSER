@@ -495,6 +495,14 @@ def fit_output_tokens(model: str | None, requested: int, system: str, tools: lis
         history_can_help=history_can_help)
 
 
+def fitting_input_tokens(window: int, reply_tokens: int, blocks: int = 1) -> int:
+    """The most estimated input tokens (prefix and history) a request of ``blocks`` content blocks
+    may carry so that ``fit_output_tokens`` still leaves ``reply_tokens`` for the reply."""
+    room = window - reply_tokens
+    total = min(room - _FIT_MARGIN_MIN_TOKENS, int(room / (1 + _FIT_MARGIN_FRACTION)))
+    return max(0, total - _FIT_TOKENS_PER_BLOCK * blocks)
+
+
 @contextmanager
 def fitted_output(client: Any, system: str, tools: list[dict], messages: list[dict],
                   model: str | None = None) -> Iterator[None]:

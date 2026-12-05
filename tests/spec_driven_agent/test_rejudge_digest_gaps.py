@@ -85,7 +85,8 @@ def _judge(monkeypatch, *answers):
 
 
 PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE,
-           "counterexample": {"operation": "backend/routers/message.py", "outcome": "stores every message unflagged"}}
+           "counterexample": {"operation": "backend/routers/message.py", "expected": "flags an aggressive message",
+                              "outcome": "stores every message unflagged"}}
 # The same verdict without a counterexample, as the judge gave it in r11-p81.
 PARTIAL_WITHOUT_CASE = {key: value for key, value in PARTIAL.items() if key != ledger.COUNTEREXAMPLE}
 IMPLEMENTED = {"status": "implemented", "evidence": [{"path": "backend/risk_service.py", "line": LOGIC}],
@@ -132,6 +133,7 @@ def test_a_partial_naming_no_omitted_file_gets_no_extra_call(orch, monkeypatch):
     digests = _judge(monkeypatch, {"status": "partial", "evidence": "",
                                    "note": "the detection ignores replies; backend/routers/message.py",
                                    "counterexample": {"operation": "backend/routers/message.py",
+                                                      "expected": "flags an aggressive reply",
                                                       "outcome": "ignores replies"}})
     issues = orch._collect_requirement_issues()
     assert len(digests) == 1

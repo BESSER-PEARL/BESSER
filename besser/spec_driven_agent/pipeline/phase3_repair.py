@@ -172,7 +172,7 @@ def _blocker_kind(message: str) -> str:
 # blocker - an observed failure, a contract, a requirement, or a kind added
 # later - keeps the behaviour sections in the fix prompt.
 _SOURCE_DEFECT_PREFIXES = _RUNTIME_FATAL_SOURCE_PREFIXES + (
-    "ruff:", "tsc [", "cargo [", "kotlinc [", "frontend build [", "dependency conflict in",
+    "ruff:", "tsc [", "cargo [", "kotlinc [", "javac [", "frontend build [", "dependency conflict in",
 )
 
 # A requirement text at least this long is cited by id wherever a blocker
@@ -439,6 +439,7 @@ class Phase3RepairMixin:
         - ``tsc --noEmit`` on every tsconfig (if tsc installed)
         - ``cargo check`` on every Cargo.toml (if cargo installed)
         - ``kotlinc`` on every Kotlin source root (if kotlinc installed)
+        - ``javac`` on every Java module (if javac installed)
 
         Per-project failures feed a repair/recheck loop bounded by the
         remaining turn, cost and runtime budgets. An attempt that writes
@@ -541,7 +542,8 @@ class Phase3RepairMixin:
         current_issues = list(issues)
         current_blockers = blockers_before
         current_score = self._phase3_tree_score(blockers_before, issues)
-        seen = {self._blocker_state_key(blockers_before)}
+        # A resumed repair keeps the blocker sets it reached before it was cut.
+        seen = {self._blocker_state_key(blockers_before), *self._repair_progress.get("seen_states", [])}
         # Set when the tree an attempt left was replaced: an interrupted
         # attempt's unvalidated edits, or an attempt that was not kept.
         restored = False
@@ -553,7 +555,7 @@ class Phase3RepairMixin:
         retried_refusals = retried_revert = False
 
         def checkpoint_progress() -> None:
-            self._repair_progress = {"attempts_run": attempts_run}
+            self._repair_progress = {"attempts_run": attempts_run, "seen_states": sorted(seen)}
             if self._may_save_phase3_checkpoint():
                 self._save_phase3_checkpoint()
 
@@ -762,11 +764,13 @@ class Phase3RepairMixin:
         requirement = requirement_status(issue.message)
         return ("requirement", requirement[0]) if requirement else _finding_key(issue.message)
 
-    def _blocker_state_key(self, blockers: list[ValidationIssue]) -> frozenset:
-        """A blocker set as the repeated-state check compares it, statuses and runtime errors included."""
-        return frozenset(Counter((self._blocker_key(issue), requirement_status(issue.message),
-                                  _finding_text(issue.message) if _RUNTIME_TARGET_RE.match(issue.message) else None)
-                                 for issue in blockers).items())
+    def _blocker_state_key(self, blockers: list[ValidationIssue]) -> str:
+        """A blocker set as the repeated-state check compares it, statuses and runtime errors included:
+        a digest, so the checkpoint can keep the sets a repair reached."""
+        state = Counter((self._blocker_key(issue), requirement_status(issue.message),
+                         _finding_text(issue.message) if _RUNTIME_TARGET_RE.match(issue.message) else None)
+                        for issue in blockers)
+        return hashlib.sha256("\n".join(sorted(map(repr, state.items()))).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _still_failing(before: list[ValidationIssue], after: list[ValidationIssue]) -> list[str]:
@@ -836,7 +840,7 @@ class Phase3RepairMixin:
     @staticmethod
     def _newly_reachable(before_facts: list | None, after_facts: list | None):
         """``(finding, entity)`` predicates: whether a ``create contract:`` / ``action call:`` /
-        ``read contract:`` finding, or a probed entity, belongs to an entity the probe could not
+        ``read contract:`` / ``rule:`` finding, or a probed entity, belongs to an entity the probe could not
         create on the tree before the attempt. The route's entity comes from the probe's records of the
         tree after it; without records of both trees nothing is excused."""
         if not before_facts or not after_facts:
@@ -847,13 +851,14 @@ class Phase3RepairMixin:
         for backend in after_facts:
             for name, entry in (backend.get("entities") or {}).items():
                 entity_of[("create contract:", entry.get("path"))] = name
+                entity_of[("rule:", entry.get("path"))] = name
                 for read in entry.get("reads") or []:
                     entity_of[("read contract:", read.get("route"))] = name
             for call in [*(backend.get("action_calls") or []), *(backend.get("actions") or [])]:
                 entity_of[("action call:", call.get("route"))] = call.get("entity")
 
         def finding(message: str) -> bool:
-            prefix = next((p for p in ("create contract:", "action call:", "read contract:")
+            prefix = next((p for p in ("create contract:", "action call:", "read contract:", "rule:")
                            if message.startswith(p)), None)
             match = _POST_ROUTE_RE.search(message)
             entity = entity_of.get((prefix, match.group(1))) if prefix and match else None
@@ -1264,7 +1269,7 @@ class Phase3RepairMixin:
         # below. Every blocker, toolchain or not, is in the prompt's list.
         toolchain_blockers = [
             i for i in blockers
-            if i.message.startswith(("tsc [", "cargo [", "kotlinc ["))
+            if i.message.startswith(("tsc [", "cargo [", "kotlinc [", "javac ["))
         ]
 
         # The run-constant sections go in ``system``; this message holds only

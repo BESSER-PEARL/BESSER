@@ -201,7 +201,8 @@ Invariants and rules:
 Each run workspace holds `.besser_trace.jsonl` (phases, turns, tool calls, costs, checkpoints, snapshots,
 rollbacks, regeneration, findings; compactions are counted in the recipe), `.besser_tool_inputs.jsonl` (untruncated
 write-tool inputs), `.besser_checkpoint.json` (kept unless Phase 2 exited cleanly and Phase 3 finished with no
-blocker or `validation unverified:` finding — that is what makes a run resumable) and `.besser_recipe.json`
+blocker or `validation unverified:` finding, uncompiled sources aside (`issues.keeps_checkpoint`) — that is what
+makes a run resumable) and `.besser_recipe.json`
 (final summary, validation issues, authorship split). The download sits beside it in `<run dir>.download/`. The
 durable event store is SQLite at `BESSER_LLM_RUN_STORE_PATH` or the system temp directory.
 

@@ -397,6 +397,84 @@ def test_an_impossible_prefix_stops_customization_as_a_context_window_outcome(tm
     assert not [r for r in log if r.rejected]
 
 
+def _phase2_system(agent) -> str:
+    """The system prompt of the run's first customization request (OpenAI: the first message)."""
+    content = plain(agent.transport.of("phase2")[0]["messages"][0]["content"])
+    return content if isinstance(content, str) else "".join(block.get("text", "") for block in content)
+
+
+_RECAP_LINE = "Link58: Entity58.items58 -> Entity59 [0..*]"
+
+
+def test_a_model_too_large_for_the_prefix_is_recapped_and_customization_goes_on(tmp_path, monkeypatch):
+    """S30. 60 classes on devstral (32,000 served): with the whole model the customization
+    prefix is ~25.6k estimated tokens, which leaves ~1k tokens of history beside the 4,096-token
+    reply; on 1cc9eca49 Phase 2 stopped with 'context_window' after its second read. Only there
+    does the prompt carry the model recap, and read_model answers the rest."""
+    calls = [("read_model", {"name": "Entity07"}), ("read_file", {"path": "backend/api_contract.json"}),
+             ("list_files", {}), ("read_file", {"path": "backend/main_api.py"}), ("list_files", {})]
+    orch, agent, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
+                                          domain_model=big_model(60), phase2_calls=calls)
+    assert orch._phase2_stop_reason != "context_window", orch._phase2_stop_detail
+    assert not [r for r in log if r.rejected], [(r.kind, r.input, r.output) for r in log if r.rejected]
+    assert [c for batch in agent.sent["phase2"] for c in batch] == calls
+    system = _phase2_system(agent)
+    assert _RECAP_LINE in system and "read_model" in system
+    assert '"name":"Entity07"' not in system   # a class's attributes come from read_model
+
+
+def test_the_stop_still_fires_where_the_recapped_prefix_does_not_fit(tmp_path, monkeypatch):
+    """120 classes on devstral: the recap is tried, the prefix still leaves no reply, so
+    Phase 2 stops with 'context_window' as before and sends nothing the window cannot hold."""
+    systems: list[str] = []
+    send_fitted = LLMOrchestrator._send_fitted
+
+    def spy(self, system, *args, **kwargs):
+        systems.append(system)
+        return send_fitted(self, system, *args, **kwargs)
+
+    monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
+    orch, _, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
+                                      domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
+    assert orch._phase2_stop_reason == "context_window"
+    assert systems and _RECAP_LINE in systems[0]
+    assert not [r for r in log if r.rejected]
+
+
+@pytest.mark.parametrize("model_id, window, classes", [
+    ("devstral:24b", 32_000, 15),               # small window, the whole prefix fits
+    ("gpt-4.1", 1_000_000, 60),                 # large window
+    ("some-unlisted-model", 1_000_000, 60),     # unknown window
+])
+def test_a_prefix_that_fits_keeps_the_whole_model_in_customization(tmp_path, monkeypatch, model_id, window,
+                                                                    classes):
+    from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
+
+    model = big_model(classes)
+    orch, agent, _ = _served_window_run(tmp_path, monkeypatch, model_id=model_id, window=window,
+                                        domain_model=model, phase2_calls=[("list_files", {})])
+    system = _phase2_system(agent)
+    assert to_prompt_json(serialize_domain_model(model)) in system
+    assert "recapped" not in system
+
+
+@pytest.mark.parametrize("classes, recapped", [(15, False), (60, True)])
+def test_a_long_request_recaps_only_a_model_past_the_repair_share(tmp_path, classes, recapped):
+    """A ~20k-token opening message leaves devstral (32,000) too little history room
+    whatever the model. 15 classes (~1.9k tokens) are within the repair prompt's 10%
+    share: recapping them frees almost nothing, so the whole model stays. 60 classes are
+    past it and are recapped. The prefix returned is the prompt actually sent."""
+    from besser.spec_driven_agent.agent.compaction import estimate_prefix_tokens
+
+    orch = _repair_orchestrator(tmp_path, "devstral:24b", big_model(classes))
+    with offline_context():
+        system, prefix = orch._phase2_system_prompt(
+            orch._instructions, None, None, [{"role": "user", "content": "x" * 80_000}])
+        assert prefix == estimate_prefix_tokens(system, orch.tools)
+    assert ("recapped" in system) is recapped
+    assert ('"name":"Entity07"' in system) is not recapped
+
+
 def test_an_unknown_window_keeps_the_requested_output_reservation():
     from besser.spec_driven_agent.agent.compaction import fit_output_tokens
 

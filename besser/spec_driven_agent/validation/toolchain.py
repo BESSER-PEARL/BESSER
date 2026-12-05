@@ -1,7 +1,7 @@
 """Whether the generated project compiles on its own toolchain.
 
 One collector per toolchain - ruff for Python, ``tsc`` for TypeScript,
-``cargo check`` for Rust, ``kotlinc`` for Kotlin - plus the two helpers that
+``cargo check`` for Rust, ``kotlinc`` for Kotlin, ``javac`` for Java - plus the two helpers that
 turn what they report into the re-run commands and the reminder Phase 3 puts
 in front of the model.
 
@@ -33,6 +33,7 @@ from besser.spec_driven_agent.validation.issues import (
     _check_did_not_run,
     required_check_unverified,
     required_dependency_setup,
+    uncompiled_sources,
     _RUFF_BLOCKER_CODES,
     _RUFF_LINE_RE,
 )
@@ -41,8 +42,8 @@ from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 
 logger = logging.getLogger(__name__)
 
-# Compiled languages with no Phase 3 compiler check. ``.rs`` and ``.kt`` are
-# checked only when toolchain validation is on (see the orchestrator).
+# Compiled languages with no Phase 3 compiler check. ``.rs``, ``.kt`` and ``.java``
+# are checked only when toolchain validation is on (see the orchestrator).
 _UNCOMPILED_LANGUAGES = {
     ".dart": "Dart", ".cs": "C#", ".swift": "Swift", ".java": "Java", ".go": "Go",
     ".c": "C", ".cpp": "C++", ".cc": "C++", ".m": "Objective-C", ".gd": "GDScript",
@@ -51,10 +52,12 @@ _UNCOMPILED_LANGUAGES = {
 
 
 def _collect_uncompiled_source_issues(output_dir: str, compiled: frozenset[str]) -> list[str]:
-    """One SKIPPED note per compiled language that nothing here compiles.
+    """One not-confirmed note per compiled language that nothing here compiles.
 
     A Flutter, .NET or Swift project gets no compiler check on the build
-    server; without this note the run reads as verified.
+    server; without this note the run reads as verified. ``compiled`` holds the
+    extensions a collector checks on this run (Rust, Kotlin and Java with the
+    toolchain on).
     """
     counts: dict[str, int] = {}
     for root, dirs, files in walk_plain(output_dir):
@@ -69,10 +72,7 @@ def _collect_uncompiled_source_issues(output_dir: str, compiled: frozenset[str])
                 language = _UNCOMPILED_LANGUAGES[ext]
                 counts[language] = counts.get(language, 0) + 1
     return [
-        _check_did_not_run(
-            f"the {language} compiler",
-            f"the build server has no {language} toolchain; {count} file(s) were not compiled",
-        )
+        uncompiled_sources(language, f"the build server has no {language} toolchain; {count} file(s) were not compiled")
         for language, count in sorted(counts.items())
     ]
 
@@ -150,7 +150,7 @@ def _toolchain_commands_for(
     for issue in toolchain_blockers:
         msg = issue.message
         # Extract the bracketed sub-path: ``tsc [frontend]:`` -> ``frontend``
-        match = _re.match(r"(tsc|cargo|kotlinc) \[([^\]]+)\]:", msg)
+        match = _re.match(r"(tsc|cargo|kotlinc|javac) \[([^\]]+)\]:", msg)
         if not match:
             continue
         tool, path = match.group(1), match.group(2)
@@ -165,6 +165,8 @@ def _toolchain_commands_for(
             # The .kt files under the module root, compiled to
             # /dev/null.
             command, working_dir = f'kotlinc -nowarn -d /tmp/out $(find {path} -name "*.kt")', "."
+        elif tool == "javac":
+            command, working_dir = 'javac -proc:none -nowarn -d /tmp/out $(find . -name "*.java")', path
         else:  # pragma: no cover - defensive
             continue
         cmd = (f"run_command: command='{command}', working_dir='{working_dir}'" if shell_tools
@@ -946,3 +948,126 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
                 f"(+{len(err_lines) - 10} more errors truncated)"
             )
     return issues
+
+
+# A few hundred files type-check in seconds; longer means javac is stuck.
+_JAVAC_TIMEOUT_SECONDS = 120
+# How many javac errors per module Phase 3 reports, like tsc / cargo / kotlinc.
+_JAVAC_MAX_REPORTED = 10
+_JAVA_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts")
+# Folders of Java build output: compiled classes and copied sources, not the app's source.
+_JAVA_OUTPUT_DIRS = frozenset({"target", "build", "out"})
+# javac's located error: ``<path>.java:<line>: error: <message>``.
+_JAVAC_ERROR_RE = _re.compile(r"^.+?\.java:\d+: error: ")
+# javac's errors for code the build server does not have: a package, or a module a
+# ``module-info.java`` requires (javac then stops before any package error).
+_JAVAC_UNSEEN_RE = _re.compile(r"\.java:\d+: error: (?:package (?P<package>[\w.]+) does not exist"
+                               r"|module not found: (?P<module>[\w.]+))")
+_JAVA_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)\s*;", _re.M)
+# Java that javac could not compile without the project's dependencies: settled by the tree alone.
+JAVAC_DEPENDENCIES_UNSEEN = "javac cannot see its dependencies"
+
+
+def _java_modules(output_dir: str) -> dict[str, list[str]]:
+    """The workspace's ``.java`` files (full paths) by module: the nearest folder above them that
+    holds a Maven or Gradle build file, else the workspace (``"."``). Build output is skipped."""
+    modules: dict[str, list[str]] = {}
+    roots: set[str] = set()
+    for root, dirs, files in walk_plain(output_dir):
+        rel_root = os.path.relpath(root, output_dir).replace("\\", "/")
+        if rel_root.startswith(_SNAPSHOT_DIR):
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if d not in WORKSPACE_SKIP_DIRS and d not in _JAVA_OUTPUT_DIRS
+                   and not d.startswith(".")]
+        if any(name in files for name in _JAVA_BUILD_FILES):
+            roots.add(rel_root)
+        sources = [os.path.join(root, name) for name in files if name.endswith(".java")]
+        if sources:
+            module = rel_root
+            while module not in roots and module != ".":
+                module = module.rpartition("/")[0] or "."
+            modules.setdefault(module, []).extend(sources)
+    return modules
+
+
+def _declared_java_packages(paths: list[str]) -> set[str]:
+    """The packages the given sources declare."""
+    declared = set()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                match = _JAVA_PACKAGE_RE.search(handle.read())
+        except OSError:
+            continue
+        if match:
+            declared.add(match["package"])
+    return declared
+
+
+def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: list[str]) -> list[str]:
+    """``javac`` over one module's sources; see :func:`_collect_javac_issues`."""
+    import subprocess
+    import tempfile
+
+    not_compiled = f"{len(sources)} file(s) were not compiled"
+    # Classes go to a scratch folder, never into the workspace. ``-proc:none``: no annotation
+    # processor runs (one on a class path would be code the model wrote); the class path is that
+    # empty folder, so no class file the model wrote is read either.
+    with tempfile.TemporaryDirectory(prefix="besser_javac_") as classes:
+        try:
+            result = run_bounded(
+                [javac_bin, "-proc:none", "-nowarn", "-encoding", "UTF-8", "-cp", classes, "-d", classes,
+                 *sorted(sources)],
+                timeout=_JAVAC_TIMEOUT_SECONDS, cwd=os.path.normpath(os.path.join(output_dir, rel)),
+                env=_safe_subprocess_env(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            cause = timeout_cause(exc, f"javac timed out after {_JAVAC_TIMEOUT_SECONDS}s")
+            return [uncompiled_sources("Java", f"{cause}; {not_compiled}")]
+        except OSError as exc:
+            return [uncompiled_sources("Java", f"javac could not be launched: {exc}; {not_compiled}")]
+    if result.returncode == 0:
+        return []
+    lines = [line.strip() for line in (result.stderr or "").splitlines() if line.strip()]
+    errors = [line for line in lines if _JAVAC_ERROR_RE.match(line)]
+    if not errors:
+        # javac itself failed (no JDK behind the macOS stub, a bad flag): nothing was checked.
+        tail = lines[-1][:200] if lines else f"exit code {result.returncode}"
+        return [uncompiled_sources("Java", f"javac did not run: {tail}; {not_compiled}")]
+    unseen = [match for match in map(_JAVAC_UNSEEN_RE.search, errors) if match]
+    declared = _declared_java_packages(sources)
+    missing = sorted({f"package {match['package']} does not exist" for match in unseen
+                      if match["package"] and match["package"] not in declared}
+                     | {f"module {match['module']} not found" for match in unseen if match["module"]})
+    if missing:
+        # A package the module does not declare, or a required module, is a dependency the build
+        # server does not have (a Maven or Gradle one, JavaFX, another module): every use of it is
+        # an error that says nothing about the generated code.
+        return [uncompiled_sources("Java", f"{JAVAC_DEPENDENCIES_UNSEEN} ({missing[0]}); {not_compiled}")]
+    located = [line.removeprefix(output_dir.rstrip("/\\") + os.sep) for line in errors]
+    issues = [f"javac [{rel}]: {line}" for line in located[:_JAVAC_MAX_REPORTED]]
+    if len(located) > _JAVAC_MAX_REPORTED:
+        issues.append(f"javac [{rel}]: (+{len(located) - _JAVAC_MAX_REPORTED} more errors truncated)")
+    return issues
+
+
+def _collect_javac_issues(output_dir: str) -> list[str]:
+    """Type-check the workspace's Java with ``javac``, once per module (``_java_modules``).
+
+    A type error is a ``javac [<module>]:`` blocker. Java that did not compile for a reason its
+    code does not show (no ``javac``, a timeout, javac failing to start, or a package the module
+    does not declare, such as a Maven dependency) is an ``uncompiled_sources`` note for the whole
+    module, never a blocker: Java with dependencies is not compiled here.
+    """
+    import shutil as _shutil
+
+    modules = _java_modules(output_dir)
+    if not modules:
+        return []
+    javac_bin = _shutil.which("javac")
+    if not javac_bin:
+        count = sum(map(len, modules.values()))
+        return [uncompiled_sources("Java", f"the build server has no Java toolchain; {count} file(s) were not compiled")]
+    return [issue for rel, sources in sorted(modules.items())
+            for issue in _javac_module_issues(output_dir, javac_bin, rel, sources)]

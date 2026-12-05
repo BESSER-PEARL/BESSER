@@ -185,8 +185,10 @@ def test_a_partial_resting_on_the_omitted_library_is_judged_again_with_it(tmp_pa
 
 # Scripted (not recorded): partials whose counterexample shows the gap, which block
 # (test_requirement_partial_counterexample). The recorded verdicts above name none.
-R15_CASE = counterexample("backend/routers/appointment.py", "update_appointment answers 500 for status completed")
-R12_CASE = counterexample("backend/routers/appointment.py", "create_appointment stores status 'archived'")
+R15_CASE = counterexample("backend/routers/appointment.py", "update_appointment answers 500 for status completed",
+                          "update_appointment answers 200 for status completed")
+R12_CASE = counterexample("backend/routers/appointment.py", "create_appointment stores status 'archived'",
+                          "create_appointment refuses a status other than scheduled, cancelled or completed")
 
 
 def test_the_recorded_second_partial_with_the_library_shown_is_not_confirmed(tmp_path, monkeypatch):

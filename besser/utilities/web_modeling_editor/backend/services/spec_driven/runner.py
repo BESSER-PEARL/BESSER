@@ -3148,7 +3148,8 @@ class SmartGenerationRunner:
                 done_event.unverifiedReason = (run_record.not_verified_message(
                     _run_gaps, updated=self._facts.mode == "modify") if unverified else None)
                 # A kind limit stays in checksOff too: the editor renders only checksOff so far.
-                done_event.checksOff = [kind for kind, _, off in _gaps if off]
+                # Each class once: ``build`` can be off and also hold sources nothing here compiled.
+                done_event.checksOff = list(dict.fromkeys(kind for kind, _, off in _gaps if off))
                 done_event.notCheckable = run_record.not_checkable(_gaps)
                 done_event.outcome = self._facts.outcome
                 done_event.notConfirmedCount = _not_confirmed

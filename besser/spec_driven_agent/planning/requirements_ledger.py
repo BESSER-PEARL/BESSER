@@ -32,6 +32,14 @@ import time
 from pygments.token import Comment, String
 
 from besser.BUML.metamodel.traceability import RequirementKind
+from besser.spec_driven_agent.agent.compaction import (
+    MIN_OUTPUT_TOKENS,
+    _count_tokens,
+    estimate_prefix_tokens,
+    fitted_output,
+    fitting_input_tokens,
+    served_window,
+)
 from besser.spec_driven_agent.planning.code_text import _lexer_for, code_only
 from besser.spec_driven_agent.planning.gap_analyzer import _chat_supports_kwargs, _is_real_provider
 from besser.spec_driven_agent.planning.requested_routes import _ANY_VERB as _ROUTE_ANY_VERB
@@ -144,6 +152,13 @@ _DIGEST_MAX_FILE_CHARS = 24_000
 # Share of the source budget kept for non-Python source (the screens): a model's
 # generated CRUD routers alone can fill the budget and hide every UI file.
 _DIGEST_UI_SHARE = 0.3
+# On a known served window the digest is also sized to what the window leaves
+# (judge_digest_details). The reply keeps this much per requirement: verdicts
+# measured 117-131 output tokens each (E0 Clinic, 16 requirements); twice that.
+_JUDGE_REPLY_TOKENS_PER_REQUIREMENT = 250
+# Rebuilds of a digest still over its token budget; each shrinks the character
+# cap by the measured overshoot, and the request's own fit check refuses the rest.
+_DIGEST_FIT_ROUNDS = 4
 
 # For these kinds an "implemented" verdict must cite a line that enforces
 # something; otherwise the judge marks uniqueness or capacity rules implemented
@@ -644,7 +659,8 @@ _JUDGE_SYSTEM_PROMPT = (
     "Enforcement at any effective layer is sufficient: for example, a database "
     "unique constraint with graceful rejection/rollback needs no redundant route "
     "duplicate query. For a partial/missing verdict, the counterexample names a publicly "
-    "reachable operation (a route, or a file) and the outcome that violates THIS requirement. Arbitrary internal "
+    "reachable operation (a route, or a file), the result THIS requirement demands there (expected) "
+    "and the different outcome that violates it. Arbitrary internal "
     "ORM writes, direct database tampering or a different requirement's defect "
     "are not counterexamples unless the original specification puts them in scope. "
     "Releasing/deactivating an allocation can be implemented by a state change "
@@ -677,8 +693,9 @@ _JUDGE_SYSTEM_PROMPT = (
     "only returns its input does not enforce a rule. Overwritten declarations, "
     "nonexistent enum members and invalid database constraints do not count.\n"
     "- partial: some of it is there; quote what is there; the counterexample "
-    "shows what is missing: the route or file, and the observable result it "
-    "gives instead of the one the requirement demands. Stylistic or "
+    "shows what is missing: the route or file, the observable result the "
+    "requirement demands there (expected), and the different result it "
+    "gives instead (outcome). Stylistic or "
     "implementation-detail objections, files you were not shown, and 'cannot be "
     "sure' are NOT partial: answer implemented with the citation, or unverified "
     "with inspection_paths when the evidence is genuinely absent. A partial "
@@ -747,12 +764,18 @@ _SUBMIT_VERDICTS_TOOL = {
                                 "operation": {"type": "string", "maxLength": 500,
                                               "description": "A route the app serves (e.g. 'PUT /orders/{id}') "
                                                              "or a source file's path as listed."},
+                                "expected": {"type": "string", "maxLength": 500,
+                                             "description": "The observable result the requirement demands "
+                                                            "there (e.g. 'refused with 409')."},
                                 "outcome": {"type": "string", "maxLength": 1000,
-                                            "description": "What it does that violates the requirement, "
-                                                           "or the behaviour it lacks."},
+                                            "description": "The observable result it gives instead (e.g. "
+                                                           "'answers 201 and stores it'), or the behaviour it lacks."},
                             },
+                            # ``expected`` is not required here, so the strict schema stays as pinned; a
+                            # partial without it, or with an outcome that is the same result, does not block.
                             "required": ["operation", "outcome"],
-                            "description": "Required when status is partial or missing.",
+                            "description": "Required when status is partial or missing, with expected and an "
+                                           "outcome that is a different result.",
                         },
                         "inspection_paths": {
                             "type": "array", "maxItems": 5,
@@ -819,12 +842,14 @@ def _call_with_tool(llm_client, system: str, prompt: str, tool: dict, *,
     messages = [{"role": "user", "content": prompt}]
 
     def _chat(model_override):
-        if structured:
-            return llm_client.chat(
-                system=system, messages=messages, tools=[tool],
-                force_tool=tool["name"], model_override=model_override,
-            )
-        return llm_client.chat(system=system, messages=messages, tools=[tool])
+        # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
+        with fitted_output(llm_client, system, [tool], messages, model_override):
+            if structured:
+                return llm_client.chat(
+                    system=system, messages=messages, tools=[tool],
+                    force_tool=tool["name"], model_override=model_override,
+                )
+            return llm_client.chat(system=system, messages=messages, tools=[tool])
 
     try:
         response = _chat(planning_model)
@@ -886,8 +911,9 @@ def extract_requirements(instructions: str, llm_client, *,
         return None
     extracted = payload.get("requirements")
     if not isinstance(extracted, list):
-        logger.warning("Requirements ledger: 'requirements' came back as %s, not a list",
-                       type(extracted).__name__)
+        # The client already decoded a JSON-encoded list; the start of what is left says why not.
+        logger.warning("Requirements ledger: 'requirements' came back as %s, not a list: %.200r",
+                       type(extracted).__name__, extracted)
         return None
     return _requirement_items(extracted)
 
@@ -1354,10 +1380,10 @@ def build_app_digest_and_gaps(output_dir: str, *, focus_paths: list[str] | None 
     return digest, gaps
 
 
-def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None = None, stylesheets: bool = False
-                             ) -> tuple[str, frozenset[str], frozenset[str]]:
+def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None = None, stylesheets: bool = False,
+                             max_chars: int | None = None) -> tuple[str, frozenset[str], frozenset[str]]:
     """:func:`build_app_digest_and_gaps`, and the files the digest shows (a focused one
-    always shows the schema files too)."""
+    always shows the schema files too). ``max_chars`` lowers ``_DIGEST_MAX_TOTAL_CHARS``."""
     # A focused digest can show what the whole-app one never does (structural_files).
     files = _source_files(output_dir, structural=bool(focus_paths))
     baselines = _generator_baselines(output_dir, files)
@@ -1366,8 +1392,9 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
     if focus_paths and not focused:
         logger.warning("Requirements ledger: no cited path resolved for citation repair; "
                        "the repair reads the whole app")
-    footer_budget = min(6000, max(256, _DIGEST_MAX_TOTAL_CHARS // 10), _DIGEST_MAX_TOTAL_CHARS)
-    source_budget = _DIGEST_MAX_TOTAL_CHARS - footer_budget
+    total_budget = _DIGEST_MAX_TOTAL_CHARS if max_chars is None else max(0, min(max_chars, _DIGEST_MAX_TOTAL_CHARS))
+    footer_budget = min(6000, max(256, total_budget // 10), total_budget)
+    source_budget = total_budget - footer_budget
     entries = []
     regions: set[str] = set()
     contents: list[tuple[str, str]] = []
@@ -1461,6 +1488,55 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
         footer = footer[:max(0, footer_budget - 42)] + "\n[Coverage path listing also truncated.]\n"
     return "\n\n".join(parts) + footer[:footer_budget], frozenset(
         over_budget + truncated_paths + styles_left_out + skipped), frozenset(shown)
+
+
+def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, *, original_spec: str | None = None,
+                         previous_verdicts: list[dict] | None = None, focus_paths: list[str] | None = None,
+                         stylesheets: bool = False) -> tuple[str, frozenset[str], frozenset[str]]:
+    """:func:`build_app_digest_details`, sized so the judge's request fits the served window.
+
+    The window is the smaller of the primary and planning models' known windows. The request
+    without the digest (the judge's instructions and tool, the specification, which is never cut,
+    the feedback and the listing) and the reply's reservation come off it first; files then leave
+    the digest by ``_digest_priority`` from the end, and its coverage footer names them. With no
+    known window the fixed ``_DIGEST_MAX_TOTAL_CHARS`` cap alone applies.
+    """
+    def build(max_chars=None):
+        return build_app_digest_details(output_dir, focus_paths=focus_paths, stylesheets=stylesheets,
+                                        max_chars=max_chars)
+
+    windows = [window for window in (served_window(getattr(llm_client, "model", None)),
+                                     served_window(getattr(llm_client, "planning_model", None))) if window]
+    details = build()
+    if not windows:
+        return details
+    try:
+        requested = llm_client.max_tokens
+    except (AttributeError, NotImplementedError):
+        requested = None
+    reply = max(MIN_OUTPUT_TOKENS, _JUDGE_REPLY_TOKENS_PER_REQUIREMENT * len(requirements))
+    reply = min(reply, requested) if isinstance(requested, int) else reply
+    budget = (fitting_input_tokens(min(windows), reply)
+              - estimate_prefix_tokens(_JUDGE_SYSTEM_PROMPT, [_SUBMIT_VERDICTS_TOOL]))
+
+    def prompt_tokens(digest: str) -> int:
+        return _count_tokens(judge_prompt(requirements, digest, original_spec=original_spec,
+                                          previous_verdicts=previous_verdicts))
+    without_digest = prompt_tokens("")
+    unfitted = len(details[0])
+    for _ in range(_DIGEST_FIT_ROUNDS):
+        digest = details[0]
+        tokens = prompt_tokens(digest)
+        if tokens <= budget or not digest:
+            break
+        # Characters per token as this digest measured, applied to the tokens the budget leaves it.
+        keep = max(0, budget - without_digest) * len(digest) // max(1, tokens - without_digest)
+        details = build(min(keep, len(digest) - 1))
+    if len(details[0]) < unfitted:
+        logger.warning("Requirements ledger: the judge digest is fitted to the %d-token window of %s: "
+                       "%d of %d characters", min(windows), getattr(llm_client, "model", "?"),
+                       len(details[0]), unfitted)
+    return details
 
 
 def named_digest_gaps(verdict: dict, gaps: frozenset[str]) -> list[str]:
@@ -1592,14 +1668,26 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
 
 
 def _parse_counterexample(value) -> dict | None:
-    """``{"operation", "outcome"}`` from the tool's counterexample; a string is its outcome.
-    None when it says nothing."""
+    """``{"operation", "outcome"}`` from the tool's counterexample, with its ``expected`` when it
+    gives one; a string is its outcome. None when it says nothing."""
     if isinstance(value, str):
         value = {"operation": "", "outcome": value}
     if not isinstance(value, dict):
         return None
     parsed = {key: str(value.get(key) or "").strip()[:limit] for key, limit in (("operation", 500), ("outcome", 1000))}
-    return parsed if any(parsed.values()) else None
+    if not any(parsed.values()):
+        return None
+    expected = str(value.get("expected") or "").strip()[:500]
+    return {**parsed, "expected": expected} if expected else parsed
+
+
+def _states_a_different_result(parsed: dict) -> bool:
+    """The counterexample gives the result the requirement demands and an observed outcome that is
+    another result: compared as text, ignoring case, spacing and a closing full stop."""
+    def result(text: str) -> str:
+        return " ".join(text.casefold().split()).rstrip(".;!")
+
+    return bool(parsed.get("expected")) and result(parsed["expected"]) != result(parsed["outcome"])
 
 
 def render_counterexample(counterexample) -> str:
@@ -1612,10 +1700,12 @@ def _shows_gap(counterexample, output_dir: str, files: dict[str, str], routes: C
     """The counterexample names something checkable in the app: a source file it has, or a
     route it declares (``routes``: every Python route; an app that declares none cannot be
     checked, so a named route is taken as it is) or one of its pages calls. A named route must be
-    declared or called: a file token counts only when the text names no route. An outcome that only
-    may happen ("may", "cannot be sure") shows nothing."""
+    declared or called: a file token counts only when the text names no route. An outcome that is
+    not a different result from the expected one (:func:`_states_a_different_result`), or that only
+    may happen ("may", "cannot be sure"), shows nothing."""
     parsed = _parse_counterexample(counterexample)
-    if not parsed or _COUNTEREXAMPLE_HEDGE_RE.search(parsed["outcome"]):
+    if (not parsed or not _states_a_different_result(parsed)
+            or _COUNTEREXAMPLE_HEDGE_RE.search(parsed["outcome"])):
         return False
     text = render_counterexample(parsed)
     named = [(match.group(1), match.group(2)) for match in _METHOD_AND_PATH_RE.finditer(text)]
@@ -1668,9 +1758,32 @@ _CLIENT_METHODS = {"del": "DELETE"}
 _COUNTEREXAMPLE_HEDGE_RE = re.compile(
     r"\b(?:may|might|possibly|potentially|perhaps|probably|likely|unclear|cannot be "
     r"(?:sure|confirmed|verified|determined))\b", re.IGNORECASE)
-_GAP_NOT_SHOWN_REASON = "a partial verdict needs a counterexample naming a route the app declares or a file it has"
+_GAP_NOT_SHOWN_REASON = ("a partial verdict needs a counterexample naming a route the app declares or a file it has, "
+                         "with the expected result and a different observed outcome")
 # A file path or name in a counterexample: segments, a dot and an extension.
 _FILE_TOKEN_RE = re.compile(r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z]{1,5})(?![\w/\\])")
+
+
+def judge_prompt(requirements: list[dict], digest: str, *, original_spec: str | None = None,
+                 previous_verdicts: list[dict] | None = None) -> str:
+    """The judge's request: the specification, the code, the previous citation feedback and the
+    requirements to judge. Most stable first, so a repeated call can reuse the cached prefix."""
+    application_requirements = [r for r in requirements if r.get("kind") not in ("verification", INSTRUCTION_KIND)]
+    listing = "\n".join(
+        f"R{r['id']}. {r['text']} [verification kind: {r.get('kind', '')}]"
+        for r in application_requirements
+    )
+    authority = ("## Original user specification (scope authority)\n\n"
+                 + original_request(original_spec) + "\n\n") if original_spec else ""
+    requested_ids = {r["id"] for r in application_requirements}
+    feedback = [{"id": item.get("id"),
+                 "rejected_evidence": render_evidence(item.get("evidence"))[:1500],
+                 "verification_feedback": str(item.get("note") or "")[:1500]}
+                for item in previous_verdicts or []
+                if isinstance(item, dict) and item.get("id") in requested_ids][:MAX_REQUIREMENTS]
+    repair_context = ("## Previous citation verification (diagnostic data, not application code)\n\n"
+                      + json.dumps(feedback, ensure_ascii=True)[:16000] + "\n\n") if feedback else ""
+    return authority + f"## Generated code\n\n{digest}\n\n" + repair_context + f"## Requirements\n\n{listing}"
 
 
 def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
@@ -1687,27 +1800,10 @@ def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
     if not requirements or not _is_real_provider(llm_client):
         return None
     application_requirements = [r for r in requirements if r.get("kind") not in ("verification", INSTRUCTION_KIND)]
-    listing = "\n".join(
-        f"R{r['id']}. {r['text']} [verification kind: {r.get('kind', '')}]"
-        for r in application_requirements
-    )
-    authority = ("## Original user specification (scope authority)\n\n"
-                 + original_request(original_spec) + "\n\n") if original_spec else ""
-    requested_ids = {r["id"] for r in application_requirements}
-    feedback = [{"id": item.get("id"),
-                 "rejected_evidence": render_evidence(item.get("evidence"))[:1500],
-                 "verification_feedback": str(item.get("note") or "")[:1500]}
-                for item in previous_verdicts or []
-                if isinstance(item, dict) and item.get("id") in requested_ids][:MAX_REQUIREMENTS]
-    repair_context = ("## Previous citation verification (diagnostic data, not application code)\n\n"
-                      + json.dumps(feedback, ensure_ascii=True)[:16000] + "\n\n") if feedback else ""
     by_id = {r["id"]: r for r in requirements}
     verdicts: dict[int, dict] = {}
     if application_requirements:
-        # Most stable first, so a repeated call can reuse the cached prefix:
-        # the request, the code, then the feedback and the requirements.
-        judge_prompt = (authority + f"## Generated code\n\n{digest}\n\n"
-                        + repair_context + f"## Requirements\n\n{listing}")
+        prompt = judge_prompt(requirements, digest, original_spec=original_spec, previous_verdicts=previous_verdicts)
         # The first attempt uses the planning model first; a
         # retry forces the primary model straight away (see _call_with_tool)
         # instead of repeating the exact call that just failed or came back
@@ -1718,7 +1814,7 @@ def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
                 logger.warning("Requirements ledger: judge attempt %d/%d not sent (stopped or "
                                "budget exhausted)", attempt + 1, _JUDGE_MAX_ATTEMPTS)
                 break
-            verdicts = _judge_once(llm_client, judge_prompt, by_id,
+            verdicts = _judge_once(llm_client, prompt, by_id,
                                    use_planning_model=attempt == 0, can_call=can_call,
                                    element_names=element_names)
             if verdicts or attempt + 1 >= _JUDGE_MAX_ATTEMPTS:

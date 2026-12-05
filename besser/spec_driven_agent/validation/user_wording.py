@@ -60,6 +60,9 @@ GROUP_SENTENCES = {
     "create_unresolved": "Whether the user interface can create these could not be resolved, because their pages "
                          "create through a shared component the check could not trace: {subjects}.",
     "operation_missing": "{n} operations of the model are not implemented: {subjects}.",
+    "rule_broken": "{n} rules of the model do not hold: in the test run, a record that breaks each was not "
+                   "refused: {subjects}.",
+    "rule_unconfirmed": "{n} rules of the model were not tested with a request that breaks them: {subjects}.",
     "record_not_shown": "For {n} kinds of record created through the app's API, the record's text was not found "
                         "in the page text or form fields of any screen that was opened: {subjects}.",
 }
@@ -118,6 +121,8 @@ _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not 
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
 _ERROR_MSG = re.compile(r'"loc"\s*:\s*\[(?P<loc>[^\]]*)\].*?"msg"\s*:\s*"(?P<msg>(?:[^"\\]|\\.)+)"', re.S)
 _ACCEPTANCE = re.compile(r"^acceptance: entity (?P<entity>\w+) — (?P<detail>.*)")
+# A model invariant tested with a create that breaks it (invariant_rules.rule_issue_text).
+_RULE = re.compile(r"^rule(?P<unverified> unverified)?: \S+: (?:POST \S+ - )?(?P<entity>\w+) invariant (?P<name>\S+) ")
 _SCREENS_NOT_RUN = re.compile(r"^screens: not run \((?P<reason>.*)\)$", re.S)
 _NOT_SHOWN = re.compile(r"^screen warning: \[[^\]]*\] created an? (?P<entity>\w+) through the API .* was not found")
 # What the screen check could not look at (ui_probe.COVERAGE), as opposed to what it saw.
@@ -159,6 +164,7 @@ _SIMPLE = (
     ("frontend build [", "The user interface does not build."),
     ("cargo [", "The code does not compile."),
     ("kotlinc [", "The code does not compile."),
+    ("javac [", "The code does not compile."),
 )
 
 
@@ -369,6 +375,13 @@ def user_finding(message: str) -> Finding:
         if "create" in acceptance.group("detail"):
             return Finding(f"The user interface offers no way to create a {entity}.", "no_create_screen", entity)
         return Finding(f"{entity} has no screen or route of its own in the app.")
+    if rule := _RULE.match(text):
+        entity, name = rule.group("entity"), rule.group("name")
+        if rule.group("unverified"):
+            return Finding(f"The rule {name} of {entity} was not tested with a request that breaks it.",
+                           "rule_unconfirmed", f"{entity}.{name}")
+        return Finding(f"The rule {name} of {entity} does not hold: in the test run, a {entity} that breaks it "
+                       "was not refused.", "rule_broken", f"{entity}.{name}")
     if lower.startswith("action contract:"):
         route = _ROUTE.search(text)
         operation = f"{route.group('method')} {route.group('path')}" if route else "an operation"

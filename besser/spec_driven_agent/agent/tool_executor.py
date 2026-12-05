@@ -21,8 +21,10 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import stat
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -60,7 +62,8 @@ from besser.spec_driven_agent.execution.sandbox import (
 )
 from besser.spec_driven_agent.execution.shell_session import ShellSession
 from besser.utilities.workspace_fs import (
-    makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain, write_atomic_plain_bytes,
+    copytree_plain, makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain,
+    write_atomic_plain, write_atomic_plain_bytes,
 )
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.agent.edit_apply import (
@@ -782,6 +785,33 @@ def _new_syntax_error(rel_path: str, before: str, after: str) -> tuple[str, int]
 # edits it often; a rollback catches that, but wastes the whole attempt.
 _STRUCTURAL_MODULES = ("sql_alchemy.py", "pydantic_classes.py")
 _IMPORT_SMOKE_TIMEOUT = 20
+# Not copied into the import probe's scratch copy: nothing a module import reads.
+_IMPORT_PROBE_SKIP = ("node_modules", "__pycache__", ".git", "venv", ".venv", ".besser_*", "*.db")
+# A file an edit tool creates: what open() gives under the usual 022 umask, so
+# a container's non-root user can still read it (an atomic write's temp file is 0600).
+_NEW_FILE_MODE = 0o644
+
+
+def _commit_source(path: str, text: str, workspace: str) -> None:
+    """Replace ``path`` with ``text`` in one rename, ``\\n`` line endings.
+
+    A reader sees the old file or the new one, never a prefix; a failure on
+    the way (disk full, the worker killed) leaves the old file whole. An
+    existing file keeps its permission bits (an executable script stays one).
+    A link at ``path`` is replaced, never followed; a directory or special
+    file there raises ``PermissionError``.
+    """
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        info = None
+    if info is not None and not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise PermissionError(f"not a regular file: {path}")
+    mode = stat.S_IMODE(info.st_mode) if info is not None and stat.S_ISREG(info.st_mode) else _NEW_FILE_MODE
+    # newline="\n": the default translates "\n" to os.linesep, which on a
+    # Windows host re-encodes the whole file as CRLF - and the React
+    # generator copies some templates verbatim out of a CRLF checkout.
+    write_atomic_plain(path, text, root=workspace, newline="\n", mode=mode)
 
 
 def _breaks_module_import(path: str, before: str, after: str,
@@ -793,8 +823,10 @@ def _breaks_module_import(path: str, before: str, after: str,
     definition, a relationship naming a property that no longer exists) is
     refused rather than written. Only judged when the module imported BEFORE
     the edit, so a file that was already broken can still be repaired.
-    The probe runs sandboxed with no network; when it cannot be confined it
-    is skipped and the edit is allowed.
+    The probe imports a scratch copy of the module's folder, never the
+    workspace, so nothing reading the workspace sees a candidate that is then
+    refused. It runs sandboxed with no network; when it cannot be confined or
+    the copy fails, it is skipped and the edit is allowed.
     """
     name = os.path.basename(path)
     if name not in _STRUCTURAL_MODULES:
@@ -805,17 +837,23 @@ def _breaks_module_import(path: str, before: str, after: str,
              "    from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
              "except ImportError:\n"
              "    pass\n")
+    try:
+        work = tempfile.mkdtemp(prefix="besser_import_probe_")
+    except OSError as exc:  # e.g. the system temp folder is full; the workspace may not be
+        logger.warning("write-time import check skipped, no scratch folder: %s", exc)
+        return None
+    scratch = os.path.join(work, "app")
 
     def imports(source: str) -> tuple[bool, str]:
-        original = None
         try:
-            with open_plain(path, "r", root=workspace, encoding="utf-8") as handle:
-                original = handle.read()
-            with open_plain_write(path, "w", root=workspace, encoding="utf-8", newline="\n") as handle:
+            # Through open_plain_write: the probed code ran with this folder
+            # writable and may have left a link where the module was.
+            with open_plain_write(os.path.join(scratch, name), "w", root=work,
+                                  encoding="utf-8", newline="\n") as handle:
                 handle.write(source)
             result = run_confined(
-                [sys.executable, "-c", probe], workspace=workspace or folder,
-                cwd=folder, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
+                [sys.executable, "-c", probe], workspace=workspace or folder, writable=[work],
+                cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
             )
             return result.returncode == 0, (result.stderr or "").strip().splitlines()[-1:] and \
                 (result.stderr or "").strip().splitlines()[-1] or ""
@@ -825,26 +863,30 @@ def _breaks_module_import(path: str, before: str, after: str,
         except Exception:
             # The probe itself failed; never turn that into a refusal.
             return True, ""
-        finally:
-            if original is not None:
-                with open_plain_write(path, "w", root=workspace, encoding="utf-8", newline="\n") as handle:
-                    handle.write(original)
 
-    was_ok, _ = imports(before)
-    if not was_ok:
-        return None
-    # Judge what will actually land. A write finishes by repairing a
-    # forgotten framework import, so an edit that only needs `Table` adding
-    # to the sqlalchemy line must not be refused here - the two guards would
-    # otherwise cancel out, the import one winning because it runs first.
     try:
-        from besser.spec_driven_agent.repair.import_repair import repair_missing_imports
+        try:
+            copytree_plain(folder, scratch, _IMPORT_PROBE_SKIP)
+        except OSError as exc:  # shutil.Error included
+            logger.warning("write-time import check skipped, %s could not be copied: %s", folder, exc)
+            return None
+        was_ok, _ = imports(before)
+        if not was_ok:
+            return None
+        # Judge what will actually land. A write finishes by repairing a
+        # forgotten framework import, so an edit that only needs `Table` adding
+        # to the sqlalchemy line must not be refused here - the two guards would
+        # otherwise cancel out, the import one winning because it runs first.
+        try:
+            from besser.spec_driven_agent.repair.import_repair import repair_missing_imports
 
-        repaired, _notes = repair_missing_imports(path, after, root=workspace)
-    except Exception:
-        repaired = after
-    now_ok, reason = imports(repaired)
-    return None if now_ok else (reason or "the module no longer imports")
+            repaired, _notes = repair_missing_imports(path, after, root=workspace)
+        except Exception:
+            repaired = after
+        now_ok, reason = imports(repaired)
+        return None if now_ok else (reason or "the module no longer imports")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # Above this (old x new lines between the common head and tail) a whole line
@@ -3098,8 +3140,7 @@ class ToolExecutor:
                     "rejection_kind": "breaks_import",
                     "would_write": "PROPOSED ONLY - NOT APPLIED:\n" + _changed_region(before, after)}
         after, auto_imports = self._repair_imports(args["path"], after)
-        with open_plain_write(path, "w", root=self.workspace, encoding="utf-8", newline="\n") as target:
-            target.write(after)
+        _commit_source(path, after, self.workspace)
         self._note_task_write(args["path"])
         result = {"status": "modified", "path": args["path"], "replacements": 1,
                   "matched_by": "read_bound_range", "snippet": _changed_region(before, after)}
@@ -3230,8 +3271,7 @@ class ToolExecutor:
         repaired, auto_imports = self._repair_imports(rel_path, args["content"])
         args = {**args, "content": repaired}
         makedirs_plain(os.path.dirname(path), root=self.workspace)
-        with open_plain_write(path, "w", root=self.workspace, encoding="utf-8") as f:
-            f.write(args["content"])
+        _commit_source(path, args["content"], self.workspace)
         if before is None:
             self._created_files.add(rel_path)
         if before != args["content"]:
@@ -3708,11 +3748,7 @@ class ToolExecutor:
             }
 
         new_content, auto_imports = self._repair_imports(rel_path, new_content)
-        # newline="\n": a text-mode write translates "\n" to os.linesep, which
-        # on a Windows host re-encodes the whole file as CRLF - and the React
-        # generator copies some templates verbatim out of a CRLF checkout.
-        with open_plain_write(path, "w", root=self.workspace, encoding="utf-8", newline="\n") as f:
-            f.write(new_content)
+        _commit_source(path, new_content, self.workspace)
         digest = self._content_digest(new_content)
         self._edit_receipts[receipt_key] = digest
         self._note_task_write(args["path"])

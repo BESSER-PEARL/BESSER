@@ -331,13 +331,18 @@ reading a trace and wondering why a run did what it did.
        in batches before any of this, which keeps most runs below the
        threshold.
    * - Context-window fit
-     - On a known served window every gap-analysis, customization and repair
-       request is checked before it is sent: the system prompt, tool schemas
+     - On a known served window every gap-analysis, customization, repair,
+       requirement-extraction and requirements-judge request is checked before
+       it is sent (the judge's code digest is also sized to the window, see
+       :doc:`validation`): the system prompt, tool schemas
        and history (measured as compaction measures them, plus 12 tokens of
        framing per message block), the reply and a margin of 5% (at least
        1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
        is left; where the prefix leaves too little, history and reply share
-       it, the reply getting half. When less than 4,096 tokens would remain
+       it, the reply getting half. Before its first request, a customization
+       prompt whose whole domain model would leave too little room for history
+       carries the model recap and ``read_model`` instead (see :doc:`tools`).
+       When less than 4,096 tokens would remain
        for the reply, the request is not sent. Customization then stops with
        the ``context_window`` stop reason, naming the window, the size of the
        instructions and tool definitions, and what to change (a model with a
@@ -415,11 +420,15 @@ reading a trace and wondering why a run did what it did.
        after every tool-use turn and again when Phase 3 starts and as its
        repair progresses. It is deleted only when Phase 2 ended cleanly,
        Phase 3 was not interrupted and no blocker or not-confirmed finding
-       remains. A run cut short by an error, a cap, or
+       remains, sources nothing compiled aside (a resume cannot install a
+       compiler). A run cut short by an error, a cap, or
        a cancellation, or one that ends with open findings, therefore leaves
        one behind for :ref:`resume <spec-driven-durable-runs>`, which refuses to
        resume against a project whose fingerprint has changed and seeds the
        already-spent cost so a crash-and-resume cycle cannot double the bill.
+       It also carries the loop's stall, nudge and truncation counters and the
+       blocker sets a repair reached (schema 3; a schema 2 checkpoint still
+       loads, with fresh counters), so a resume does not start fresh allowances.
        Because the file's *absence* is what marks a clean finish, a write that
        fails would otherwise be indistinguishable from one: such a run is not
        resumable, and an ``error`` record naming the reason is appended to the

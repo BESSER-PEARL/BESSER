@@ -87,8 +87,9 @@ def _requirement(status, kind="rule", **extra):
 
 
 # A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
-NEGATIVE_TOTAL = counterexample("POST /order/", "stores an order with total -5")
-ADMIN_ONLY = counterexample("DELETE /orders/{id}", "deletes the order for a non-admin user")
+NEGATIVE_TOTAL = counterexample("POST /order/", "stores an order with total -5", "refuses a negative total")
+ADMIN_ONLY = counterexample("DELETE /orders/{id}", "deletes the order for a non-admin user",
+                            "refuses a non-admin user with 403")
 
 
 CASES = [

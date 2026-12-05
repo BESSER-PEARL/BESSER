@@ -101,6 +101,7 @@ RECORDED = {
 OVERLAP = RECORDED["R1 race window"][0]
 REAL_COUNTEREXAMPLE = {
     "operation": "POST /appointment/",
+    "expected": "refused with 409 or 422",
     "outcome": ("answers 201 Created and stores an appointment from 09:30 to 10:00 while doctor 1 has a "
                 "scheduled one from 09:00 to 10:00"),
 }
@@ -109,10 +110,11 @@ RENDERED = ("POST /appointment/: answers 201 Created and stores an appointment f
 
 
 
-def counterexample(operation: str, outcome: str) -> dict:
+def counterexample(operation: str, outcome: str, expected: str) -> dict:
     """A verdict's counterexample, to merge into a scripted ``partial`` verdict (shared by the
-    tests that pin a partial blocker). It blocks once ``verify_evidence`` finds the route or file."""
-    return {ledger.COUNTEREXAMPLE: {"operation": operation, "outcome": outcome}}
+    tests that pin a partial blocker). It blocks once ``verify_evidence`` finds the route or file
+    and the outcome is another result than the expected one."""
+    return {ledger.COUNTEREXAMPLE: {"operation": operation, "expected": expected, "outcome": outcome}}
 
 
 # The two process sentences of the live tasks: the Shelf run's extracted R8, the Clinic request's own words.
@@ -169,14 +171,18 @@ def test_a_recorded_partial_without_a_counterexample_is_not_confirmed(name):
                                      f"{requirement['text']}"
 
 
+# Each object states an expected result that differs from its outcome, so it fails only for the reason
+# its id names (test_partial_counterexample_states_a_different_result).
 @pytest.mark.parametrize("counterexample", [
-    pytest.param({"operation": "backend/routers/appointment.py",
+    pytest.param({"operation": "backend/routers/appointment.py", "expected": "refused with 409",
                   "outcome": "two overlapping appointments may both be created in the race window"},
                  id="hedged-outcome"),
-    pytest.param({"operation": "n/a", "outcome": "201"}, id="placeholder-operation"),
-    pytest.param({"operation": "the scheduling code", "outcome": "stores an overlapping appointment"},
+    pytest.param({"operation": "n/a", "expected": "409", "outcome": "201"}, id="placeholder-operation"),
+    pytest.param({"operation": "the scheduling code", "expected": "refused with 409",
+                  "outcome": "stores an overlapping appointment"},
                  id="names-nothing-of-the-app"),
-    pytest.param({"operation": "backend/routers/booking.py", "outcome": "stores an overlapping appointment"},
+    pytest.param({"operation": "backend/routers/booking.py", "expected": "refused with 409",
+                  "outcome": "stores an overlapping appointment"},
                  id="no-such-file"),
     pytest.param("201 Created", id="not-an-object"),
 ])

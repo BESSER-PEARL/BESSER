@@ -3,7 +3,8 @@
 The repair prompt can embed the whole serialized model (``serialize_domain_model``):
 at 60 classes that is ~30k characters, re-sent with every repair request. On a
 small served window it gets a recap instead (``model_recap``) and the model asks
-``read_model`` for the rest. Both read the same serialization, so everything the
+``read_model`` for the rest. The customization prompt gets the same recap only when,
+with the whole model, it would leave the window too little room for history. Both read the same serialization, so everything the
 full section holds stays reachable: the recap names every class, enumeration and
 association, and one ``read_model`` call per class returns all that touches it.
 

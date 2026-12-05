@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, IntegerType, Method, MethodImplementationType,
+    BinaryAssociation, Class, Constraint, DomainModel, IntegerType, Method, MethodImplementationType,
     Multiplicity, Property, StringType,
 )
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
@@ -11,12 +11,14 @@ from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 GENERATOR = "generate_fastapi_backend"
 
 
-def shelf_model(isbn=False, author=False, library="Library", library_method=False) -> DomainModel:
+def shelf_model(isbn=False, author=False, library="Library", library_method=False,
+                pages_rule=False) -> DomainModel:
     """Book (+ the library class, named ``library``; None for none) as Phase 1 sees it.
 
     Book.library is 0..1, so the runtime tests can create a book without a library.
     ``library_method`` gives the library class a method, so the generator also
-    writes ``routers/<library>_methods.py``.
+    writes ``routers/<library>_methods.py``. ``pages_rule`` adds the invariant
+    ``self.pages > 0``, which the generator enforces in ``BookCreate``.
     """
     book = Class(name="Book", attributes={Property(name="title", type=StringType),
                                           Property(name="pages", type=IntegerType)})
@@ -39,7 +41,11 @@ def shelf_model(isbn=False, author=False, library="Library", library_method=Fals
         associations.add(BinaryAssociation(name="Wrote", ends={
             Property(name="works", type=book, multiplicity=Multiplicity(0, "*")),
             Property(name="writer", type=writer, multiplicity=Multiplicity(0, 1))}))
-    return DomainModel(name="Shelf", types=types, associations=associations)
+    model = DomainModel(name="Shelf", types=types, associations=associations)
+    if pages_rule:
+        model.constraints = {Constraint(name="positivePages", context=book, language="OCL",
+                                        expression="context Book inv positivePages: self.pages > 0")}
+    return model
 
 
 def generate_backend(workspace, model) -> None:

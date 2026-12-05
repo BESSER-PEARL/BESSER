@@ -64,6 +64,9 @@ NOT_CONFIRMED_PREFIXES = (
     "runtime unverified:",
     "create unverified:",
     "action unverified:",
+    # A model invariant no request tested: the generator leaves it to the app's code, or the
+    # probe could not build or send a create that breaks it (``invariant_rules.py``).
+    "rule unverified:",
     # A required check did not run.
     "validation unverified:",
     # A checklist item no check and no ``task_list`` close settled.
@@ -164,6 +167,7 @@ FINDING_FAMILIES = (
     ("create contract:", ("runtime", "dependent")),
     ("action call:", ("runtime", "dependent")),
     ("read contract:", ("runtime", "dependent")),
+    ("rule:", ("runtime", "dependent")),
     ("api scenario:", ("runtime",)),
     ("requirement", ("judge",)),
     ("task ", ("judge",)),
@@ -290,6 +294,24 @@ def required_check_unverified(check: str, reason: str) -> str:
     )
 
 
+# Compiled sources no check compiled (``toolchain.py``: a language the server has no compiler
+# for, or Java ``javac`` could not compile): not confirmed, one ``build`` gap the server sets
+# (``verification_gaps``), and no reason to keep the checkpoint (``keeps_checkpoint``): a resume
+# cannot install a compiler or a project's dependencies.
+_UNCOMPILED_RE = _re.compile(r"^validation unverified: the (?P<language>.+?) compiler did not run completely \(")
+
+
+def uncompiled_sources(language: str, reason: str) -> str:
+    """The note for ``language`` sources no check compiled; ``reason`` says why and how many."""
+    return required_check_unverified(f"the {language} compiler", reason)
+
+
+def uncompiled_language(issue) -> str | None:
+    """The language an ``uncompiled_sources`` note (or its issue) names, else None."""
+    match = _UNCOMPILED_RE.match(str(getattr(issue, "message", issue)))
+    return match["language"] if match else None
+
+
 # A runtime check (import smoke check, boot-and-create probe, test_api replay)
 # that did not run: no sandbox, a timeout, a harness dependency missing. Its
 # ``validation unverified:`` prefix keeps it out of the blocker-only fix loop;
@@ -388,14 +410,21 @@ def is_completion_issue(issue: ValidationIssue) -> bool:
     """
     return getattr(issue, "severity", None) == "blocker" and not is_not_confirmed(issue)
 
+
+def keeps_checkpoint(issue) -> bool:
+    """A finding a resume could settle, so the run keeps its checkpoint: a blocker or a finding not
+    confirmed, except uncompiled sources (``uncompiled_language``)."""
+    return (is_completion_issue(issue) or is_not_confirmed(issue)) and uncompiled_language(issue) is None
+
+
 # F811 joins the undefined-name codes: a redefinition means the later name
 # silently wins — the ORM `User` shadowed by the Pydantic `User` and then
 # queried through the wrong one. In practice these hits are real defects.
 _RUFF_BLOCKER_CODES = frozenset({"F811", "F821", "F822", "F823"})
 _RUFF_LINE_RE = _re.compile(r"\b([EWFCNI]\d{2,4})\b")
 # ``ruff: (+N more issues truncated)``, ``tsc [<project>]: (+N more errors truncated)``,
-# and the same for cargo / kotlinc (see toolchain.py).
-_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc) \[[^\]]*\]): \(\+\d+ more ")
+# and the same for cargo / kotlinc / javac (see toolchain.py).
+_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac) \[[^\]]*\]): \(\+\d+ more ")
 
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
 _WARNING_PREFIXES = (
@@ -420,7 +449,7 @@ KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "runtime gate:", "requirement:", "requirement partial:", REQUIREMENT_UNSUPPORTED,
     "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
-    "read contract:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "tsc ",
+    "read contract:", "rule:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "javac [", "tsc ",
 ) + _WARNING_PREFIXES
 _KNOWN_FINDING_MARKERS = ("but it doesn't exist",)
 
@@ -554,6 +583,10 @@ def _classify_issue(message: str) -> ValidationIssue:
     # a 5xx reading back a record the probe created.
     if lower.startswith(("create contract:", "action call:", "read contract:")):
         return ValidationIssue("blocker", text)
+    # A model invariant the generator enforces, observed not to hold: a create that breaks it
+    # was accepted, stored, or crashed the handler (invariant_rules.py).
+    if lower.startswith("rule:"):
+        return ValidationIssue("blocker", text)
 
     # A collector's "+N more ... truncated" note is a count, not a defect; it
     # must never inflate the blocker/warning totals the fix loop gates on.
@@ -569,7 +602,7 @@ def _classify_issue(message: str) -> ValidationIssue:
             return ValidationIssue("blocker", text)
         return ValidationIssue("warning", text)
 
-    # Per-project toolchain failures (tsc / cargo / kotlinc) are
+    # Per-project toolchain failures (tsc / cargo / kotlinc / javac) are
     # blockers: they mean the artifact does not compile on its own
     # toolchain, which is the per-project compile-pass criterion the
     # bench checks. The Phase 3 fix loop must drive these to zero.
@@ -580,7 +613,8 @@ def _classify_issue(message: str) -> ValidationIssue:
     if (text.startswith("tsc [")
             or text.startswith("frontend build [")
             or text.startswith("cargo [")
-            or text.startswith("kotlinc [")):
+            or text.startswith("kotlinc [")
+            or text.startswith("javac [")):
         return ValidationIssue("blocker", text)
 
     # Legacy ``tsc `` (no bracket) prefix — kept as a soft warning so

@@ -38,14 +38,17 @@ multiplicity, navigability, composition), the generalizations it is part of,
 and the constraints (OCL) and conversion issues whose context it is. With an
 enumeration name it returns the literals. An unknown name is an error
 (``rejection_kind`` ``unknown_model_element``) listing the closest names. It
-reads no file, so it runs in parallel with any other call. The customization
-prompt and, on most windows, the repair prompt hold the whole serialized model
-as well. When the served context window is known and the whole model would take
-more than 10% of it, the repair prompt holds a recap instead (every class and
-enumeration, each association with its roles and multiplicities, the
-generalizations and the model-wide constraints and conversion issues) and the
-fix request details the classes its findings name; ``read_model`` returns the
-rest.
+reads no file, so it runs in parallel with any other call. On most windows the
+customization and repair prompts hold the whole serialized model as well. When
+the served context window is known and the whole model would take more than 10%
+of it, the repair prompt holds a recap instead (every class and enumeration,
+each association with its roles and multiplicities, the generalizations and the
+model-wide constraints and conversion issues) and the fix request details the
+classes its findings name; ``read_model`` returns the rest. The customization
+prompt switches to the same recap only when, with the whole model, it would
+leave the window too little room for the reply and a few tool results (about
+16,000 characters beside the opening message), a run that would otherwise stop
+within its first calls, and the whole model is past that 10%.
 
 File edits and the checklist
 ----------------------------
@@ -63,7 +66,13 @@ landed ``modify_file`` does not count as a read. Once history eviction has
 stubbed the last whole copy of a file in the conversation, it must be read
 again before a ``write_file``. Like the other
 editors, it refuses an edit that would make the ORM or Pydantic module
-(``sql_alchemy.py``, ``pydantic_classes.py``) fail to import. Only the
+(``sql_alchemy.py``, ``pydantic_classes.py``) fail to import; that check imports
+a scratch copy of the module's folder, so a refused edit never reaches the
+workspace, even for the length of the check. ``write_file``, ``modify_file``
+and ``replace_file_lines`` write a temp file and rename it over the target,
+with ``\n`` line endings on every host: a failure part-way leaves the old file
+whole, an existing file keeps its permissions, and nothing reading the
+workspace sees a half-written file. Only the
 ``N| `` line numbering that ``read_file`` displays (``7| code``, or the padded
 ``   7| code`` of the post-edit echo) is stripped from edit text, and only
 when it is uniform; a single copied numbered line is refused

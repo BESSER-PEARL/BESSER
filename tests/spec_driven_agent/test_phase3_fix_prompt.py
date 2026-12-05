@@ -142,7 +142,8 @@ def test_behaviour_sections_are_sent_only_for_behavioural_blockers(tmp_path, blo
 
 
 # A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
-BOOKING_CASE = counterexample("POST /bookings/", "answers 500 Internal Server Error and stores no booking")
+BOOKING_CASE = counterexample("POST /bookings/", "answers 500 Internal Server Error and stores no booking",
+                              "answers 201 and stores the booking")
 
 
 def test_a_requirement_text_is_quoted_once_and_blockers_cite_its_id(tmp_path):

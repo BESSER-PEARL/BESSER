@@ -11,6 +11,7 @@ returned nor changed. The FIFO cases run in a thread with a timeout so a
 regression fails instead of hanging the suite.
 """
 import os
+import stat
 import threading
 
 import pytest
@@ -165,23 +166,25 @@ def test_a_fifo_is_refused_without_blocking(setup, tool, args):
 
 def fifo_after(monkeypatch, owner, attr, target, concerns):
     """Wrap ``owner.attr`` so that the first call ``concerns`` accepts is
-    followed by ``target`` being replaced with a FIFO (the racer's window)."""
+    followed by ``target`` being replaced with a FIFO (the racer's window).
+    Returns a list that is empty until the swap has happened."""
     real = getattr(owner, attr)
-    armed = [True]
+    swapped = []
 
     def checked_then_fifo(*args, **kwargs):
         answer = real(*args, **kwargs)
-        if armed[0] and concerns(*args, **kwargs):
-            armed[0] = False
+        if not swapped and concerns(*args, **kwargs):
+            swapped.append(target)
             os.remove(target)
             os.mkfifo(target)
         return answer
 
     monkeypatch.setattr(owner, attr, checked_then_fifo)
+    return swapped
 
 
 # Each check a FIFO can slip past: the tool's own isfile, open_plain's lstat,
-# and open_plain_write's lstat of the name it is about to open.
+# and the edit tools' lstat of the name they are about to replace.
 SWAP_POINTS = {
     "isfile": lambda target: (os.path, "isfile", lambda path: os.fspath(path) == target),
     "read_check": lambda target: (workspace_fs, "_refuse_unless_plain_file",
@@ -206,10 +209,16 @@ def test_a_fifo_swapped_in_after_a_check_does_not_block(monkeypatch, setup, tool
         executor.forget_shown_results()  # else the setup read covers it: an "unchanged" stub
     target = str(workspace / "x.txt")
     owner, attr, concerns = SWAP_POINTS[point](target)
-    fifo_after(monkeypatch, owner, attr, target, concerns)
+    swapped = fifo_after(monkeypatch, owner, attr, target, concerns)
 
     result = call(executor, tool, path="x.txt", **args)
 
+    if point == "write_check" and "error" not in result:
+        # The edit tools commit by renaming a temp file over the name (S26):
+        # a FIFO planted after the check is replaced, never opened.
+        assert swapped, "the check this case races was never called"
+        assert stat.S_ISREG(os.lstat(target).st_mode), result
+        return
     assert "error" in result, result
 
 

@@ -207,7 +207,7 @@ Feature flags
   value logs a warning and means ``auto``.
   ``docker-compose.prod.yml`` sets ``private`` (see :doc:`production_deployment`).
 - ``BESSER_LLM_ENABLE_TOOLCHAIN_VALIDATION`` (**off**) -- Run ``tsc`` /
-  ``cargo`` / ``kotlinc`` in Phase 3. Costly on non-Python stacks. The cheap
+  ``cargo`` / ``kotlinc`` / ``javac`` in Phase 3. Costly on non-Python stacks. The cheap
   in-process checks (syntax, Dockerfile references, contracts, ``ruff``) run
   regardless; the ``pip install --dry-run`` dependency check is gated on
   ``BESSER_LLM_ENABLE_SHELL_TOOLS`` instead. See :doc:`validation`.

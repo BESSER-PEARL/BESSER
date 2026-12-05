@@ -254,8 +254,13 @@ answers ``not_found``, as for any finished run); retry it after that delay.
 The resumed run continues the interrupted one: the same checklist (shown again
 in its prompt), requirements, generator-file tags, routed stack and record of
 successful writes, a modify run's model change and seed-run findings, and a
-fresh model-contract check. In the recipe's history it replaces the interrupted
-attempt's entry instead of adding one.
+fresh model-contract check. It also keeps the interrupted run's allowances: the
+tool calls already made without new information or without a source change
+(a change to the source since the checkpoint resets them, as any source change
+does), the end-of-turn nudges and output-truncation retries already used, and
+the blocker sets a repair already reached, so a run cut while stalling hands off
+at the same call count as one that was not cut. In the recipe's history it
+replaces the interrupted attempt's entry instead of adding one.
 
 A resume that fails (a changed project, a rejected key, a provider error)
 leaves the interrupted run's workspace, checkpoint and download in place, so
@@ -849,7 +854,11 @@ keys, always in this order:
   started), ``records`` (no record could be created through the API) or
   ``build`` (the frontend was never built). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
-  and changes neither the outcome nor the ``stop_message``. ``runtime`` with the
+  and changes neither the outcome nor the ``stop_message``. Compiled sources that
+  nothing on the server compiled (a language it has no compiler for, such as Dart,
+  or Java whose dependencies ``javac`` cannot see) are one such ``build`` entry, for
+  example ``nothing on this server compiled its Dart code``; their finding also counts
+  in the done event's ``notConfirmedCount``, and ``build`` is in its ``checksOff``. ``runtime`` with the
   reason ``no check can start this kind of backend`` (a server no check starts, see
   :ref:`spec-driven-not-verified`), or ``no check can run this kind of program`` (a
   command-line tool or another program), is a limit of the kind of program, not a

@@ -5,7 +5,7 @@ Step-up plan S14 (WS1 M1.3, evidence critique E5). The deterministic checks that
 runs it) measured three ways, offline and without a model call:
 
 1. Untouched ``generate_fastapi_backend`` output of the conftest models, Shelf (with and without a
-   modelled method) and Clinic gets no blocker, on a tree the runtime probe booted.
+   modelled method, and with an invariant) and Clinic gets no blocker, on a tree the runtime probe booted.
 2. The recorded ``web_app`` trees, backends real runs delivered, get the findings recorded in
    ``fixtures/calibration/corpus.json``; every blocker there names the evidence that it is real.
 3. One seeded defect per blocker kind reachable on that output yields its prefix as a blocker.
@@ -112,6 +112,7 @@ UNTOUCHED = {
     "player_team": lambda request: request.getfixturevalue("player_team_domain_model"),
     "shelf": lambda _request: shelf_model(),
     "shelf_with_method": lambda _request: shelf_model(library_method=True),
+    "shelf_with_rule": lambda _request: shelf_model(pages_rule=True),
     "clinic": lambda _request: clinic_model(),
 }
 
@@ -190,6 +191,13 @@ def _placeholder_body(backend: Path) -> None:
                       encoding="utf-8")
 
 
+def _drop_pages_validator(backend: Path) -> None:
+    """The validator the generator wrote for ``inv positivePages: self.pages > 0``: the rule stops holding."""
+    schemas = backend / "pydantic_classes.py"
+    [block] = re.findall(r"    @field_validator\('pages'\)\n.*?        return v\n", schemas.read_text(encoding="utf-8"), re.S)
+    _replace(schemas, block, "")
+
+
 def _drop_isbn_column(backend: Path) -> None:
     orm = backend / "sql_alchemy.py"
     [line] = re.findall(r"    isbn: Mapped_\[str\][^\n]*\n", orm.read_text(encoding="utf-8"))
@@ -231,6 +239,7 @@ MUTATIONS = {
                    "action call:", set()),
     "action_placeholder": ({"library_method": True}, _placeholder_body, "action contract:", set()),
     "model_conformance_drop": ({"isbn": True}, _drop_isbn_column, "model conformance:", {"create contract:"}),
+    "rule_dropped": ({"pages_rule": True}, _drop_pages_validator, "rule:", set()),
 }
 
 

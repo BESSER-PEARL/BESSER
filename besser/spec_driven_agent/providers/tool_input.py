@@ -2,7 +2,8 @@
 
 Models sometimes send an array or object argument as a JSON string, often
 wrapping the whole input again (common on some Claude models for forced
-tool calls). Decoding is schema-guided and provider-neutral: only a string where the schema allows no
+tool calls), at times encoded twice or with a raw line break inside a value.
+Decoding is schema-guided and provider-neutral: only a string where the schema allows no
 string is touched, and only when it decodes to the declared shape.
 
 A whole input that is not an object (a JSON string of the object, an array,
@@ -48,7 +49,10 @@ def _types(schema: dict) -> set[str]:
 
 def _decode(value: str, types: set[str], key: str | None) -> Any:
     try:
-        decoded = json.loads(value)
+        # strict=False: a value written as text may hold a raw line break.
+        decoded = json.loads(value, strict=False)
+        if isinstance(decoded, str):  # encoded twice
+            decoded = json.loads(decoded, strict=False)
     except ValueError:
         return None
     # '{"requirements": [...]}' sent as the value of "requirements".

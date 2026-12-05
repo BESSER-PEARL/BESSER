@@ -366,7 +366,8 @@ class DoneEvent(BaseSseEvent):
     unverifiedReason: Optional[str] = None
     # The classes of checks (``requirements``, ``runtime``, ``build``) this server has
     # switched off: the requirements check, the startup check, the build check or shell
-    # tools, and ``runtime`` when ``notCheckable`` is set (the editor renders only this list
+    # tools, ``build`` when sources were not compiled (no compiler for their language here),
+    # and ``runtime`` when ``notCheckable`` is set (the editor renders only this list
     # so far). No edit can change it, so it never sets ``unverified``; the editor may say it once. Additive.
     checksOff: list[str] = Field(default_factory=list)
     # Why no check can run what the run built, a limit of its kind and not a server

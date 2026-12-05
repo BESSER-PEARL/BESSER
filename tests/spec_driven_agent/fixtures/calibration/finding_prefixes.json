@@ -27,6 +27,7 @@
     "frontend build [": {"severity": "blocker"},
     "frontend contract:": {"severity": "blocker"},
     "frontend dependency:": {"severity": "warning"},
+    "javac [": {"severity": "blocker"},
     "kotlinc [": {"severity": "blocker"},
     "mapper config:": {"severity": "blocker"},
     "missing module:": {"severity": "blocker"},
@@ -46,6 +47,8 @@
     "requirement unsupported:": {"severity": "blocker"},
     "requirement unverified:": {"severity": "warning"},
     "requirement:": {"severity": "blocker"},
+    "rule unverified:": {"severity": "warning"},
+    "rule:": {"severity": "blocker"},
     "ruff:": {"severity": "warning", "note": "a blocker for rules F811, F821, F822 and F823; the '(+N more ... truncated)' note is style"},
     "runtime gate:": {"severity": "blocker"},
     "runtime unverified:": {"severity": "warning"},
@@ -67,7 +70,10 @@
     "tag:": {"not_a_finding": "a YAML tag write_diagnostics.py registers"},
     "error:": {"not_a_finding": "a compiler output line toolchain.py matches"},
     "constructibility probe:": {"not_a_finding": "a debug log line"},
+    "rule check:": {"not_a_finding": "a warning log line"},
     "could not be launched:": {"not_a_finding": "the reason inside a did-not-run note or a probe report"},
+    "javac could not be launched:": {"not_a_finding": "the reason inside an uncompiled-sources note"},
+    "javac did not run:": {"not_a_finding": "the reason inside an uncompiled-sources note"},
     "could not launch build:": {"not_a_finding": "the reason inside a 'validation unverified:' note"},
     "could not prepare the check:": {"not_a_finding": "the reason inside a 'screens: not run' note"},
     "it could not run:": {"not_a_finding": "the reason inside a did-not-run note"},
@@ -107,6 +113,7 @@
     "frontend build [": "a frontend check that needs the toolchain; v1 covers backend output only",
     "cargo [": "another stack",
     "kotlinc [": "another stack",
+    "javac [": "another stack",
     "api scenario:": "needs a test_api workflow the agent retained in Phase 2",
     "runtime gate:": "the Phase 3 exit gate, not part of the workspace sweep",
     "requirement:": "the requirements judge is an LLM; the corpus makes no model call",
@@ -121,7 +128,7 @@
     "seeded_mutations": [
       "action call:", "action contract:", "application startup:", "but it doesn't exist", "create contract:",
       "data contract:", "mapper config:", "missing module:", "model conformance:", "python contract:",
-      "read contract:", "ruff:", "syntax error in"
+      "read contract:", "ruff:", "rule:", "syntax error in"
     ]
   }
 }

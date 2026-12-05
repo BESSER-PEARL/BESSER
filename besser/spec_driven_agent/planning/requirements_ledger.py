@@ -745,8 +745,9 @@ _JUDGE_SYSTEM_PROMPT = (
     "really gives that outcome there. It may carry fix_attempt: what a repair agent, told "
     "the gap, observed when it ran the app (responses the app gave) and that it changed "
     "nothing. An observed response is evidence about the running app.\n"
-    "- Fill each verdict in the tool's field order: citations, note, counterexample, and the "
-    "status last, as the conclusion they support.\n"
+    "- Fill each verdict in the tool's field order: evidence, note, counterexample, inspection_paths, "
+    "status. The citations go in evidence, the only field read for them; the status comes last, as the "
+    "conclusion they support.\n"
     "Judge every requirement. Do not assume a framework enforces something "
     "the code does not show."
 )
@@ -811,7 +812,7 @@ _SUBMIT_VERDICTS_TOOL = {
                         # Last: a model writes the fields in this order, and a status written before the
                         # evidence and the note is a decision taken before the reasoning (b5 run 4, R5).
                         "status": {"type": "string", "enum": [*_STATUSES, INSTRUCTION_KIND],
-                                   "description": "Decided last, from the citations, note and counterexample above."},
+                                   "description": "Decided last, from the evidence, note and counterexample above."},
                     },
                     "required": ["id", "status"],
                 },
@@ -820,6 +821,11 @@ _SUBMIT_VERDICTS_TOOL = {
         "required": ["verdicts"],
     },
 }
+_VERDICT_FIELDS = frozenset(_SUBMIT_VERDICTS_TOOL["input_schema"]["properties"]["verdicts"]["items"]["properties"])
+# Implemented answers in one judgment, none cited, that make it a malformed reply worth the retry. b6 runs 1
+# and 3 answered implemented 16 times with no citation read, in replies as long as cited ones, after J6's
+# prompt called the evidence field "citations"; a single uncited answer is left to the focused re-judge.
+_UNCITED_JUDGMENT_MIN = 2
 
 
 def original_request(instructions: str) -> str:
@@ -1712,9 +1718,11 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
         use_planning_model=use_planning_model, can_call=can_call,
     )
     verdicts: dict[int, dict] = {}
+    unread: set[str] = set()
     for item in (payload or {}).get("verdicts") or []:
         if not isinstance(item, dict):
             continue
+        unread.update(str(key) for key in item if key not in _VERDICT_FIELDS)
         rid = _verdict_id(item.get("id"))
         if rid not in by_id:
             continue
@@ -1741,7 +1749,18 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
         counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
         if counterexample and status in ("partial", "missing"):
             verdicts[rid][COUNTEREXAMPLE] = counterexample
+    if unread:
+        logger.warning("Requirements ledger: the judge wrote verdict fields the tool does not have, not read: %s",
+                       ", ".join(sorted(unread)))
     return verdicts
+
+
+def _uncited_judgment(verdicts: dict[int, dict]) -> bool:
+    """Whether a judgment answers implemented for ``_UNCITED_JUDGMENT_MIN`` or more requirements and cites
+    no line, as :func:`verify_evidence` reads citations: a malformed reply, not that many separate misses."""
+    implemented = [item for item in verdicts.values() if item["status"] == "implemented"]
+    return (len(implemented) >= _UNCITED_JUDGMENT_MIN
+            and not any(_cited_lines(item["evidence"]) for item in implemented))
 
 
 def _parse_counterexample(value) -> dict | None:
@@ -1897,6 +1916,9 @@ def judge_coverage(requirements: list[dict], digest: str | None, llm_client, *,
         # instead of repeating the exact call that just failed or came back
         # empty. Bounded to _JUDGE_MAX_ATTEMPTS: every attempt is a full,
         # paid call carrying the whole digest.
+        # A judgment that cites none of its implemented answers is malformed and gets the same retry;
+        # it stands, and is checked like any other, when the retry returns nothing usable.
+        uncited: dict[int, dict] = {}
         for attempt in range(_JUDGE_MAX_ATTEMPTS):
             if can_call is not None and not can_call():
                 logger.warning("Requirements ledger: judge attempt %d/%d not sent (stopped or "
@@ -1904,14 +1926,23 @@ def judge_coverage(requirements: list[dict], digest: str | None, llm_client, *,
                 break
             verdicts = _judge_once(llm_client, prompt, by_id,
                                    use_planning_model=attempt == 0, can_call=can_call,
-                                   element_names=element_names)
-            if verdicts or attempt + 1 >= _JUDGE_MAX_ATTEMPTS:
+                                   element_names=element_names) or uncited
+            if attempt + 1 >= _JUDGE_MAX_ATTEMPTS or (verdicts and not _uncited_judgment(verdicts)):
                 break
-            logger.warning(
-                "Requirements ledger: the judge returned no usable verdict on "
-                "attempt %d/%d (model %s); retrying",
-                attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
-            )
+            if verdicts:
+                uncited = verdicts
+                logger.warning(
+                    "Requirements ledger: the judge answered implemented for %d requirements and cited none "
+                    "on attempt %d/%d (model %s); retrying",
+                    sum(item["status"] == "implemented" for item in verdicts.values()),
+                    attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
+                )
+            else:
+                logger.warning(
+                    "Requirements ledger: the judge returned no usable verdict on "
+                    "attempt %d/%d (model %s); retrying",
+                    attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
+                )
             time.sleep(_JUDGE_RETRY_BACKOFF_SECONDS)
     # Nothing usable came back at all, even after the retry above. That is a
     # failed check, not one unverified verdict per requirement, which would
@@ -2775,6 +2806,15 @@ def _locate_citation(path: str, raw_quote: str, files: dict[str, str], parsed: d
                       files, parsed, quote_cache, sqlite)
 
 
+def _cited_lines(evidence) -> list[tuple[str, str]]:
+    """A verdict's citations as ``(path, quote)``, without those that quote no line: an empty
+    citation is no citation, not one of absent code (r13-p81 R8)."""
+    citations = [(str(c.get("path") or ""), str(c.get("line") or "")[:_MAX_EVIDENCE_CHARS])
+                 for c in evidence if isinstance(c, dict)] if isinstance(evidence, list) else [
+        str(evidence or "")[:_MAX_EVIDENCE_CHARS].partition(":")[::2]]
+    return [(path, quote) for path, quote in citations if quote.replace("\\n", "").strip()]
+
+
 def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex | None = None) -> list[dict]:
     """Re-check every 'implemented' citation against the output tree.
 
@@ -2830,11 +2870,7 @@ def verify_evidence(verdicts: list[dict], output_dir: str, imports: ImportIndex 
             continue
         evidence = item.get("evidence")
         structured = isinstance(evidence, list)
-        citations = [(str(c.get("path") or ""), str(c.get("line") or "")[:_MAX_EVIDENCE_CHARS])
-                     for c in evidence if isinstance(c, dict)] if structured else [
-            (evidence or "")[:_MAX_EVIDENCE_CHARS].partition(":")[::2]]
-        # An empty citation is no citation, not one of absent code (r13-p81 R8).
-        citations = [(path, quote) for path, quote in citations if quote.replace("\\n", "").strip()]
+        citations = _cited_lines(evidence)
         located, reason = [], "" if citations else "no source line is cited"
         missing_file, role_failures = False, []
         for index, (path, raw_quote) in enumerate(citations, 1):

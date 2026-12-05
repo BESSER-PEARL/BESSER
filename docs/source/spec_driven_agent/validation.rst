@@ -1291,9 +1291,17 @@ the field existed has none, so a stored ``partial`` replays as ``unverified``. T
 report lists an unmet requirement with its counterexample (an older verdict with its
 note).
 
-The judge tool lists each verdict's ``status`` last, after the citations, the note and
-the counterexample, so the model writes its conclusion after its reasoning, and bounds
-the ``outcome`` to one observed result (300 characters). A ``partial`` that would block
+The judge tool lists each verdict's ``status`` last, after the ``evidence`` (its
+citations), the note and the counterexample, so the model writes its conclusion after
+its reasoning, and bounds the ``outcome`` to one observed result (300 characters). The
+prompt names these fields as the tool does. A judgment that answers ``implemented`` for
+two or more requirements and quotes no source line for any of them (a citation with a
+path and no line counts as none, as the check reads it) is a malformed reply: it gets the judge's
+one retry, on the primary model. When the retry returns nothing usable the first reply
+stands; either way the judgment kept is checked like any other, and an uncited
+``implemented`` is never verified. A
+verdict field the tool does not have is not read, and is named in a warning in the
+log. A ``partial`` that would block
 is one judgment: the focused re-judge, shown the gap it claims (``claimed_gap`` in its
 feedback), checks it once more on the same source, and the blocker stands only when the
 two agree (a second ``partial`` that shows a gap, or a ``missing``). A cited

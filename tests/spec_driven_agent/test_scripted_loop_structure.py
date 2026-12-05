@@ -224,9 +224,10 @@ def test_only_unverified_findings_start_no_repair_attempt(tmp_path, monkeypatch)
     agent, entry = _run(tmp_path, shelf_script(close_last_task=False), 4,
                         phase3_calls=[("read_file", {"path": "backend/routers/shelf_stats.py"})])
     assert entry["open"] == [TASKS[1]] and entry["blockers"] == []
-    # The open item, and the closed one no check confirmed: both listed, neither repaired.
-    assert [i.severity for i in agent.orchestrator._validation_issues
-            if i.message.startswith("task unverified:")] == ["warning", "warning"]
+    # The open item is listed, not repaired. The closed one was closed on the source a passing
+    # validate_app had just checked, so it is verified, not listed as closed with no check (J4).
+    assert [(i.severity, i.message.split(":", 2)[1]) for i in agent.orchestrator._validation_issues
+            if i.message.startswith("task unverified:")] == [("warning", " task 2 was not confirmed")]
     assert not agent.sent["phase3"]
 
 

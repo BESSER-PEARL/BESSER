@@ -179,6 +179,11 @@ def _checked(task: dict) -> str:
         return "unverified"  # The evidence could not be read: not verified.
 
 
+def _closes_on_word(task: dict) -> bool:
+    """An item with no check of its own: neither a verifier nor evidence, nor seeded unchecked."""
+    return task.get("verify") is None and task.get("evidence") is None and not task.get("unchecked")
+
+
 def _task_id(value) -> int | None:
     """A checklist id from model input (``1``, ``"1"``, ``1.0``), else None.
 
@@ -1124,6 +1129,10 @@ class ToolExecutor:
         self.app_validator = None  # supplied by the orchestrator; no arbitrary command input
         self.requirement_citer = None  # validate_app citations; supplied by the orchestrator
         self.api_tester = None
+        # The hash of the current source, supplied by the orchestrator, and the hashes a passing
+        # validate_app or test_api ran on: what credits an item closed on the model's word.
+        self.source_revision = None
+        self._passed_check_revisions: set[str] = set()
         self._per_write_diagnostics = per_write_diagnostics
         # Data contract from the domain model (id types, server-owned
         # fields). Every write_file/modify_file result carries the lint
@@ -1369,6 +1378,7 @@ class ToolExecutor:
                         task["written"].append(rel_path)
                     if deleted and rel_path not in task.setdefault("deleted", []):
                         task["deleted"].append(rel_path)
+        self.drop_stale_check_credits()
 
     def task_writes(self) -> dict[int, list[str]]:
         """Each item's recorded edits, for :meth:`restore_task_writes` after a rollback."""
@@ -1382,6 +1392,17 @@ class ToolExecutor:
                     task["written"] = list(marks[task["id"]])
                 else:
                     task.pop("written", None)
+
+    def check_credits(self) -> set[int]:
+        """The items the agent's own passing check verified, for :meth:`restore_check_credits`."""
+        return {t["id"] for t in self._tasks if t.get("check_credit")}
+
+    def restore_check_credits(self, marks: set[int]) -> None:
+        """Take back what a check of a tree a rollback discarded verified: that tree does not ship."""
+        for task in self._tasks:
+            if task.get("check_credit") and task["id"] not in marks:
+                task.pop("check_credit")
+                task["verification"] = "unverified"
 
     def reopen_unverifiable_tasks(self) -> list[int]:
         """Re-run verifiers on completed items and reopen those that now fail.
@@ -1418,7 +1439,7 @@ class ToolExecutor:
              **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit") if key in t}}
             for t in self._tasks
         ]
 
@@ -1455,7 +1476,7 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit") if key in item},
             })
         self._tasks = restored
 
@@ -1594,6 +1615,8 @@ class ToolExecutor:
         done: list[int] = []
         refused: list[dict] = []
         unknown: list[int] = []
+        unchecked: list[int] = []  # closed here on the model's word, with no passing check of this source
+        checked_revision: str | None = None  # hashed once, when a close on the model's word needs it
         by_id = {t["id"]: t for t in self._tasks}
 
         for task_id in ids:
@@ -1616,6 +1639,14 @@ class ToolExecutor:
                     refused.append({"id": task_id, "reason": reason})
                     continue
                 t["verification"] = _checked(t)
+            elif _closes_on_word(t):
+                if checked_revision is None:
+                    checked_revision = self._checked_source_revision() or ""
+                if checked_revision:
+                    # A passing check ran on this source: after the item's edits.
+                    t.update(verification="verified", check_credit=checked_revision)
+                else:
+                    unchecked.append(task_id)
             t["done"] = True
             t["blocked"] = False
             t.pop("blocked_reason", None)
@@ -1641,6 +1672,13 @@ class ToolExecutor:
             )
         if unknown:
             result["unknown_ids"] = unknown
+        if unchecked and self.source_revision is not None and (self.app_validator or self.api_tester):
+            # Said once per item: only a close changes an item from open to done.
+            result["check_needed"] = (
+                f"No passing check ran on the source as it is now, so item(s) {', '.join(map(str, unchecked))} "
+                "are closed with no check. Call validate_app or rerun a test_api workflow now: a pass marks "
+                "them verified. Without one, the run report lists them as closed with no check."
+            )
 
         if not done:
             # ``_result_status`` treats an outcome as an error ONLY when the
@@ -3830,6 +3868,7 @@ class ToolExecutor:
         self.command_app_files.update(
             files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
         self.shell_edits.after_command(sources)
+        self.drop_stale_check_credits()  # a command can edit the source as write_file does
         restored, not_restored = self._restore_guarded_records(records)
         if restored:
             extra["run_records_restored"] = restored
@@ -3981,6 +4020,8 @@ class ToolExecutor:
         result = self.app_validator()
         if cited is not None and isinstance(result, dict):
             result = {**result, "citations": cited}
+        if isinstance(result, dict) and result.get("verified") is True:
+            self._record_passing_check()
         if isinstance(result, dict) and result.get("blocker_count") == 0 and self._tasks:
             # The ids task_list(done) needs: without them the next turn was a task_list 'list' alone.
             # Not only on verified: a check this server never runs withholds that on every call.
@@ -3992,7 +4033,61 @@ class ToolExecutor:
     def _test_api(self, args: dict) -> dict:
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
-        return self.api_tester(args)
+        result = self.api_tester(args)
+        if isinstance(result, dict) and result.get("status") == "passed" and args.get("action", "run") == "run":
+            self._record_passing_check()
+        return result
+
+    def _checked_source_revision(self) -> str | None:
+        """The source as it is now when a passing validate_app or test_api ran on it, else None."""
+        if self.source_revision is None or not self._passed_check_revisions:
+            return None
+        try:
+            revision = self.source_revision()
+        except Exception:
+            logger.warning("Source revision unreadable; no check credited", exc_info=True)
+            return None
+        return revision if revision in self._passed_check_revisions else None
+
+    def _record_passing_check(self) -> None:
+        """Remember the source a passing check ran on, and verify every item already closed on the
+        model's word: the check ran after the edits it closed them on. Each credit holds that source."""
+        if self.source_revision is None:
+            return
+        try:
+            revision = self.source_revision()
+        except Exception:
+            logger.warning("Source revision unreadable; no check credited", exc_info=True)
+            return
+        self._passed_check_revisions.add(revision)
+        with self._autoclose_lock:
+            for task in self._tasks:
+                if (task["done"] and not task.get("dropped") and not task.get("blocked_reason")
+                        and _closes_on_word(task)
+                        and (task.get("check_credit") or task.get("verification", "unverified") == "unverified")):
+                    task.update(verification="verified", check_credit=revision)
+
+    def drop_stale_check_credits(self) -> list[int]:
+        """Take back each credit whose source changed after the check that gave it, when no passing check
+        ran on the source as it is now: the tree that ships was edited after its last check."""
+        credited = [t for t in self._tasks if t.get("check_credit")]
+        if not credited or self.source_revision is None:
+            return []
+        try:
+            revision = self.source_revision()
+        except Exception:
+            logger.warning("Source revision unreadable; check credits left as they are", exc_info=True)
+            return []
+        if revision in self._passed_check_revisions:
+            return []
+        dropped = []
+        with self._autoclose_lock:  # a batch's writes run in parallel
+            for task in credited:
+                if task.get("check_credit") not in (None, revision):
+                    task.pop("check_credit")
+                    task["verification"] = "unverified"
+                    dropped.append(task["id"])
+        return dropped
 
     # ------------------------------------------------------------------
     # Handler dispatch table

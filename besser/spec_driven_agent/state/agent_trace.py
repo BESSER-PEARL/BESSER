@@ -51,7 +51,13 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from besser.spec_driven_agent.state.record_seal import CHANGED_OUTSIDE, matches_seal, remove_sealed, write_sealed
+from besser.spec_driven_agent.state.record_seal import (
+    CHANGED_OUTSIDE,
+    matches_seal,
+    remove_sealed,
+    seal_lock,
+    write_sealed,
+)
 from besser.utilities.workspace_fs import (
     is_text,
     is_plain_entry,
@@ -272,6 +278,11 @@ class AttributionState:
         Raises :class:`AttributionStateError` when a state is there but cannot
         be trusted, rather than silently starting over.
         """
+        with seal_lock():
+            return cls._load(workspace, name)
+
+    @classmethod
+    def _load(cls, workspace: str, name: str) -> Optional["AttributionState"]:
         path = os.path.join(workspace, name)
         try:
             mode = os.lstat(path).st_mode

@@ -170,6 +170,117 @@ def test_a_rollback_restores_the_seal_of_the_records_it_restores(run):
     assert record_seal.changed_records(run) == [at.ATTRIBUTION_FILENAME]
 
 
+def _orchestrator(run):
+    from tests.spec_driven_agent.test_rollback_safety import _MockClient, _model
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+
+    return LLMOrchestrator(llm_client=_MockClient(), domain_model=_model(), output_dir=run)
+
+
+def test_a_rollback_after_a_resume_restores_the_seal_of_the_records_it_restores(run):
+    # The snapshot was taken by the process before the restart; the resumed one took none.
+    _write(run, "app/models.py", "a\n")
+    at.record_generated_files(run, ["app/models.py"], "django")
+    _orchestrator(run)._create_snapshot()
+    _write(run, "app/models.py", "a\nb\n")
+    at.record_generated_files(run, ["app/models.py"], "django")
+
+    assert _orchestrator(run)._restore_snapshot() is True
+    assert record_seal.changed_records(run) == []
+    assert at.AttributionState.load(run) is not None
+
+
+def test_a_forged_snapshot_stays_detected_after_a_resume(run):
+    # A command can rewrite the snapshot, and plant a seal for it there; neither is taken.
+    _write(run, "app/models.py", "a\n")
+    at.record_generated_files(run, ["app/models.py"], "django")
+    _orchestrator(run)._create_snapshot()
+    snapshot = os.path.join(run, ".besser_snapshot")
+    _forge_state(snapshot)
+    forged = open(os.path.join(snapshot, at.ATTRIBUTION_FILENAME), "rb").read()
+    planted = {name: {"sha256": record_seal._digest(forged), "trusted": True} for name in [at.ATTRIBUTION_FILENAME]}
+    _write(snapshot, "records.json", json.dumps(planted))
+    _write(snapshot, ".besser_snapshot.seal/records.json", json.dumps(planted))
+
+    assert _orchestrator(run)._restore_snapshot() is True
+    assert record_seal.changed_records(run) == [at.ATTRIBUTION_FILENAME]
+
+
+def test_an_unreadable_snapshot_seal_takes_every_restored_record_as_changed(run):
+    _write(run, "app/models.py", "a\n")
+    at.record_generated_files(run, ["app/models.py"], "django")
+    _orchestrator(run)._create_snapshot()
+    kept = os.path.join(record_seal.seal_dir(run), record_seal._SNAPSHOT_SEAL_FILENAME)
+    assert os.path.isfile(kept)
+    _write(record_seal.seal_dir(run), record_seal._SNAPSHOT_SEAL_FILENAME, "{not json")
+
+    assert _orchestrator(run)._restore_snapshot() is True
+    assert record_seal.changed_records(run) != []
+
+
+def test_after_an_unreadable_snapshot_seal_every_record_stays_sealed(run):
+    # An empty seal plus one later harness write is a seal of that record alone: the other
+    # records would no longer be checked, so a forged store would be read and shipped.
+    store_generator_output(run, "backend", {"backend/main.py": b"x\n"}, "9.9.9")
+    _write(run, "app/models.py", "a\n")
+    at.record_generated_files(run, ["app/models.py"], "django")
+    _orchestrator(run)._create_snapshot()
+    _write(record_seal.seal_dir(run), record_seal._SNAPSHOT_SEAL_FILENAME, "{not json")
+    assert _orchestrator(run)._restore_snapshot() is True
+
+    state = open(os.path.join(run, at.ATTRIBUTION_FILENAME), "rb").read()
+    record_seal.write_sealed(run, at.ATTRIBUTION_FILENAME, state)  # the harness writes one record again
+    _write(run, GENERATOR_OUTPUT_FILENAME, open(os.path.join(run, GENERATOR_OUTPUT_FILENAME)).read() + " ")
+
+    assert GENERATOR_OUTPUT_FILENAME in record_seal.changed_records(run)
+    with pytest.raises(GeneratorOutputError):
+        load_generator_output(run, "backend")
+
+
+def _two_harness_writes(run, name):
+    """Two versions of record ``name`` as the harness writes them."""
+    versions = []
+    for text in ("a\n", "a\nb\n"):
+        _write(run, "app/models.py", text)
+        at.record_generated_files(run, ["app/models.py"], "django")
+        store_generator_output(run, "backend", {"backend/main.py": text.encode()}, "9.9.9")
+        versions.append(open(os.path.join(run, name), "rb").read())
+    return versions
+
+
+@pytest.mark.parametrize("name, read", [
+    (at.ATTRIBUTION_FILENAME, lambda run: at.AttributionState.load(run)),
+    (GENERATOR_OUTPUT_FILENAME, lambda run: load_generator_output(run, "backend")),
+])
+def test_a_read_racing_a_harness_write_does_not_read_as_changed_outside(run, name, read):
+    # A judge or regenerate read in one thread, a generator call's write in another: the record
+    # read before the write and the seal read after it must not read as a command's change.
+    import threading
+    import time
+
+    versions = _two_harness_writes(run, name)
+    stop = threading.Event()
+
+    def harness_writes():
+        count = 0
+        while not stop.is_set():
+            count += 1
+            record_seal.write_sealed(run, name, versions[count % 2])
+            time.sleep(0)  # let the reader in: a writer that keeps the lock would only starve it
+
+    writer = threading.Thread(target=harness_writes)
+    writer.start()
+    deadline = time.monotonic() + 1
+    try:
+        for _ in range(200):
+            read(run)
+            if time.monotonic() > deadline:
+                break
+    finally:
+        stop.set()
+        writer.join()
+
+
 # -- the generator store -----------------------------------------------------------------
 
 

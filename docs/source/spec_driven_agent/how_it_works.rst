@@ -350,7 +350,10 @@ reading a trace and wondering why a run did what it did.
        same way. A history that can shrink gets the one recovery inference
        first. A request the provider refuses as too long gets the same one
        recovery; refused again, or with no history to shrink, customization
-       stops with ``context_window`` too, not as a provider error. In repair that recovery, and any compaction, keeps the
+       stops with ``context_window`` too, not as a provider error; a repair attempt
+       refused that way ends the repair with the same sentence ("the provider refused the
+       request as longer than the model's context window ..."), not as a provider
+       failure. In repair that recovery, and any compaction, keeps the
        attempt's instructions, findings, edit scope and toolchain commands,
        and replaces the pasted file bodies and workspace listings with
        references the model can re-read. When even the newest exchange holds
@@ -403,7 +406,10 @@ reading a trace and wondering why a run did what it did.
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
        confirmed, and so, in one line with their count and ids, are the items
-       closed with no check and no evidence.
+       closed with no check and no evidence. An item the agent closed on source
+       its own ``validate_app`` or ``test_api`` had just passed, or that such a
+       check passed after it closed, is verified and not in that line, unless
+       the agent edited the source afterwards and no check passed again.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for

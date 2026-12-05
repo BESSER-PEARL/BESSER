@@ -13,6 +13,10 @@ is sealed as found. It is *trusted* only when the seed's own seal trusted the
 same bytes: a store that came with an app from GitHub, or from a run whose
 workspace has expired, is checked against its model before a merge uses it.
 
+A snapshot copies the records; the seal it was taken with is kept beside the
+seal (``snapshot.json``), so a rollback, also in a process that resumed the run,
+restores the records and their seal together.
+
 A workspace without a seal (a push's copy of a run, a test) is not checked.
 """
 
@@ -32,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 SEAL_DIR_SUFFIX = ".seal"
 _SEAL_FILENAME = "records.json"
+# The seal as the last snapshot copied the records, kept for a rollback (also after a resume).
+_SNAPSHOT_SEAL_FILENAME = "snapshot.json"
 # The reason a reader gives for a record that differs from its seal.
 CHANGED_OUTSIDE = "changed outside BESSER"
 # The digest of a name that holds a link, a directory or a file that cannot be read.
@@ -166,21 +172,56 @@ def changed_records(workspace: str) -> list[str]:
                       if not isinstance(entry, dict) or entry.get("sha256") != _on_disk(workspace, name))
 
 
-def sealed_entries(workspace: str) -> Optional[dict]:
-    """A copy of the seal, for a snapshot that copies the records too; None without a seal."""
+def seal_lock() -> threading.RLock:
+    """Held by a reader across its read of a record and of the record's seal, so a harness
+    write between the two does not read as a change made outside the harness."""
+    return _LOCK
+
+
+def keep_snapshot_seal(workspace: str) -> None:
+    """Keep the seal as it is now, beside it, for a snapshot that copied the records. Kept on
+    disk so a rollback in a later process (a resumed run) restores it too."""
     with _LOCK:
         entries = _load(workspace)
-        return None if entries is None else json.loads(json.dumps(entries))
+        if entries is not None:
+            write_atomic_plain_bytes(os.path.join(seal_dir(workspace), _SNAPSHOT_SEAL_FILENAME),
+                                     json.dumps(entries, sort_keys=True).encode("utf-8"))
 
 
-def restore_entries(workspace: str, entries: Optional[dict]) -> None:
-    """Put back the seal :func:`sealed_entries` took, once its snapshot's records are restored.
-    A record changed in the snapshot then still differs from its seal."""
-    if entries is None:
-        return
+def restore_snapshot_seal(workspace: str) -> None:
+    """Put back the seal :func:`keep_snapshot_seal` kept, once its snapshot's records are
+    restored. A record changed in the snapshot then still differs from its seal; a kept seal
+    that cannot be read matches no record."""
     with _LOCK:
-        if _load(workspace) is not None:
-            _save(workspace, entries)
+        current = _load(workspace)
+        if current is None:
+            return
+        try:
+            with open(os.path.join(seal_dir(workspace), _SNAPSHOT_SEAL_FILENAME), "rb") as handle:
+                entries = json.loads(handle.read())
+        except FileNotFoundError:
+            logger.warning("The rollback of %s found no seal kept with its snapshot: every record "
+                           "the snapshot changed is taken as changed", workspace)
+            return
+        except (OSError, ValueError):
+            entries = None
+        if not isinstance(entries, dict):
+            logger.warning("The seal kept with the snapshot of %s is unreadable: every sealed record "
+                           "is taken as changed", workspace)
+            # Each name stays sealed with no digest: an empty seal would leave the records the
+            # harness does not write again unchecked once it writes one.
+            entries = dict.fromkeys(current)
+        _save(workspace, entries)
+
+
+def drop_snapshot_seal(workspace: str) -> None:
+    """Remove the seal kept with a snapshot, with the snapshot."""
+    try:
+        os.remove(os.path.join(seal_dir(workspace), _SNAPSHOT_SEAL_FILENAME))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("Could not remove the seal kept with the snapshot of %s: %s", workspace, exc)
 
 
 def remove_seal(workspace: str) -> None:

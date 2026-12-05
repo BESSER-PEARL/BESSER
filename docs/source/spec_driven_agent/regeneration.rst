@@ -418,7 +418,9 @@ Safety
   store, the line attribution or its start state, it keeps the sha256 of what
   it wrote beside the workspace, where the run's shell cannot write. A record a
   command changed, added or removed is refused by its readers; at packaging a
-  changed store is removed and a changed attribution ships no record.
+  changed store is removed and a changed attribution ships no record. A
+  snapshot keeps the seal it was taken with in the same place, so a rollback
+  restores the records with their seal, also in a run that was resumed.
 - **Between runs the line attribution is trusted like the code beside it.** A
   store that came with the app is used only once the base check above passes:
   its files must be what this BESSER generates for its diagram, so a forged one

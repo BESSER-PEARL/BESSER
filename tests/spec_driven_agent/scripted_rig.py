@@ -202,22 +202,34 @@ class CutInToolArguments(FakeAnthropic):
 
 
 class ContextOverflow(FakeAnthropic):
-    """The provider refuses Phase 2 requests as too long, from the ``after``-th on, ``times`` times."""
+    """The provider refuses the agent's requests in ``phase`` (``phase2``, or ``phase3`` for repair
+    turns) as too long, from that phase's ``after``-th request on, ``times`` times."""
 
-    def __init__(self, model: ScriptedModel, *, after: int, times: int):
+    def __init__(self, model: ScriptedAgent, *, after: int, times: int, phase: str = "phase2"):
         super().__init__(model, with_thinking=False)
-        self.after, self.times, self.refused = after, times, 0
+        self.after, self.times, self.phase, self.refused = after, times, phase, 0
+        self.seen = 0  # requests of ``phase`` so far, refused ones included
+
+    def _refusal(self, kwargs):
+        """The SDK over a 400 "prompt is too long" when this request is refused, else ``None``."""
+        names = [t["name"] for t in kwargs.get("tools") or []]
+        if self.model.classify(names) != "phase2" or self.model.phase() != self.phase:
+            return None
+        self.seen += 1
+        if self.seen <= self.after or self.refused >= self.times:
+            return None
+        self._record(kwargs, names)
+        self.refused += 1
+        return _wire(httpx.Response(400, json={"type": "error", "error": {
+            "type": "invalid_request_error", "message": "prompt is too long: 212000 tokens > 200000 maximum"}}))
 
     def _stream(self, **kwargs):
-        names = [t["name"] for t in kwargs.get("tools") or []]
-        phase2 = len(self.of("phase2"))
-        if self.model.classify(names) == "phase2" and phase2 >= self.after and self.refused < self.times:
-            self._record(kwargs, names)
-            self.refused += 1
-            refusal = httpx.Response(400, json={"type": "error", "error": {
-                "type": "invalid_request_error", "message": "prompt is too long: 212000 tokens > 200000 maximum"}})
-            return _wire(refusal).messages.stream(**kwargs)
-        return super()._stream(**kwargs)
+        refusal = self._refusal(kwargs)
+        return refusal.messages.stream(**kwargs) if refusal else super()._stream(**kwargs)
+
+    def _create(self, **kwargs):
+        refusal = self._refusal(kwargs)
+        return refusal.messages.create(**kwargs) if refusal else super()._create(**kwargs)
 
 
 class KillAt(FakeAnthropic):

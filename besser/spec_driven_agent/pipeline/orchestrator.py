@@ -560,6 +560,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the run trace is built from (state/trace_model.py).
         self.executor.on_generated = self._record_generator_output
         self.executor.api_tester = self._test_api
+        self.executor.source_revision = self._workspace_revision
         self._app_validation_cache: tuple[tuple, dict] | None = None
         self._api_scenarios: dict[str, dict] = {}
         # Workflows the agent retired as replaced (test_api action='retire'): no longer
@@ -661,8 +662,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # ``tool_calls_log`` length at the last snapshot (None: none taken by this process).
         self._snapshot_calls: int | None = None
         self._snapshot_task_writes: dict[int, list[str]] = {}
-        # The run record seal as the last snapshot copied its records (None: no seal, or no snapshot).
-        self._snapshot_seal: dict | None = None
+        self._snapshot_check_credits: set[int] = set()
         self.total_turns = 0
         # (loop key, succeeded) per non-readonly call. Success matters: counting
         # names alone flags a run of SUCCESSFUL edits as a loop.

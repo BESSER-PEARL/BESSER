@@ -9,6 +9,7 @@ end in the ``RunOutcome`` and ``done`` event that ``runs.rst`` documents for tha
   every attempt, Phase 2 stops on ``api_error`` and the run is ``failed`` (provider error);
 * a request the provider refuses as too long is compacted and sent once more; refused again,
   Phase 2 stops on ``context_window`` and the run is cut short (``completed_with_blockers``);
+  a repair request refused the same way ends the repair with the same detail, not as a provider failure;
 * three shell calls in a row refused for want of a sandbox stop Phase 2 on
   ``harness_unavailable``, and the run is ``failed``;
 * a worker killed mid-run leaves its checkpoint; the resume ends as the uncut run does.
@@ -198,6 +199,22 @@ def test_an_overflow_with_no_history_to_shrink_stops_on_the_context_window_witho
     assert run.outcome.detail == PROVIDER_WINDOW_REFUSAL and run.outcome.api_error == ""
     assert run.record["stopped_by"] == "context window"
     _ends(run, "completed_with_blockers", StopReason.CONTEXT_WINDOW, defect=False)
+
+
+def test_an_overflow_in_a_repair_attempt_ends_the_repair_with_the_window_refusal(runtime, monkeypatch):
+    """Phase 3's repair request refused as too long, then refused again after its history was
+    shortened: the repair ends with Phase 2's window detail, not "provider call failed". Only the
+    seeded defect gives Phase 3 a blocker to repair, so this case has no clean run."""
+    agent = ScriptedAgent("", script(True), TASKS)
+    transport = ContextOverflow(agent, after=0, times=99, phase="phase3")
+    run = run_through_runner(monkeypatch, runtime, agent, transport)
+
+    assert transport.refused == 2  # the repair request, then once more after its history was shortened
+    assert agent.sent["phase3"] == []  # no repair reply was ever served
+    assert run.outcome.interrupted_cause == PROVIDER_WINDOW_REFUSAL
+    assert run.outcome.phase3_exit.endswith(f"({PROVIDER_WINDOW_REFUSAL})")
+    assert run.outcome.api_error == ""
+    _ends(run, "completed_with_blockers", StopReason.COMPLETED, defect=True)
 
 
 # --- 3. Sandbox unavailable ------------------------------------------------------------------------------------

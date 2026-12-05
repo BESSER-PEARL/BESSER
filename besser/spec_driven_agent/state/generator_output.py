@@ -37,6 +37,7 @@ from besser.spec_driven_agent.state.record_seal import (
     is_trusted,
     matches_seal,
     remove_sealed,
+    seal_lock,
     write_sealed,
 )
 from besser.utilities.provenance import GENERATOR_OUTPUT_FILENAME
@@ -121,7 +122,9 @@ def load_generator_output(workspace: str, out_dir: str) -> Optional[GeneratorOut
     Raises :class:`GeneratorOutputError` for a store that is too large,
     malformed, belongs to another generator, or names a path outside ``out_dir``.
     """
-    data = _read_store(workspace)
+    with seal_lock():  # the store and its trust as one harness write left them
+        data = _read_store(workspace)
+        trusted = is_trusted(workspace, GENERATOR_OUTPUT_FILENAME)
     if data is None:
         return None
     if data.get("format") != _FORMAT:
@@ -149,7 +152,7 @@ def load_generator_output(workspace: str, out_dir: str) -> Optional[GeneratorOut
     except UnicodeEncodeError as exc:  # JSON may escape a lone surrogate: "\udc80"
         raise GeneratorOutputError("a stored file is not valid text") from exc
     return GeneratorOutput(out_dir, version, encoded, model if isinstance(model, dict) else None, frozenset(pending),
-                           is_trusted(workspace, GENERATOR_OUTPUT_FILENAME))
+                           trusted)
 
 
 def attach_model(workspace: str, model: dict) -> None:
@@ -195,6 +198,11 @@ def _read_store(workspace: str) -> Optional[dict]:
     """The store's JSON object, or None when there is none. Raises :class:`GeneratorOutputError`
     for a link, a store over ``MAX_STORED_BYTES`` (it may come from an imported repo), bad JSON,
     or a sealed store changed outside the harness."""
+    with seal_lock():
+        return _read_sealed_store(workspace)
+
+
+def _read_sealed_store(workspace: str) -> Optional[dict]:
     path = os.path.join(workspace, GENERATOR_OUTPUT_FILENAME)
     if not os.path.lexists(path):
         if not matches_seal(workspace, GENERATOR_OUTPUT_FILENAME, None):

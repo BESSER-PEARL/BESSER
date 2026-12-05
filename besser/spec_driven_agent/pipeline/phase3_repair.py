@@ -33,7 +33,12 @@ from besser.spec_driven_agent.agent.edit_apply import gutter_line
 from besser.spec_driven_agent.agent.history_eviction import (
     without_rejected_edit_drafts,
 )
-from besser.spec_driven_agent.errors import ContextBudgetExceeded, DeadlineReached, InvalidApiKeyError
+from besser.spec_driven_agent.errors import (
+    ContextBudgetExceeded,
+    ContextWindowExceeded,
+    DeadlineReached,
+    InvalidApiKeyError,
+)
 from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints,
@@ -46,6 +51,7 @@ from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
 from besser.spec_driven_agent.pipeline.constants import (
     FINISH_NOW_DETAIL,
+    PROVIDER_WINDOW_REFUSAL,
     _MAX_TOOLCHAIN_FIX_ITERATIONS,
     _PHASE3_CREATE_EVIDENCE_REMINDER,
     _PHASE3_FIX_CALLS,
@@ -63,7 +69,11 @@ from besser.spec_driven_agent.pipeline.constants import (
 )
 from besser.spec_driven_agent.pipeline.repair_scope import edit_scope, named_locations
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
-from besser.spec_driven_agent.state.record_seal import restore_entries, sealed_entries
+from besser.spec_driven_agent.state.record_seal import (
+    drop_snapshot_seal,
+    keep_snapshot_seal,
+    restore_snapshot_seal,
+)
 from besser.spec_driven_agent.state.tracing import (
     EVENT_EDIT_SCOPE,
     EVENT_PHASE_ENTER,
@@ -1481,6 +1491,13 @@ class Phase3RepairMixin:
                 self._phase3_interrupted = True
                 self._phase3_interrupt_detail = str(exc)
                 return edits
+            except ContextWindowExceeded as exc:
+                # Sent and refused as too long, also after the one recovery shortened the history:
+                # as in Phase 2, a retry cannot help, so it is not reported as a provider failure.
+                logger.warning("Phase 3: fix turn %d refused as too long: %s", turn, exc)
+                self._phase3_interrupted = True
+                self._phase3_interrupt_detail = PROVIDER_WINDOW_REFUSAL
+                return edits
             except Exception as exc:
                 # Surface the failure instead of silently exiting the fix
                 # loop — callers and logs need to see why validation bailed.
@@ -1816,8 +1833,9 @@ class Phase3RepairMixin:
             # The calls whose edits the snapshot holds; a restore discards the later ones.
             self._snapshot_calls = len(self.tool_calls_log)
             self._snapshot_task_writes = self.executor.task_writes()
+            self._snapshot_check_credits = self.executor.check_credits()
             # The snapshot copied the sealed records: a restore puts their seal back with them.
-            self._snapshot_seal = sealed_entries(self.output_dir)
+            keep_snapshot_seal(self.output_dir)
             logger.info("Snapshot created at %s", snapshot_path)
             return True
         except Exception as e:
@@ -1891,11 +1909,12 @@ class Phase3RepairMixin:
 
         self._carry_over_ignored_dirs(discard_path)
         shutil.rmtree(discard_path, ignore_errors=True)
-        restore_entries(self.output_dir, self._snapshot_seal)
+        restore_snapshot_seal(self.output_dir)
         if self._snapshot_calls is not None:
             for call in self.tool_calls_log[self._snapshot_calls:]:
                 call["rolled_back"] = True
             self.executor.restore_task_writes(self._snapshot_task_writes)
+            self.executor.restore_check_credits(self._snapshot_check_credits)
         logger.info("Restored from snapshot")
         return True
 
@@ -1921,6 +1940,7 @@ class Phase3RepairMixin:
 
     def _remove_snapshot(self) -> None:
         """Clean up the snapshot directory (and any staging left by a failure)."""
+        drop_snapshot_seal(self.output_dir)
         for name in (_SNAPSHOT_DIR, _SNAPSHOT_STAGING_DIR):
             path = os.path.join(self.output_dir, name)
             if os.path.isdir(path):

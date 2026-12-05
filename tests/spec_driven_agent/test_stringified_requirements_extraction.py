@@ -127,3 +127,35 @@ def test_a_first_extraction_inside_the_sweep_that_fails_is_reported_once(orch, m
     assert len(calls) == 2
     assert any(REQUIREMENTS_NOT_EXTRACTED in str(getattr(i, "message", i)) for i in issues)
     assert not _ledger_notes(issues)
+
+
+@pytest.mark.parametrize("attempts_before_sweep, replies, ledger_at_end", [
+    (1, [list(EXPECTED)], True),         # e0 run 3 as recorded: one failed attempt in Phase 2, the sweep's answers
+    (1, [None], False),                  # the same, but the sweep's attempt fails too: the warning counts it
+    (0, [None, list(EXPECTED)], True),   # the same replies today: Phase 2 asks again and plans with the ledger
+    (0, [None, None], False),            # both attempts fail: the warning stays, with the final count
+], ids=["e0-run-3", "sweep-attempt-fails", "phase-2-recovers", "both-fail"])
+def test_the_skipped_ledger_warning_reflects_the_final_state(orch, monkeypatch, attempts_before_sweep, replies,
+                                                             ledger_at_end):
+    """J5 (a). E0 run 3 (kept-e0, 1cc9eca49) recorded a failed extraction in Phase 2, then in Phase 3 an
+    extraction of 16 requirements, the judge and a rejudge, yet its findings said the ledger "did not
+    run (1 extraction attempt(s) ...)". The warning must be written exactly when the sweep ends with no
+    ledger, and count every attempt made."""
+    orch._requirement_extraction_attempts = attempts_before_sweep
+    calls = _extractions(monkeypatch, *replies)
+    judged = []
+    monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, *_a, **_k: judged.append(requirements) or [
+        dict(item, status="missing") for item in requirements])
+
+    if not attempts_before_sweep:
+        orch._planner_instructions(REQUEST)
+    notes = _ledger_notes(orch._collect_validation_issues())
+
+    assert len(calls) == len(replies)
+    assert orch._requirement_extraction_attempts == attempts_before_sweep + len(replies)
+    if ledger_at_end:
+        assert orch._requirements == EXPECTED
+        assert judged and not notes
+    else:
+        assert orch._requirements is None
+        assert len(notes) == 1 and f"({attempts_before_sweep + len(replies)} extraction attempt(s)" in notes[0]

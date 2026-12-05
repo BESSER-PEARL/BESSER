@@ -209,7 +209,17 @@ item. The earlier ``action=...`` shape (``list``, ``done``, ``add``, ``drop``,
 ``blocked``, ``mixed``) is still accepted. ``done`` runs an attached verifier
 and refuses the item while it fails; a verifier exception is a failed check,
 not success. An item without a verifier closes on the model's word, with no
-code to quote.
+code to quote. Such an item is verified by the agent's own passing check of the
+source it closed it on: a ``validate_app`` that returned ``verified: true`` or a
+``test_api`` workflow that passed, run on that source before the close or at any
+time after it. When none has, the ``done`` result carries ``check_needed``, once
+per item, asking for one; the close is not refused, and an item still unchecked
+at the end is reported as closed with no check. A later edit by the agent
+(``write_file``, ``modify_file``, ``delete_file`` or ``run_command``) that leaves
+a source no check passed makes such an item unverified again, until the next
+passing check. The harness's own writes (run instructions, deployment files) do
+not. When Phase 3 restores an earlier tree, what a check of the discarded tree
+verified is unverified again.
 
 After every successful edit the harness re-runs the verifiers and closes the
 items whose check now passes. Nothing else closes an item: an edit to a file

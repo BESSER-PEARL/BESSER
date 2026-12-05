@@ -43,6 +43,7 @@ from besser.spec_driven_agent.planning.model_rules import DROPPED
 from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest, route_serves
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
 from besser.spec_driven_agent.pipeline.constants import (
+    FINISH_NOW_DETAIL,
     _MAX_TOOLCHAIN_FIX_ITERATIONS,
     _PHASE3_CREATE_EVIDENCE_REMINDER,
     _PHASE3_FIX_CALLS,
@@ -373,6 +374,8 @@ class Phase3RepairMixin:
 
         Best-effort: a failing listener never stops the repair loop.
         """
+        # A round settles checklist items from the current tree.
+        self._report_checklist()
         if not self.on_findings:
             return
         try:
@@ -465,6 +468,11 @@ class Phase3RepairMixin:
                 "Phase 3: auto_fix_issues=False — issues recorded, no LLM fix loop."
             )
             self._phase3_exit_reason = "auto-fix disabled"
+            return
+        # The user asked the run to stop working: its findings are reported, not repaired.
+        if self._phase2_stop_detail == FINISH_NOW_DETAIL:
+            logger.info("Phase 3: %s - issues recorded, no LLM fix loop.", FINISH_NOW_DETAIL)
+            self._phase3_exit_reason = FINISH_NOW_DETAIL
             return
 
         # Auto-fix only consumes BLOCKER issues. Style notes (truncation
@@ -1178,9 +1186,11 @@ class Phase3RepairMixin:
                  if all(named.values()) else None)
         self.executor.set_edit_scope(scope)
         self._trace.write(EVENT_EDIT_SCOPE, allowed=sorted(scope) if scope is not None else None)
+        self._fixing_blockers = True
         try:
             return self._phase3_fix_turns(blockers, is_first_attempt, named, scope)
         finally:
+            self._fixing_blockers = False
             self.executor.set_edit_scope(None)
 
     def _phase3_fix_turns(self, blockers: list[ValidationIssue], is_first_attempt: bool,
@@ -1303,11 +1313,13 @@ class Phase3RepairMixin:
             )
             prompt_parts.extend(excerpts)
 
+        setup_only = all(issue.message.startswith("verification setup:") for issue in blockers)
         prompt_parts.append("")
         prompt_parts.append(
             "Resolve authorized dependency setup by installing with run_command, then "
-            "validate_app; resolve missing evidence using current exact citations"
-            + (" or test_api" if self._test_api_offered else "") + ". Do not manufacture source changes to "
+            "validate_app" + ("" if setup_only else "; resolve missing evidence using current exact citations"
+                              + (" or test_api" if self._test_api_offered else ""))
+            + ". Do not manufacture source changes to "
             "satisfy bookkeeping; make an edit only if behavior is actually missing. "
             "The harness will recheck evidence when this attempt ends."
             if verification_only else
@@ -1318,6 +1330,8 @@ class Phase3RepairMixin:
             "is fine, but you are not done until defects are repaired and verified. "
             "An evidence/citation error alone does not justify changing correct code."
         )
+        prompt_parts.append("Act only on the blockers listed above; once validate_app reports no blocker, "
+                            "end this attempt.")
         if scope is not None:
             listed = sorted(scope)
             shown = listed[:_FIX_PROMPT_MAX_SCOPE_FILES]

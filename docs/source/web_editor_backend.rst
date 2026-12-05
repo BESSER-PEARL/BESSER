@@ -134,6 +134,11 @@ schema per diagram type is the `UML v4 wire shape
 <https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__ document (``docs/source/migrations/uml-v4-shape.md`` in the
 repository). The converters read only this shape.
 
+The shape also carries optional editor state that the backend ignores: a node,
+an edge or the whole model can hold ``locked: true`` (an element or a diagram
+the editor keeps read-only). The converters neither read nor emit it. See
+:doc:`migrations/uml-v4`.
+
 A diagram in the **legacy v3** editor format
 (``{"version": "3.x", "elements": {...}, "relationships": {...}}``) is refused
 with **HTTP 400**, because converting it would silently produce an empty model.
@@ -582,13 +587,13 @@ have no safe place for one and are returned unchanged.
 Spec-Driven Agent
 ^^^^^^^^^^^^^^^^^
 
-Twelve endpoints under ``/spec-driven/*`` back the
+Fourteen endpoints under ``/spec-driven/*`` back the
 :doc:`Spec-Driven Agent <spec_driven_agent/index>` -- the hybrid pipeline that
 runs a deterministic generator, lets an LLM customise its output, then validates
 and repairs the result: ``generate``, ``preview``, ``config``,
 ``runs/{run_id}``, ``runs/{run_id}/events``, ``runs/{run_id}/events.json``,
-``resume/{run_id}``, ``cancel/{run_id}``, ``download/{run_id}``,
-``push-to-github``, ``import-github-run`` and ``import-generated-code``.
+``resume/{run_id}``, ``cancel/{run_id}``, ``finish/{run_id}``, ``download/{run_id}``,
+``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``.
 
 They are documented once, with the agent, rather than twice: see
 :doc:`spec_driven_agent/api` for the endpoint table, the request contract, the
@@ -1431,3 +1436,8 @@ For the full-stack experience with Docker:
 .. code-block:: bash
 
    docker-compose up --build
+
+.. toctree::
+   :hidden:
+
+   migrations/uml-v4

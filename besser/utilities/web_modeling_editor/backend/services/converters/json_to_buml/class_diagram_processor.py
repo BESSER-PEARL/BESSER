@@ -118,6 +118,8 @@ def _build_type_lookup(domain_model: DomainModel) -> dict[str, Union[Class, Enum
 
 def _resolve_type(type_name: str, type_lookup: dict[str, Union[Class, Enumeration]]) -> Type:
     """Resolve a type name to a metamodel type object."""
+    if not isinstance(type_name, str):
+        raise ConversionError(f"Invalid type {type_name!r}: a type must be given as a string.")
     resolved = type_lookup.get(type_name)
     if resolved is not None:
         return resolved
@@ -139,6 +141,16 @@ def _rows(data: dict, key: str, owner: str) -> list[dict]:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ConversionError(f"'{key}' of '{owner}' must be a list of objects.")
     return rows
+
+
+def _text_field(row: dict, key: str, owner: str) -> str:
+    """``row[key]`` as a string: absent / null is empty, any other non-string is a ``ConversionError``."""
+    value = row.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConversionError(f"'{key}' of a row of '{owner}' must be a string.")
+    return value
 
 
 def _class_v4_kind(node: dict) -> str:
@@ -180,7 +192,8 @@ def _process_enumerations(
         # Comments are top-level ``comment`` nodes in v4 (``Comments`` is
         # the legacy spelling); the body text lives on ``data.name``.
         if node_type in COMMENT_NODE_TYPES:
-            comment_text = (data.get("name") or "").strip()
+            comment_text = data.get("name")
+            comment_text = comment_text.strip() if isinstance(comment_text, str) else ""
             comment_elements[node_id] = comment_text
             continue
 
@@ -304,7 +317,7 @@ def _process_classes(
             # inline parsing is no longer needed at this layer; the
             # editor migrator normalises it.
             visibility = attr.get("visibility", "public")
-            name = (attr.get("name") or "").strip()
+            name = _text_field(attr, "name", class_name).strip()
             attr_type = attr.get("attributeType")
             if attr_type is None:
                 # Legacy fallback: parse from name string. Mirrors what the
@@ -312,7 +325,7 @@ def _process_classes(
                 # warning-free path for callers that already produce v4
                 # rows without ``attributeType``.
                 visibility, name, attr_type = parse_attribute(
-                    attr.get("name", ""), domain_model, type_lookup=type_lookup,
+                    _text_field(attr, "name", class_name), domain_model, type_lookup=type_lookup,
                 )
             is_optional = attr.get("isOptional", False)
             is_id = attr.get("isId", False)
@@ -341,7 +354,7 @@ def _process_classes(
 
         for method in _rows(data, "methods", class_name):
             visibility, name, parameters, return_type = parse_method(
-                method.get("name", ""), domain_model, type_lookup=type_lookup,
+                _text_field(method, "name", class_name), domain_model, type_lookup=type_lookup,
             )
 
             # v4 method rows carry structured fields written by the React
@@ -716,6 +729,9 @@ def _process_relationships(
                     f"Inheritance cycle: '{source_class.name}' cannot inherit from "
                     f"'{target_class.name}', which already inherits from it."
                 )
+            if any(g.general is target_class and g.specific is source_class
+                   for g in domain_model.generalizations):
+                continue  # the same inheritance drawn twice is one generalization
             generalization = Generalization(
                 general=target_class, specific=source_class,
                 timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
@@ -825,6 +841,8 @@ def _ocl_box_to_full_text(
     raw = ocl_row.get("expression") or ocl_row.get("constraint")
     if not raw:
         return None
+    if not isinstance(raw, str):
+        raise ConversionError("An OCL constraint 'expression' must be a string.")
 
     def reject(code: str, reason: str) -> None:
         warnings.append(reason)
@@ -1165,7 +1183,8 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
                 linked_node = nodes_by_id.get(linked_node_id)
                 if not linked_node:
                     continue
-                element_name = node_data(linked_node).get("name", "").strip()
+                linked_name = node_data(linked_node).get("name")
+                element_name = linked_name.strip() if isinstance(linked_name, str) else ""
                 type_obj = type_lookup.get(element_name)
                 if isinstance(type_obj, Class):
                     if not type_obj.metadata:

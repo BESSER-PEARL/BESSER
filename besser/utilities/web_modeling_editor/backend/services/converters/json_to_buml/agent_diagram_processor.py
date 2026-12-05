@@ -172,7 +172,8 @@ def _build_body_from_action_elements(body_name, action_element_ids, elements,
             continue
 
         action_type = _resolve_action_type(element)
-        content = element.get("name", "")
+        content = element.get("name")
+        content = content if isinstance(content, str) else ""
 
         if action_type == "TextReplyAction":
             msg = sanitize_text(content)
@@ -318,7 +319,8 @@ def _build_body_from_action_elements(body_name, action_element_ids, elements,
             action_added = True
 
         elif action_type == "WebSocketReplyOptionsAction":
-            opts_raw = element.get("ws_options", "")
+            opts_raw = element.get("ws_options")
+            opts_raw = opts_raw if isinstance(opts_raw, str) else ""
             options = [o.strip() for o in opts_raw.split('\n') if o.strip()]
             options_label = (element.get("ws_options_label") or "").strip() or None
             body.add_action(WebSocketReplyOptions(options=options, label=options_label))
@@ -849,9 +851,12 @@ def process_agent_diagram(json_data, warnings: Optional[list] = None):
             )
             # The LLM is referenced by name; an empty value means "resolve the
             # agent default at codegen time".
-            rag_llm_name = sanitize_text((element.get("llm_name") or element.get("llm") or "").strip()) or ""
+            rag_llm_raw = element.get("llm_name") or element.get("llm") or ""
+            rag_llm_name = sanitize_text(rag_llm_raw.strip()) if isinstance(rag_llm_raw, str) else ""
             rag_llm_prompt_raw = element.get("llm_prompt") or element.get("llmPrompt") or ""
-            rag_llm_prompt = sanitize_text(rag_llm_prompt_raw.strip()) or None
+            rag_llm_prompt = (
+                sanitize_text(rag_llm_prompt_raw.strip()) if isinstance(rag_llm_prompt_raw, str) else ""
+            ) or None
             raw_k = element.get("k")
             try:
                 rag_k = int(raw_k) if raw_k is not None else 4

@@ -42,7 +42,9 @@ Models
 - ``ANTHROPIC_API_KEY`` (or ``ANTHROPIC_AUTH_TOKEN``), ``OPENAI_API_KEY``,
   ``MISTRAL_API_KEY``, ``NEBIUS_API_KEY`` -- The key a :doc:`Python library run
   <usage>` uses when it passes none. The web backend never reads them for a
-  run: it requires the key in the request.
+  run: it requires the key in the request, and builds the run's client with
+  ``create_llm_client(..., env_key_fallback=False)``, so a run that reaches the
+  worker without a key fails with ``INVALID_KEY`` instead of using the server's.
 
 Keyless tiers
 -------------
@@ -89,6 +91,13 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   half-finished configuration. Because the tier spends the deployment's own
   credits, pair it with a hard spend cap on the provider account — that limit
   holds even if the link is shared further than intended.
+- ``BESSER_PUBLIC_RUN_ID_SECRET`` -- Key of the public id that a run's
+  download, GitHub push and run trace name it by instead of its run id (see
+  :ref:`spec-driven-run-access`). Set the same value on the backend and the
+  worker, and keep it: a changed key gives a run a new public id, so a resume
+  or a push after the change names it differently. Unset, a fixed key is used;
+  the public id still cannot be turned back into the run id, since the run id
+  is random.
 - ``BESSER_PILOT_LLM_MODEL`` -- Keyless model that sessions opened with a
   research-study link start on. It must be one of the free-tier models the
   server offers, or it is ignored; unset, those sessions get the ordinary
@@ -126,6 +135,23 @@ See :doc:`runs` for how the caps are enforced.
 - ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (10) -- Runs in flight before new requests
   get a ``429``. Starting or resuming a run that is already in flight answers
   ``409``.
+- ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` (2) -- Runs one client may have
+  in flight, on every tier (your own key included); one more start or resume
+  gets a ``429``. A client is an IPv4 address or an IPv6 ``/64``. **Off unless**
+  ``BESSER_TRUSTED_PROXIES`` is set: behind a proxy the backend does not know,
+  every user arrives from the proxy's address, and a cap on that address would
+  turn the whole site away.
+- ``BESSER_TRUSTED_PROXIES`` (unset) -- Comma-separated IP addresses or CIDR
+  networks of the reverse proxies in front of the backend, as the backend sees
+  their connections (for a container, usually the Docker bridge gateway, not
+  the host's own address). For a request from one of them, the client is the
+  rightmost ``X-Forwarded-For`` entry that is not a trusted proxy; a request from
+  any other address is counted by that address, and its ``X-Forwarded-For`` is
+  ignored. A connection with no peer address (a Unix socket) is not counted,
+  and a warning is logged. One entry that is not an address trusts none (a warning is logged)
+  and leaves the per-client cap off. uvicorn applies its own forwarded-header
+  rule first (``FORWARDED_ALLOW_IPS``, default ``127.0.0.1``): a request it has
+  already rewritten counts by the address it found.
 - ``BESSER_LLM_CALL_TIMEOUT_SECONDS`` (300) -- Per-request SDK timeout, so a
   stalled provider call cannot hang a turn indefinitely. Inside a run a call
   gets the run's time left when that is less (see :doc:`runs`).
@@ -171,10 +197,11 @@ Feature flags
   starts in the background stops when it returns; ``0`` gives every command
   its own sandbox. See :ref:`spec-driven-shell-tools`.
 - ``BESSER_LLM_SHELL_NETWORK`` (**auto**) -- The network of a run's shell
-  session. ``private``: a network namespace per session through ``pasta``
+  session and of the installs the harness runs itself (frontend install, an
+  edit run's backend install, the pip dependency check). ``private``: a network namespace per session through ``pasta``
   (passt), with outbound access only, so ``localhost`` is the run's own and
   the worker's ports and other runs are unreachable; when ``pasta`` or
-  ``/dev/net/tun`` is missing, every command is refused. ``shared``: the
+  ``/dev/net/tun`` is missing, every command and install is refused. ``shared``: the
   worker's own network namespace. ``auto``: ``private`` when a start-up
   selftest passes, otherwise ``shared`` with one logged warning. Any other
   value logs a warning and means ``auto``.

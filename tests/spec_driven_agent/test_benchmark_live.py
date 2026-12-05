@@ -1,6 +1,8 @@
 """The --live plumbing of the benchmark, with the scripted provider fixtures standing in for the provider. No network."""
 import io
 import json
+import shutil
+import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
@@ -9,6 +11,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 pytest.importorskip("sqlalchemy")
 
+import besser.spec_driven_agent.pipeline.orchestrator as orchestrator_module  # noqa: E402
 from besser.spec_driven_agent.validation.issues import ValidationIssue  # noqa: E402
 from tests.spec_driven_agent.run_transport import claude_run_client  # noqa: E402
 from tests.spec_driven_agent.scripted_rig import MODEL_ID, ScriptedAgent  # noqa: E402
@@ -23,6 +26,13 @@ FIELDS = {"task", "provider", "model", "repetition", "accepted", "outcome", "pha
           "compactions", "context_window_recoveries", "repair_attempts", "input_tokens", "output_tokens",
           "cache_read_tokens", "cache_creation_tokens", "cost_usd", "cost_basis", "git_revision", "git_dirty",
           "variant", "phase2_stop", "blocker_count", "warning_count"}
+# The stamp: what a row was measured on, and the run facts a later change is checked against.
+STAMP = {"git_revision", "git_dirty", "served_models", "price_table_sha256", "model_hops", "phase3_seconds",
+         "cache_read_ratio", "gap_analysis", "checklist_size"}
+# A committed tree, so the summary is printed; the dirty-row refusal has its own test.
+CLEAN = {"git_revision": "0" * 40, "git_dirty": False}
+# The real stamp, kept before the autouse fixture below replaces it in every test.
+REAL_REVISION = bench.harness_revision
 
 
 class Scripted:
@@ -49,6 +59,12 @@ def run_main(argv, factory):
     return code, out.getvalue(), err.getvalue()
 
 
+@pytest.fixture(autouse=True)
+def committed_tree(monkeypatch):
+    """Rows stamped as from a committed tree, whatever the state of this checkout."""
+    monkeypatch.setattr(bench, "harness_revision", lambda: dict(CLEAN))
+
+
 @pytest.fixture(scope="module")
 def session(tmp_path_factory):
     """Three runs asked for; the scripted run costs about $0.025, so the total cap admits two at $0.30 each.
@@ -58,6 +74,7 @@ def session(tmp_path_factory):
     """
     mp = pytest.MonkeyPatch()
     mp.setenv("ANTHROPIC_API_KEY", SECRET)
+    mp.setattr(bench, "harness_revision", lambda: dict(CLEAN))
     factory, out_file = Scripted(), tmp_path_factory.mktemp("live") / "runs.jsonl"
     try:
         code, out, err = run_main(["--live", "--repeat", "3", "--max-usd-per-run", str(PER_RUN_USD),
@@ -80,7 +97,7 @@ def test_budget_hard_stop_does_not_start_a_third_run(session):
 
 def test_jsonl_schema(session):
     for number, record in enumerate(session["records"], 1):
-        assert FIELDS <= set(record), FIELDS - set(record)
+        assert FIELDS | STAMP <= set(record), (FIELDS | STAMP) - set(record)
         assert record["task"] == "shelf" and record["provider"] == "anthropic" and record["repetition"] == number
         assert record["accepted"] is True and "scorer_diagnostics" not in record
         # The scripted runs skip the requirements ledger, so the product's rules call them unverified.
@@ -91,8 +108,16 @@ def test_jsonl_schema(session):
         assert record["cost_usd"] > 0 and record["cost_basis"] == "estimated"
         assert record["wall_seconds"] > 0 and record["first_progress_seconds"] is not None
         assert record["tool_seconds"] > 0
-        assert record["git_revision"] is None or len(record["git_revision"]) == 40
-        assert isinstance(record["git_dirty"], (bool, type(None)))
+        # The row carries harness_revision's stamp; the real function has its own tests below.
+        assert record["git_revision"] == CLEAN["git_revision"] and record["git_dirty"] is False
+        # The planning model serves the gap analysis, the run's model the loop.
+        assert MODEL_ID in record["served_models"] and record["model_hops"] == []
+        assert record["price_table_sha256"].startswith("sha256:")
+        assert record["phase3_seconds"] > 0 and record["phase3_seconds"] < record["wall_seconds"]
+        assert 0 < record["cache_read_ratio"] < 1
+        # The scripted planner returns the two TASKS; the harness adds one item per route the task names
+        # (/book/stats/, /shelf/stats/, /shelf/totals/).
+        assert record["gap_analysis"] == "tasks" and record["checklist_size"] == len(TASKS) + 3
 
 
 def test_summary_table(session):
@@ -100,6 +125,75 @@ def test_summary_table(session):
     assert lines[0].split() == ["variant", "task", "model", "accepted", "clean", "wall", "median", "(min-max)", "s",
                                 "mean", "cost", "$", "accepted", "per", "$"]
     assert lines[1].split()[:2] == ["default", "shelf"] and lines[1].split()[3:5] == ["2/2", "0/2"]
+
+
+@pytest.mark.parametrize("stamp", [{"git_revision": "0" * 40, "git_dirty": True},
+                                   {"git_revision": None, "git_dirty": None}])
+def test_no_headline_from_a_row_off_a_committed_tree(monkeypatch, tmp_path, stamp):
+    """A row from a dirty or unknown tree is still written, but the summary table is withheld."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+    monkeypatch.setattr(bench, "harness_revision", lambda: dict(stamp))
+    out_file = tmp_path / "runs.jsonl"
+    code, out, err = run_main(["--live", "--max-turns", str(MAX_TURNS), "--out", str(out_file)], Scripted())
+    [record] = _records(out_file)
+    assert code == 0 and record["git_dirty"] is stamp["git_dirty"] and record["accepted"] is True
+    assert out == "" and "no summary" in err and "1 of 1" in err
+
+
+def test_harness_revision_reads_the_sha_and_a_dirty_tree(monkeypatch, tmp_path):
+    """The real stamp, on a scratch repository: clean after a commit, dirty once a file changes.
+
+    The refusal above trusts this stamp; a ``harness_revision`` that always said "clean" would let a dirty
+    tree print a headline.
+    """
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=tmp_path,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    git("init", "-q")
+    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-q", "-m", "a")
+    # harness_revision runs git in parents[3] of the module, the repository root.
+    monkeypatch.setattr(bench, "__file__", str(tmp_path / "tests" / "spec_driven_agent" / "scripts" / "bench.py"))
+    assert REAL_REVISION() == {"git_revision": git("rev-parse", "HEAD"), "git_dirty": False}
+    (tmp_path / "a.txt").write_text("b", encoding="utf-8")
+    stamp = REAL_REVISION()
+    assert stamp["git_dirty"] is True and "1 of 1" in bench.headline_refusal([stamp])
+
+
+def test_harness_revision_without_git_is_an_unknown_tree(monkeypatch):
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(bench.subprocess, "run", no_git)
+    stamp = REAL_REVISION()
+    assert stamp == {"git_revision": None, "git_dirty": None} and "1 of 1" in bench.headline_refusal([stamp])
+
+
+@pytest.mark.parametrize("planned, kind", [(None, "failed"), ([], "empty")])
+def test_gap_analysis_kind_keeps_failed_apart_from_empty(monkeypatch, planned, kind):
+    """None (the analysis failed) and [] (the scaffold suffices) are different results, and the row says which."""
+    monkeypatch.setattr(orchestrator_module, "analyze_gaps_via_llm", lambda **_: planned)
+    factory = Scripted()
+    record = bench.live_run("shelf", "anthropic", MODEL_ID, 1, key=SECRET, max_usd=PER_RUN_USD, max_turns=MAX_TURNS,
+                            timeout_seconds=None, client_factory=factory, after_build=factory.after_build)
+    # The harness's three route items still keep Phase 2 running, so the checklist holds them alone.
+    assert record["gap_analysis"] == kind and record["checklist_size"] == 3
+
+
+def test_a_failed_run_still_carries_the_stamp_columns(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+
+    def failing(provider, api_key, model):
+        raise RuntimeError("no client")
+    out_file = tmp_path / "runs.jsonl"
+    run_main(["--live", "--out", str(out_file)], failing)
+    [record] = _records(out_file)
+    assert STAMP <= set(record), STAMP - set(record)
+    assert record["served_models"] == [] and record["model_hops"] == [] and record["price_table_sha256"] is None
+    assert record["phase3_seconds"] is None and record["gap_analysis"] is None and record["checklist_size"] == 0
 
 
 def test_key_reaches_the_client_and_never_the_output(session):

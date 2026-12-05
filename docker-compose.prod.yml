@@ -85,6 +85,10 @@ services:
       # Same CORS allow-list as besser-wme-backend: the editor calls both.
       - CORS_ORIGINS=${CORS_ORIGINS:-https://editor.besser-pearl.org}
       - BESSER_LLM_MAX_CONCURRENT_RUNS=${BESSER_LLM_MAX_CONCURRENT_RUNS:-8}
+      # The per-client run cap stays off until this names the host proxy as
+      # this container sees it; empty trusts no proxy.
+      - BESSER_TRUSTED_PROXIES=${BESSER_TRUSTED_PROXIES:-}
+      - BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT=${BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT:-2}
       # The image carries tsc / cargo / kotlinc / javac; compiling generated
       # code catches errors the static checks miss.
       - BESSER_LLM_ENABLE_TOOLCHAIN_VALIDATION=true
@@ -146,6 +150,9 @@ services:
       # Secret authorising the sponsored tier (?demo= links). The gate runs
       # here and fails closed: without it every demo run is refused.
       - BESSER_DEMO_TOKEN=${BESSER_DEMO_TOKEN:-}
+      # Key of the public run id the run's output names it by; the backend
+      # reads the same value from ./.env, and the two must agree.
+      - BESSER_PUBLIC_RUN_ID_SECRET=${BESSER_PUBLIC_RUN_ID_SECRET:-}
       # Opt-in run records, with the volume below: set, every run's full record
       # is kept in /app/incidents/runs for BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS.
       # - BESSER_INCIDENT_LOG_DIR=/app/incidents

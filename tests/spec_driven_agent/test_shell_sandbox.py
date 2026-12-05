@@ -459,6 +459,47 @@ def test_the_mount_plan_hides_the_run_root_and_binds_only_this_run():
     assert ("--proc", "/proc") in mounts
     assert ("--dev", "/dev") in mounts
     assert ("--tmpfs", "/tmp") in mounts
+    # After the fresh /proc, which bwrap leaves writable.
+    assert mounts.index(("--ro-bind", "/proc/sys", "/proc/sys")) > mounts.index(("--proc", "/proc"))
+
+
+@requires_sandbox
+def test_a_command_cannot_write_a_sysctl(two_runs, sandbox_on):
+    """S20: as the worker's root, a run wrote host-wide sysctls (printk_ratelimit
+    measured in the non-privileged image) and could raise its own pid_max. The
+    probe writes back the value it read, so it changes nothing even when it gets through."""
+    mine, _, _ = two_runs
+    result = _run("for key in kernel/printk_ratelimit kernel/pid_max; do "
+                  "v=$(cat /proc/sys/$key) && echo $v > /proc/sys/$key && echo WROTE $key; "
+                  "done; true", workspace=mine)
+    assert "WROTE" not in result.stdout, result.stdout
+
+
+@requires_sandbox
+@pytest.mark.skipif(not sandbox_mod._kernel_has_namespace_pid_max(), reason="pid_max is per namespace from Linux 6.14")
+def test_the_process_limit_is_set_in_a_sandbox_whose_command_already_runs(tmp_path, sandbox_on):
+    """A shell session sets the limit while its supervisor already runs. For a worker
+    that is not root, bwrap has by then moved the command into a nested user namespace
+    that does not own the PID namespace: joining the command's own one failed with
+    ``reassociate to namespace 'ns/pid' failed`` (privileged image as uid 1000, 454 times)."""
+    plan = sandboxed_command(["/bin/sh", "-c", "echo ready; read _; cat /proc/sys/kernel/pid_max"],
+                             workspace=str(tmp_path), cwd=str(tmp_path))
+    assert plan.mode == "bwrap", plan.mode
+    info_r, info_w = os.pipe()
+    proc = subprocess.Popen([plan.argv[0], "--info-fd", str(info_w), *plan.argv[1:]], cwd=str(tmp_path),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, pass_fds=(info_w,), env=_safe_subprocess_env())
+    os.close(info_w)
+    try:
+        pid = sandbox_mod.read_child_pid(info_r, 30)
+        assert proc.stdout.readline() == "ready\n"  # bwrap's setup is over
+        sandbox_mod.limit_sandbox_processes(pid)
+        out, err = proc.communicate("\n", timeout=30)
+    finally:
+        os.close(info_r)
+        proc.kill()
+        proc.wait()
+    assert out.strip() == str(sandbox_mod.SANDBOX_PID_MAX), err
 
 
 @linux_only

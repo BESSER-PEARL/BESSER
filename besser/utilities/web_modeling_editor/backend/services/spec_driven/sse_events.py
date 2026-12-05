@@ -442,8 +442,12 @@ class ErrorEvent(BaseSseEvent):
 
     ``INTERNAL`` errors are always sent with the literal string
     ``"Internal server error"``; tracebacks go to ``logger.exception``
-    only, never to the client. The one other ``INTERNAL`` message is the fixed
-    one a server restart adds to a run it interrupted, with ``resumeAvailable``.
+    only, never to the client. The other ``INTERNAL`` messages are the fixed
+    ones that end a run the server process stopped, with ``resumeAvailable``
+    and ``cause``: ``shutdown`` when a SIGTERM ended the live run, and
+    ``worker_lost`` when the next start found it without a terminal frame
+    (the process was killed). ``cause`` is additive: a client that ignores it
+    reads the frame as before.
     """
 
     event: Literal["error"] = "error"
@@ -451,6 +455,7 @@ class ErrorEvent(BaseSseEvent):
     message: str
     reason: Optional[Literal["user", "abandoned"]] = None
     resumeAvailable: Optional[bool] = None
+    cause: Optional[Literal["shutdown", "worker_lost"]] = None
 
 
 def format_sse(event: BaseSseEvent, secrets: Iterable[str] = ()) -> bytes:

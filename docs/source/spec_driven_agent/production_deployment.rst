@@ -136,6 +136,27 @@ kill legitimate builds, so raise them together with those two settings, and
 keep ``SMARTGEN_CPU_CORES`` at or below the host's core count: Docker refuses
 to start a container asking for more CPUs than the host has.
 
+Each sandbox also has a process limit of its own. Before its command starts,
+the worker sets ``pid_max`` in the sandbox's PID namespace to 1024: the sandbox
+holds at most 1023 processes and threads at once (723 once its pid numbers
+have wrapped, because the kernel then skips the first 300), and a fork past
+that fails with ``EAGAIN`` in that sandbox only. A fork bomb in one run's shell
+therefore leaves the rest of ``pids_limit`` to the other runs and the worker.
+``pids_limit`` still bounds all runs together: bombs in four runs at once can
+take nearly all of the default 4096. ``/proc/sys`` is read-only inside the sandbox, so a
+run cannot raise its own limit.
+
+This needs Linux 6.14 or later, where ``pid_max`` is per PID namespace, and
+``nsenter`` and ``unshare`` (util-linux, in the worker image). On an older
+kernel the worker logs a warning once and sets no per-sandbox limit, because
+the same write would set the host's ``pid_max``; ``pids_limit`` is then the
+only bound on processes. A bomb holds the pids until its processes end: a
+command's timeout kills that command's process group, and the end of the run's
+shell session (the run ends, or the session is idle for
+``BESSER_LLM_SHELL_SESSION_IDLE_SECONDS``) kills every process in its sandbox.
+``RLIMIT_NPROC`` does not help: the kernel exempts root, and each sandbox's
+user is the worker's root.
+
 Every process the agent starts (the shell sessions' sandboxes, the validators'
 sandboxes and the other commands it runs) writes the maximum
 ``oom_score_adj``, 1000, before it executes, and its children inherit it. When
@@ -188,10 +209,20 @@ block, whose values compose substitutes from the same ``./.env``.
 credentials ``BESSER_FREE_LLM_BASE_URL`` / ``_TOKEN`` / ``_MODEL`` /
 ``_ALT_MODELS``, the ``BESSER_FREE_LLM_FALLBACK_*`` and
 ``BESSER_SPONSORED_LLM_*`` triples, ``BESSER_DEMO_TOKEN``,
-``BESSER_PILOT_LLM_MODEL``, ``BESSER_TELEMETRY_ENABLED`` and, optionally, the
+``BESSER_PUBLIC_RUN_ID_SECRET``, ``BESSER_PILOT_LLM_MODEL``, ``BESSER_TELEMETRY_ENABLED`` and, optionally, the
 budget overrides (``BESSER_LLM_DEFAULT_MAX_COST_USD``,
 ``BESSER_LLM_DEFAULT_MAX_RUNTIME_SECONDS``,
 ``BESSER_LLM_MAX_RUNTIME_SECONDS_HARD_CAP``, ``BESSER_LLM_MAX_CONCURRENT_RUNS``).
+
+**Per-client run cap.** The worker passes ``BESSER_TRUSTED_PROXIES`` and
+``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` through from ``./.env``. While
+``BESSER_TRUSTED_PROXIES`` is empty, as it ships, the per-client cap is off and
+only ``BESSER_LLM_MAX_CONCURRENT_RUNS`` limits runs. To turn it on, set
+``BESSER_TRUSTED_PROXIES`` to the address the host proxy's connections arrive
+from inside the worker (with the published port ``127.0.0.1:9001``, usually the
+Docker bridge gateway). A wrong value either counts every user as one client
+(the cap then answers ``429`` to the whole site) or believes a header any
+client can forge; check a run start from two machines after setting it.
 
 **CORS.** Both the backend and the worker set
 ``CORS_ORIGINS=${CORS_ORIGINS:-https://editor.besser-pearl.org}``, so they
@@ -274,12 +305,20 @@ Sandbox and network
   are skipped and reported as unverified, never run unconfined. Tool results
   and findings then say only that the shell sandbox is unavailable; look in
   the worker's log for the cause.
-- Two steps need the network and get it, but are sandboxed all the same, so
-  package install scripts see read-only ``/usr/local``, no other runs and a
-  stripped environment: the Phase 1 ``npm install`` of a scaffolded frontend
-  and the ``pip install --dry-run`` dependency check. When the sandbox cannot
-  start, the install is skipped with a logged reason, and the frontend build
-  check then reports the frontend's dependencies as not installed.
+- Three steps need the network and get it, but are sandboxed all the same, so
+  what an install runs sees read-only ``/usr/local``, no other runs and a
+  stripped environment: the Phase 1 install of a scaffolded frontend, an edit
+  run's ``pip install -r requirements.txt`` and the ``pip install --dry-run``
+  dependency check. They follow ``BESSER_LLM_SHELL_NETWORK`` like a shell
+  session: on a private network an sdist's build code (which pip runs) cannot
+  reach the worker's API on ``127.0.0.1`` or the worker's own address, and an
+  install whose private network does not come up is refused. The frontend
+  install is ``npm ci`` when the folder has a lockfile, else ``npm install``,
+  and runs no package scripts (``--ignore-scripts``). pip is not limited to
+  wheels: the generated agent's framework pin needs a package published only
+  as an sdist. When the sandbox cannot start, the install is skipped with a
+  logged reason, and the frontend build check then reports the frontend's
+  dependencies as not installed.
 - Each run gets its own writable ``$HOME`` beside its workspace
   (``<run dir>.sandbox-home``), where installs and the npm / cargo caches go;
   ``/usr/local`` and ``/root`` are read-only. The telemetry folder and the

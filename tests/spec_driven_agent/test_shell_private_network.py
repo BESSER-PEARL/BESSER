@@ -216,8 +216,8 @@ class _Stream:
 
 @pytest.fixture
 def fake_spawn(monkeypatch):
-    """bwrap's Popen and pasta replaced; records what was started."""
-    seen = {"bwrap": [], "pasta": []}
+    """bwrap's Popen, the process limit and pasta replaced; records what was started."""
+    seen = {"bwrap": [], "pasta": [], "limited": []}
 
     def _popen(argv, **kwargs):
         proc = _FakeProc()
@@ -232,6 +232,7 @@ def fake_spawn(monkeypatch):
     monkeypatch.setattr(shell_session.subprocess, "Popen", _popen)
     monkeypatch.setattr(shell_session, "start_pasta", _pasta)
     monkeypatch.setattr(shell_session, "read_child_pid", lambda fd, timeout: 4242)
+    monkeypatch.setattr(shell_session, "limit_sandbox_processes", seen["limited"].append)
     return seen
 
 
@@ -247,6 +248,7 @@ def test_a_private_session_hands_bwrap_an_info_fd_and_attaches_pasta(monkeypatch
     argv, kwargs, _ = fake_spawn["bwrap"][0]
     assert argv[1] == "--info-fd" and kwargs["pass_fds"] == (int(argv[2]),)
     assert argv[-2:] == ["sup", str(sandbox_mod.NETWORK_WAIT_SECONDS)]
+    assert fake_spawn["limited"] == [4242]
     assert fake_spawn["pasta"][0][0] == 4242
     assert proc.network_alive()
 
@@ -256,13 +258,29 @@ def test_a_private_session_hands_bwrap_an_info_fd_and_attaches_pasta(monkeypatch
     assert fake_spawn["pasta"][0][1].waits >= 1, "pasta is reaped, never left a zombie"
 
 
-def test_a_shared_session_has_no_pasta_and_no_info_fd(monkeypatch, fake_spawn):
+def test_a_shared_session_has_no_pasta_but_its_processes_are_limited(monkeypatch, fake_spawn):
     _hello(monkeypatch, {"ready": True, "net": None})
     proc = shell_session._SessionProcess(["bwrap", "--", "sup"], ".")
     argv, kwargs, _ = fake_spawn["bwrap"][0]
-    assert argv == ["bwrap", "--", "sup"] and kwargs["pass_fds"] == ()
+    assert argv == ["bwrap", "--info-fd", argv[2], "--", "sup"]
+    assert kwargs["pass_fds"] == (int(argv[2]),)
+    assert fake_spawn["limited"] == [4242]
     assert fake_spawn["pasta"] == [] and proc.pasta is None
     proc.close()
+
+
+def test_a_session_whose_process_limit_fails_is_refused_before_any_command(monkeypatch, fake_spawn):
+    def _fails(pid):
+        raise SandboxUnavailable("the sandbox's process limit could not be set: EPERM")
+
+    monkeypatch.setattr(shell_session, "limit_sandbox_processes", _fails)
+    monkeypatch.setattr(shell_session._SessionProcess, "_exchange",
+                        lambda *a: pytest.fail("the supervisor was asked for something"))
+    with pytest.raises(SandboxUnavailable) as exc:
+        shell_session._SessionProcess(["bwrap", "--unshare-net", "--", "sup"], ".",
+                                      private_network=True)
+    assert "process limit" in exc.value.detail
+    assert fake_spawn["bwrap"][0][2].waits >= 1 and fake_spawn["pasta"] == []
 
 
 def test_an_attach_failure_kills_bwrap_and_refuses(monkeypatch, fake_spawn):

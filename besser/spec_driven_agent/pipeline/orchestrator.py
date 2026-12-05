@@ -798,6 +798,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # blockers fixed"). Traced so a run's exit can be attributed without
         # replaying the loop by hand. Report-only.
         self._phase3_exit_reason: str = "not reached"
+        # What the gap analysis returned ("failed", "empty", "tasks"; None: it did not run) and how
+        # many items the Phase 2 checklist started with. Report-only (RunOutcome).
+        self._gap_analysis_kind: str | None = None
+        self._checklist_size = 0
         # The Phase 3 round its steps are reported under ("First check",
         # "Re-check after fix attempt 2"); see _report_round_step.
         self._validation_round: str = "Validation"
@@ -2222,6 +2226,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
                 call["outcome"] = "failed" if gap_tasks is None else "ok"
                 call["tasks"] = len(gap_tasks or [])
+            self._gap_analysis_kind = "failed" if gap_tasks is None else "tasks" if gap_tasks else "empty"
             # The planner list carries the derived-enum initial-state items as text;
             # no other check covers them (see _collect_task_issues).
             enum_items = set(_note_derived_enum_initial_state(
@@ -2297,6 +2302,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
             if gap_tasks:
                 self.executor.set_tasks(gap_tasks)
+        self._checklist_size = len(self.executor.task_snapshot())
         self._report_checklist()
 
         system = self._build_system_prompt(
@@ -4424,11 +4430,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     os.path.join(folder, "node_modules")):
                 continue
             reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
+            # A lockfile pins every version; no install scripts (registry code), which the
+            # generated frontend builds and renders without (S06 kill experiment).
+            command = "ci" if {"package-lock.json", "npm-shrinkwrap.json"} & set(files) else "install"
             try:
-                # Sandboxed like run_command: npm runs the packages' install
-                # scripts, and a continued repo supplies its own package.json.
+                # Sandboxed on a private network like run_command: a continued repo
+                # supplies its own package.json.
                 result = run_confined(
-                    [npm, "install", "--no-audit", "--no-fund"], cwd=folder,
+                    [npm, command, "--ignore-scripts", "--no-audit", "--no-fund"], cwd=folder,
                     workspace=self.output_dir, network=True,
                     env=_safe_subprocess_env(),
                     timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=require_sandbox,
@@ -4451,7 +4460,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         installed there. Same command the runbook gives the agent, under the sandbox and time
         limit of the scaffold install, and only where a sandbox confines it: never into the
         server's own Python. A backend not installed sets ``_requirements_not_installed``; the
-        run goes on.
+        run goes on. pip may build sdists (not wheels-only: the generated agent's BAF pin pulls
+        one in, S06), so their build code runs, on the sandbox's private network.
         """
         try:
             backends = self._probeable_backends()
@@ -6828,6 +6838,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             seed_app_name=self._seed_app_name,
             compactions=self._compaction_count,
             tool_calls=self._tool_calls_executed(),
+            phase3_seconds=self.phase3_seconds,
+            gap_analysis=self._gap_analysis_kind,
+            checklist_size=self._checklist_size,
         )
 
     def settle_open_setup(self) -> None:

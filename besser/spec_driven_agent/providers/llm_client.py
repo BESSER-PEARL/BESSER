@@ -3042,6 +3042,7 @@ def create_llm_client(
     api_key: str | None = None,
     model: str | None = None,
     base_url: str | None = None,
+    env_key_fallback: bool = True,
     **kwargs,
 ) -> LLMProvider:
     """
@@ -3064,6 +3065,10 @@ def create_llm_client(
         base_url: Custom API base URL. Ignored for the ``"free"`` provider,
             which reads its endpoint from server env, and for a gateway
             provider of the model catalog, whose endpoint is its ``base_url``.
+        env_key_fallback: When ``api_key`` is empty, read the provider's key
+            from the environment (``ANTHROPIC_API_KEY`` and the like). The web
+            backend passes ``False``: a run that brought no key must never
+            spend on the server's own key.
         **kwargs: Additional keyword arguments passed to the provider constructor
             (e.g. ``max_tokens``).
 
@@ -3159,6 +3164,8 @@ def create_llm_client(
             **kwargs,
         )
     if provider in DEFAULT_MODELS:
+        if not api_key and not env_key_fallback:
+            raise InvalidApiKeyError(f"No API key given for provider {provider!r}.")
         model = model or default_model(provider)
     if provider == "anthropic":
         resolved_key = _resolve_api_key(api_key=api_key)

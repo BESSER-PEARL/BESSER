@@ -65,3 +65,9 @@ class RunOutcome:
     compactions: int
     #: Tool calls the model's turns executed (Phase 1's generator run is not one).
     tool_calls: int
+    #: Seconds from Phase 3's start to the end of its last validation; None when it never ran.
+    phase3_seconds: Optional[float] = None
+    #: What the gap analysis returned: "failed" (None), "empty" ([]) or "tasks" (a list); None when it did not run.
+    gap_analysis: Optional[str] = None
+    #: Items in the Phase 2 checklist when the loop started (planner tasks and the harness's own).
+    checklist_size: int = 0

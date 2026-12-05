@@ -10,7 +10,6 @@ touched, as they need the GUI model.
 import json
 import os
 import shutil
-import subprocess
 
 import pytest
 
@@ -70,9 +69,11 @@ def test_generated_guest_app_builds_renders_and_reads_back_a_record(tmp_path):
     project = tmp_path / frontend
     npm = shutil.which("npm")
     assert npm, "The generated app build requires npm"
-    # Fetch dependencies for the checked-in, deterministic fixture. Disable install hooks.
-    subprocess.run([npm, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"],
-                   cwd=project, check=True, timeout=180)
+    # The harness's own install: sandboxed, on a private network, no install scripts (S06).
+    orch = LLMOrchestrator.__new__(LLMOrchestrator)
+    orch.output_dir, orch.allow_shell_tools = str(tmp_path), True
+    orch._install_scaffold_frontend_dependencies()
+    assert getattr(orch, "_frontend_not_installed", None) is None and (project / "node_modules").is_dir()
     build = run_confined([npm, "run", "build"], workspace=str(tmp_path), cwd=str(project), timeout=120)
     assert build.returncode == 0, build.stderr or build.stdout
 

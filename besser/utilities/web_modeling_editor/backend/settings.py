@@ -189,6 +189,17 @@ class BackendSettings(BaseSettings):
     llm_max_concurrent_runs: _PositiveInt = Field(
         10, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS",
         description="Runs (and other LLM jobs) allowed at once.")
+    # Off without a trusted proxy: behind an unknown proxy every user shares
+    # its address, so a cap on that address would turn the whole site away.
+    llm_max_concurrent_runs_per_client: _PositiveInt = Field(
+        2, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT",
+        description="Runs (and resumes) one client IP address, or one IPv6 /64, may have at once, on every "
+                    "tier; applied only when BESSER_TRUSTED_PROXIES is set.")
+    trusted_proxies: str = Field(
+        "", validation_alias="BESSER_TRUSTED_PROXIES",
+        description="Comma-separated addresses or CIDR networks of the reverse proxies in front of the backend; "
+                    "only their X-Forwarded-For names the client. Unset, or any entry that is not an address: "
+                    "no proxy is trusted and the per-client run cap is off.")
     llm_run_evidence_retention_days: _Days = Field(
         30, validation_alias="BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS",
         description="Days a run's full record is kept in the runs/ folder of BESSER_INCIDENT_LOG_DIR, "
@@ -238,6 +249,10 @@ class BackendSettings(BaseSettings):
     demo_token: SecretStr = Field(
         SecretStr(""), validation_alias="BESSER_DEMO_TOKEN",
         description="Secret that unlocks the sponsored tier; unset refuses it. Read per call.")
+    public_run_id_secret: SecretStr = Field(
+        SecretStr(""), validation_alias="BESSER_PUBLIC_RUN_ID_SECRET",
+        description="Key of the public run id that a run's download and GitHub push carry instead of "
+                    "its run id; the backend and the worker must share it. Unset: a fixed key.")
 
     # -- Telemetry and incidents -------------------------------------------
     telemetry_enabled: Annotated[bool, BeforeValidator(_one_or_true)] = Field(

@@ -32,7 +32,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_recor
 from tests.spec_driven_agent.run_transport import ScriptedModel, claude_run_client, openai_run_client, request_chars
 from tests.spec_driven_agent.scripted_rig import MODEL_ID, REQUEST, ScriptedAgent
 from tests.spec_driven_agent.scripts.benchmark_clinic import TASK as CLINIC_TASK, clinic_model, score_clinic
-from tests.spec_driven_agent.scripts.trace_metrics import load_runs, metrics as trace_metrics
+from tests.spec_driven_agent.scripts.trace_metrics import load_runs, metrics as trace_metrics, usage as trace_usage
 from tests.spec_driven_agent.shelf_app import generate_backend, shelf_model
 from tests.spec_driven_agent.test_scripted_loop_structure import MAX_TURNS, TASKS, shelf_script
 
@@ -256,6 +256,28 @@ def edit_metrics(workspace: Path) -> dict:
         return {}
 
 
+def phase2_cache_read_ratio(workspace: Path) -> float | None:
+    """Phase 2's cache reads over all its input tokens; None when the run reports no cache or had no Phase 2 turn."""
+    runs = _runs(workspace)
+    if not runs:
+        return None
+    found = trace_usage(runs[0])
+    phase2 = found["phases"].get("P2")
+    if found["misses"] is None or not phase2:
+        return None
+    prompt = phase2["fresh"] + phase2["cache_read"] + phase2["cache_write"]
+    return phase2["cache_read"] / prompt if prompt else None
+
+
+def headline_refusal(records: list[dict]) -> str | None:
+    """Why the summary table is withheld: a row not measured on a committed tree (dirty or unknown)."""
+    off = sum(r.get("git_dirty") is not False or not r.get("git_revision") for r in records)
+    if off:
+        return (f"no summary: {off} of {len(records)} row(s) ran on a dirty or unknown tree; "
+                f"the rows are written, commit and rerun for a headline")
+    return None
+
+
 def scrub_key(root: Path, key: str) -> None:
     """Replace the API key in every kept file (defence in depth: the agent already redacts its own output)."""
     needle = key.encode()
@@ -312,7 +334,8 @@ def live_run(task_name, provider, model, repetition, *, key, max_usd, max_turns,
             outcome = orch.run_outcome()
         record["wall_seconds"] = time.monotonic() - started
         record["first_progress_seconds"] = first_event
-        usage = client.usage.summary() if client is not None else {}
+        tracker = client.usage if client is not None else None
+        usage = tracker.summary() if tracker is not None else {}
         record["cost_usd"], record["cost_basis"] = cost_of(usage)
         if "outcome" not in record:
             record["outcome"] = run_outcome(outcome, wall_seconds=record["wall_seconds"], max_usd=max_usd,
@@ -340,6 +363,13 @@ def live_run(task_name, provider, model, repetition, *, key, max_usd, max_turns,
             compactions=outcome.compactions if outcome else 0,
             input_tokens=usage.get("input_tokens", 0), output_tokens=usage.get("output_tokens", 0),
             cache_read_tokens=usage.get("cache_read_tokens", 0), cache_creation_tokens=usage.get("cache_creation_tokens", 0),
+            served_models=tracker.served_models if tracker is not None else [],
+            price_table_sha256=(usage.get("pricing") or {}).get("table_sha256"),
+            model_hops=usage.get("model_hops", []),
+            phase3_seconds=outcome.phase3_seconds if outcome else None,
+            cache_read_ratio=phase2_cache_read_ratio(workspace),
+            gap_analysis=outcome.gap_analysis if outcome else None,
+            checklist_size=outcome.checklist_size if outcome else 0,
             **trace_counts(workspace), **edit_metrics(workspace))
         if keep_dir:
             record["workspace"] = str(workspace)
@@ -437,7 +467,9 @@ def main(argv=None, client_factory=None, after_build=None) -> int:
         args.model = args.model or [None]
         with (args.out.open("a", encoding="utf-8") if args.out else nullcontext()) as out:
             records = run_live_session(args, key, client_factory, out, after_build)
-        if records:
+        if records and (refusal := headline_refusal(records)):
+            print(refusal, file=sys.stderr)
+        elif records:
             print(summary_table(records))
         print(f"{len(records)} run(s), ${sum(r['cost_usd'] for r in records):.4f} spent", file=sys.stderr)
         return 0

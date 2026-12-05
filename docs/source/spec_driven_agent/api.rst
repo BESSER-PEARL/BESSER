@@ -28,7 +28,11 @@ Endpoints
        names no run. A start refused before any work (a rejected key, a
        malformed project) forgets its key; when the server already holds
        10,000 keys inside their 15 minutes, a new start runs without one
-       rather than evicting another caller's.
+       rather than evicting another caller's. Answers ``429`` when
+       ``BESSER_LLM_MAX_CONCURRENT_RUNS`` runs are in flight, or when the
+       client already has ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` (a
+       cap that is off unless ``BESSER_TRUSTED_PROXIES`` is set; see
+       :doc:`configuration`). A resume counts against both caps the same way.
    * - ``/spec-driven/preview``
      - POST
      - Pre-flight plan (primary model + target generator). No API key, no
@@ -532,8 +536,11 @@ SSE event types
      - ``INVALID_KEY`` / ``UPSTREAM_LLM`` / ``INTERNAL`` / ``BAD_REQUEST`` /
        ``CANCELLED`` are terminal; ``COST_CAP`` / ``TIMEOUT`` / ``INCOMPLETE``
        are non-terminal warnings emitted just before ``done``. Carries
-       ``code`` and ``message``. A run a server restart interrupted ends with
-       ``INTERNAL`` and ``resumeAvailable``; the ``CANCELLED`` event of a run
+       ``code`` and ``message``. A run the server process stopped ends with
+       ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
+       SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
+       ``"worker_lost"`` when the next start found it without a terminal
+       frame (see :doc:`runs`); the ``CANCELLED`` event of a run
        stopped because no subscriber came back adds ``reason: "abandoned"``
        and ``resumeAvailable``.
 

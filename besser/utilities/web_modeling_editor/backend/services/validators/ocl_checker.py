@@ -27,6 +27,28 @@ logger = logging.getLogger(__name__)
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
 
 OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
+
+# The ``DomainModel.validate`` warnings the Spec-Driven Agent promotes to blockers
+# (``LLMOrchestrator._MODEL_CONTRACT_WARNING_PREFIXES``), by the lower-cased start of
+# their message, with the code ``/validate-diagram`` reports each under.
+MODEL_CONTRACT_WARNING_CODES = {
+    "mandatory creation cycle": "mandatory_creation_cycle",
+    "class names differ only in case": "class_names_differ_in_case",
+    "attribute names differ only in case": "attribute_names_differ_in_case",
+}
+
+
+def contract_warnings(warnings: list[str]) -> list[dict]:
+    """The ``warnings`` the Spec-Driven Agent would block on, each as ``{code, message}``."""
+    found = []
+    for warning in warnings:
+        for prefix, code in MODEL_CONTRACT_WARNING_CODES.items():
+            if warning.lower().startswith(prefix):
+                found.append({"code": code, "message": warning})
+                break
+    return found
+
+
 _NOT_EVALUATED = "not evaluated against the object diagram"
 _EVALUATION_DISABLED = "evaluation is disabled on this server"
 

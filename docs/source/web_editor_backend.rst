@@ -63,6 +63,8 @@ The state the spec-driven runs share lives in one ``SpecDrivenRuntime``
   Windows, which has no ``flock``, a warning is logged and nothing is locked);
 - ``slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS`` cap on runs and GitHub
   imports;
+- ``client_slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` cap on
+  the runs of one client, off unless ``BESSER_TRUSTED_PROXIES`` is set;
 - ``active_runs`` -- the cancel event of each live run;
 - ``executor`` -- the thread pool the runs work on (``smartgen-*`` threads, the
   cap plus four), kept apart from asyncio's default pool that the quick
@@ -297,7 +299,8 @@ consistency checks as the editor's Refine KG dialog and reports findings only:
 preflight issues and consistency violations are errors, other consistency
 findings warnings. A consistency check that cannot finish (out of time, too
 many checks running, pyshacl not installed) is a warning and leaves the diagram
-valid; shapes pyshacl refuses to load are an error.
+valid, with ``failure`` set to ``timeout``, ``busy`` or ``unavailable``; shapes
+pyshacl refuses to load are an error.
 
 **LLM endpoints.** ``/kg/llm-clean`` and ``/kg/classify-orphans`` take a
 JSON body: the ``diagram``, an optional ``description``, the ``provider``
@@ -487,11 +490,14 @@ Four middlewares wrap every request, outermost first:
   ``X-Frame-Options: DENY``, ``Referrer-Policy``, ``Permissions-Policy``,
   HSTS, and a Content-Security-Policy on every response.
 
-There is no per-client rate limiting. The only throughput control is
+There is no per-client request-rate limit. The throughput controls are
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
-slots are full; starting or resuming a run that is already in flight answers
-``409``. See
+slots are full, and ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` (default 2)
+on the runs of one client IP address (IPv6 by ``/64``), which answers ``429``
+past that share. The per-client cap is off unless ``BESSER_TRUSTED_PROXIES``
+names the reverse proxies whose ``X-Forwarded-For`` the backend may believe.
+Starting or resuming a run that is already in flight answers ``409``. See
 :doc:`spec_driven_agent/configuration`.
 
 API Endpoints
@@ -782,6 +788,15 @@ Validation
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
   consistency checks as the editor's Refine KG dialog, reporting findings only.
+  ``contract_warnings`` repeats, as ``{code, message}``, the ``warnings`` the
+  Spec-Driven Agent turns into blockers that no edit of the generated code can repair:
+  ``mandatory_creation_cycle``, ``class_names_differ_in_case`` and
+  ``attribute_names_differ_in_case``. The editor's assistant sends them, with the
+  errors, in its one ``[auto-fix]`` repair request. ``failure`` is ``null`` when every
+  check ran to the end; otherwise it says why one did not (``timeout``, ``busy``,
+  ``unavailable``, ``internal_error``): the result is incomplete, so a client must not
+  read it as a full check nor repair the diagram on its account (the editor's
+  assistant then sends no ``[auto-fix]``).
 - ``POST /check-ocl`` -- **Deprecated.** Kept for backwards compatibility; delegates to ``/validate-diagram``.
 - ``POST /semantic-consistency-check`` -- Checks the satisfiability of a class diagram and its OCL constraints with
   the Alloy Analyzer (see :doc:`utilities/object_diagram_generator`)

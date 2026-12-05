@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import ipaddress
 import logging
 import os
 import re
 import secrets
+import signal
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional, Union
 
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import (
     DurableRunManager,
@@ -103,6 +106,93 @@ class RunSlots:
         self._held -= 1
 
 
+IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+# One IPv6 user usually holds a whole /64, so a cap per address would not hold them.
+_IPV6_CLIENT_PREFIX = 64
+
+
+def trusted_proxy_networks(settings: BackendSettings) -> tuple[IPNetwork, ...]:
+    """The networks of ``BESSER_TRUSTED_PROXIES``; none when unset or when any entry is not an address."""
+    entries = [entry.strip() for entry in settings.trusted_proxies.split(",") if entry.strip()]
+    try:
+        return tuple(ipaddress.ip_network(entry, strict=False) for entry in entries)
+    except ValueError:
+        logger.warning("BESSER_TRUSTED_PROXIES holds an entry that is not an IP address or network; "
+                       "no proxy is trusted and the per-client run cap is off")
+        return ()
+
+
+def _parse_ip(text: Optional[str]) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+    try:
+        address = ipaddress.ip_address((text or "").strip())
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+class ClientRunSlots:
+    """The per-client cap on spec-driven runs (``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT``).
+
+    Off unless ``BESSER_TRUSTED_PROXIES`` names the proxies in front of the
+    backend: behind an unknown proxy every user shares the proxy's address.
+    The client is the connection's peer, or, when the peer is a trusted
+    proxy, the rightmost ``X-Forwarded-For`` hop that is not one; a header
+    from any other peer is ignored. IPv6 clients count by /64.
+    """
+
+    def __init__(self, limit: int, trusted_proxies: tuple[IPNetwork, ...]) -> None:
+        self._limit = limit
+        self._trusted = trusted_proxies
+        self._held: dict[str, int] = {}
+
+    def _is_trusted(self, address) -> bool:
+        return any(address in network for network in self._trusted)
+
+    def client_of(self, peer: Optional[str], forwarded_for: Optional[str]) -> Optional[str]:
+        """The client a request counts against; None while the cap is off or the peer is not an address."""
+        if not self._trusted:
+            return None
+        address = _parse_ip(peer)
+        if address is None:
+            # A Unix socket gives no peer address; one shared count would cap the whole site.
+            logger.warning("A run request's peer is not an IP address; the per-client run cap does not count it")
+            return None
+        if self._is_trusted(address):
+            # Each proxy appends the address it saw: walk back while the hop is a trusted proxy.
+            for hop_text in reversed((forwarded_for or "").split(",")):
+                hop = _parse_ip(hop_text)
+                if hop is None:
+                    break
+                address = hop
+                if not self._is_trusted(hop):
+                    break
+        if isinstance(address, ipaddress.IPv6Address):
+            return str(ipaddress.ip_network(f"{address}/{_IPV6_CLIENT_PREFIX}", strict=False))
+        return str(address)
+
+    def try_acquire(self, client: Optional[str]) -> bool:
+        """Count a run for ``client`` if it is under the cap; None (cap off) always succeeds."""
+        # Called on the event loop thread only, with no await in between.
+        if client is None:
+            return True
+        if self._held.get(client, 0) >= self._limit:
+            return False
+        self._held[client] = self._held.get(client, 0) + 1
+        return True
+
+    def release(self, client: Optional[str]) -> None:
+        """Return the run counted by ``try_acquire(client)``."""
+        if client is None:
+            return
+        held = self._held.get(client, 0)
+        if held <= 1:
+            self._held.pop(client, None)
+        else:
+            self._held[client] = held - 1
+
+
 class ActiveRuns:
     """``run_id`` -> cancel event of each live run.
 
@@ -178,6 +268,7 @@ class SpecDrivenRuntime:
     registry: SmartRunRegistry
     durable_runs: DurableRunManager
     slots: RunSlots
+    client_slots: ClientRunSlots
     active_runs: ActiveRuns
     # Long runs stay off asyncio's default pool (``min(32, cpu + 4)`` threads),
     # which the quick ``to_thread`` endpoints (conversion, exports) also use.
@@ -211,6 +302,8 @@ class SpecDrivenRuntime:
                 has_checkpoint=lambda run_id: _locate_run_temp_dir(run_id) is not None,
             )),
             slots=RunSlots(cap),
+            client_slots=ClientRunSlots(settings.llm_max_concurrent_runs_per_client,
+                                        trusted_proxy_networks(settings)),
             active_runs=ActiveRuns(),
             # A little above the cap, so every admitted run gets its own thread.
             executor=ThreadPoolExecutor(max_workers=cap + 4, thread_name_prefix="smartgen"),
@@ -227,6 +320,41 @@ class SpecDrivenRuntime:
         self.background.add(task)
         task.add_done_callback(self.background.discard)
         return task
+
+    def stop_runs_on_sigterm(self) -> Callable[[], None]:
+        """On SIGTERM, end the live runs (``DurableRunManager.shut_down``), then pass the signal on.
+
+        uvicorn answers SIGTERM by waiting for every open connection, and a
+        run's event stream stays open until the run ends: without this a
+        deploy waited for the container to be killed. Installed only on the
+        main thread over a Python handler (uvicorn's), which is then called
+        as before. Returns the function that puts that handler back.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            return lambda: None  # signal handlers can only be set on the main thread
+        previous = signal.getsignal(signal.SIGTERM)
+        if not callable(previous):
+            logger.warning("SIGTERM has no Python handler to chain to; live runs are not ended on SIGTERM")
+            return lambda: None
+        loop = asyncio.get_running_loop()
+
+        def on_sigterm(signum, frame) -> None:
+            loop.call_soon_threadsafe(self.spawn, self._shut_down_runs())
+            previous(signum, frame)
+
+        signal.signal(signal.SIGTERM, on_sigterm)
+
+        def restore() -> None:
+            if signal.getsignal(signal.SIGTERM) is on_sigterm:
+                signal.signal(signal.SIGTERM, previous)
+
+        return restore
+
+    async def _shut_down_runs(self) -> None:
+        try:
+            await self.durable_runs.shut_down()
+        except Exception:
+            logger.exception("Could not end the live runs on shutdown")
 
     def close(self) -> None:
         """Stop taking new work; threads still running finish at interpreter exit."""

@@ -239,6 +239,8 @@ async def lifespan(app: FastAPI):
     app.state.semantic_check_slots = semantic_check_slots()
     runtime = SpecDrivenRuntime.create(get_settings())
     app.state.spec_driven = runtime
+    # A deploy's SIGTERM refuses new runs and ends the live ones at once (cause ``shutdown``).
+    restore_sigterm = runtime.stop_runs_on_sigterm()
     logger.info("Spec-driven runtime started (%d run slots)", get_settings().llm_max_concurrent_runs)
 
     # Download metadata lives beside artifacts on the persistent run volume,
@@ -257,6 +259,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    # Any other stop (SIGINT, an embedding server) ends the live runs here, before the loop drops them.
+    await runtime.durable_runs.shut_down()
+    restore_sigterm()
     # Cancel background tasks on shutdown.
     cleanup_task.cancel()
     smart_gen_sweeper.cancel()

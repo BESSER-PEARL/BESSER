@@ -45,6 +45,10 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
 # Backend services - Validators
 from besser.utilities.web_modeling_editor.backend.services.validators import (
     check_ocl_constraint,
+    contract_warnings,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import (
+    OCL_CHECK_FAILED_MESSAGE,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,
@@ -110,10 +114,14 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     2. Calls .validate() method on the model for structured metamodel validation
     3. For ClassDiagram/ObjectDiagram/UserDiagram: runs OCL constraint checks if conversion succeeded
     4. Returns unified validation results with errors, warnings, and OCL results
+
+    ``contract_warnings`` repeats, with a code, the warnings the Spec-Driven Agent turns
+    into blockers. ``failure`` is set when a check could not run to the end.
     """
     diagram_type = input_data.model.get("type") if input_data.model else None
     validation_errors = []
     validation_warnings = []
+    failure = None
     missing_user_name_fields = []
     if diagram_type == "UserDiagram":
         # A warning, not an error: profiles saved before User.name existed, and those the
@@ -218,7 +226,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
             kg = parse_kg_diagram(input_data.model_dump())
             # The preflight and the OWL/SHACL consistency check, as in the
             # editor's Refine KG modal (see services/kg/validation.py).
-            kg_errors, kg_warnings = await validate_knowledge_graph(kg, kg_slots)
+            kg_errors, kg_warnings, failure = await validate_knowledge_graph(kg, kg_slots)
             validation_errors.extend(kg_errors)
             validation_warnings.extend(kg_warnings)
 
@@ -290,6 +298,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         # sentence to the caller - as the OCL check below already does.
         logger.exception("Unexpected error during diagram conversion/validation")
         validation_errors.append("An unexpected error occurred during validation.")
+        failure = "internal_error"
 
     # Step 2: If BUML model created successfully AND it's a diagram with OCL support
     ocl_results = None
@@ -305,6 +314,8 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     validation_warnings.append(OCL_SYNTAX_ONLY_WARNING)
             else:
                 ocl_results = check_ocl_constraint(buml_model)
+            if ocl_results.get("message") == OCL_CHECK_FAILED_MESSAGE:
+                failure = "internal_error"
 
             # Add OCL warnings if present
             if hasattr(buml_model, "ocl_warnings") and buml_model.ocl_warnings:
@@ -315,6 +326,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         except Exception:
             logger.exception("Unexpected error during OCL constraint check")
             validation_warnings.append("OCL constraint check encountered an unexpected error.")
+            failure = "internal_error"
 
     # Step 3: Build unified response
     is_valid = len(validation_errors) == 0
@@ -322,7 +334,9 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         "isValid": is_valid,
         "errors": validation_errors,
         "warnings": validation_warnings,
-        "message": "\u2705 Diagram is valid" if is_valid else "\u274c Validation failed"
+        "message": "\u2705 Diagram is valid" if is_valid else "\u274c Validation failed",
+        "contract_warnings": contract_warnings(validation_warnings),
+        "failure": failure,
     }
     if missing_user_name_fields:
         response["missing_user_name_fields"] = missing_user_name_fields

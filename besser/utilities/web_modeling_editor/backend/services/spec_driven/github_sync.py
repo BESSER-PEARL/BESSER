@@ -385,7 +385,7 @@ async def push_run_to_github(
             deploy_config.commit_message or run_record.RUN_COMMIT_MESSAGE,
             repo_model.ORIGIN_AGENT,
             [
-                *run_record.commit_trailers(run_recipe, req.run_id),
+                *run_record.commit_trailers(run_recipe, run_record.public_run_id(req.run_id)),
                 # A push that carries several stored runs names each, oldest first.
                 *(("BESSER-Runs", run_id) for run_id in (added_runs if len(added_runs) > 1 else ())),
             ],
@@ -416,7 +416,7 @@ async def push_run_to_github(
         if effective_export:
             repo_model.write_model_files(workdir, effective_export)
         repo_model.write_run_model_record(workdir, run_model)
-        agent_trace.anchor_attribution(workdir, run.get("run_id") or req.run_id, base_sha)
+        agent_trace.anchor_attribution(workdir, run.get("run_id") or run_record.public_run_id(req.run_id), base_sha)
         push_results = await github.push_directory_to_repo(
             owner=owner,
             repo_name=repo_name,

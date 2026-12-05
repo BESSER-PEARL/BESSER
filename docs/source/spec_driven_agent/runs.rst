@@ -225,10 +225,23 @@ no stream is open *and* no poll arrived within the grace period. When
 the event store itself fails mid-run (a full disk, a lock held past its
 timeout), or the backend stops, the run's worker is cancelled (as above, the
 command it is running is stopped at once), and its concurrency slot is freed only once the worker has stopped;
-the run is recorded ``failed`` (``interrupted`` on shutdown). A
-server restart marks still-running records ``interrupted`` and ends their event
-log with a terminal ``error`` frame (code ``INTERNAL``) whose ``resumeAvailable``,
-like the status record's, says whether a checkpoint is on disk;
+the run is recorded ``failed`` (``interrupted`` on shutdown).
+
+When the process receives SIGTERM (a deploy, a container stop), it starts no
+new run: ``POST /besser_api/spec-driven/generate`` and ``.../resume/{run_id}``
+answer ``503`` with a ``Retry-After`` header (30 seconds); a retry carrying the
+``Idempotency-Key`` of a run already started still rejoins it. Each live run
+ends at once with its terminal ``error`` frame (code ``INTERNAL``) carrying
+``cause: "shutdown"`` and ``resumeAvailable``, is recorded ``interrupted``
+(``terminalEvent`` ``shutdown``), and its worker is cancelled; the frames the
+worker still sends are dropped. Its event streams then end, so the server no
+longer waits on them; the process itself exits once each cancelled worker
+thread has stopped. A run the process lost
+without that frame (killed by SIGKILL or the kernel's OOM killer) is found
+still running by the next start, which marks it ``interrupted`` and ends its
+event log with the same frame carrying ``cause: "worker_lost"``. ``cause`` is
+additive: a client that ignores it reads ``INTERNAL`` as before. In both
+cases ``resumeAvailable``, like the status record's, says whether a checkpoint is on disk;
 ``POST /besser_api/spec-driven/resume/{run_id}`` can then continue them from
 their checkpoint when the client re-supplies the request body. Resume relies on
 the checkpoint written after every tool-use turn (see :doc:`how_it_works`): it
@@ -286,6 +299,18 @@ like a bearer token: share a run id only with someone who may do all of the
 above. Whether runs should also be bound to an account is a maintainer
 decision.
 
+What a run publishes never names its run id. The download, the GitHub push and
+the run trace name the run by its *public id*: the first 32 hex digits of
+``HMAC-SHA256(BESSER_PUBLIC_RUN_ID_SECRET, run id)``, which cannot be turned
+back into the run id. It is what the recipe (``run.run_id``,
+``run.base_run_id``, ``run.seed_source.run_id``, ``history``,
+``record_run_id``, ``open_items``), the run log, the Agent Trace record and its
+file name, the attribution state, ``.besser/delivery.json``, the commit
+trailers, the ZIP's file name and the run trace carry. The ``spec-driven run
+start`` log line gives both ids, so an operator can map one to the other.
+Files written before this change name their run by its run id; they are read
+as before.
+
 .. _spec-driven-run-evidence:
 
 What the server keeps of a run
@@ -302,7 +327,8 @@ setting ``BESSER_INCIDENT_LOG_DIR`` (a blank value counts as unset). Each run
 started through the backend then appends to
 ``<BESSER_INCIDENT_LOG_DIR>/runs/<run id>.jsonl`` as it goes, so a run that is
 cancelled or crashes keeps what it did up to then, and a shortened recipe adds
-*full record kept server-side under run <run id>* to its note. Files are kept
+*full record kept server-side under run <public id>* to its note (the file
+itself is named by the run id; the start log line maps the two). Files are kept
 ``BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS`` days (30); ``0`` turns the record
 off (a negative value counts as ``0``) and then the cleanup removes nothing, so
 older files stay until the operator deletes them. A run driven from Python with
@@ -501,7 +527,7 @@ resumed run.
 
    * - Element
      - What it records
-   * - ``CodeGeneration`` ``spec-driven:<run id>``
+   * - ``CodeGeneration`` ``spec-driven:<public id>``
      - The run, performed by the ``Agent`` "BESSER Spec-Driven Agent" (with the
        BESSER version) and the ``Person`` named by ``actorName``. Its status is
        ``SUCCEEDED`` when the customization loop finished (unresolved findings
@@ -534,10 +560,10 @@ resumed run.
        with ``AIEvidence``, at the line ranges the attribution gives to this run's
        LLM; a generated file the LLM then edited is a new version whose
        ``revisionOfId`` is the generator's version, which keeps the generator's links.
-   * - ``RequirementExtraction`` ``spec-driven:<run id>:requirements``
+   * - ``RequirementExtraction`` ``spec-driven:<public id>:requirements``
      - Only when the run extracted the requirements itself: one LLM call with the
        extraction's tokens, writing one ``RequirementArtifact`` per requirement
-       (id ``<run id>:R<n>``), each linked from the prompt.
+       (id ``<public id>:R<n>``), each linked from the prompt.
    * - Judge's verdicts
      - One LLM call whose log records are the verdicts. A requirement found
        implemented is linked to the cited line (or file) with ``AIEvidence`` resting
@@ -559,7 +585,8 @@ Who wrote which lines (Agent Trace)
 
 Every run ships an `Agent Trace <https://agent-trace.dev/>`_ record (spec
 version ``0.1``, MIME type ``application/vnd.agent-trace.record+json``) at
-``.agent-trace/<run id>.json``, in the download ZIP and in the GitHub push. It
+``.agent-trace/<public id>.json`` (see :ref:`spec-driven-run-access`), in the
+download ZIP and in the GitHub push. It
 lists each text file of the delivered tree with line ranges and who wrote them:
 
 .. list-table::
@@ -571,7 +598,7 @@ lists each text file of the delivered tree with line ranges and who wrote them:
    * - ``ai`` with ``model_id``
      - Written or modified by the LLM. ``model_id`` is ``provider/model``, the
        model that served the run (after any fallback switch). The
-       conversation's ``related`` entry ``urn:besser:run:<run id>`` names the
+       conversation's ``related`` entry ``urn:besser:run:<public id>`` names the
        run, so a range can be traced back to the run's events.
    * - ``unknown`` (generator)
      - Unchanged from a deterministic BESSER generator's output. ``related``
@@ -606,7 +633,7 @@ A contributor restored from an earlier record (below) also carries
 
 Ranges refer to the files as delivered and carry a ``content_hash``
 (``sha256:``) so moved code can be found again. ``metadata["org.besser-pearl"]``
-holds the run id, the base generator, the model id, and per author
+holds the public id, the base generator, the model id, and per author
 (``generator``, ``ai``, ``human``, ``unknown``, ``package_manager`` for lock
 files, which no other count includes, and ``ai_external``): ``lines``,
 ``bytes`` (each line with its line ending) and ``files`` (plus ``mixed`` for a

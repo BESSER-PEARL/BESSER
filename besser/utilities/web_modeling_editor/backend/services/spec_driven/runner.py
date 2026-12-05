@@ -1592,6 +1592,8 @@ class SmartGenerationRunner:
         if run_id and resume_run_id and run_id != resume_run_id:
             raise ValueError("run_id and resume_run_id must identify the same run")
         self.run_id = resume_run_id or run_id or uuid.uuid4().hex
+        # What the run's output names it by: the run id opens its routes, so it is never published.
+        self.public_run_id = run_record.public_run_id(self.run_id)
         self._resume_run_id = resume_run_id
         # Set once a resume's checkpoint is accepted, before its worker starts
         # and before the frame that follows; until then the resume can still
@@ -2066,6 +2068,8 @@ class SmartGenerationRunner:
                 api_key=self.request.resolved_api_key(),
                 model=self._requested_llm_model(),
                 base_url=self.request.base_url,
+                # Only the request's key: never the server's (S07).
+                env_key_fallback=False,
             )
         except ValueError as exc:
             yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))
@@ -2461,7 +2465,8 @@ class SmartGenerationRunner:
             # honours the user's override (if any) courtesy of
             # assemble_models_from_project.
             primary_kind=assembled.primary_kind,
-            run_id=self.run_id,
+            # Stamped on the run log, the recipe and the checkpoint, which ship with the output.
+            run_id=self.public_run_id,
             # Honour the deploy-wide feature flags. The orchestrator
             # defaults to both on; ops can disable per deploy via the
             # BESSER_LLM_ENABLE_* env vars without a code change.
@@ -3247,7 +3252,7 @@ class SmartGenerationRunner:
         # written by the LLM; attribute it before the deterministic packaging
         # steps below change anything.
         attribution_ok = self._attribution_ok and self._reconcile_attribution(
-            result_path, agent_trace.ai_contributor(self._trace_model_id(), self.run_id),
+            result_path, agent_trace.ai_contributor(self._trace_model_id(), self.public_run_id),
         )
         self._attach_generator_model(result_path)
 
@@ -3323,7 +3328,7 @@ class SmartGenerationRunner:
             self._attribution_failed("building the Agent Trace record failed")
         states: Optional[dict] = None
         try:
-            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None,
+            states = verification_states(recipe, self.public_run_id if self.request.traceabilityEnabled else None,
                                          gaps=self._facts.not_verified)
             verification = _verification_report(states)
         except Exception:
@@ -3357,14 +3362,14 @@ class SmartGenerationRunner:
                 self._attribution_failed("writing the Agent Trace record failed")
             recipe["run"]["attribution"] = dict(self._facts.attribution)
         else:
-            agent_trace.anchor_attribution(result_path, self.run_id)
+            agent_trace.anchor_attribution(result_path, self.public_run_id)
         recipe["verification"] = verification.model_dump(mode="json")
         # Without the report's states nothing is known closed: the seed's ledger stays as it was.
         # An edit a cancel cut short checked nothing to the end, so it leaves both of its seed's ledgers as
         # they were. A cancel that came after every check ran changes nothing here.
         cancelled = self._seeded and self._cancel_cut_work
         recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
-                                                  self._seed_open_items, self.run_id,
+                                                  self._seed_open_items, self.public_run_id,
                                                   recipe.get("dropped_tasks") or ())
                                 if states is not None and not cancelled else self._seed_open_items)
         if cancelled and self._seed_requirements is not None:
@@ -3447,7 +3452,7 @@ class SmartGenerationRunner:
                 created_at=time.time(),
             )
         else:
-            zip_name = f"besser_smart_{self.run_id}.zip"
+            zip_name = f"besser_smart_{self.public_run_id}.zip"
             # Written straight to the download dir, outside the tree the run's shell can write.
             download_dir = run_download_dir(self.temp_dir)
             os.makedirs(download_dir, exist_ok=True)
@@ -3525,12 +3530,12 @@ class SmartGenerationRunner:
         except Exception:
             logger.warning("Run %s: the download carries no model files", self.run_id, exc_info=True)
         files[DELIVERY_FILE] = json.dumps({
-            "run_id": self.run_id, "delivered_as": "zip",
+            "run_id": self.public_run_id, "delivered_as": "zip",
             "packaged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "besser_version": get_besser_version(),
         }, indent=2).encode("utf-8")
         files[COMMIT_MESSAGE_FILE] = repo_model.with_origin(
-            run_record.RUN_COMMIT_MESSAGE, repo_model.ORIGIN_AGENT, run_record.commit_trailers(recipe, self.run_id),
+            run_record.RUN_COMMIT_MESSAGE, repo_model.ORIGIN_AGENT, run_record.commit_trailers(recipe, self.public_run_id),
         ).encode("utf-8")
         return files
 
@@ -3543,7 +3548,7 @@ class SmartGenerationRunner:
         try:
             trace = build_run_trace_model(
                 result_path,
-                run_id=self.run_id,
+                run_id=self.public_run_id,
                 models=self._trace_models(),
                 instructions=self.request.instructions,
                 provider=self.request.provider,
@@ -3613,7 +3618,7 @@ class SmartGenerationRunner:
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
-                run_id=self.run_id,
+                run_id=self.public_run_id,
                 besser_version=get_besser_version(),
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
@@ -3621,7 +3626,7 @@ class SmartGenerationRunner:
                 creators=agent_trace.creators_from_output_files(recipe.get("output_files")),
                 before=before,
             )
-            share = agent_trace.ai_share(state, self.run_id)
+            share = agent_trace.ai_share(state, self.public_run_id)
             self._unchanged_files = {rel for rel, (hashes, _) in state.files.items()
                                      if rel in before.files and before.files[rel][0] == hashes}
             by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
@@ -3650,7 +3655,7 @@ class SmartGenerationRunner:
         copied, _ = self._redacted_record({"run": recipe.get("run"), "usage": recipe.get("usage")}, result_path)
         record["metadata"][agent_trace.METADATA_KEY].update(copied)
         try:
-            path = agent_trace.write_trace_record(result_path, record, self.run_id)
+            path = agent_trace.write_trace_record(result_path, record, self.public_run_id)
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)
             return None
@@ -3689,7 +3694,7 @@ class SmartGenerationRunner:
         source = read_run_json(os.path.join(self.temp_dir, GITHUB_SOURCE_FILENAME)) if imported else None
         sha = source.get("commitSha") if isinstance(source, dict) else None
         return {"kind": "github" if imported else "workspace" if base_dir is not None else "download",
-                "run_id": self._base_run_id,
+                "run_id": run_record.public_run_id(self._base_run_id),
                 "commit_sha": sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None}
 
     def _seed_attribution(self) -> dict:

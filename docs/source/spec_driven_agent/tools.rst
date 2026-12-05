@@ -583,8 +583,9 @@ What it does not:
   ending the run does not stop it.
 - **It does not cut the network for commands.** ``run_command`` keeps
   outbound network access so that installs work, as do the Phase 1
-  ``npm install`` and the ``pip install --dry-run`` check, which are
-  sandboxed the same way. Only the validators that execute generated code run
+  frontend install, an edit run's backend install and the
+  ``pip install --dry-run`` check, which are sandboxed the same way and on the
+  same private network. Only the validators that execute generated code run
   without it.
 - **The denylist stops mistakes**, not a determined prompt-injection payload.
   The sandbox is what contains a command, not the denylist.

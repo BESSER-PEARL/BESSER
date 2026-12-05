@@ -37,6 +37,7 @@ from besser.spec_driven_agent.execution.process import CommandStopped, run_bound
 from besser.spec_driven_agent.execution.sandbox import SandboxedCommand
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient, OpenAIProvider
+from tests.spec_driven_agent.test_shell_session import bwrap_stand_in  # noqa: F401  (fixture)
 
 MARGIN = 8
 
@@ -178,10 +179,11 @@ def test_run_command_returns_a_stopped_result_on_cancel(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the session supervisor is POSIX-only")
-def test_cancel_ends_the_sandboxed_session_running_the_command(tmp_path, monkeypatch):
+def test_cancel_ends_the_sandboxed_session_running_the_command(
+        tmp_path, monkeypatch, bwrap_stand_in):  # noqa: F811
     # The supervisor runs as if it were the sandbox's init (see test_shell_session.py).
     monkeypatch.setattr(shell_session, "sandboxed_command",
-                        lambda argv, **_: SandboxedCommand(argv, False, "bwrap"))
+                        lambda argv, **_: SandboxedCommand([bwrap_stand_in, *argv], False, "bwrap"))
     session = shell_session.ShellSession(str(tmp_path))
     deadline = Deadline(_clock(1000))
     _cancel_after(deadline, 1.0)

@@ -34,7 +34,7 @@ import uuid
 from typing import AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
 
 import httpx
-from fastapi import APIRouter, File, Header, HTTPException, Path, Query, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from besser.spec_driven_agent.planning.model_change import compare_with_base, compare_with_recipe
@@ -79,6 +79,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     run_download_dir,
     run_updated_project_export,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import ServerStopping
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
@@ -115,6 +116,8 @@ _DOWNLOAD_CHUNK_SIZE = 65536
 _CLEAN_UP_RETRY_AFTER_SECONDS = 5
 # An operator switched a tier off; nothing says when it comes back, so ask clients to wait a while.
 _TIER_DISABLED_RETRY_AFTER_SECONDS = 600
+# The process is stopping for a restart or deploy, which takes well under a minute.
+_SHUTDOWN_RETRY_AFTER_SECONDS = 30
 
 # Any character that could break a Content-Disposition header if naively
 # interpolated (CR, LF, double quote, backslash, control chars) is
@@ -147,6 +150,7 @@ async def _stream_with_slot_release(
     runtime: SpecDrivenRuntime,
     run_reservation: Optional[tuple[str, asyncio.Event]] = None,
     after_release: Optional[Callable[[], Awaitable[None]]] = None,
+    client: Optional[str] = None,
 ) -> AsyncIterator[bytes]:
     """Yield from an SSE generator and return its concurrency slot
     when the stream ends, regardless of outcome.
@@ -224,6 +228,7 @@ async def _stream_with_slot_release(
         # only once nothing spends on it any more.
         await inner.aclose()
         runtime.slots.release()
+        runtime.client_slots.release(client)
         if run_reservation is not None:
             # Finished: a cancel now answers not_found, a resume still waits for the clean-up.
             runtime.active_runs.mark_cleaning_up(*run_reservation)
@@ -360,6 +365,37 @@ def _refuse_switched_off_tier(request: SmartGenerateRequest, settings) -> bool:
     return "shell" in switched_off
 
 
+def _server_stopping_error() -> HTTPException:
+    """503 for a run start that reaches a process shutting down (``DurableRunManager.shut_down``)."""
+    logger.warning("Refused a run start: the server is shutting down")
+    return HTTPException(
+        status_code=503,
+        detail="The server is restarting and starts no new run. Retry in a minute.",
+        headers={"Retry-After": str(_SHUTDOWN_RETRY_AFTER_SECONDS)},
+    )
+
+
+def _acquire_client_slot(runtime: SpecDrivenRuntime, http_request: Request) -> Optional[str]:
+    """Count a run against its client (``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT``); 429 when it has its share.
+
+    Returns the client to release later; None while the per-client cap is off
+    (no ``BESSER_TRUSTED_PROXIES``).
+    """
+    client = runtime.client_slots.client_of(
+        http_request.client.host if http_request.client else None,
+        ",".join(http_request.headers.getlist("x-forwarded-for")),
+    )
+    if not runtime.client_slots.try_acquire(client):
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "You already have the most spec-driven runs in flight from your address that this server "
+                "allows. Retry when one of them has finished."
+            ),
+        )
+    return client
+
+
 def _run_stream_response(
     durable_runs: DurableRunManager, run_id: str, after_sequence: int = 0,
 ) -> StreamingResponse:
@@ -382,6 +418,7 @@ async def smart_generate(
     request: SmartGenerateRequest,
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
+    http_request: Request,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> StreamingResponse:
     """Stream an LLM-orchestrated code generation run as SSE events.
@@ -438,6 +475,9 @@ async def smart_generate(
                     )
                     return _run_stream_response(runtime.durable_runs, existing_run_id)
 
+    # A retry above may still rejoin its run; nothing new starts once the process is stopping.
+    if runtime.durable_runs.stopping:
+        raise _server_stopping_error()
     # The operator's kill switch, read at every start (a retry above rejoins a run already started).
     shell_switched_off = _refuse_switched_off_tier(request, settings)
 
@@ -445,7 +485,9 @@ async def smart_generate(
     # ``slots.try_acquire`` is non-blocking: the client sees an
     # immediate 429 when the server is saturated, never a hung SSE
     # stream. The wrapper around the stream returns the slot on exit.
+    client = _acquire_client_slot(runtime, http_request)
     if not runtime.slots.try_acquire():
+        runtime.client_slots.release(client)
         raise HTTPException(
             status_code=429,
             detail=(
@@ -469,6 +511,7 @@ async def smart_generate(
     cancel_event = await runtime.active_runs.reserve(run_id)
     if cancel_event is None:  # UUID collision is fantastically unlikely.
         runtime.slots.release()
+        runtime.client_slots.release(client)
         if idem_key:
             async with runtime.idempotency_lock:
                 runtime.idempotent_runs.pop(idem_key, None)
@@ -497,6 +540,7 @@ async def smart_generate(
         runtime,
         run_reservation=(run_id, cancel_event),
         after_release=after_release,
+        client=client,
     )
     try:
         await runtime.durable_runs.start(
@@ -509,12 +553,15 @@ async def smart_generate(
             resume_available=lambda: _locate_run_temp_dir(run_id) is not None,
             disconnect_grace_seconds=settings.llm_disconnected_grace_seconds,
         )
-    except Exception:
+    except Exception as exc:
         await runtime.active_runs.release(run_id, cancel_event)
         runtime.slots.release()
+        runtime.client_slots.release(client)
         if idem_key:
             async with runtime.idempotency_lock:
                 runtime.idempotent_runs.pop(idem_key, None)
+        if isinstance(exc, ServerStopping):  # the shutdown began after the check above
+            raise _server_stopping_error() from None
         raise
     return _run_stream_response(runtime.durable_runs, run_id)
 
@@ -806,6 +853,7 @@ async def resume_smart_gen(
     request: SmartGenerateRequest,
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
+    http_request: Request,
 ) -> StreamingResponse:
     """Resume a spec-driven generate run that crashed before completion.
 
@@ -836,6 +884,8 @@ async def resume_smart_gen(
     # analysis does not read the pattern above as path validation.
     run_id = uuid.UUID(hex=run_id).hex
 
+    if runtime.durable_runs.stopping:
+        raise _server_stopping_error()
     # The operator's kill switch, read at every resume, before anything is held.
     shell_switched_off = _refuse_switched_off_tier(request, settings)
 
@@ -875,7 +925,13 @@ async def resume_smart_gen(
 
     # Same concurrency gate as /spec-driven/generate - a resumed run consumes
     # the same resources as a fresh one.
+    try:
+        client = _acquire_client_slot(runtime, http_request)
+    except HTTPException:
+        await runtime.active_runs.release(run_id, cancel_event)
+        raise
     if not runtime.slots.try_acquire():
+        runtime.client_slots.release(client)
         await runtime.active_runs.release(run_id, cancel_event)
         raise HTTPException(
             status_code=429,
@@ -897,6 +953,7 @@ async def resume_smart_gen(
         runtime,
         run_reservation=(run_id, cancel_event),
         after_release=runner.release_disk,
+        client=client,
     )
     # The stored run (status, frames, its ``done``) is replaced only once the
     # runner has accepted the checkpoint. Until then its frames are held here.
@@ -937,10 +994,12 @@ async def resume_smart_gen(
             resume_available=lambda: _locate_run_temp_dir(run_id) is not None,
             disconnect_grace_seconds=settings.llm_disconnected_grace_seconds,
         )
-    except BaseException:
+    except BaseException as exc:
         # Closing the runner stops its worker and frees the slot and run id.
         cancel_event.set()
         await source.aclose()
+        if isinstance(exc, ServerStopping):  # the shutdown began after the check above
+            raise _server_stopping_error() from None
         raise
     return _run_stream_response(runtime.durable_runs, run_id)
 

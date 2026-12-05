@@ -582,8 +582,8 @@ class TestMultiFileZip:
         assert model["project"]["diagrams"]["ClassDiagram"][0]["id"] == "cd1"
         assert "buml/domain_model.py" in names
         assert link["diagrams"][0]["buml_source"] == "buml/domain_model.py"
-        assert delivery["run_id"] == runner.run_id and delivery["delivered_as"] == "zip"
-        assert f"BESSER-Run: {runner.run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
+        assert delivery["run_id"] == runner.public_run_id and delivery["delivered_as"] == "zip"
+        assert f"BESSER-Run: {runner.public_run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
 
     def test_the_recipe_names_files_relative_to_the_workspace_not_by_the_servers_path(self, tmp_path):
         """The quiz recipe (quizapplication@b72825e) carried absolute server paths; a recipe names the run's

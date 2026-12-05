@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import hashlib
+import hmac
 import logging
 import time
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.secret_redaction import redact_text
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 # The two lines per run. A logger of its own: the backend installs no handler for
 # the package's loggers, so an INFO record on them is written nowhere.
@@ -40,6 +42,23 @@ run_log = logging.getLogger("besser.spec_driven.runs")
 
 # The run whose worker thread is logging; None outside a run.
 _current_run_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("besser_run_id", default=None)
+
+
+# The key of ``public_run_id`` while ``BESSER_PUBLIC_RUN_ID_SECRET`` is unset: the run id is 128 random
+# bits, so even a known key never turns the public id back into it.
+_DEFAULT_PUBLIC_ID_KEY = b"besser-public-run-id"
+
+
+def public_run_id(run_id: Optional[str]) -> Optional[str]:
+    """The id a run's published files name it by: 32 hex digits of ``HMAC-SHA256(secret, run_id)``.
+
+    The run id opens the run's routes (download, events, cancel, push), so the
+    download, the GitHub push and the run trace carry this instead.
+    """
+    if not run_id:
+        return None
+    key = get_settings().public_run_id_secret.get_secret_value().encode("utf-8") or _DEFAULT_PUBLIC_ID_KEY
+    return hmac.new(key, run_id.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
 def with_run_id(run_id: str, func):
@@ -444,7 +463,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
     return {
         "mode": facts.mode,
         "mode_reason": facts.mode_reason,
-        "base_run_id": facts.base_run_id,
+        "base_run_id": public_run_id(facts.base_run_id),
         "target": getattr(target, "kind", None),
         "target_decided_by": decided_by,
         "frontend_requested": bool(asks_for_frontend()) if callable(asks_for_frontend) else None,
@@ -493,7 +512,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "besser_build": get_build_sha(),
         "request_chars": request_chars,
         "request_sha256": "sha256:" + hashlib.sha256(request.encode("utf-8")).hexdigest() if request else None,
-        "run_id": facts.run_id,
+        "run_id": public_run_id(facts.run_id),
         "started_at": facts.started_at,
         "ended_at": utc_now(),
         "seed_source": facts.seed_source,
@@ -510,7 +529,8 @@ def _instruction_count(orchestrator: Any) -> dict:
 
 def start_line(run_id: str, facts: RunFacts, *, provider: str, model: Optional[str], generator: Optional[str]) -> str:
     """The log line of a run's start: ``key=value``, no request text, no key."""
-    return (f"spec-driven run start run_id={run_id} mode={facts.mode} base_run_id={facts.base_run_id or '-'} "
+    return (f"spec-driven run start run_id={run_id} public_run_id={public_run_id(run_id)} mode={facts.mode} "
+            f"base_run_id={facts.base_run_id or '-'} "
             f"key_tier={key_tier(provider).replace(' ', '_')} "
             f"model={agent_trace.normalize_model_id(provider, model) or provider} generator={generator or 'auto'}")
 
@@ -554,7 +574,8 @@ def ai_tokens(usage) -> Optional[str]:
 
 
 def commit_trailers(recipe: dict, run_id: Optional[str]) -> list[tuple[str, Optional[str]]]:
-    """The trailers of a commit carrying the run ``recipe`` describes (``run_id`` when it names none)."""
+    """The trailers of a commit carrying the run ``recipe`` describes (``run_id``, its public id, when it
+    names none)."""
     history = recipe.get("history")
     modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}

@@ -11,6 +11,7 @@ import threading
 import time
 
 import pytest
+from fastapi import Request
 
 from besser.utilities.web_modeling_editor.backend.routers import (
     spec_driven_router as router_module,
@@ -42,6 +43,9 @@ from tests.utilities.web_modeling_editor.backend.spec_driven.test_runner import 
     _FakeClient,
     _FakeOrchestrator,
 )
+
+# A direct call of the route has no connection: no peer, no forwarded header.
+_DIRECT_CALL_REQUEST = Request({"type": "http", "headers": []})
 
 
 def _payload(frame: bytes) -> dict:
@@ -367,7 +371,7 @@ def test_abandonment_advertises_a_checkpoint_the_runner_keeps(monkeypatch, tmp_p
 
     async def exercise() -> None:
         response = await router_module.smart_generate(
-            _build_request(), runtime, settings, idempotency_key=None,
+            _build_request(), runtime, settings, _DIRECT_CALL_REQUEST, idempotency_key=None,
         )
         run_id = response.headers["X-BESSER-Run-Id"]
         await asyncio.wait_for(runtime.durable_runs.wait(run_id), 10)
@@ -832,7 +836,7 @@ def test_a_failing_store_stops_the_worker_before_its_slot_is_freed(monkeypatch):
 
     async def exercise() -> None:
         response = await router_module.smart_generate(
-            _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+            _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
         )
         run_id = response.headers["X-BESSER-Run-Id"]
         try:
@@ -855,7 +859,7 @@ def test_a_cancelled_run_task_stops_the_worker_before_its_slot_is_freed(monkeypa
 
     async def exercise() -> None:
         response = await router_module.smart_generate(
-            _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+            _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
         )
         run_id = response.headers["X-BESSER-Run-Id"]
         try:
@@ -920,7 +924,7 @@ def test_a_store_failure_marking_the_run_running_returns_its_slot(monkeypatch):
         try:
             with contextlib.suppress(sqlite3.OperationalError):
                 await router_module.smart_generate(
-                    _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+                    _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
                 )
             for task in list(runtime.durable_runs._tasks.values()):
                 await asyncio.wait({task}, timeout=10)

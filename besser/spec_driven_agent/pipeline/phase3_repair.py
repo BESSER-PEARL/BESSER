@@ -307,6 +307,8 @@ class Phase3RepairMixin:
 
     #: When the run's first Phase 3 validation started (``time.monotonic``): the run record's phase timing.
     phase3_started_at: float | None = None
+    #: Seconds from ``phase3_started_at`` to the end of the latest validation (a resume runs Phase 3 again).
+    phase3_seconds: float | None = None
     #: What the last kept fix attempt did, for the next attempt's prompt.
     _repair_last_outcome: str | None = None
 
@@ -391,6 +393,7 @@ class Phase3RepairMixin:
             self._run_phase3_repair_cycle()
         finally:
             self._apply_runtime_gate()
+            self.phase3_seconds = time.monotonic() - self.phase3_started_at
         self._report_validation_step("Packaging the result")
 
     def _report_validation_step(self, message: str) -> None:

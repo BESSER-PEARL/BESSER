@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 
 # The scrubbed child environment lives in ``besser.utilities.subprocess_env``
 # (the KG consistency check uses it too); the agent's tools and probes import
@@ -163,7 +164,10 @@ def decode_output(data: bytes) -> str:
 def run_bounded(args, *, timeout: float, cwd: str | None = None,
                 env: dict[str, str] | None = None,
                 shell: bool = False,
-                input: str | None = None) -> subprocess.CompletedProcess:
+                input: str | None = None,
+                pass_fds: tuple[int, ...] = (),
+                started: Callable[[subprocess.Popen], None] | None = None,
+                ) -> subprocess.CompletedProcess:
     """``subprocess.run(..., capture_output=True, text=True, timeout=...)``
     whose timeout holds when the command leaves a child running.
 
@@ -181,6 +185,10 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
     Inside a run the timeout is cut to the time left before its cap, and a
     cancel kills the tree within a poll interval; either raises
     :class:`CommandStopped`, as does a run already stopped (nothing is started).
+
+    ``pass_fds`` stay open in the child; ``started(proc)`` runs right after the
+    spawn (a private network's pasta attaches there), and if it raises, the
+    tree is killed and the error propagates.
     """
     deadline = current_deadline()
     cut_by_run = False
@@ -201,7 +209,14 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
                                 stdin=stdin if input is not None else subprocess.DEVNULL,
                                 stdout=out, stderr=err,
                                 preexec_fn=None if os.name == "nt" else apply_child_limits,
-                                **group)
+                                pass_fds=pass_fds, **group)
+        if started is not None:
+            try:
+                started(proc)
+            except BaseException:
+                _kill_tree(proc)
+                proc.wait()
+                raise
         ends_at = time.monotonic() + timeout
         flooded = False
         while True:

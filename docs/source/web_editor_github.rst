@@ -127,9 +127,11 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   (``input=…, cached=…, output=…, cache_write=…, api_calls=…``, the pushed run's;
   ``input`` excludes the cache reads in ``cached`` and the cache writes in
   ``cache_write``), then ``BESSER-Run`` (the
-  pushed run's id) and ``BESSER-Base-Run`` (the run it edited). A push that adds
+  pushed run's public id, never the run id itself; see
+  :ref:`spec-driven-run-access`) and ``BESSER-Base-Run`` (the public id of the
+  run it edited). A push that adds
   the Agent Trace records of several runs (runs made one after the other and
-  pushed once) has one ``BESSER-Runs: <run id>`` line per added run, oldest
+  pushed once) has one ``BESSER-Runs: <public id>`` line per added run, oldest
   first; each run's tokens and cost are in its record (see
   :ref:`spec-driven-agent-trace`). A trailer the run has no value for is
   left out. The request's text is not written, since the repository may be

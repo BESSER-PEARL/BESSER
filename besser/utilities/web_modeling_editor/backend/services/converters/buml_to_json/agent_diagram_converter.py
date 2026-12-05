@@ -154,14 +154,18 @@ def _note_unread(warnings: Optional[List[str]], what: str, error: Exception) -> 
 
 def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
     """
-    Convert an agent Python file content to JSON format matching the frontend structure.
+    Parse an agent Python file into the flat element index ``_flat_to_v4`` consumes.
+
+    The result is an internal intermediate, not a diagram: it has no ``version`` or
+    ``type`` and must never be returned to a client (``elements`` / ``relationships``
+    are the shape the backend rejects as legacy v3).
 
     Args:
         content: Agent model Python code as string
         warnings: Receives a message for every part of the file that could not be read
 
     Returns:
-        Dictionary representing the agent diagram in JSON format
+        ``{size, elements, components, relationships[, config]}``
     """
     # Initialize structures
     elements = {}
@@ -2184,14 +2188,10 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
                 canvas_elements[eid] = el
 
         result = {
-            "version": "3.0.0",
-            "type": "AgentDiagram",
             "size": default_size,
-            "interactive": {"elements": {}, "relationships": {}},
             "elements": canvas_elements,
             "components": component_elements,
             "relationships": relationships,
-            "assessments": {},
         }
         if default_llm_name_value:
             result["config"] = {"default_llm_name": default_llm_name_value}
@@ -2217,14 +2217,10 @@ def _agent_buml_to_flat_json(content: str, warnings: Optional[List[str]] = None)
             else:
                 canvas_elements_fb[eid] = el
         return {
-            "version": "3.0.0",
-            "type": "AgentDiagram",
             "size": default_size,
-            "interactive": {"elements": {}, "relationships": {}},
             "elements": canvas_elements_fb,
             "components": component_elements_fb,
             "relationships": relationships,
-            "assessments": {},
         }
 
 

@@ -204,3 +204,21 @@ def ensure_not_legacy_reference(reference: Any, title: Optional[str] = None) -> 
     if ref_title is None and title:
         ref_title = f"reference of {title}"
     ensure_not_legacy_model(model, None, ref_title)
+
+
+def project_holds_legacy_diagrams(document: Any) -> bool:
+    """True when a stored model file (a V2 export envelope ``{project: {...}}`` or a bare
+    project) holds a UML diagram in the legacy v3 format, e.g. a ``buml/diagrams.json``
+    pushed by an editor release before the React Flow one.
+
+    The check never raises: a document that is not a project is not legacy.
+    """
+    if not isinstance(document, Mapping):
+        return False
+    inner = document.get("project")
+    project = inner if isinstance(inner, Mapping) else document
+    try:
+        ensure_project_not_legacy(project.get("diagrams"))
+    except LegacyDiagramFormatError:
+        return True
+    return False

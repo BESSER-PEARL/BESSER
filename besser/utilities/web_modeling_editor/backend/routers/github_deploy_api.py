@@ -54,6 +54,7 @@ from besser.utilities.web_modeling_editor.backend.services.utils.agent_generatio
     collect_agents_from_diagrams,
     extract_openai_api_key,
     normalize_personalization_mapping,
+    require_agent_when_gui_needs_one,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     generate_user_profile_document,
@@ -412,6 +413,7 @@ async def deploy_webapp_to_github(
                 _get_all("AgentDiagram"),
                 default_config=settings_config,
             )
+            require_agent_when_gui_needs_one(agent_models, _get_all("AgentDiagram"))
             for name, cfg in agent_configs.items():
                 logger.debug(
                     "Resolved agent_config for %s: %s",
@@ -1829,6 +1831,16 @@ class RepoSummaryResponse(ResponseModel):
     # Every file in the repo holding a BESSER project, ``model_path`` first
     # when it was found first; more than one lets the user pick.
     model_paths: List[str] = []
+    # True when the model was pushed by an editor that predates the v4 format: the counts
+    # above are empty, and opening the repo in the editor upgrades it (push again to keep it).
+    legacy_format: bool = False
+    message: Optional[str] = None
+
+
+_LEGACY_REPO_MESSAGE = (
+    "This repository's model was saved by an older BESSER editor (legacy v3 format). "
+    "Open it in the BESSER web editor, which upgrades it to the current format, then push again."
+)
 
 
 @router.get("/repo-summary", response_model=RepoSummaryResponse)
@@ -1859,11 +1871,14 @@ async def get_repo_summary(
         found = next((m for m in models if m[0] == model_path), None) if model_path else (models[0] if models else None)
         if found is None:
             return RepoSummaryResponse(has_model=False, branch=branch, head_sha=head, last_commit=last_commit)
-        return RepoSummaryResponse(
+        summary = RepoSummaryResponse(
             has_model=True, branch=branch, head_sha=head, last_commit=last_commit,
             model_path=found[0], model_paths=[path for path, _ in models],
             **repo_model.summarize(found[1]),
         )
+        if summary.legacy_format:
+            summary.message = _LEGACY_REPO_MESSAGE
+        return summary
     except httpx.HTTPStatusError as exc:
         raise _github_status_error(exc, "get_repo_summary") from exc
     except Exception:

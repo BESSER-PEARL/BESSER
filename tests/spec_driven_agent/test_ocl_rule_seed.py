@@ -156,7 +156,44 @@ def test_an_exact_size_keeps_its_upper_bound_enforced(tmp_path):
 ])
 def test_every_other_collection_rule_is_still_enforced(tmp_path, expression, book_needs_library,
                                                       books_in_one_library):
-    seeds = _seeds(_library(expression, book_needs_library, books_in_one_library), tmp_path)
+    """On the plain REST API, which has no check at commit (see the tests at the end)."""
+    seeds = _seeds(_library(expression, book_needs_library, books_in_one_library), tmp_path,
+                   generator_used="generate_rest_api")
     assert len(seeds) == 1, seeds
     assert "create and update endpoints of routers/library.py" in seeds[0]
     assert "HTTP 400" in seeds[0]
+
+
+def _requests(rule: str):
+    """A request and its results, one per label (the CaseLens model)."""
+    request = Class(name="Request")
+    request.attributes = {Property(name="number", type=PrimitiveDataType("int"))}
+    result = Class(name="Result")
+    result.attributes = {Property(name="label", type=PrimitiveDataType("str"))}
+    outcome = BinaryAssociation(name="Outcome", ends={
+        Property(name="request", type=request, multiplicity=Multiplicity(0, 1)),
+        Property(name="results", type=result, multiplicity=Multiplicity(0, "*")),
+    })
+    model = DomainModel(name="CaseLens", types={request, result}, associations={outcome})
+    model.constraints = {Constraint(name="OneResultPerLabel", context=request, expression=rule, language="OCL")}
+    return model
+
+
+@pytest.mark.parametrize("generator_used", ["generate_fastapi_backend", "generate_web_app"])
+def test_a_rule_the_backend_checks_at_commit_is_not_seeded(tmp_path, generator_used):
+    """The modular backend's database.py refuses a commit that breaks this rule."""
+    model = _requests("context Request inv OneResultPerLabel: self.results->isUnique(label)")
+    assert _seeds(model, tmp_path, generator_used=generator_used) == []
+
+
+def test_the_plain_rest_api_has_no_commit_check_so_the_rule_is_seeded(tmp_path):
+    model = _requests("context Request inv OneResultPerLabel: self.results->isUnique(label)")
+    seeds = _seeds(model, tmp_path, generator_used="generate_rest_api")
+    assert len(seeds) == 1 and "OneResultPerLabel" in seeds[0]
+
+
+def test_a_minimum_the_create_can_meet_is_checked_at_commit_not_seeded(tmp_path):
+    """The Books can exist before the Library, so the backend refuses a Library without one."""
+    model = _library("context Library inv books_at_least_1: self.books->size() >= 1",
+                     book_needs_library=False)
+    assert _seeds(model, tmp_path) == []

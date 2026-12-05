@@ -354,7 +354,8 @@ def test_a_modify_run_that_fails_records_its_own_facts_and_no_error_text(tmp_pat
     assert run["counts"]["turns"] == 2 and run["counts"]["tool_calls"] == 1 and run["counts"]["files_written"] == 1
     assert run["estimated_cost_usd"] == recipe["usage"]["estimated_cost_usd"] == 0.07
     text = json.dumps(run)
-    for leaked in (_HOST, "org-Zx9Q81", "/srv/runs", "404"):
+    # The error's own words, not a bare "404": a random run id or hash can contain those digits.
+    for leaked in (_HOST, "org-Zx9Q81", "/srv/runs", "Error code: 404", "model not found"):
         assert leaked not in text, leaked
     assert run["stop_message"] == "The model provider failed, so the output may be incomplete."
 

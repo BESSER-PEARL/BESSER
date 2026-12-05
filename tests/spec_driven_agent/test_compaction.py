@@ -399,7 +399,7 @@ class TestHarnessUpgrades:
         """
         from besser.spec_driven_agent.agent.compaction import effective_threshold
         reserve = 32_768          # the scaffolded/from-scratch output budget
-        for tag in ("qwen3-coder:30b", "qwen3.8:27b"):
+        for tag in ("qwen3-coder:30b", "qwen3.8:27b", "qwen4:35b-a3b"):
             threshold = effective_threshold(tag, reserve=reserve)
             assert threshold + reserve <= 60_000, tag
             assert threshold >= 8_000, tag

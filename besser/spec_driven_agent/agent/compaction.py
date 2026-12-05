@@ -89,6 +89,9 @@ _SMALL_CONTEXT_WINDOWS: tuple = (
     # dropping the system prompt. 60_000 keeps history plus the 32_768 output
     # reserve under that ceiling. Covers every self-hosted qwen3 tag.
     ("qwen3", 60_000),
+    # qwen4:35b-a3b replaced qwen3-coder on the same server (2026-12-04),
+    # loaded at the same ceiling.
+    ("qwen4", 60_000),
 )
 
 # A threshold this close to the cost of a single tool result cannot hold a

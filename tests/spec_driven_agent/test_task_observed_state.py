@@ -165,7 +165,9 @@ def test_a_model_close_needs_no_evidence_quotes(orchestrator):
 
     assert result.status == "ok" and result.payload["done_ids"] == [task_id]
     assert orchestrator.executor.open_tasks() == []
-    assert _task_findings(orchestrator) == []
+    # Closed on its word: no check confirmed it, so it is listed, never a blocker.
+    [finding] = _task_findings(orchestrator)
+    assert finding.severity == "warning" and "closed with no check" in finding.message
 
 
 def test_a_word_close_of_an_item_nothing_else_checks_is_reported(orchestrator):
@@ -174,8 +176,9 @@ def test_a_word_close_of_an_item_nothing_else_checks_is_reported(orchestrator):
     orchestrator.executor.set_tasks([{"text": rule, "unchecked": True}, "Make the order list easier to scan"])
     orchestrator.executor.execute_typed("task_list", {"action": "done", "ids": [1, 2]})
 
-    [finding] = _task_findings(orchestrator)
+    finding, word_only = _task_findings(orchestrator)
 
+    assert word_only.message.startswith("task unverified: 1 checklist item was closed with no check: 2.")
     assert finding.severity == "warning"
     assert finding.message.startswith("task unverified: task 1 was closed by the agent, not checked:")
     assert user_sentence(finding.message) == ("A planned change could not be confirmed as done: "
@@ -189,9 +192,11 @@ def test_the_mark_survives_a_resume_and_an_old_checkpoint_has_none(orchestrator)
     assert snapshot[0]["unchecked"] is True
 
     orchestrator.executor.restore_tasks(snapshot)
-    assert len(_task_findings(orchestrator)) == 1
+    [finding] = _task_findings(orchestrator)
+    assert finding.message.startswith("task unverified: task 1 was closed by the agent, not checked:")
     orchestrator.executor.restore_tasks([{k: v for k, v in snapshot[0].items() if k != "unchecked"}])
-    assert _task_findings(orchestrator) == []
+    [finding] = _task_findings(orchestrator)
+    assert finding.message.startswith("task unverified: 1 checklist item was closed with no check")
 
 
 def test_the_rule_and_derived_attribute_items_are_seeded_unchecked(orchestrator, monkeypatch):
@@ -334,3 +339,23 @@ def test_a_model_close_of_an_action_item_is_not_verified_without_a_test(orchestr
     assert result.payload["done_ids"] == [1, 2] and result.payload["unverified_ids"] == [1, 2]
     orchestrator.executor.restore_tasks(orchestrator.executor.task_snapshot(), seeded)  # a resume keeps the rule
     assert len(_task_findings(orchestrator)) == 2
+
+
+def test_items_closed_on_the_agents_word_alone_are_listed_once_as_not_confirmed(orchestrator):
+    """Planner items the agent closed without any check (one it deliberately left undone among them)
+    were not reported: only the seeded rule and derived items were."""
+    orchestrator.executor.set_tasks(["Enforce the minimum in the create handler", "Show totals on the list",
+                                     {"text": "Add GET /order/", "verify": lambda: True},
+                                     "Rename the page title"])
+    orchestrator.executor.execute_typed("task_list", {"done": [1, 2, 3]})
+    orchestrator.executor.execute_typed("task_list", {"drop": [{"id": 4, "reason": "not asked"}]})
+
+    [finding] = _task_findings(orchestrator)
+
+    assert finding.severity == "warning" and not is_completion_issue(finding)
+    assert finding.message.startswith("task unverified: 2 checklist items were closed with no check: 1, 2.")
+    assert user_sentence(finding.message) == ("2 planned changes were marked done and confirmed by no check "
+                                              "(items 1, 2).")
+    # Never merged into the count of single items not confirmed, which would hide those.
+    from besser.spec_driven_agent.validation.user_wording import user_finding
+    assert user_finding(finding.message).group == ""

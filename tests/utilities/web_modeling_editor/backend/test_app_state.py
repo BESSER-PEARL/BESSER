@@ -128,3 +128,28 @@ def test_two_apps_do_not_share_sign_in_simulator_or_import_state(quiet_lifespan,
     finally:
         one.spec_driven.durable_runs.store.close()
         two.spec_driven.durable_runs.store.close()
+
+
+def test_finish_now_asks_only_the_live_run_and_the_config_advertises_it(quiet_lifespan):
+    app = _spec_driven_app()
+    run_id, other = "d" * 32, "e" * 32
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            runtime = app.state.spec_driven
+            cancel_event = await runtime.active_runs.reserve(run_id)
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+                finish = (await client.post(f"/besser_api/spec-driven/finish/{run_id}")).json()
+                missing = (await client.post(f"/besser_api/spec-driven/finish/{other}")).json()
+                features = (await client.get("/besser_api/spec-driven/config")).json()["features"]
+            asked = runtime.active_runs.finish_event(run_id).is_set()
+            await runtime.active_runs.release(run_id, cancel_event)
+            return finish, missing, features, asked, cancel_event.is_set(), runtime.active_runs.finish_event(run_id)
+
+    finish, missing, features, asked, cancelled, after_release = asyncio.run(scenario())
+    assert finish == {"status": "finishing", "runId": run_id} and asked
+    assert not cancelled, "finish now is not a cancel"
+    assert missing == {"status": "not_found", "runId": other}
+    assert features["finish_now_enabled"] is True
+    assert after_release is None

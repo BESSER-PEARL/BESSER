@@ -154,6 +154,33 @@ def test_a_workflow_that_passes_or_could_not_run_is_kept_for_the_next_run(tmp_pa
     assert orch._api_workflows_to_keep() == [_workflow("add-book")]
 
 
+def test_a_replayed_workflow_that_passes_confirms_the_requirements_it_checks(tmp_path, monkeypatch):
+    """Before: a modify run downgraded to unverified the requirements the previous version's
+    workflows confirmed, though they were replayed on the delivered tree and passed."""
+    router = tmp_path / "backend" / "routers" / "book.py"
+    router.parent.mkdir(parents=True)
+    router.write_text("from fastapi import APIRouter, HTTPException\nrouter = APIRouter(prefix='/book')\n\n\n"
+                      "@router.post('/')\ndef create_book(book: dict):\n    if not book.get('title'):\n"
+                      "        raise HTTPException(status_code=400, detail='a book needs a title')\n"
+                      "    return book\n", encoding="utf-8")
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    orch._requirement_verdicts = [{
+        "id": 1, "text": "A book needs a title", "kind": "rule", "status": "implemented", "note": "",
+        "evidence": [{"path": "backend/routers/book.py", "line": "if not book.get('title'):"}]}]
+    _replayed(monkeypatch, {"status": "passed", "boot": "ok", "responses": [
+        {"index": 0, "method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": "Dune"}}]})
+
+    assert orch._checks_that_ran()["exercised"] == set()
+    orch._modify_end_checks()
+
+    assert orch._checks_that_ran()["exercised"] == {("POST", "/book/")}
+    orch._save_recipe("rename a field", elapsed=1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert recipe["requirements"][0]["verification"] == "verified"
+
+
 _STARTUP = "application startup: backend: ImportError: cannot import name 'Book'"
 
 
@@ -332,3 +359,72 @@ def test_a_workflow_of_another_class_with_a_field_of_the_same_name_stays_a_regre
     [issue] = orch._validation_issues
     assert issue.message.startswith("regression to confirm: api scenario add-book")
     assert orch._retired_api_scenarios == []
+
+
+def test_a_workflow_on_the_route_of_a_file_this_runs_checklist_removed_is_retired(tmp_path, monkeypatch):
+    """The request removed a class without a model change: its checklist deleted the class's router,
+    and the workflows that first fail on that route were reported as regressions."""
+    orch = _with_removed_router(tmp_path, set())
+    (tmp_path / "backend" / "routers" / "book.py").write_text("router = None\n", encoding="utf-8")
+    orch.executor.set_tasks(["Delete backend/routers/book.py and its include from backend/main.py"])
+    assert json.loads(orch.executor.execute("delete_file", {"path": "backend/routers/book.py"}))["status"] == "deleted"
+    orch.executor.execute("task_list", {"done": [1]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["retired_by"] == "request" and "backend/routers/book.py" in retired["reason"]
+
+
+def test_a_checklist_item_that_only_names_the_file_that_went_does_not_retire_its_workflow(tmp_path, monkeypatch):
+    """Live-shaped mirror: the request edits the book router, which is gone at the end by mistake.
+    An item that merely names the file did not remove it: the failure stays a regression."""
+    orch = _with_removed_router(tmp_path, set())
+    orch.executor.set_tasks(["Add a title filter to the list endpoint in backend/routers/book.py"])
+    orch.executor.execute("task_list", {"done": [1]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert orch._retired_api_scenarios == []
+
+
+def test_a_dropped_checklist_item_does_not_retire_the_workflow_of_a_file_that_went(tmp_path, monkeypatch):
+    orch = _with_removed_router(tmp_path, set())
+    orch.executor.set_tasks(["Delete backend/routers/book.py"])
+    orch.executor.execute("task_list", {"drop": [{"id": 1, "reason": "not requested"}]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+
+
+_CREATED_AND_READ = {"status": "passed", "boot": "ok", "backend": "backend", "responses": [
+    {"method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": "Dune"}},
+    {"method": "GET", "path": "/book/1/", "status": 200, "json": {"id": 1, "title": "Dune"}}]}
+
+
+def test_a_replayed_workflow_that_created_a_record_settles_the_create_the_probe_could_not_try(
+        tmp_path, monkeypatch):
+    """The probe could not build a create and listed it as not tested, while a workflow this edit
+    replayed on the delivered tree created and read that record."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    other = ("runtime unverified: create unverified: backend: POST /author/ - no request could be "
+             "constructed; unresolved related IDs")
+    orch._validation_issues = [
+        ValidationIssue("warning", "runtime unverified: create unverified: backend: POST /book/ - no request "
+                                   "could be constructed; unresolved related IDs"),
+        ValidationIssue("warning", other)]
+    _replayed(monkeypatch, _CREATED_AND_READ)
+
+    orch._modify_end_checks()
+
+    assert [issue.message for issue in orch._validation_issues] == [other]

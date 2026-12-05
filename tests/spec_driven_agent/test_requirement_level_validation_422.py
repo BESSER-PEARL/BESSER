@@ -36,7 +36,8 @@ def _level(tmp_path, *responses) -> str:
                            output_dir=str(tmp_path))
     orch._requirement_verdicts = [_verdict(1, "rule", ROUTER, line=RULE)]
     orch._api_scenarios["named:orders"] = {
-        "scenario": {"requests": [{"method": "POST", "path": "/order/"}]}, "scenario_id": "orders",
+        "scenario": {"requests": [{"method": "POST", "path": "/order/", "expected_status": response["status"]}
+                                  for response in responses]}, "scenario_id": "orders",
         "revision": orch._workspace_revision(),
         "report": {"status": "passed", "responses": [
             {"index": i, "method": "POST", "path": "/order/", **response} for i, response in enumerate(responses)]}}

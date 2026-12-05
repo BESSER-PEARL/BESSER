@@ -34,7 +34,9 @@ Endpoints
      - Caps, the workspace and download lifetimes (``download_ttl_seconds``,
        ``archive_ttl_seconds``), cost-tick interval, concurrency, feature flags,
        the model catalog's providers and models (``providers``), provider
-       default models, and free-tier availability.
+       default models, and free-tier availability. ``features.finish_now_enabled``
+       is true when the server serves ``/spec-driven/finish/{run_id}``: a client
+       shows its "Finish now" control only then.
    * - ``/spec-driven/runs/{run_id}``
      - GET
      - Durable lifecycle metadata for a run (never the request or the key).
@@ -63,10 +65,27 @@ Endpoints
      - POST
      - Cancel an in-flight run: the command or streaming LLM call it is
        running is stopped at once (see :doc:`runs`).
+   * - ``/spec-driven/finish/{run_id}``
+     - POST
+     - Ask an in-flight run to finish now: it stops working at its next turn
+       and runs its final checks on what it has (see
+       :ref:`Finish now <spec-driven-finish-now>`). Answers ``{"status": "finishing"}``, or
+       ``{"status": "not_found"}`` when no run is live under that ID. Once the
+       final checks have begun it changes nothing.
    * - ``/spec-driven/download/{run_id}``
      - GET
      - Download the generated ZIP/file (re-fetchable for
        ``BESSER_LLM_ARCHIVE_TTL_SECONDS``).
+   * - ``/spec-driven/download/{run_id}/model``
+     - GET
+     - The project model a modify run's model sync changed, for a run whose
+       ``done`` event carried ``updatedModel``: ``{"run_id", "project_export"}``,
+       where ``project_export`` is the generation request's project with the
+       class diagram model sync changed, the model the GitHub push writes to
+       ``buml/``. Agent credentials (LLM keys, bot tokens) are redacted, as
+       in the repository's model files. Kept, like the download, for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``
+       and served by any process that shares the run workspace; ``404`` when
+       the run is unknown or expired, or changed no model.
    * - ``/spec-driven/push-to-github``
      - POST
      - Push a finished run's code — plus the re-importable model under
@@ -349,14 +368,28 @@ SSE event types
        ``validate``, the first check's result as ``message``
        (``"2 blockers / 5 total"``).
    * - ``step``
-     - What the current phase is doing now, sent during ``validate`` because
-       one check round, requirement judge call or fix attempt can take
-       minutes: ``phase``, ``message`` (for example ``"First check: checking
-       35 requirements against the code"``, ``"Fix attempt 2: fixing 24
-       blockers (20 about requirements)"``, ``"Packaging the result"``) and
-       ``elapsedSeconds``, the run's elapsed time when the step started. A
-       step lasts until the next ``step``, ``phase`` or terminal event; the
-       ``cost`` ticks tell how long it has been running.
+     - What the current phase is doing now: ``phase``, ``message`` and
+       ``elapsedSeconds``, the run's elapsed time when the step started. Sent
+       during ``gap`` (``"Planning the work: making a checklist from the
+       request"``), during ``customize`` for each turn, built from its tool
+       calls and never from the model's text (``"Reading the code"``,
+       ``"Editing frontend/src/App.jsx (checklist item 3)"``, ``"Editing
+       backend/main_api.py, then running the app's checks"``, ``"Running a
+       command the agent wrote"``), at most one change every two seconds, and
+       during ``validate``, where one check round, requirement judge call or fix
+       attempt can take minutes (``"First check: checking 35 requirements
+       against the code"``, ``"Fix attempt 2: fixing 24 blockers (20 about
+       requirements)"``, ``"Packaging the result"``). A step lasts until the
+       next ``step``, ``phase`` or terminal event; the ``cost`` ticks tell how
+       long it has been running.
+   * - ``checklist``
+     - The agent's checklist (the ``task_list`` tool's items), whole, each
+       time it changes: when planning seeds it, after a Phase 2 turn that
+       changed it, and after a validation round that settled items from the
+       code. ``items`` holds ``{id, text, state}`` per item, ``state`` one of
+       ``open``, ``done``, ``blocked`` or ``dropped`` (at most 50 items, each
+       text clipped to 240 characters). Additive: a client that ignores it is
+       unaffected.
    * - ``findings``
      - One Phase 3 validation round: ``attempt`` (0 for the first check, n for
        the re-check after fix attempt n), ``blockers`` (at most 20 messages,
@@ -400,7 +433,9 @@ SSE event types
        additive: a warning a check observed, such as a screen that reported an
        error, one item per finding), with true totals in
        ``counts``; a finding counted as a blocker is never in ``notVerified``),
-       ``incomplete`` / ``incompleteReason``, ``cancelled`` (true
+       ``incomplete`` / ``incompleteReason``, ``finishedEarly`` (true when the
+       user asked the run to finish now, see :ref:`Finish now <spec-driven-finish-now>`;
+       additive), ``cancelled`` (true
        when a cancel request was honoured after the run had written files, so
        the output is what it had made by then; a run the server stopped because
        nobody followed it reads the same; it is stored with the event, so a
@@ -413,13 +448,19 @@ SSE event types
        :ref:`spec-driven-agent-trace`). ``mode`` is ``create`` or ``modify``;
        ``changedFiles`` (capped) and ``changedFileCount`` are the distinct
        files the agent's successful calls wrote, edited or deleted (not those a
-       Phase 3 rollback discarded), plus those
+       Phase 3 rollback discarded), those its shell commands changed, created or
+       deleted, plus those
        the model change regeneration wrote, merged, moved (new path) or
        removed (the recipe's ``regenerated_files``), and ``modelChanges`` how the model
        differs from the one the base app was built from, then what model sync added to
        it (``class Category added from the request``, ``Recommendation.rating added
        from the request``, ``enumeration Status: Paused added from the request``)
        (modify runs).
+       ``updatedModel`` (additive) is set only when model sync changed the
+       model: ``url``, where to ``GET`` it (``/spec-driven/download/{run_id}/model``),
+       and ``changes``, what it adds (the ``modelChanges`` lines model sync
+       wrote). The editor offers it on the run card instead of loading it
+       unasked; an older editor ignores the field.
 
        ``blockerCount`` is 0 on a run cut short (by a limit, an error or a
        cancel). On an ``incomplete`` run it is the unresolved blockers. On a run
@@ -447,16 +488,19 @@ SSE event types
        checked (its dependencies could not be installed)`` instead, and
        ``(its dependencies could not be installed (no sandbox))`` where no
        sandbox confines it (another platform than Linux, or
-       ``BESSER_LLM_SHELL_SANDBOX=off``), so it never ran.
+       ``BESSER_LLM_SHELL_SANDBOX=off``), so it never ran. It installs each
+       frontend's ``package.json`` the same way; when that could not run, a
+       frontend left unbuilt for it gives the same reason.
        ``outcome`` is the run record's outcome (``completed``,
        ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
        ``budget_stop`` or ``failed``, see :ref:`spec-driven-run-record`); the
        run's stored status and its telemetry derive from it.
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
-       startup check, the build check or shell tools), and ``runtime`` for a
-       server or program the run built that no check can start (a Django app,
-       a command-line tool): no edit of
+       startup check, the build check or shell tools), and ``runtime`` when
+       ``notCheckable`` is set. ``notCheckable`` is the
+       reason no check can start the server or program the run built (a Django
+       app, a command-line tool), a limit of its kind, or null: no edit of
        the run can change either, so it never sets ``unverified`` and never counts in
        ``blockerCount`` beyond its own finding notes. These fields,
        ``notConfirmedCount`` and ``unresolvedBlockerCount`` are additive: a

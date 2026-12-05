@@ -1,0 +1,164 @@
+Version 9.0.0
+=============
+
+Major release: **the editor's diagram canvas moves to React Flow**. Projects
+are now stored in the **v4** ``{nodes, edges}`` format, and the editor migrates
+projects saved before in the browser, on its own. The backend reads only v4:
+it answers **HTTP 400** (``LegacyDiagramFormatError``) to a diagram in the old
+v3 format, which breaks API clients that still send v3 JSON. The release also
+brings Spec-Driven runs you can finish early, with the agent's checklist on the
+run card, an offer of the model a run changed, resuming an interrupted run and
+a "Changes go to" target for the assistant, plus BPMN, Component and Deployment
+diagrams in the v4 format and many converter and generator fixes. Read
+`Breaking changes and upgrading`_ before you deploy. Deploy the modeling agent
+alongside.
+
+Breaking changes and upgrading
+------------------------------
+
+* **The backend API rejects v3 diagram JSON.** Every endpoint that takes a
+  diagram or a project (conversion, generation, validation, export and the
+  Spec-Driven endpoints) now reads the v4 ``{nodes, edges}`` shape only. A
+  model in the v3 ``{elements, relationships}`` shape, also one nested in a
+  project or in an agent configuration, is answered with HTTP **400**
+  (``LegacyDiagramFormatError``) instead of being read. API clients, scripts
+  and CI jobs must send v4. The wire format of every diagram type is described
+  in the `UML v4 wire shape
+  <https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__
+  document (``docs/source/migrations/uml-v4-shape.md``), and
+  :doc:`../../web_editor_backend` states the contract. To bring a stored v3
+  model to v4, open it in the editor once (it migrates it) and export it
+  again.
+* **Deploy order.** Deploy the **modeling agent first**: it reads both formats
+  and converts a v4 diagram itself, so it can run ahead of the other two. Then
+  deploy the **backend and the editor together**. An editor that sends v4 to
+  an old backend, or an old editor that sends v3 to the new backend (HTTP 400),
+  does not work. **Tabs that are open during the deploy must be reloaded**; an
+  old tab keeps sending v3 until it is.
+* **Existing projects migrate in the browser.** The first time the new editor
+  opens a project saved in the old format, it converts every diagram to v4. A
+  **backup copy of the project is kept** before the conversion, and the project
+  can be restored from it. A diagram that **cannot be migrated opens
+  read-only**: the canvas says so, the assistant says it cannot edit it, its
+  stored model stays untouched and is kept in a project export. Nothing is
+  overwritten.
+* **Imports, templates and files** saved in the old format are migrated the
+  same way when they are loaded. A project whose diagram cannot be migrated is
+  imported with that diagram read-only instead of being rejected.
+* **Python API.** The metamodel gains BPMN, reply actions and richer GUI
+  inputs. The editor library ``@besser/wme`` (3.0.0) is the React Flow
+  library and replaces the old ``packages/editor`` engine.
+
+Highlights
+----------
+
+* **The diagram canvas runs on React Flow.** Class, object, state machine,
+  agent, user profile, neural network, BPMN, component, deployment and
+  knowledge graph diagrams share one engine with continuous connection ports,
+  obstacle-aware edge routing that separates parallel and reciprocal edges,
+  undo per gesture, keyboard zoom and canvas shortcuts, a compact properties
+  pane that opens on a double click or the edit button, an auto-layout button
+  that runs in a web worker and places edges on facing sides, SVG and PNG
+  export of every shaped node, agent card and code block, in dark mode too.
+  The old Apollon engine is gone and the editor library is renamed to
+  ``BesserEditor``.
+* **Projects in the v4 format.** Diagrams are stored as ``{nodes, edges}``
+  with the element data on ``node.data``. Templates, the assistant's edits,
+  traces, the GitHub integration and the Spec-Driven runs all use it. The
+  editor keeps each diagram's canvas view, shows an element from *Your model*
+  and marks the assistant's changes along React Flow edges.
+* **BPMN, Component and Deployment diagrams over the v4 wire.** BPMN has a
+  metamodel, a generator and a code builder, converters in both directions,
+  node subtypes, swimlanes, a flow legality check and BPMN 2.0 XML import and
+  export. Component and Deployment diagrams are read and written as v4, with
+  interface bindings, role edits and reconnect checks. A project's B-UML export
+  has a BPMN section.
+* **Spec-Driven: finish a run early.** The running run card has a **Finish
+  now** button. The run stops its work, makes no repair turn and keeps the
+  result of what it has, also for a run you stopped. A request that does not
+  reach the run says so.
+* **Spec-Driven: the agent's checklist and steps.** The run card says what the
+  agent does while it plans and works and streams the agent's checklist. A
+  blocked item counts as unfinished work, and items closed with no check are
+  listed as not confirmed. The run section records the tokens and the cost of
+  each phase.
+* **Spec-Driven: the model offer.** An edit run that synced attributes or enum
+  literals into the model, or found that the code drifts from the class model,
+  offers the changed model on its run card. *Not now* folds the offer
+  instead of removing it, and the choice is remembered. A GitHub push takes
+  only the run's class diagram. The endpoint is documented in the Spec-Driven
+  guide.
+* **Spec-Driven: resume an interrupted run.** A run that was interrupted can
+  be resumed from its run card. A repository can also be opened from the
+  first-run landing.
+* **Change target.** Once a project has a generated app, the assistant shows a
+  **Changes go to** chip: the next change goes to the model or to the app. The
+  editor sends it as ``context.changeTarget`` and the modeling agent shows it
+  to its classifier, so a question about the generated app is answered instead
+  of starting a run. The chip is hidden once the last result has expired.
+* **Stricter Spec-Driven checks.** A requirement is confirmed by an API call
+  only through a step that checked its result; a partial verdict blocks only
+  with a gap shown; a method button's parameters are checked against its
+  handler; workflows replayed by an edit count as evidence; the planning model
+  comes from the model catalog; credentials are redacted from a run's kept
+  model; the app's ``.gitignore`` applies when a run is pushed.
+* **Generators.** A ``TestCaseGenerator`` (*Python Test Cases* in the Generate
+  menu), Django OCL validation through ``clean()``, a Supabase generator, new
+  GUI input, alert and form components in the React generator, agent reply
+  actions and per-agent YAML configuration, and an optional config editor in
+  the editor.
+* **Agents and personalization.** Reasoning primitives and several named LLMs
+  per agent, an agent's initial state stored as a property, profile boxes that
+  link across hidden containers, and the personalization editor translated
+  into Luxembourgish, German, French, Spanish and Catalan.
+* **Imports keep your layout.** Importing B-UML or a project ``.py`` into a
+  diagram that exists keeps the layout of its classes, and a new one is laid
+  out without overlap.
+* **Safer crash screen.** The editor offers a backup download of every stored
+  project, asks before the reset deletes them, keeps a safety copy and can open
+  without the last project.
+
+Fixes
+-----
+
+* **Converters answer a bad model with 400.** Malformed diagrams, inheritance
+  cycles, non-list rows, unknown BPMN edge types and diagrams or agent
+  configurations in the v3 shape are answered with 400 and a message, not 500
+  or an empty answer. An agent diagram without states is reported on
+  single-diagram generation and skipped in project flows.
+* **Round trips.** Class descriptions, method contracts, association
+  orientation, class layout, object diagrams against their class diagram,
+  diagram titles and ids, project names with spaces, the project description,
+  a class named ``Project``, A2A wiring, guarded transitions, the default LLM
+  and neural network metrics and sub-network references survive a B-UML or
+  project ``.py`` export and import.
+* **Generators.** The Django ``clean()`` keeps methods on their own lines and a
+  neural network with a sub-network generates in sequence; the agent simulator
+  gates custom code under every action-row key.
+* **Spec-Driven.** A run finds a GUI's class diagram by v4 element ids, closes
+  a blocked checklist item only when its files are written or deleted, keeps
+  the requirement ledger of a cancelled edit, installs an edit run's
+  requirements inside the sandbox only, lists files that shell commands change
+  and keeps a gitignored file the repository already tracks.
+* **Security.** Model icons render as images, never as markup.
+* **Editor.** Undo after a load, fit on load, Escape and paste on the canvas,
+  connecting from selected borders, library-wide production builds that keep
+  self-registering nodes, and an export of the stored model of a diagram that
+  could not be migrated.
+
+Cross-repository changes
+------------------------
+
+* **Web Modeling Editor.** The React Flow canvas, the v4 project format, the
+  automatic browser migration with its backup and read-only fallback, and the
+  Spec-Driven run card features above
+  (`BESSER-Web-Modeling-Editor <https://github.com/BESSER-PEARL/besser-web-modeling-editor>`_,
+  branch ``arm/rf-release-sync``). The submodule pointer moves with this
+  release.
+* **Modeling agent.** The agent accepts v4 models in the request context and
+  fails the request when the active model cannot be read, instead of reading
+  it as empty. It converts v4 Component and Deployment diagrams, reads
+  ``context.changeTarget`` and answers a question about the generated app
+  without starting a run
+  (`modeling-agent <https://github.com/BESSER-PEARL/modeling-agent>`_, branch
+  ``arm/rf-release-sync``). Deploy it before the backend and the editor.

@@ -221,9 +221,10 @@ def test_the_recorded_partial_naming_no_omitted_file_gets_no_extra_call(tmp_path
     assert len(issues) == 1 and is_not_confirmed(issues[0])
 
 
-def test_a_partial_with_a_counterexample_naming_no_omitted_file_gets_no_extra_call(tmp_path, monkeypatch):
+def test_a_partial_with_a_counterexample_naming_no_omitted_file_is_confirmed_by_one_more_call(tmp_path, monkeypatch):
+    # A blocking partial is confirmed by the focused re-judge (test_judge_verdict_decided_last); two agree, it blocks.
     orch = _orchestrator(tmp_path, R12)
-    digests = _judge(monkeypatch, R12, {**R12_PARTIAL, **R12_CASE})
+    digests = _judge(monkeypatch, R12, {**R12_PARTIAL, **R12_CASE}, {**R12_PARTIAL, **R12_CASE})
     issues = orch._collect_requirement_issues()
-    assert len(digests) == 1
+    assert len(digests) == 2
     assert len(_partials(issues)) == 1

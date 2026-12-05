@@ -311,11 +311,12 @@ def test_an_edit_judges_a_blocking_partial_again_and_no_edit_does_not(tmp_path, 
 
     monkeypatch.setattr(ledger, "judge_coverage", judge)
     first = orch._collect_requirement_issues()
-    assert orch._collect_requirement_issues() == first and judged == [[1]]
+    # Each judgment of a blocking partial is two calls: the judge and the focused re-judge that confirms it.
+    assert orch._collect_requirement_issues() == first and judged == [[1], [1]]
     router.write_text("def create_appointment(data, database):\n    assert_no_overlap(data)\n    database.add(data)\n",
                       encoding="utf-8")
     orch._collect_requirement_issues()
-    assert judged == [[1], [1]]
+    assert judged == [[1], [1], [1], [1]]
 
 
 # ------------------------------------------------------------------- process sentences

@@ -129,14 +129,14 @@ def test_a_second_partial_without_a_counterexample_is_not_confirmed(orch, monkey
 REPLIES = {"status": "partial", "evidence": "", "note": "the detection ignores replies; backend/routers/message.py"}
 
 
-def test_a_partial_naming_no_omitted_file_gets_no_extra_call(orch, monkeypatch):
-    digests = _judge(monkeypatch, {"status": "partial", "evidence": "",
-                                   "note": "the detection ignores replies; backend/routers/message.py",
-                                   "counterexample": {"operation": "backend/routers/message.py",
-                                                      "expected": "flags an aggressive reply",
-                                                      "outcome": "ignores replies"}})
+def test_a_partial_naming_no_omitted_file_is_confirmed_by_one_more_call(orch, monkeypatch):
+    # A blocking partial is confirmed by the focused re-judge (test_judge_verdict_decided_last); two agree, it blocks.
+    replies = {"status": "partial", "evidence": "", "note": "the detection ignores replies; backend/routers/message.py",
+               "counterexample": {"operation": "backend/routers/message.py", "expected": "flags an aggressive reply",
+                                  "outcome": "ignores replies"}}
+    digests = _judge(monkeypatch, replies, replies)
     issues = orch._collect_requirement_issues()
-    assert len(digests) == 1
+    assert len(digests) == 2
     assert any(issue.startswith("requirement partial:") for issue in issues)
 
 

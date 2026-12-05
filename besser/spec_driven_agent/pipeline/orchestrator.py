@@ -638,6 +638,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._import_index_cache: tuple[str, _requirements_ledger.ImportIndex] | None = None
         self._requirement_judgments: dict[str, list[dict]] = {}
         self._requirement_evidence_retries: set[str] = set()
+        # Cache keys a no-edit fix attempt's observations were already re-judged on (phase3_repair).
+        self._requirement_attempt_rejudges: set[str] = set()
         self._requirement_extraction_attempts = 0
         self._requirement_judge_failures: set[str] = set()  # cache keys whose judgment returned nothing
         self._action_endpoints = None
@@ -5270,7 +5272,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         unseen = {item["id"]: _requirements_ledger.named_digest_gaps(item, digest_gaps)
                   for item in rejudgeable if item["status"] in ("partial", "missing", "unverified")}
         unseen = {rid: paths for rid, paths in unseen.items() if paths}
-        unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen)
+        # A partial that would block is one judgment: the focused re-judge, shown the gap it claims,
+        # confirms it, so a blocker rests on two agreeing verdicts (b5 run 4: a partial whose own note
+        # concluded "implemented" blocked, and no edit could retire it).
+        confirm = {item["id"] for item in rejudgeable
+                   if item["status"] == "partial" and item.get(_requirements_ledger.COUNTEREXAMPLE)}
+        unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen) | confirm
         if (unknown_ids and cache_key not in self._requirement_evidence_retries
                 and len(self._requirement_judge_failures) < _requirements_ledger.JUDGE_FAILED_ROUNDS_PER_RUN
                 and self._verification_call_allowed()):
@@ -5342,7 +5349,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return results
 
     def _rejudge_unknown(self, requirements: list[dict], unknown_ids: set[int], unseen: dict[int, list[str]],
-                         imports: _requirements_ledger.ImportIndex) -> dict[int, dict]:
+                         imports: _requirements_ledger.ImportIndex, observed: str = "") -> dict[int, dict]:
         """The focused re-judge of the unknown verdicts: their files shown, each requirement's
         taken in turn; one more round for an answer naming a file that round left out
         (``_REJUDGE_ROUNDS``). Returns the raw verdicts that replace the first judge's.
@@ -5356,6 +5363,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
         empty citation is not a verdict anyone gave (r13-p81).
+
+        ``observed``: what a fix attempt that edited nothing observed, sent with every verdict
+        (``ATTEMPT_OBSERVED``).
         """
         files = _requirements_ledger._source_files(self.output_dir)
         checked = {item["id"]: item for item in self._requirement_verdicts}
@@ -5371,15 +5381,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             shown_files = _requirements_ledger.resolved_focus_paths(
                 _requirements_ledger._source_files(self.output_dir, structural=True), focus_paths)
             to_rejudge = [item for item in requirements if item["id"] in focus]
+            previous = [{**checked[rid], **({_requirements_ledger.ATTEMPT_OBSERVED: observed} if observed else {})}
+                        for rid in focus]
             focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
                 self.output_dir, to_rejudge, self.client, original_spec=self._instructions,
-                previous_verdicts=[checked[rid] for rid in focus], focus_paths=focus_paths)
+                previous_verdicts=previous, focus_paths=focus_paths)
             self._report_round_step(
                 f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
             with self._traced_llm_call("requirements_rejudge") as call:
                 repair = _requirements_ledger.judge_coverage(
                     to_rejudge, focused_digest, self.client, original_spec=self._instructions,
-                    previous_verdicts=[checked[rid] for rid in focus], can_call=self._verification_call_allowed,
+                    previous_verdicts=previous, can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
                 )
                 call.update(_judge_outcome(to_rejudge, repair), round=round_number)
@@ -5557,7 +5569,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if previous:
                 follow_up = _requirements_ledger.extract_follow_up(
                     previous, instructions, self._previous_instructions, self.client,
-                    can_call=self._verification_call_allowed, element_names=self._model_element_names())
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
                 self._requirements = follow_up["requirements"] if follow_up else None
             if previous and follow_up is None and self._verification_call_allowed():
                 # The follow-up call failed: judge the whole request, as a run without a previous ledger.
@@ -5567,11 +5580,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._requirement_extraction_attempts += 1
                 self._requirements = _requirements_ledger.extract_requirements(
                     instructions, self.client, can_call=self._verification_call_allowed,
-                    element_names=self._model_element_names())
+                    element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
                     instructions, self.client, can_call=self._verification_call_allowed,
-                    element_names=self._model_element_names())
+                    element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
             call["outcome"] = "failed" if self._requirements is None else "ok"
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:

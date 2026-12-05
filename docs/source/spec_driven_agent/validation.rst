@@ -1291,6 +1291,22 @@ the field existed has none, so a stored ``partial`` replays as ``unverified``. T
 report lists an unmet requirement with its counterexample (an older verdict with its
 note).
 
+The judge tool lists each verdict's ``status`` last, after the citations, the note and
+the counterexample, so the model writes its conclusion after its reasoning, and bounds
+the ``outcome`` to one observed result (300 characters). A ``partial`` that would block
+is one judgment: the focused re-judge, shown the gap it claims (``claimed_gap`` in its
+feedback), checks it once more on the same source, and the blocker stands only when the
+two agree (a second ``partial`` that shows a gap, or a ``missing``). A cited
+``implemented`` that verifies replaces it; an ``unverified`` or uncited answer leaves a
+``requirement unverified:`` finding. When the call cannot be made (stop, budget, judge
+failures), the first verdict stands. A fix attempt that faces only requirement
+blockers and tries no edit does not end the loop on the cached verdicts (one whose
+edits were all refused is retried, told why, as before): those
+requirements are judged again once per source revision, with what the attempt did and
+observed (``fix_attempt``: its tool calls, the files it read, and each API scenario it
+ran with the status the app answered per request), and the re-check reads the new
+verdicts.
+
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
 ``not_provable`` (see below) or ``out_of_scope``. A non-implemented verdict may carry
@@ -1320,7 +1336,12 @@ Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``extracted``, or ``extraction returned nothing`` when a request that says
 something came back with no requirement twice: the extraction is asked once more
 after an empty answer). A reply with no usable requirement list is asked once more
-too, before Phase 2 plans; a list sent as a JSON string is read as the list. The assistant extracts from the user's first request only, so a
+too, before Phase 2 plans; a list sent as a JSON string is read as the list. An
+extracted item whose text has no word character (``...``, ``…``) is not a
+requirement: it is dropped with a warning, and since it stands for items the reply
+left out, that reply is asked once more too; a second reply with one is kept
+without it. A modify run's follow-up extraction drops it the same way, and its
+first such reply falls back to extracting the whole request. The assistant extracts from the user's first request only, so a
 request carrying later messages is extracted as before, with a warning in the log.
 A newest message that only asks to retry, continue or fix earlier work ("try
 again", "fix it"; a bare "continue" sends the earlier request unchanged) does not

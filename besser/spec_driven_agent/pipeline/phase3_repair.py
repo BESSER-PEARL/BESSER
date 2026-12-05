@@ -189,6 +189,10 @@ _SOURCE_DEFECT_PREFIXES = _RUNTIME_FATAL_SOURCE_PREFIXES + (
 # A requirement text at least this long is cited by id wherever a blocker
 # quotes it; a shorter one could match unrelated text and saves little.
 _CITED_REQUIREMENT_MIN_CHARS = 60
+# What a no-edit fix attempt's observations name for a re-judge: enough to show what it looked at,
+# bounded with the judge's feedback (``requirements_ledger._MAX_ATTEMPT_OBSERVED_CHARS``).
+_OBSERVED_PATHS = 10
+_OBSERVED_RESPONSES = 12
 
 
 def _cite_ledger_requirements(message: str, requirements: list[dict]) -> str:
@@ -599,6 +603,7 @@ class Phase3RepairMixin:
             installs_before = self._install_state()
             probe_before = (getattr(self, "_runtime_probe_cache", None), getattr(self, "_runtime_probe_facts", None))
             booted_before = self._booted(current_blockers, revision_before)
+            reports_before = {key: record.get("report") for key, record in self._api_scenarios.items()}
             checkpoint_progress()
             log_before = len(self.tool_calls_log)
             try:
@@ -634,6 +639,11 @@ class Phase3RepairMixin:
                 if source_changed and self._discard_unverified_attempt(mid_attempt_stop, current_issues, attempts_run):
                     restored = True
                 break
+            # An attempt that edited nothing on requirement verdicts alone is evidence about them: they
+            # are judged again with what it observed, and the re-check below reads the new verdicts.
+            rejudged = not source_changed and self._rejudge_on_attempt_evidence(
+                attempts_run, current_blockers, round_calls, reports_before)
+            obligations_changed = obligations_changed or rejudged
             if not source_changed and not obligations_changed:
                 # Nothing moved on disk or in the evidence: a re-check would find the same.
                 self._trace.write(
@@ -726,7 +736,9 @@ class Phase3RepairMixin:
                 return
             if not_kept:
                 # Evidence alone moved (nothing to revert), and it did not move the tree forward.
-                exit_reason = f"{_no_edit_exit_reason(attempts_run, round_calls)}: {not_kept}"
+                exit_reason = f"{_no_edit_exit_reason(attempts_run, round_calls)}: {not_kept}" + (
+                    f"; its requirements were judged again with what attempt {attempts_run} observed"
+                    if rejudged else "")
                 break
             retired = self._retired(current_blockers, blockers_after, judge_ran(issues_after))
             # Kept (or evidence that retired a blocker): the next attempt starts
@@ -938,6 +950,66 @@ class Phase3RepairMixin:
             return (f"more entities or actions fail at runtime (entities {score_before[2]} -> {score_after[2]}, "
                     f"actions {score_before[3]} -> {failing_actions})")
         return None
+
+    def _rejudge_on_attempt_evidence(self, attempt: int, blockers: list[ValidationIssue], calls: list[dict],
+                                     reports_before: dict) -> bool:
+        """Judge the requirement blockers again with what a fix attempt that edited nothing
+        observed (``_attempt_observations``); True when the re-judge was asked.
+
+        Only when every blocker is a requirement verdict on the current source, the attempt
+        made a tool call and tried no edit, and this source was not re-judged so already: b5 run
+        4's attempt read the router, ran a passing scenario of the route the counterexample
+        named, and the loop ended on the cached verdict it could not change. An attempt whose
+        edits were refused or failed meant to change the code: it is retried, not evidence.
+        """
+        if (not calls or not blockers or not all(requirement_status(issue.message) for issue in blockers)
+                or any(call["tool"] in _WRITE_TOOLS_ON_RECORD for call in calls)):
+            return False
+        requirements = self._requirements_to_judge()
+        key = self._requirement_cache_key(requirements)
+        judged = self._requirement_judgments.get(key)
+        if (not judged or key != self._requirement_verdicts_key or key in self._requirement_attempt_rejudges
+                or len(self._requirement_judge_failures) >= _requirements_ledger.JUDGE_FAILED_ROUNDS_PER_RUN
+                or not self._verification_call_allowed()):
+            return False
+        self._requirement_attempt_rejudges.add(key)
+        ids = {requirement_status(issue.message)[0] for issue in blockers}
+        ids &= {verdict["id"] for verdict in self._requirement_verdicts}
+        if not ids:
+            return False
+        logger.warning("Phase 3: attempt %d edited nothing; %s judged again with what it observed",
+                       attempt, ", ".join(f"R{rid}" for rid in sorted(ids)))
+        replacements = self._rejudge_unknown(requirements, ids, {}, self._import_index(key),
+                                             observed=self._attempt_observations(attempt, calls, reports_before))
+        if replacements:
+            self._requirement_judgments[key] = [replacements.get(item["id"], item) for item in judged]
+        return True
+
+    def _attempt_observations(self, attempt: int, calls: list[dict], reports_before: dict) -> str:
+        """What a fix attempt that edited nothing did and saw: its tool calls, the files it
+        read, and each API scenario it ran with the status the app answered per request."""
+        read = sorted({str((call.get("input") or {}).get("path")) for call in calls
+                       if call["tool"] not in _WRITE_TOOLS_ON_RECORD and (call.get("input") or {}).get("path")})
+        parts = [f"{_no_edit_exit_reason(attempt, calls)}; it changed no file."]
+        if read:
+            parts.append(f"It read {', '.join(read[:_OBSERVED_PATHS])}.")
+        for key, record in self._api_scenarios.items():
+            report = record.get("report")
+            if not report or report is reports_before.get(key):
+                continue  # not run by this attempt
+            requests = record["scenario"].get("requests") or []
+            answers = []
+            for response in (report.get("responses") or [])[:_OBSERVED_RESPONSES]:
+                index = response.get("index")
+                expected = (requests[index].get("expected_status")
+                            if isinstance(index, int) and 0 <= index < len(requests) else None)
+                failures = response.get("failures") or []
+                answers.append(f"{response.get('method')} {response.get('path')} answered {response.get('status')}"
+                               + (f" (expected {expected})" if expected is not None else "")
+                               + (f", failed: {str(failures[0])[:200]}" if failures else ""))
+            parts.append(f"Scenario {record.get('scenario_id') or 'unnamed'} {report.get('status')} "
+                         f"(boot {report.get('boot')}): " + "; ".join(answers) + ".")
+        return " ".join(parts)
 
     def _install_state(self) -> tuple:
         """The dependency-install markers of every frontend project (``node_modules`` is outside

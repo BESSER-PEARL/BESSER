@@ -91,6 +91,10 @@ GAP_NOT_SHOWN = "gap_not_shown"
 # exercising the API"), not a requirement on the application: recorded, never judged, no finding.
 # Every Shelf live run (9 of 9) reported such a sentence as an unverified requirement.
 INSTRUCTION_KIND = "instruction"
+# Passed to a re-judge, never stored: what a fix attempt that edited nothing observed about the
+# requirement it was given (Phase 3, ``_rejudge_on_attempt_evidence``).
+ATTEMPT_OBSERVED = "attempt_observed"
+_MAX_ATTEMPT_OBSERVED_CHARS = 2000
 _INSTRUCTION_NOTE = "an instruction to the builder about how to work or verify, not a requirement on the app; not judged"
 # The extraction left kind empty on that sentence in 9 of 10 live runs (December 2026) while the
 # judge's own notes called it "a process instruction" every time: the judge may answer this status
@@ -656,6 +660,9 @@ JUDGE_FAILED_ROUNDS_PER_RUN = 2
 # file was omitted"; the scorer accepted all six apps.
 # Where a finding's requirement text ends (``user_wording._REQUIREMENT_ENDS`` cuts there).
 COUNTEREXAMPLE_MARKER = " — counterexample: "
+# The outcome is one observed result, no longer than the expected one it is compared with. Run b5-4's R5
+# outcome argued for 700 characters to the opposite conclusion of the status it came with.
+_MAX_OUTCOME_CHARS = 300
 
 
 _JUDGE_SYSTEM_PROMPT = (
@@ -733,6 +740,13 @@ _JUDGE_SYSTEM_PROMPT = (
     "If citation-verification feedback is supplied, inspect the actual behavior "
     "and correct the rejected citation; never invent a code change just to "
     "satisfy the citation checker.\n"
+    "- Previous verification feedback may carry a claimed_gap: a gap an earlier judgment "
+    "reported. Check that operation in the code shown and answer partial only if the code "
+    "really gives that outcome there. It may carry fix_attempt: what a repair agent, told "
+    "the gap, observed when it ran the app (responses the app gave) and that it changed "
+    "nothing. An observed response is evidence about the running app.\n"
+    "- Fill each verdict in the tool's field order: citations, note, counterexample, and the "
+    "status last, as the conclusion they support.\n"
     "Judge every requirement. Do not assume a framework enforces something "
     "the code does not show."
 )
@@ -749,7 +763,6 @@ _SUBMIT_VERDICTS_TOOL = {
                     "type": "object",
                     "properties": {
                         "id": {"type": "integer"},
-                        "status": {"type": "string", "enum": [*_STATUSES, INSTRUCTION_KIND]},
                         "evidence": {
                             "type": "array", "maxItems": _MAX_CITATIONS,
                             "items": {
@@ -779,9 +792,10 @@ _SUBMIT_VERDICTS_TOOL = {
                                 "expected": {"type": "string", "maxLength": 500,
                                              "description": "The observable result the requirement demands "
                                                             "there (e.g. 'refused with 409')."},
-                                "outcome": {"type": "string", "maxLength": 1000,
-                                            "description": "The observable result it gives instead (e.g. "
-                                                           "'answers 201 and stores it'), or the behaviour it lacks."},
+                                "outcome": {"type": "string", "maxLength": _MAX_OUTCOME_CHARS,
+                                            "description": "The one observable result it gives instead (e.g. "
+                                                           "'answers 201 and stores it'), or the behaviour it lacks. "
+                                                           "A result, not an argument: reasoning goes in the note."},
                             },
                             # ``expected`` is not required here, so the strict schema stays as pinned; a
                             # partial without it, or with an outcome that is the same result, does not block.
@@ -794,6 +808,10 @@ _SUBMIT_VERDICTS_TOOL = {
                             "items": {"type": "string", "maxLength": 500},
                             "description": "Actual source paths needing focused inspection when excerpts are insufficient.",
                         },
+                        # Last: a model writes the fields in this order, and a status written before the
+                        # evidence and the note is a decision taken before the reasoning (b5 run 4, R5).
+                        "status": {"type": "string", "enum": [*_STATUSES, INSTRUCTION_KIND],
+                                   "description": "Decided last, from the citations, note and counterexample above."},
                     },
                     "required": ["id", "status"],
                 },
@@ -904,11 +922,31 @@ def _tool_input(response: dict, tool_name: str) -> dict | None:
 EXTRACTION_RETURNED_NOTHING = "extraction returned nothing"
 
 
+def _is_placeholder(text: str) -> bool:
+    """Text with no word character ("...", "…", "-"): a stand-in for content the extraction did not write.
+    b5 Clinic run 1 kept "..." as R10, and the judge found nothing concrete to judge."""
+    return bool(text.strip()) and not re.search(r"\w", text)
+
+
+def _ask_again_for_placeholders(extracted: list, last_attempt: bool,
+                                can_call: Callable[[], bool] | None) -> bool:
+    """Whether a reply holding a placeholder item, which elided part of the list, is asked once more:
+    not on the last attempt and not when no call is left, where it is kept without the placeholder."""
+    texts = (item.get("text") if isinstance(item, dict) else item for item in extracted)
+    placeholders = sum(1 for text in texts if isinstance(text, str) and _is_placeholder(text))
+    if not placeholders or last_attempt or (can_call is not None and not can_call()):
+        return False
+    logger.warning("Requirements ledger: the extraction returned %d item(s) with no content in place of "
+                   "items it left out; asking once more", placeholders)
+    return True
+
+
 def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[], bool] | None = None,
-                         element_names=frozenset()) -> list[dict] | None:
+                         element_names=frozenset(), last_attempt: bool = False) -> list[dict] | None:
     """``[{"id": 1, "text": ..., "kind": ...}, ...]`` from the user's request,
     or None when no real provider is available or the call failed.
-    ``can_call`` as in :func:`_call_with_tool`; ``element_names`` as in :func:`instruction_refused`."""
+    ``can_call`` as in :func:`_call_with_tool`; ``element_names`` as in :func:`instruction_refused`.
+    A reply with an item that has no content is None unless ``last_attempt``: it left items out."""
     validate_specification(instructions)
     if not _is_real_provider(llm_client):
         return None
@@ -927,6 +965,8 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
         logger.warning("Requirements ledger: 'requirements' came back as %s, not a list: %.200r",
                        type(extracted).__name__, extracted)
         return None
+    if _ask_again_for_placeholders(extracted, last_attempt, can_call):
+        return None
     return _requirement_items(extracted, element_names)
 
 
@@ -939,6 +979,9 @@ def _requirement_items(extracted: list, element_names=frozenset()) -> list[dict]
         # none ("None" was judged and reported as a blocker).
         text = item.get("text") if isinstance(item, dict) else item
         if not isinstance(text, str) or not text.strip():
+            continue
+        if _is_placeholder(text):
+            logger.warning("Requirements ledger: dropped an extracted item with no content: %r", text)
             continue
         kind = item.get("kind") if isinstance(item, dict) else ""
         # No client enforces the enum, and "verification" is the harness's own
@@ -1014,7 +1057,7 @@ def later_messages(instructions: str) -> list[str]:
 
 def extract_follow_up(previous: list[dict], instructions: str, previous_instructions: str | None,
                       llm_client, *, can_call: Callable[[], bool] | None = None,
-                      element_names=frozenset()) -> dict | None:
+                      element_names=frozenset(), last_attempt: bool = False) -> dict | None:
     """What the user's messages since the previous run ask of the app ``previous`` describes.
 
     The new messages are the later messages of ``instructions`` after those it shares, from the
@@ -1024,7 +1067,7 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     ``previous`` a new message changes, asks for again or removes, and whether the messages only
     ask to retry or finish earlier work. When the new messages are empty or are only the previous
     run's newest message, that is decided without a call. None when no real provider is available
-    or the call failed.
+    or the call failed, or, as in :func:`extract_requirements`, the reply has an item with no content.
     """
     validate_specification(instructions)
     if not _is_real_provider(llm_client):
@@ -1046,6 +1089,8 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     payload = _call_with_tool(llm_client, _FOLLOW_UP_SYSTEM_PROMPT, prompt, _SUBMIT_FOLLOW_UP_TOOL,
                               can_call=can_call)
     if not payload or not isinstance(payload.get("requirements"), list):
+        return None
+    if _ask_again_for_placeholders(payload["requirements"], last_attempt, can_call):
         return None
     known = {item["id"] for item in previous}
     replaces = payload.get("replaces")
@@ -1810,7 +1855,12 @@ def judge_prompt(requirements: list[dict], digest: str, *, original_spec: str | 
     requested_ids = {r["id"] for r in application_requirements}
     feedback = [{"id": item.get("id"),
                  "rejected_evidence": render_evidence(item.get("evidence"))[:1500],
-                 "verification_feedback": str(item.get("note") or "")[:1500]}
+                 "verification_feedback": str(item.get("note") or "")[:1500],
+                 **({"claimed_gap": _parse_counterexample(item[COUNTEREXAMPLE])}
+                    if item.get("status") in ("partial", "missing") and _parse_counterexample(item.get(COUNTEREXAMPLE))
+                    else {}),
+                 **({"fix_attempt": str(item[ATTEMPT_OBSERVED])[:_MAX_ATTEMPT_OBSERVED_CHARS]}
+                    if item.get(ATTEMPT_OBSERVED) else {})}
                 for item in previous_verdicts or []
                 if isinstance(item, dict) and item.get("id") in requested_ids][:MAX_REQUIREMENTS]
     repair_context = ("## Previous citation verification (diagnostic data, not application code)\n\n"

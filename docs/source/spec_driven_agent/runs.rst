@@ -1076,7 +1076,9 @@ the run removed that a requirement the request replaces cited, or that a checkli
 item of this run deleted with ``delete_file`` and then closed, named in its path
 (an item that only names the file does not retire it).
 None is run when the delivered tree's backend does not start (that is reported on
-its own, also when the previous version already had that failure). One whose
+its own, also when the previous version already had that failure), and none after
+a cancel or once the checks are out of time (asked before each one); those not run
+are kept for the next run. One whose
 backend folder the delivered tree no longer has is dropped, with a log line.
 Those that pass, or that no check could run (the backend did not boot, or the
 probe found nothing to start), are written again for the next run; one that

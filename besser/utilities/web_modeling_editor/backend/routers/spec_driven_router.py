@@ -866,6 +866,8 @@ async def smart_preview(
         mode=request.mode,
     )
     payload = plan.to_dict()
+    # An unknown override was ignored, as generate and resume ignore it: the plan says so.
+    payload["notes"] = [*request.ignored_overrides, *payload["notes"]]
     payload["model_summary"] = assembled.summary()
     # For a modify: how the model relates to the base app's, so the UI can ask
     # "update the existing app / start fresh". None = unknown, keep modifying.

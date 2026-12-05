@@ -20,7 +20,12 @@ from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator, Vali
 from besser.spec_driven_agent.state import api_workflows
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME, load_workflows, save_workflows
 from besser.spec_driven_agent.validation import api_probe
-from besser.spec_driven_agent.validation.issues import OPEN_SINCE_PREVIOUS, is_completion_issue, is_not_confirmed
+from besser.spec_driven_agent.validation.issues import (
+    OPEN_SINCE_PREVIOUS,
+    _classify_issue,
+    is_completion_issue,
+    is_not_confirmed,
+)
 
 
 class _Usage:
@@ -539,3 +544,72 @@ def test_a_replayed_workflow_that_created_a_record_settles_the_create_the_probe_
     orch._modify_end_checks()
 
     assert [issue.message for issue in orch._validation_issues] == [other]
+
+
+_OLD_REGRESSION = ("regression to confirm: api scenario add-book passed on the previous version and fails now: "
+                   '{"assertion_failures": []}')
+
+
+def test_a_modify_run_from_a_run_saved_before_s22_reads_its_regression_to_confirm_as_a_warning(
+        tmp_path, monkeypatch):
+    """Review of S22: a run saved before S22 holds a ``regression to confirm:`` warning, and a modify
+    run starting from it read that as an unclassified finding (an error under pytest)."""
+    (tmp_path / ".besser_recipe.json").write_text(json.dumps({"validation_issues": [
+        {"severity": "warning", "message": _OLD_REGRESSION}]}), encoding="utf-8")
+    orch = _orch(tmp_path)
+    for name, stub in {"_validate_phase1_output": lambda: [], "_create_snapshot": lambda: None,
+                       "_remove_snapshot": lambda: None, "_run_phase3_validation": lambda: None}.items():
+        monkeypatch.setattr(orch, name, stub)
+    monkeypatch.setattr(orch, "_run_phase2", lambda instr, extra_issues=None: orch._modify_opening_issues([]))
+
+    orch.modify("Rename the book title field")
+
+    assert orch._seed_baseline == [_OLD_REGRESSION] and orch._seed_regressions == []
+    issue = _classify_issue(_OLD_REGRESSION)
+    # As it was classified when it was written: a warning, not confirmed, never a blocker.
+    assert issue.severity == "warning" and is_not_confirmed(issue) and not is_completion_issue(issue)
+
+
+def _cancelled_by_the_first_replay(orch, monkeypatch):
+    """A probe that cancels the run while it replays its first workflow, as Stop does mid-boot."""
+    calls = []
+
+    def probe(output_dir, requests, backend=None):
+        calls.append(requests)
+        orch.deadline.cancel()
+        return _FAILED
+
+    monkeypatch.setattr(api_probe, "probe_api_scenario", probe)
+    return calls
+
+
+def test_a_cancel_during_the_seed_replay_stops_it_before_the_next_workflow(tmp_path, monkeypatch):
+    """Review of S22: the cancel check ran once per check, so a cancel waited for up to 10 app boots."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book"), _workflow("add-author"), _workflow("add-loan")]
+    calls = _cancelled_by_the_first_replay(orch, monkeypatch)
+
+    regressions = orch._seed_regression_issues([])
+
+    assert len(calls) == 1 and len(regressions) == 1
+    orch._modify_end_checks()
+    # The one replayed on this tree keeps its result; the two not run are not lost: the next run replays them.
+    assert len(calls) == 1
+    assert [i.message for i in orch._validation_issues] == regressions
+    assert [w["scenario_id"] for w in orch._carried_seed_workflows] == ["add-author", "add-loan"]
+
+
+def test_a_cancel_during_the_replay_of_the_runs_own_workflows_stops_it_before_the_next(tmp_path, monkeypatch):
+    orch = _orch(tmp_path)
+    orch._api_scenarios = {f"named:{name}": _record(name, revision="an-earlier-tree")
+                           for name in ("add-book", "add-author", "add-loan")}
+    calls = _cancelled_by_the_first_replay(orch, monkeypatch)
+
+    issues = orch._collect_api_scenario_issues()
+
+    assert len(calls) == 1
+    assert issues[0].startswith("api scenario: add-book failed")
+    # The two not replayed are unknowns on this tree, not the earlier tree's pass, and stay due a replay.
+    assert all(is_not_confirmed(issue) and "add-" in issue for issue in issues[1:]) and len(issues) == 3
+    assert [record["revision"] for record in orch._api_scenarios.values()][1:] == ["an-earlier-tree"] * 2

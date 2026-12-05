@@ -500,8 +500,9 @@ class ModifyRunMixin:
         """Each workflow that passed on the previous version, run once on the current tree unless this
         run kept one under its id: ``(outcome, workflow, report, removed)``. ``dropped``: the tree no
         longer has its backend folder. ``carried``: no check could run it (none runs when ``issues``
-        show the backend does not start, which is reported on its own), or it was saved without a
-        status and claims nothing to compare with. ``passed``. ``retired``: it first fails on what
+        show the backend does not start, which is reported on its own, and none after a cancel or once
+        the checks are out of time), or it was saved without a status and claims nothing to compare
+        with. ``passed``. ``retired``: it first fails on what
         this run's request removed or renamed (``removed``). ``failed``: a regression. A replay is
         kept per tree, so a re-check of the same tree, or of a restored one, does not boot it again."""
         if not self._seed_workflows:
@@ -509,8 +510,7 @@ class ModifyRunMixin:
         from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
 
         own = {record.get("scenario_id") for record in self._api_scenarios.values()}
-        runnable = (self.enable_import_smoke_check and self._checks_allowed()
-                    and ("runtime", "") not in hidden_families(issues))
+        runnable = self.enable_import_smoke_check and ("runtime", "") not in hidden_families(issues)
         revision = self._workspace_revision() if runnable else None
         replays = []
         for workflow in self._seed_workflows:
@@ -525,8 +525,12 @@ class ModifyRunMixin:
                 replays.append(("carried", workflow, None, None))
                 continue
             key = (revision, workflow["scenario_id"])
-            report = self._seed_replay_reports.get(key) or probe_api_scenario(
-                self.output_dir, scenario["requests"], backend=backend)
+            report = self._seed_replay_reports.get(key)
+            # Asked before each boot, not once per check: a cancel must not wait for every replay.
+            if report is None and not self._checks_allowed():
+                replays.append(("carried", workflow, None, None))
+                continue
+            report = report or probe_api_scenario(self.output_dir, scenario["requests"], backend=backend)
             if report.get("status") == "passed":
                 outcome, removed = "passed", None
             # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.

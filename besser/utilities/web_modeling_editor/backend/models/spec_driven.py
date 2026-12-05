@@ -71,7 +71,59 @@ class RequirementInput(BaseModel):
 _GITHUB_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
-class SmartGenerateRequest(BaseModel):
+class _PlanOverrides(BaseModel):
+    """The plan override fields a request declares, narrow-only: a value the backend does not know is
+    dropped with a warning (``ignored_overrides``), not refused, and a blank one means unset."""
+
+    # The warnings of the override values dropped; the runner and the preview show them.
+    _ignored_overrides: List[str] = PrivateAttr(default_factory=list)
+
+    @property
+    def ignored_overrides(self) -> List[str]:
+        """One warning per override value the request carried that the backend does not know."""
+        return list(self._ignored_overrides)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _drop_unknown_overrides(cls, data: Any, handler: Any) -> "_PlanOverrides":
+        ignored: List[str] = []
+        if isinstance(data, dict):
+            data = dict(data)
+            from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
+
+            kinds = get_args(_PrimaryKind)
+            known = {
+                "target_generator_override": (
+                    {tool["name"] for tool in GENERATOR_TOOLS},
+                    "The plan's generator {} (target_generator_override) is not a BESSER generator: "
+                    "it was ignored, and the run selects its generator itself."),
+                "primary_kind_override": (
+                    set(kinds),
+                    "The plan's primary model {} (primary_kind_override) is not one of "
+                    f"{', '.join(kinds)}: it was ignored, and the run picks the model it is driven from."),
+            }
+            for field, (names, warning) in known.items():
+                if field not in cls.model_fields:
+                    continue
+                value = data.get(field)
+                name = value.strip() if isinstance(value, str) else None
+                if value is None or name in names:
+                    data[field] = name
+                    continue
+                if name == "":  # blank means unset
+                    data[field] = None
+                    continue
+                del data[field]
+                quoted = repr(value if isinstance(value, str) else type(value).__name__)
+                ignored.append(warning.format(quoted[:_MAX_QUOTED_OVERRIDE_CHARS]))
+        request = handler(data)
+        for note in ignored:
+            logger.warning("Spec-driven request: %s", note)
+        request._ignored_overrides = ignored
+        return request
+
+
+class SmartGenerateRequest(_PlanOverrides):
     """Body of ``POST /besser_api/spec-driven/generate``.
 
     Attributes
@@ -179,50 +231,6 @@ class SmartGenerateRequest(BaseModel):
     # BESSER_DEMO_TOKEN. SecretStr for the same reason as api_key — it must
     # never reach a log or an SSE frame.
     demo_token: Optional[SecretStr] = Field(default=None, max_length=200)
-    # The warnings of the override values dropped above; the runner shows them.
-    _ignored_overrides: List[str] = PrivateAttr(default_factory=list)
-
-    @property
-    def ignored_overrides(self) -> List[str]:
-        """One warning per override value the request carried that the backend does not know."""
-        return list(self._ignored_overrides)
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _drop_unknown_overrides(cls, data: Any, handler: Any) -> "SmartGenerateRequest":
-        ignored: List[str] = []
-        if isinstance(data, dict):
-            data = dict(data)
-            from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
-
-            kinds = get_args(_PrimaryKind)
-            known = {
-                "target_generator_override": (
-                    {tool["name"] for tool in GENERATOR_TOOLS},
-                    "The plan's generator {} (target_generator_override) is not a BESSER generator: "
-                    "it was ignored, and the run selects its generator itself."),
-                "primary_kind_override": (
-                    set(kinds),
-                    "The plan's primary model {} (primary_kind_override) is not one of "
-                    f"{', '.join(kinds)}: it was ignored, and the run picks the model it is driven from."),
-            }
-            for field, (names, warning) in known.items():
-                value = data.get(field)
-                name = value.strip() if isinstance(value, str) else None
-                if value is None or name in names:
-                    data[field] = name
-                    continue
-                if name == "":  # blank means unset
-                    data[field] = None
-                    continue
-                del data[field]
-                quoted = repr(value if isinstance(value, str) else type(value).__name__)
-                ignored.append(warning.format(quoted[:_MAX_QUOTED_OVERRIDE_CHARS]))
-        request = handler(data)
-        for note in ignored:
-            logger.warning("Spec-driven request: %s", note)
-        request._ignored_overrides = ignored
-        return request
 
     @field_validator("instructions")
     @classmethod
@@ -643,7 +651,7 @@ class RunPrincipalResponse(ResponseModel):
     kind: Literal["github", "anonymous"]
 
 
-class SmartPreviewRequest(BaseModel):
+class SmartPreviewRequest(_PlanOverrides):
     """Body of ``POST /besser_api/spec-driven/preview``.
 
     Same shape as ``SmartGenerateRequest`` minus the ``api_key`` —
@@ -657,12 +665,8 @@ class SmartPreviewRequest(BaseModel):
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     mode: Literal["generate", "modify"] = "generate"
     base_run_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-    primary_kind_override: Optional[
-        Literal[
-            "class", "gui", "agent", "state_machine", "object",
-            "bpmn", "nn", "quantum",
-        ]
-    ] = None
+    # Narrow-only, as for generate: an unknown kind is ignored with a note.
+    primary_kind_override: Optional[_PrimaryKind] = None
 
     @field_validator("instructions")
     @classmethod

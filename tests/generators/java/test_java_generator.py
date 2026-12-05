@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -387,13 +386,9 @@ def test_method_stub_body_compiles(model_with_methods, tmpdir):
     assert code.count("UnsupportedOperationException") == code.count("// TODO: implement")
 
 
-def test_generated_java_compiles(model_with_methods, tmpdir):
+def test_generated_java_compiles(model_with_methods, tmpdir, javac):
     """Compile the output when a JDK is on the machine, since that is the only
     check that catches a template emitting Java no compiler accepts."""
-    javac = shutil.which("javac")
-    if javac is None:
-        pytest.skip("no JDK available")
-
     output_dir = tmpdir.mkdir("output")
     JavaGenerator(model=model_with_methods, output_dir=str(output_dir)).generate()
 

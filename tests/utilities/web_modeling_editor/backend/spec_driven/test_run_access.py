@@ -220,6 +220,69 @@ class TestEnforce:
         assert mine.status_code == 404 and not _refused(mine)
 
 
+class TestEditorClientUnderEnforce:
+    """A client that does what the editor does is never refused its own run.
+
+    The editor (``shared/api/runPrincipal.ts``) asks ``/run-principal`` once per tab
+    session, with its ``X-GitHub-Session`` when signed in, keeps the answer and sends
+    it on every spec-driven call (pinned by the editor's ``runPrincipal.test.ts`` and
+    ``specDrivenSseClient.principal.test.ts``). Bob, minted the same way, is refused.
+    """
+
+    @pytest.fixture(autouse=True)
+    def enforce(self, route_settings, fake_push):
+        route_settings.run_access_mode = "enforce"
+        route_settings.github_client_secret = type(route_settings.github_client_secret)("oauth-secret")
+        app.state.github_sessions.user_tokens.set("signed-in", {"access_token": "t", "username": "a", "user_id": 7})
+
+    @staticmethod
+    def _mint(headers: dict | None = None) -> str:
+        response = _call("POST", "/besser_api/run-principal", headers=headers or {})
+        assert response.status_code == 200
+        assert response.json()["kind"] == ("github" if headers else "anonymous")
+        return response.json()["principal"]
+
+    @pytest.mark.parametrize("signed_in", [False, True], ids=["anonymous", "github"])
+    def test_every_call_on_a_run_it_started(self, signed_in):
+        tab = self._mint(SESSION if signed_in else None)
+        bob = self._mint()
+        started = _call("POST", f"{API}/generate", json=_build_project_body(),
+                        headers=_as(tab, {"Idempotency-Key": "editor-tab-key"}))
+        assert started.status_code == 200
+        run_id = started.headers["X-BESSER-Run-Id"]
+        # The editor's retry of the same start, under the same key, rejoins the run.
+        again = _call("POST", f"{API}/generate", json=_build_project_body(),
+                      headers=_as(tab, {"Idempotency-Key": "editor-tab-key"}))
+        assert again.headers["X-BESSER-Run-Id"] == run_id
+        for name, route in _run_scoped_routes(run_id).items():
+            mine = _send(route, tab)
+            assert mine.status_code == route[3] and not _refused(mine), f"{name}: the editor was refused its run"
+            assert _refused(_send(route, bob)), f"{name}: another tab reached the run"
+
+    def test_the_runs_it_imported(self, monkeypatch):
+        tab = self._mint()
+
+        async def import_run(req, access_token, registry):
+            run_id = "9" * 32
+            await registry.put(run_id, _registered_tree(run_id))
+            return ImportGitHubRunResponse(run_id=run_id, has_model=False, owner=req.owner, repo=req.repo,
+                                           branch="main")
+
+        monkeypatch.setattr(router_module, "import_run_from_github", import_run)
+        from_repo = _call("POST", f"{API}/import-github-run", json={"owner": "o", "repo": "r"},
+                          headers=_as(tab, SESSION)).json()["run_id"]
+        from_generator = _call("POST", f"{API}/import-generated-code",
+                               files={"file": ("schema.sql", b"CREATE TABLE t (id INTEGER);\n")},
+                               headers=_as(tab, SESSION)).json()["run_id"]
+        for run_id in (from_repo, from_generator):
+            assert _call("GET", f"{API}/download/{run_id}", headers=_as(tab)).status_code == 200
+            push = _call("POST", f"{API}/push-to-github", json=_push_body(run_id), headers=_as(tab, SESSION))
+            assert push.status_code == 200 and not _refused(push)
+            preview = {"project": _build_project_body()["project"], "instructions": "Update the app",
+                       "mode": "modify", "base_run_id": run_id}
+            assert _call("POST", f"{API}/preview", json=preview, headers=_as(tab)).status_code == 200
+
+
 class TestLog:
     @pytest.fixture(autouse=True)
     def log_mode(self, route_settings, fake_push):
@@ -227,15 +290,35 @@ class TestLog:
 
     def test_a_mismatch_is_served_logged_and_counted(self, caplog):
         run_id = _alice_run()
-        for name, route in _run_scoped_routes(run_id).items():
-            with caplog.at_level(logging.WARNING):
+        levels = []
+        with caplog.at_level(logging.DEBUG, logger=run_access.logger.name):
+            for name, route in _run_scoped_routes(run_id).items():
                 caplog.clear()
                 bob = _send(route, BOB)
-            assert bob.status_code == route[3], f"{name}: log mode changed what Bob gets"
-            assert "Run access mismatch" in caplog.text and run_id in caplog.text, name
-            assert BOB not in caplog.text and run_access.principal_hash(BOB) not in caplog.text
+                assert bob.status_code == route[3], f"{name}: log mode changed what Bob gets"
+                logged = [r for r in caplog.records if "Run access mismatch" in r.getMessage()]
+                assert len(logged) == 1 and run_id in logged[0].getMessage(), name
+                assert BOB not in caplog.text and run_access.principal_hash(BOB) not in caplog.text, name
+                levels.append(logged[0].levelno)
+        # One run, one principal: warned once, at debug level on every other route.
+        assert levels == [logging.WARNING] + [logging.DEBUG] * (len(levels) - 1)
         counts = current_runtime().run_access_mismatches
         assert sum(n for (_, reason), n in counts.items() if reason == "other_principal") == 11
+
+    def test_a_mismatch_is_logged_once_per_run_and_principal(self, caplog):
+        """A client polling a run it does not own (every 2 s) writes one warning, not one per poll."""
+        first, second = _alice_run(), _alice_run()
+        with caplog.at_level(logging.WARNING):
+            for _ in range(3):
+                for run_id in (first, second):
+                    _send(("GET", f"{API}/runs/{run_id}/events.json", {}, 200), BOB)
+                    _send(("GET", f"{API}/runs/{run_id}/events.json", {}, 200), None)
+            _send(("GET", f"{API}/download/{first}", {}, 200), BOB)
+        warnings = [r.getMessage() for r in caplog.records if "Run access mismatch" in r.getMessage()]
+        assert len(warnings) == 4, warnings  # (first, Bob), (first, none), (second, Bob), (second, none)
+        counts = current_runtime().run_access_mismatches
+        assert counts[("events", "other_principal")] == 6 and counts[("events", "no_principal")] == 6
+        assert counts[("download", "other_principal")] == 1
 
     def test_the_runs_principal_is_not_counted(self):
         run_id = _alice_run()

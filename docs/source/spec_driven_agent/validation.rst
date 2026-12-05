@@ -244,7 +244,9 @@ replay of a retained ``test_api`` workflow) report a run that did not happen
 as ``httpx``) as ``validation unverified: runtime check (<check>) did not run
 (<reason>)``. The auto-fix loop does not spend rounds on them, and the run
 ends *unverified*: neither verified complete nor incomplete. A retained
-workflow that did not run is kept and replayed on the next source revision;
+workflow that did not run is kept and replayed on the next source revision,
+as is one left for a cancel or the checks running out of time (asked before each
+workflow, so a cancel does not wait for the rest to boot);
 only a workflow that ran and failed is an ``api scenario:`` blocker; one the
 agent retired as replaced (``test_api(action="retire")``) is not replayed. A repair
 after which the probe can no longer measure a backend it measured before is
@@ -854,6 +856,9 @@ severity a finding was built or stored with:
   workflow that passed on the previous version and fails now is not in this list:
   it is a ``regression:`` blocker, repaired in Phase 3 (see
   :ref:`the recipe <spec-driven-recipe-size>`);
+- ``regression to confirm:`` — no check emits it any more. It is that workflow as
+  a run saved before the ``regression:`` blocker recorded it, and a modify run of
+  such a run still reads it as it was then: not confirmed, never a blocker;
 - a finding whose prefix the classifier does not know (none of
   ``KNOWN_FINDING_PREFIXES`` in ``validation/issues.py``, and no ``... but it
   doesn't exist``): a ``warning``, logged at warning level, counted in

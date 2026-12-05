@@ -38,6 +38,7 @@
     "possibly missing module:": {"severity": "warning"},
     "python contract:": {"severity": "blocker", "note": "emitted by pipeline/orchestrator.py from validation/write_diagnostics.py"},
     "read contract:": {"severity": "blocker"},
+    "regression to confirm:": {"severity": "warning", "note": "before S22 (validation/issues.py NOT_CONFIRMED_PREFIXES): no check emits it now, kept for runs saved before then"},
     "regression:": {"severity": "blocker", "note": "emitted by pipeline/modify_run.py when a workflow that passed on the previous version fails now; modify runs only, not in this corpus"},
     "reported-failure:": {"severity": "warning", "note": "the classifier's severity; pipeline/modify_run.py stamps it on a finding it promotes to the reported failure and builds that finding as a blocker itself. Modify runs with a reported failure only, not in this corpus"},
     "requirement changed by an earlier message:": {"severity": "warning", "note": "emitted by planning/requirements_ledger.py; a row of validation/issues.py (S21), where the scan finds it. Its twins 'requirement changed by your newest message:' and 'requirement still open from the previous run:' are rows too, but longer than the scan reads"},

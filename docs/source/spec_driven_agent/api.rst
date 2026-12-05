@@ -183,6 +183,16 @@ spec-driven request, including a ``cancel`` sent while the page unloads:
 can. CORS allows the header. Asking again after signing in to GitHub gives
 another principal, which does not own the runs started under the first.
 
+The editor asks for its principal before the first ``generate`` or import of
+a browser tab (with the tab's ``X-GitHub-Session`` when signed in), keeps it
+in ``sessionStorage`` for the tab's session and sends it on every spec-driven
+call; its run cancel is a ``fetch`` with ``keepalive``. Signing out of GitHub
+forgets it: a GitHub user's principal owns all of that user's runs, so it must
+not outlive the sign-in in the tab. A new tab gets its own
+principal, so in ``enforce`` mode it cannot follow, download, push or modify
+from a run another tab started, unless both minted the same GitHub user's
+principal.
+
 The run-scoped routes are ``runs/{run_id}``, its ``events`` and
 ``events.json``, ``resume``, ``cancel``, ``finish``, ``download`` and
 ``download/{run_id}/model``, ``generate`` and ``preview`` with a
@@ -192,9 +202,11 @@ is missing or is not the run's is a mismatch. ``BESSER_RUN_ACCESS_MODE``
 (see :doc:`configuration`) decides what a mismatch does:
 
 - ``log`` (the default): the request is served as before; the mismatch is
-  logged at warning level with the run id, the route and the reason
-  (``no_principal``, ``no_owner`` or ``other_principal``), never the
-  principal, and counted per route and reason.
+  logged with the run id, the route and the reason (``no_principal``,
+  ``no_owner`` or ``other_principal``), never the principal, and counted per
+  route and reason. The log line is at warning level once per run and
+  principal (a client polling a run it does not own would otherwise write one
+  every 2 seconds), at debug level after that; the count goes up every time.
 - ``enforce``: ``404`` ``{"detail": "Spec-driven run not found"}``, as for a
   run that does not exist. A ``generate`` without a principal is refused
   with ``401``.
@@ -322,7 +334,8 @@ Request body
        ``state_machine``, ``object``, ``bpmn``, ``nn``, ``quantum``) instead of
        auto-detecting it. Another value, or a kind with no model in the
        project, is ignored with an ``INCOMPLETE`` warning event and the run
-       auto-detects it.
+       auto-detects it. ``/preview`` ignores an unknown value the same way and
+       says so first in its ``notes``.
    * - ``target_generator_override``
      - string (optional)
      - Bind the Phase-1 deterministic generator (a registered generator-tool

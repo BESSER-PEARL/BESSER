@@ -73,6 +73,9 @@ NOT_CONFIRMED_PREFIXES = (
     "task unverified:",
     # A modify run's defect the previous version already had (``modify_run.py``): not this run's to repair.
     "open since the previous version:",
+    # Before S22, a workflow that passed on the previous version and failed now. No check emits it
+    # any more; a run saved before then still holds it, and a modify run reads it from that recipe.
+    "regression to confirm:",
 )
 OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # A modify run's replay of a workflow that passed on the previous version and fails now, where

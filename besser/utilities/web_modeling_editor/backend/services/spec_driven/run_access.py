@@ -24,8 +24,9 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from typing import Optional
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import LLM_TEMP_DIR_PREFIX
@@ -47,6 +48,11 @@ _OWNER_RECORD_MAX_BYTES = 128
 _SWEEP_INTERVAL_SECONDS = 60
 # Separates this use of the OAuth app's secret from GitHub's own.
 _GITHUB_PRINCIPAL_CONTEXT = b"besser-run-principal/github/"
+# The (run, principal) pairs whose mismatch was logged: a client polling a run it does not own
+# would otherwise log every 2 seconds. Bounded; the oldest pair goes first.
+_LOGGED_PAIRS_MAX = 10_000
+_logged_pairs: "OrderedDict[tuple[str, Optional[str]], None]" = OrderedDict()
+_logged_pairs_lock = threading.Lock()
 
 #: Why a request was not the run's principal; the keys of the mismatch counts.
 NO_PRINCIPAL = "no_principal"
@@ -121,20 +127,35 @@ def mismatch(run_id: str, principal: Optional[str]) -> Optional[str]:
     return None
 
 
+def _first_mismatch_of_pair(run_id: str, principal: Optional[str]) -> bool:
+    """True the first time ``(run_id, principal)`` mismatches (or once it was forgotten)."""
+    key = (run_id, principal_hash(principal) if is_principal(principal) else None)
+    with _logged_pairs_lock:
+        if key in _logged_pairs:
+            return False
+        _logged_pairs[key] = None
+        if len(_logged_pairs) > _LOGGED_PAIRS_MAX:
+            _logged_pairs.popitem(last=False)
+        return True
+
+
 def allows(run_id: str, principal: Optional[str], action: str, *, mode: str, counts: Counter) -> bool:
     """Whether a request with ``principal`` may do ``action`` on ``run_id``.
 
-    A mismatch is logged (never the principal or its hash) and counted in
-    ``counts`` under ``(action, reason)``; it is refused only in ``enforce`` mode.
+    A mismatch is counted in ``counts`` under ``(action, reason)`` and logged
+    (never the principal or its hash): at warning level once per run and
+    principal, at debug level after that. It is refused only in ``enforce`` mode.
     """
     reason = mismatch(run_id, principal)
     if reason is None:
         return True
     counts[(action, reason)] += 1
     enforced = mode == "enforce"
-    logger.warning("Run access mismatch: %s of run %s (%s), %s; %d %s mismatches so far",
-                   action, run_id, reason, "refused" if enforced else "served (log mode)",
-                   counts[(action, reason)], action)
+    level = logging.WARNING if _first_mismatch_of_pair(run_id, principal) else logging.DEBUG
+    logger.log(level, "Run access mismatch: %s of run %s (%s), %s; %d %s mismatches so far "
+               "(warned once per run and principal)",
+               action, run_id, reason, "refused" if enforced else "served (log mode)",
+               counts[(action, reason)], action)
     return not enforced
 
 

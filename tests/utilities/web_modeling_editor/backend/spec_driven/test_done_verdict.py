@@ -93,8 +93,36 @@ def test_a_modify_runs_regression_is_named_first(monkeypatch):
     try:
         done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
         assert done["incomplete"] is True
-        assert "New since the previous version, a regression to confirm:" in done["incompleteReason"]
+        # S22 (decision D2, option a): a regression the run did not repair is a blocker, not one to confirm.
+        assert "New since the previous version, a regression:" in done["incompleteReason"]
         assert "First:" not in done["incompleteReason"]
+    finally:
+        _cleanup()
+
+
+def test_a_workflow_that_passed_before_and_fails_after_the_modify_run_ends_it_with_blockers(monkeypatch):
+    """Before S22 it was a ``regression to confirm:`` warning: no blocker, and the run read ``completed``."""
+    from besser.spec_driven_agent.validation.issues import _classify_issue
+
+    broken = _classify_issue('regression: api scenario add-book passed on the previous version and fails now: '
+                             '{"assertion_failures": [{"index": 0, "message": "expected HTTP 2xx, got 500"}]}')
+
+    class Regressed(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._validation_issues = [broken]
+            self._seed_regressions = [broken.message]
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", Regressed)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    try:
+        done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+        assert broken.severity == "blocker"
+        assert done["incomplete"] is True and done["unresolvedBlockerCount"] == 1
+        assert done["incompleteReason"].endswith(
+            "New since the previous version, a regression: The test workflow 'add-book' passed on the "
+            "previous version and fails now.")
+        assert done["recipe"]["run"]["outcome"] == "completed_with_blockers"
     finally:
         _cleanup()
 

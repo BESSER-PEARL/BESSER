@@ -745,7 +745,8 @@ Findings are classified into three severities:
        ``model conformance:``, ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
-       included), ``api scenario:``,
+       included), ``api scenario:``, ``regression:`` (a modify run's workflow that
+       passed on the previous version and fails now),
        ``create contract:``, ``action call:``, ``read contract:``, ``rule:``, ``requirement:``,
        ``requirement partial:``, ``requirement unsupported:``,
        ``action contract:``, ``task incomplete:``, ``verification setup:``
@@ -847,12 +848,12 @@ severity a finding was built or stored with:
   passing ``test_api`` scenario on the final source called, or items the agent
   closed on its word with no passing ``validate_app`` or ``test_api`` of the
   source it closed them on, before or after the close;
-- ``open since the previous version:`` and ``regression to confirm:`` — on a
-  modify run, a defect the previous version already had, and a workflow that
-  passed on the previous version and fails now (see
-  :ref:`modifying a previous run <spec-driven-modify-mode>` and
-  :ref:`the recipe <spec-driven-recipe-size>`): not this run's to repair, and
-  the app is not verified while they are open;
+- ``open since the previous version:`` — on a modify run, a defect the previous
+  version already had (see :ref:`modifying a previous run <spec-driven-modify-mode>`):
+  not this run's to repair, and the app is not verified while it is open. A
+  workflow that passed on the previous version and fails now is not in this list:
+  it is a ``regression:`` blocker, repaired in Phase 3 (see
+  :ref:`the recipe <spec-driven-recipe-size>`);
 - a finding whose prefix the classifier does not know (none of
   ``KNOWN_FINDING_PREFIXES`` in ``validation/issues.py``, and no ``... but it
   doesn't exist``): a ``warning``, logged at warning level, counted in

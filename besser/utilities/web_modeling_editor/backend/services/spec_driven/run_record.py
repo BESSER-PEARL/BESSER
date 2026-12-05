@@ -220,6 +220,8 @@ _WARNINGS = (
     ("The customization loop handed off to validation", _STOP_MESSAGES[HANDED_OFF]),
     ("The run was cancelled before", _STOP_MESSAGES[CANCELLED]),
     ("The GUI diagram was left out of this run", GUI_LEFT_OUT_WARNING),
+    ("The plan's generator", "The generator the request named is not a BESSER generator: the run selected its own."),
+    ("The plan's primary model", "The primary model the request named was not used: the run picked its own."),
 )
 _ASSEMBLY_WARNING = "project diagram(s) could not be converted"
 

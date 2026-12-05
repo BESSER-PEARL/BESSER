@@ -193,6 +193,11 @@ ROWS = [
      lambda: _get("BESSER_DEMO_TOKEN", "").strip(), lambda s: _secret(s.demo_token).strip()),
     ("public_run_id_secret", "BESSER_PUBLIC_RUN_ID_SECRET", "",
      lambda: _get("BESSER_PUBLIC_RUN_ID_SECRET", ""), lambda s: _secret(s.public_run_id_secret)),
+    # New with the settings class (S37): log or enforce, any case; anything else is log.
+    ("run_access_mode", "BESSER_RUN_ACCESS_MODE", "log",
+     lambda: _get("BESSER_RUN_ACCESS_MODE", "").strip().lower()
+     if _get("BESSER_RUN_ACCESS_MODE", "").strip().lower() in ("log", "enforce") else "log",
+     lambda s: s.run_access_mode),
     ("telemetry_enabled", "BESSER_TELEMETRY_ENABLED", False,
      lambda: _get("BESSER_TELEMETRY_ENABLED", "").strip().lower() in ("1", "true"),
      lambda s: telemetry.telemetry_enabled()),

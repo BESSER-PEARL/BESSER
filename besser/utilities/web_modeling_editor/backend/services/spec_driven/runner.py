@@ -1761,6 +1761,19 @@ class SmartGenerationRunner:
 
         return free_pilot_model() or self.request.llm_model
 
+    def _ignored_overrides(self, assembled) -> list[str]:
+        """The warnings of the request's plan overrides this run does not follow.
+
+        An unknown value was dropped by the request model; a primary kind
+        with no model in the project falls back to auto-detection in assembly.
+        """
+        notes = list(getattr(self.request, "ignored_overrides", None) or [])
+        kind = getattr(self.request, "primary_kind_override", None)
+        if kind and kind != assembled.primary_kind:
+            notes.append(f"The plan's primary model {kind!r} (primary_kind_override) has no usable model in the project: "
+                         f"it was ignored, and the run is driven by the {assembled.primary_kind} model.")
+        return notes
+
     def _sse(self, event) -> bytes:
         """``format_sse`` that also redacts this run's own key, whatever its shape.
 
@@ -2065,6 +2078,8 @@ class SmartGenerationRunner:
             yield self._sse(PhaseEvent(phase="select", message="Selecting generator"))
         if getattr(assembled, "gui_left_out", None):
             yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.GUI_LEFT_OUT_MESSAGE))
+        for note in self._ignored_overrides(assembled):
+            yield self._sse(ErrorEvent(code="INCOMPLETE", message=note))
         if assembly_issues:
             yield self._sse(PhaseUpdateEvent(
                 phase="select", details=json.dumps(assembled.summary(), ensure_ascii=True),
@@ -3040,7 +3055,7 @@ class SmartGenerationRunner:
                         f"The app was generated, but {len(_unfixed_blockers)} unresolved "
                         "implementation or verification issue(s) remain. "
                         "The generated app is not verified complete. "
-                        + (f"New since the previous version, a regression to confirm: {user_sentence(_regressions[0])}"
+                        + (f"New since the previous version, a regression: {user_sentence(_regressions[0])}"
                            if _regressions else f"First: {user_sentence(_unfixed_blockers[0])}")
                     )
                     yield self._sse(ErrorEvent(

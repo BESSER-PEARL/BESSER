@@ -18,6 +18,7 @@ import re
 import secrets
 import signal
 import threading
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Union
@@ -284,6 +285,8 @@ class SpecDrivenRuntime:
     idempotency_map_full: bool = False
     #: Work detached from any run (``spawn``), kept referenced until it ends.
     background: set = field(default_factory=set)
+    #: ``(action, reason)`` -> requests that were not the run's principal (``run_access.allows``).
+    run_access_mismatches: Counter = field(default_factory=Counter)
 
     @classmethod
     def create(

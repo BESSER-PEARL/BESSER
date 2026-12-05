@@ -69,11 +69,13 @@ The state the spec-driven runs share lives in one ``SpecDrivenRuntime``
 - ``executor`` -- the thread pool the runs work on (``smartgen-*`` threads, the
   cap plus four), kept apart from asyncio's default pool that the quick
   endpoints use;
-- the ``Idempotency-Key`` map of recent run starts.
+- the ``Idempotency-Key`` map of recent run starts;
+- ``run_access_mismatches`` -- requests that were not their run's principal,
+  counted per route and reason (see :ref:`spec-driven-run-ownership`).
 
 The ``lifespan`` in ``backend.py`` builds it from ``BackendSettings``, stores it
 on ``app.state.spec_driven``, restores the persisted downloads and starts the
-two sweepers. On shutdown it cancels the sweepers and shuts the pool down
+three sweepers (downloads, run events, run owner records). On shutdown it cancels the sweepers and shuts the pool down
 without waiting; runs still in a thread finish before the interpreter exits.
 Routes take the runtime through ``Depends(get_spec_driven_runtime)``
 (``SpecDrivenRuntimeDep``) and pass it to each ``SmartGenerationRunner``, so
@@ -550,7 +552,9 @@ runs a deterministic generator, lets an LLM customise its output, then validates
 and repairs the result: ``generate``, ``preview``, ``config``,
 ``runs/{run_id}``, ``runs/{run_id}/events``, ``runs/{run_id}/events.json``,
 ``resume/{run_id}``, ``cancel/{run_id}``, ``finish/{run_id}``, ``download/{run_id}``,
-``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``.
+``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``,
+plus ``/run-principal``, which mints the principal a run belongs to (see
+:ref:`spec-driven-run-ownership`).
 
 They are documented once, with the agent, rather than twice: see
 :doc:`spec_driven_agent/api` for the endpoint table, the request contract, the
@@ -586,6 +590,12 @@ Backend-side notes that do not belong in the contract:
 - ``/spec-driven/push-to-github``, ``/spec-driven/import-github-run`` and
   ``/spec-driven/import-generated-code`` require the ``X-GitHub-Session``
   header, like the other GitHub endpoints below.
+- A run's owner is checked by ``run_access.allows``
+  (``services/spec_driven/run_access.py``) on each run-scoped route, from the
+  ``X-BESSER-Principal`` header (``RunPrincipalDep``) and the run's owner
+  record in the run workspace; ``SpecDrivenRuntime.run_access_mismatches``
+  counts the mismatches per route and reason, and ``BESSER_RUN_ACCESS_MODE``
+  says whether one is refused.
 - ``/spec-driven/import-github-run`` answers ``422`` for an owner or repository
   name that does not match ``^[A-Za-z0-9_.-]+$`` or consists only of dots
   (both are interpolated into GitHub API paths) and for a ``model_path`` that
@@ -1203,6 +1213,10 @@ demo token are on ``BackendSettings``; the rest are on the agent's
   with no restart; a run on a switched-off keyless tier answers ``503``
   (``{"code": "tier_disabled", "tier": ...}``, ``Retry-After``). Runbook:
   :ref:`spec-driven-tier-kill-switch`.
+- ``BESSER_RUN_ACCESS_MODE`` (``log``) -- what a request that is not the
+  run's principal does on a run-scoped route: ``log`` serves it and logs and
+  counts the mismatch, ``enforce`` answers ``404``. Set it alike on the
+  backend and the worker; see :ref:`spec-driven-run-ownership`.
 
 **Telemetry, research study mode (all optional):**
 

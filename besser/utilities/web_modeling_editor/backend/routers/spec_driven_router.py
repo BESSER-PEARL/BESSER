@@ -45,6 +45,7 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     PushSmartToGitHubRequest,
     PushSmartToGitHubResponse,
     RunModelResponse,
+    RunPrincipalResponse,
     SmartGenerateRequest,
     SmartPreviewRequest,
     SmartPreviewResponse,
@@ -56,6 +57,7 @@ from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
 from besser.utilities.web_modeling_editor.backend.settings import is_demo_token
 from besser.utilities.web_modeling_editor.backend.dependencies import (
     GitHubSessionsDep,
+    RunPrincipalDep,
     SettingsDep,
     SpecDrivenRuntimeDep,
 )
@@ -81,6 +83,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import ServerStopping
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_access
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
     MAX_GENERATED_CODE_BYTES,
@@ -375,6 +378,18 @@ def _server_stopping_error() -> HTTPException:
     )
 
 
+def _require_run_access(
+    runtime: SpecDrivenRuntime, settings, run_id: str, principal: Optional[str], action: str,
+) -> None:
+    """Refuse with the 404 of an unknown run unless ``principal`` owns ``run_id``.
+
+    In ``log`` mode (``BESSER_RUN_ACCESS_MODE``) a mismatch is only logged and counted.
+    """
+    if not run_access.allows(run_id, principal, action, mode=settings.run_access_mode,
+                             counts=runtime.run_access_mismatches):
+        raise HTTPException(status_code=404, detail="Spec-driven run not found")
+
+
 def _acquire_client_slot(runtime: SpecDrivenRuntime, http_request: Request) -> Optional[str]:
     """Count a run against its client (``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT``); 429 when it has its share.
 
@@ -419,6 +434,7 @@ async def smart_generate(
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
     http_request: Request,
+    principal: RunPrincipalDep = None,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> StreamingResponse:
     """Stream an LLM-orchestrated code generation run as SSE events.
@@ -438,10 +454,21 @@ async def smart_generate(
     A retry carrying the same ``Idempotency-Key`` replays the run the key
     started, but only for the same request body and API key; the key reused
     for a different request is refused with 422.
+
+    The run belongs to the ``X-BESSER-Principal`` of this request; a modify
+    run's ``base_run_id`` must belong to it too (``BESSER_RUN_ACCESS_MODE``).
     """
     # Authorisation before anything is allocated: a sponsored-tier run spends
     # the org's own credits and needs the demo secret.
     _require_demo_token(request)
+    if request.base_run_id:
+        _require_run_access(runtime, settings, request.base_run_id, principal, "generate")
+    if principal is None and settings.run_access_mode == "enforce":
+        # Nobody could follow, download or push the run it would start.
+        raise HTTPException(
+            status_code=401,
+            detail="This request names no principal (X-BESSER-Principal). Reload the editor and start the run again.",
+        )
 
     # A retried start must attach to the original run, not spawn a second
     # one. Checked before the slot is acquired so a retry cannot 429 against
@@ -469,6 +496,8 @@ async def smart_generate(
                         ),
                     )
                 else:
+                    # The key and body are client-chosen: only the run's principal rejoins it.
+                    _require_run_access(runtime, settings, existing_run_id, principal, "generate")
                     logger.info(
                         "Idempotent retry for run %s — replaying from sequence 0",
                         existing_run_id,
@@ -516,6 +545,7 @@ async def smart_generate(
             async with runtime.idempotency_lock:
                 runtime.idempotent_runs.pop(idem_key, None)
         raise HTTPException(status_code=409, detail="Generated run ID is already active")
+    run_access.record_owner(run_id, principal)
 
     runner = SmartGenerationRunner(
         request,
@@ -574,9 +604,12 @@ async def smart_generate(
 @router.get("/spec-driven/runs/{run_id}")
 async def get_smart_run_status(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
 ) -> dict:
     """Return durable lifecycle metadata without exposing request secrets."""
+    _require_run_access(runtime, settings, run_id, principal, "status")
     record = runtime.durable_runs.get_run(run_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Spec-driven run not found")
@@ -596,6 +629,8 @@ def _run_with_events(runtime: SpecDrivenRuntime, run_id: str) -> RunRecord:
 @router.get("/spec-driven/runs/{run_id}/events.json")
 async def poll_smart_run_events(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
     after: int = Query(default=0, ge=0, le=_MAX_SQLITE_SEQUENCE),
     limit: int = Query(default=250, ge=1, le=1000),
@@ -617,6 +652,7 @@ async def poll_smart_run_events(
     the same reducer it feeds streamed events. ``hasMore`` says to come straight
     back, ``status``/``terminalEvent`` say when to stop.
     """
+    _require_run_access(runtime, settings, run_id, principal, "events")
     record = _run_with_events(runtime, run_id)
     # A poller is present: it holds off the abandonment cancel like a stream does.
     runtime.durable_runs.touch(run_id)
@@ -644,6 +680,8 @@ async def poll_smart_run_events(
 @router.get("/spec-driven/runs/{run_id}/events", response_class=StreamingResponse)
 async def stream_smart_run_events(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
     after: int = Query(default=0, ge=0, le=_MAX_SQLITE_SEQUENCE),
     last_event_id: Optional[str] = Header(default=None, alias="Last-Event-ID"),
@@ -654,6 +692,7 @@ async def stream_smart_run_events(
     endpoint compatible with native EventSource clients. The larger valid
     cursor wins, preventing a stale query value from replaying duplicates.
     """
+    _require_run_access(runtime, settings, run_id, principal, "events")
     _run_with_events(runtime, run_id)
 
     cursor = after
@@ -778,7 +817,9 @@ async def smart_gen_config(settings: SettingsDep) -> dict:
 
 @router.post("/spec-driven/preview", response_model=SmartPreviewResponse)
 @handle_endpoint_errors("smart_preview")
-async def smart_preview(request: SmartPreviewRequest, runtime: SpecDrivenRuntimeDep) -> dict:
+async def smart_preview(
+    request: SmartPreviewRequest, runtime: SpecDrivenRuntimeDep, settings: SettingsDep, principal: RunPrincipalDep,
+) -> dict:
     """Return the plan spec-driven generate would run, without executing it.
 
     The response lets the UI show a confirmation screen before the user
@@ -805,7 +846,10 @@ async def smart_preview(request: SmartPreviewRequest, runtime: SpecDrivenRuntime
         }
 
     Errors are mapped by ``handle_endpoint_errors`` (``ValueError`` -> 400).
+    A modify's ``base_run_id`` must belong to the request's ``X-BESSER-Principal``.
     """
+    if request.base_run_id:
+        _require_run_access(runtime, settings, request.base_run_id, principal, "preview")
     # Off the event loop: a large project takes seconds, which would stall
     # every SSE stream, heartbeat and /cancel on this process. The default
     # pool, not the runtime's: this keyless call must not take run threads.
@@ -854,6 +898,7 @@ async def resume_smart_gen(
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
     http_request: Request,
+    principal: RunPrincipalDep,
 ) -> StreamingResponse:
     """Resume a spec-driven generate run that crashed before completion.
 
@@ -883,6 +928,7 @@ async def resume_smart_gen(
     # Rebuilt from its parsed value: the id reaches file names, and static
     # analysis does not read the pattern above as path validation.
     run_id = uuid.UUID(hex=run_id).hex
+    _require_run_access(runtime, settings, run_id, principal, "resume")
 
     if runtime.durable_runs.stopping:
         raise _server_stopping_error()
@@ -1031,6 +1077,8 @@ def _held_stream_response(frames: list[bytes], run_id: str) -> StreamingResponse
 @handle_endpoint_errors("cancel_smart_gen")
 async def cancel_smart_gen(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -1050,6 +1098,7 @@ async def cancel_smart_gen(
     closing so the frontend can show a definite "stopped by user"
     state instead of waiting for ``done``.
     """
+    _require_run_access(runtime, settings, run_id, principal, "cancel")
     cancelled = await runtime.active_runs.request_cancellation(run_id)
     return {"status": "cancelled" if cancelled else "not_found", "runId": run_id}
 
@@ -1063,6 +1112,8 @@ async def cancel_smart_gen(
 @handle_endpoint_errors("finish_smart_gen")
 async def finish_smart_gen(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -1078,6 +1129,7 @@ async def finish_smart_gen(
     Returns ``{"status": "finishing"}`` when a live run was found and asked,
     ``{"status": "not_found"}`` when none is live under that ID.
     """
+    _require_run_access(runtime, settings, run_id, principal, "finish")
     asked = await runtime.active_runs.request_finish(run_id)
     return {"status": "finishing" if asked else "not_found", "runId": run_id}
 
@@ -1091,6 +1143,8 @@ async def finish_smart_gen(
 @handle_endpoint_errors("download_smart")
 async def download_smart(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -1106,6 +1160,7 @@ async def download_smart(
     entirely by ``SmartRunRegistry.periodic_sweep``; this endpoint no
     longer deletes anything.
     """
+    _require_run_access(runtime, settings, run_id, principal, "download")
     entry = await runtime.registry.get(run_id)
     if entry is None:
         raise HTTPException(
@@ -1160,6 +1215,8 @@ async def download_smart(
 @handle_endpoint_errors("download_smart_model")
 async def download_smart_model(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -1171,11 +1228,42 @@ async def download_smart_model(
     The same export the GitHub push writes for the run, kept as long as its
     download. 404 when the run is unknown or expired, or changed no model.
     """
+    _require_run_access(runtime, settings, run_id, principal, "download")
     entry = await runtime.registry.get(run_id)
     export = await asyncio.to_thread(run_updated_project_export, entry) if entry is not None else None
     if export is None:
         raise HTTPException(status_code=404, detail="This run changed no model, or it has expired")
     return {"run_id": run_id, "project_export": export}
+
+
+# ---------------------------------------------------------------------
+# POST /besser_api/run-principal
+# ---------------------------------------------------------------------
+
+
+@router.post("/run-principal", response_model=RunPrincipalResponse)
+async def mint_run_principal(
+    github_sessions: GitHubSessionsDep,
+    settings: SettingsDep,
+    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+) -> RunPrincipalResponse:
+    """Mint the principal a client sends as ``X-BESSER-Principal`` on its spec-driven requests.
+
+    Signed in to GitHub (``X-GitHub-Session``): the GitHub user's principal,
+    the same for every session of that user. Otherwise a new random one, which
+    the client keeps. A run belongs to the principal that started or imported
+    it. Outside ``/spec-driven/`` on purpose: the backend serves it, since it
+    holds the GitHub sessions and the key; the worker only compares hashes.
+    """
+    session = github_sessions.user_tokens.get(github_session) if github_session else None
+    user_id = session.get("user_id") if isinstance(session, dict) else None
+    oauth_secret = settings.github_client_secret.get_secret_value()
+    if isinstance(user_id, int) and oauth_secret:
+        return RunPrincipalResponse(principal=run_access.github_principal(user_id, oauth_secret), kind="github")
+    if session is not None:
+        logger.info("Signed-in session given an anonymous principal: %s",
+                    "GITHUB_CLIENT_SECRET is unset" if user_id is not None else "the session has no GitHub user id")
+    return RunPrincipalResponse(principal=run_access.mint_anonymous_principal(), kind="anonymous")
 
 
 # ---------------------------------------------------------------------
@@ -1188,6 +1276,8 @@ async def push_spec_driven_to_github(
     github_sessions: GitHubSessionsDep,
     req: PushSmartToGitHubRequest,
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ) -> PushSmartToGitHubResponse:
     """Push a finished spec-driven generation run to a GitHub repository.
@@ -1210,6 +1300,9 @@ async def push_spec_driven_to_github(
       6. Commit what the run changed relative to the commit it started from:
          files the run never held (build output, ``*.db``, symlinks, secret
          files) stay as they are in the repo.
+
+    The run must belong to the request's ``X-BESSER-Principal``; a run the
+    push creates for merged commits (``base_run_id``) belongs to it too.
     """
     # ---- 1. GitHub auth gate ----
     if not github_session:
@@ -1224,6 +1317,8 @@ async def push_spec_driven_to_github(
             detail="GitHub session expired. Please sign in again.",
         )
 
+    _require_run_access(runtime, settings, req.run_id, principal, "push")
+
     # ---- 2. Resolve the stored run (non-destructive; None if swept) ----
     entry = await runtime.registry.get(req.run_id)
     if entry is None or not entry.temp_dir or not os.path.isdir(entry.temp_dir):
@@ -1235,7 +1330,7 @@ async def push_spec_driven_to_github(
     repo_name = _sanitize_repo_name(deploy_config.repo_name)
 
     try:
-        return await push_run_to_github(entry, req, access_token, repo_name, runtime.registry)
+        pushed = await push_run_to_github(entry, req, access_token, repo_name, runtime.registry)
     except UpstreamError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -1246,6 +1341,9 @@ async def push_spec_driven_to_github(
             status_code=500,
             detail="An internal error occurred during GitHub push.",
         )
+    if pushed.base_run_id:
+        run_access.record_owner(pushed.base_run_id, principal)
+    return pushed
 
 
 # ---------------------------------------------------------------------
@@ -1257,6 +1355,7 @@ async def push_spec_driven_to_github(
 async def import_generated_code_run(
     github_sessions: GitHubSessionsDep,
     runtime: SpecDrivenRuntimeDep,
+    principal: RunPrincipalDep,
     file: UploadFile = File(...),
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ) -> ImportGeneratedCodeResponse:
@@ -1267,7 +1366,7 @@ async def import_generated_code_run(
     ``/spec-driven/push-to-github`` to push. The editor uploads the file it
     received; the returned ``run_id`` is then pushed like any other run.
     Only a session signed in to GitHub, the one thing the run is for, may
-    store one.
+    store one. The run belongs to the request's ``X-BESSER-Principal``.
     """
     if not github_session:
         raise HTTPException(
@@ -1304,6 +1403,7 @@ async def import_generated_code_run(
         )
     finally:
         runtime.slots.release()
+    run_access.record_owner(run_id, principal)
     return ImportGeneratedCodeResponse(run_id=run_id)
 
 
@@ -1317,6 +1417,7 @@ async def import_github_run(
     github_sessions: GitHubSessionsDep,
     req: ImportGitHubRunRequest,
     runtime: SpecDrivenRuntimeDep,
+    principal: RunPrincipalDep,
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ) -> ImportGitHubRunResponse:
     """Import an existing BESSER-created GitHub repo as a modify seed.
@@ -1335,7 +1436,8 @@ async def import_github_run(
       4. Register that code tree as a run in the run registry under a
          fresh ``run_id``. A later ``/spec-driven/generate`` with
          ``mode="modify"`` and ``base_run_id=run_id`` seeds its workspace from
-         exactly this tree, in whichever container runs it.
+         exactly this tree, in whichever container runs it. The run belongs
+         to the request's ``X-BESSER-Principal``.
       5. Read ``buml/diagrams.json`` (the re-importable model) if present.
 
     Returns ``{ run_id, project, has_model, owner, repo, branch, commit_sha,
@@ -1365,7 +1467,7 @@ async def import_github_run(
             detail="Too many imports and generation runs are in flight right now. Retry in a moment.",
         )
     try:
-        return await import_run_from_github(req, access_token, runtime.registry)
+        imported = await import_run_from_github(req, access_token, runtime.registry)
     except UpstreamError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -1381,3 +1483,5 @@ async def import_github_run(
         )
     finally:
         runtime.slots.release()
+    run_access.record_owner(imported.run_id, principal)
+    return imported

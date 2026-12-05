@@ -71,13 +71,13 @@ NOT_CONFIRMED_PREFIXES = (
     "validation unverified:",
     # A checklist item no check and no ``task_list`` close settled.
     "task unverified:",
-    # A modify run's defect the previous version already had, and a workflow that passed on
-    # the previous version and fails now (``modify_run.py``): not this run's to repair.
+    # A modify run's defect the previous version already had (``modify_run.py``): not this run's to repair.
     "open since the previous version:",
-    "regression to confirm:",
 )
 OPEN_SINCE_PREVIOUS = "open since the previous version: "
-REGRESSION_TO_CONFIRM = "regression to confirm: "
+# A modify run's replay of a workflow that passed on the previous version and fails now, where
+# this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
+SEED_REGRESSION = "regression: "
 
 # The judge said implemented, but the code it cited is not an implementation (a
 # stub, a no-op validator, a comment or import, a declaration where behaviour is
@@ -169,6 +169,7 @@ FINDING_FAMILIES = (
     ("read contract:", ("runtime", "dependent")),
     ("rule:", ("runtime", "dependent")),
     ("api scenario:", ("runtime",)),
+    ("regression:", ("runtime",)),
     ("requirement", ("judge",)),
     ("task ", ("judge",)),
     ("tsc [", ("toolchain",)),
@@ -450,8 +451,8 @@ KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
     "screen:", "agent left out:", "api call:", "data contract:", "model conformance:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
-    "api scenario:", "runtime gate:", "requirement:", "requirement partial:", REQUIREMENT_UNSUPPORTED,
-    "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
+    "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
+    REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
     "read contract:", "rule:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "javac [", "tsc ",
 ) + _WARNING_PREFIXES
 _KNOWN_FINDING_MARKERS = ("but it doesn't exist",)
@@ -551,12 +552,13 @@ def _classify_issue(message: str) -> ValidationIssue:
 
     # The ORM module failed to import or to configure its mappers in the import
     # smoke check: every request that touches the database is a 500. A workflow
-    # that ran against the app and failed is an observed failure too, and so is
+    # that ran against the app and failed is an observed failure too (this run's,
+    # or one that passed on the previous version), and so is
     # the runtime gate's refusal (its "no runtime evidence" finding is
     # ``validation unverified:``, not confirmed, above).
     if lower.startswith((
         "mapper config:", "application startup:", "python contract:",
-        "api scenario:", "runtime gate:",
+        "api scenario:", "regression:", "runtime gate:",
     )):
         return ValidationIssue("blocker", text)
 

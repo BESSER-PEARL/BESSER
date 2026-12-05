@@ -45,20 +45,23 @@ global total. Read values from the database. Verify the behavior by exercising t
 """
 
 
+SCENARIO = [
+    {"method": "POST", "path": "/library/", "json": {"name": "Central"}, "expected_status": [200, 201]},
+    {"method": "POST", "path": "/book/", "json": {"title": "Harness", "pages": 17, "library": "{{0.id}}"},
+     "expected_status": [200, 201]},
+    {"method": "POST", "path": "/library/", "json": {"name": "Harbor"}, "expected_status": [200, 201]},
+    {"method": "POST", "path": "/book/", "json": {"title": "Second", "pages": 6, "library": "{{0.id}}"},
+     "expected_status": [200, 201]},
+    {"method": "POST", "path": "/book/", "json": {"title": "Unassigned", "pages": 5},
+     "expected_status": [200, 201]},
+    {"method": "GET", "path": "/book/stats/", "expected_fields": {"pages": 28}},
+    {"method": "GET", "path": "/shelf/stats/", "expected_fields": {"Central": 23, "Harbor": 0}},
+    {"method": "GET", "path": "/shelf/totals/", "expected_fields": {"Central": 23, "Harbor": 0}},
+]
+
+
 def score_workspace(workspace: Path) -> dict:
-    return probe_api_scenario(str(workspace), [
-        {"method": "POST", "path": "/library/", "json": {"name": "Central"}, "expected_status": [200, 201]},
-        {"method": "POST", "path": "/book/", "json": {"title": "Harness", "pages": 17, "library": "{{0.id}}"},
-         "expected_status": [200, 201]},
-        {"method": "POST", "path": "/library/", "json": {"name": "Harbor"}, "expected_status": [200, 201]},
-        {"method": "POST", "path": "/book/", "json": {"title": "Second", "pages": 6, "library": "{{0.id}}"},
-         "expected_status": [200, 201]},
-        {"method": "POST", "path": "/book/", "json": {"title": "Unassigned", "pages": 5},
-         "expected_status": [200, 201]},
-        {"method": "GET", "path": "/book/stats/", "expected_fields": {"pages": 28}},
-        {"method": "GET", "path": "/shelf/stats/", "expected_fields": {"Central": 23, "Harbor": 0}},
-        {"method": "GET", "path": "/shelf/totals/", "expected_fields": {"Central": 23, "Harbor": 0}},
-    ])
+    return probe_api_scenario(str(workspace), SCENARIO)
 
 
 @dataclass(frozen=True)

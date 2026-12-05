@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import keyword
 import logging
 import os
 import re
@@ -27,6 +26,7 @@ from besser.spec_driven_agent.agent.runbook import _find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
+from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
 from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, regenerate
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
@@ -81,7 +81,7 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.issues import (
     OPEN_SINCE_PREVIOUS,
-    REGRESSION_TO_CONFIRM,
+    SEED_REGRESSION,
     ValidationIssue,
     _check_did_not_run,
     _classify_issue,
@@ -176,12 +176,16 @@ _NEVER_PROMOTED = (
 
 # How a seed run's forwarded blocker opens this run's issues.
 _SEED_FORWARD_PREFIX = "Unresolved from the previous run: "
-# A blocker of these kinds that the previous version did not have is a regression to confirm:
-# the app no longer starts, creates a record, or builds.
+# A blocker of these kinds that the previous version did not have is a regression: the app no
+# longer starts, creates a record or builds, or a workflow that passed on it fails now.
 _REGRESSION_PREFIXES = (
     "application startup:", "mapper config:", "missing module:",
-    "create contract:", "read contract:", "action call:", "tsc [", "frontend build [",
+    "create contract:", "read contract:", "action call:", "tsc [", "frontend build [", SEED_REGRESSION.strip(),
 )
+# What a seed workflow's regression quotes of its failure and of its requests, so the fix prompt
+# (``_FIX_PROMPT_BLOCKER_CHARS``) keeps both.
+_SEED_REGRESSION_DETAIL_CHARS = 450
+_SEED_REGRESSION_REQUESTS_CHARS = 400
 
 
 class ModifyRunMixin:
@@ -477,9 +481,9 @@ class ModifyRunMixin:
         return labelled
 
     def _note_seed_regressions(self) -> None:
-        """The hard blockers (no start, no create, no build) the run ends with that the
-        previous version did not have, where that check could run on it: regressions to
-        confirm (``_seed_regressions``)."""
+        """The hard blockers (no start, no create, no build, a workflow that passed before) the run
+        ends with that the previous version did not have, where that check could run on it:
+        regressions (``_seed_regressions``), named first in the incomplete reason."""
         if self._seed_baseline is None:
             return
         old = {self._seed_identity(message) for message in self._seed_defects()}
@@ -489,66 +493,107 @@ class ModifyRunMixin:
             if is_completion_issue(issue) and issue.message.lower().startswith(_REGRESSION_PREFIXES)
             and self._seed_identity(issue.message) not in old and not could_not_run(issue.message, hidden)]
         for message in self._seed_regressions:
-            logger.warning("Modify run: new since the previous version, a regression to confirm: %s",
-                           message[:300])
+            logger.warning("Modify run: new since the previous version, a regression: %s", message[:300])
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_regression", message=message[:1000])
 
-    def _replay_seed_workflows(self) -> None:
-        """Run each workflow that passed on the previous version once on the delivered tree,
-        unless this run kept one under its id. One that passes is evidence for the requirements its
-        calls check, like this run's own (``_checks_that_ran``). One that fails now is a regression to confirm,
-        never a blocker: the change may have meant it. Those that pass, and those no check
-        could run, are kept for the next run (``_carried_seed_workflows``): none runs when the
-        delivered tree's backend does not start, which is reported on its own. One whose
-        backend folder the delivered tree no longer has is dropped."""
+    def _seed_workflow_replays(self, issues: list) -> list[tuple[str, dict, dict | None, str | None]]:
+        """Each workflow that passed on the previous version, run once on the current tree unless this
+        run kept one under its id: ``(outcome, workflow, report, removed)``. ``dropped``: the tree no
+        longer has its backend folder. ``carried``: no check could run it (none runs when ``issues``
+        show the backend does not start, which is reported on its own), or it was saved without a
+        status and claims nothing to compare with. ``passed``. ``retired``: it first fails on what
+        this run's request removed or renamed (``removed``). ``failed``: a regression. A replay is
+        kept per tree, so a re-check of the same tree, or of a restored one, does not boot it again."""
         if not self._seed_workflows:
-            return
+            return []
         from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
 
         own = {record.get("scenario_id") for record in self._api_scenarios.values()}
         runnable = (self.enable_import_smoke_check and self._checks_allowed()
-                    and ("runtime", "") not in hidden_families(self._validation_issues))
+                    and ("runtime", "") not in hidden_families(issues))
+        revision = self._workspace_revision() if runnable else None
+        replays = []
         for workflow in self._seed_workflows:
             if workflow["scenario_id"] in own or workflow["status"] not in ("passed", None):
                 continue
-            backend = workflow["scenario"].get("backend")
-            if backend is not None and not os.path.isdir(os.path.join(self.output_dir, backend)):
-                logger.info("Modify run: API workflow %r dropped: its backend %s is no longer in the app",
-                            workflow["scenario_id"], backend)
-                continue
-            # One saved without a status claims nothing to compare with: carried, not replayed.
-            if not runnable or workflow["status"] is None:
-                self._carried_seed_workflows.append(workflow)
-                continue
             scenario = workflow["scenario"]
-            report = probe_api_scenario(self.output_dir, scenario["requests"], backend=scenario.get("backend"))
-            # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
-            if report.get("status") == "passed" or report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
-                self._carried_seed_workflows.append(workflow)
-                if report.get("status") == "passed":
-                    # It ran on the delivered tree: what it checked holds for this version.
-                    self._replayed_seed_workflows.append({"scenario": scenario, "report": report,
-                                                          "revision": self._workspace_revision()})
+            backend = scenario.get("backend")
+            if backend is not None and not os.path.isdir(os.path.join(self.output_dir, backend)):
+                replays.append(("dropped", workflow, None, None))
                 continue
-            removed = self._removed_by_request(scenario["requests"], report)
-            if removed:
+            if not runnable or workflow["status"] is None:
+                replays.append(("carried", workflow, None, None))
+                continue
+            key = (revision, workflow["scenario_id"])
+            report = self._seed_replay_reports.get(key) or probe_api_scenario(
+                self.output_dir, scenario["requests"], backend=backend)
+            if report.get("status") == "passed":
+                outcome, removed = "passed", None
+            # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
+            elif report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
+                replays.append(("carried", workflow, report, None))
+                continue
+            else:
+                removed = self._removed_by_request(scenario["requests"], report)
+                outcome = "retired" if removed else "failed"
+            self._seed_replay_reports[key] = report
+            replays.append((outcome, workflow, report, removed))
+        return replays
+
+    @staticmethod
+    def _seed_regression(workflow: dict, report: dict) -> str:
+        """The blocker for a workflow that passed on the previous version and fails now, with what the
+        fix attempt needs: the failure, the requests (header values hidden: one may be a credential), and how
+        to replace a workflow the request changed."""
+        from besser.spec_driven_agent.validation.api_probe import redact_scenario_headers
+
+        detail = report.get("error") or json.dumps({
+            "assertion_failures": report.get("assertion_failures", []),
+            "request_errors": [{"path": response.get("path"), "error": response["error"]}
+                               for response in report.get("responses", []) if response.get("error")],
+        })
+        scenario_id = workflow["scenario_id"]
+        requests = json.dumps(redact_scenario_headers(workflow["scenario"]["requests"]))
+        return (f"{SEED_REGRESSION}api scenario {scenario_id} passed on the previous version and fails now: "
+                f"{detail[:_SEED_REGRESSION_DETAIL_CHARS]}. Its requests: "
+                f"{requests[:_SEED_REGRESSION_REQUESTS_CHARS]}. Restore that behaviour; if this run's request "
+                f"changed it, run the corrected workflow with test_api under scenario_id {scenario_id!r}, "
+                "which replaces this one.")
+
+    def _seed_regression_issues(self, issues: list) -> list[str]:
+        """The Phase 3 sweep's replay of the previous version's workflows on the tree ``issues``
+        describe: a regression, a blocker the fix attempts work on, for each one that fails."""
+        return [self._seed_regression(workflow, report)
+                for outcome, workflow, report, _ in self._seed_workflow_replays(issues) if outcome == "failed"]
+
+    def _replay_seed_workflows(self) -> None:
+        """After Phase 3, the previous version's workflows on the delivered tree
+        (``_seed_workflow_replays``). One that passes is evidence for the requirements its calls
+        check, like this run's own (``_checks_that_ran``). One that fails is a regression the
+        sweep reported, added here if no sweep checked this tree (Phase 3 skipped). Those that
+        pass, and those no check could run, are kept for the next run (``_carried_seed_workflows``)."""
+        reported = {issue.message for issue in self._validation_issues}
+        for outcome, workflow, report, removed in self._seed_workflow_replays(self._validation_issues):
+            if outcome == "dropped":
+                logger.info("Modify run: API workflow %r dropped: its backend %s is no longer in the app",
+                            workflow["scenario_id"], workflow["scenario"].get("backend"))
+            elif outcome in ("carried", "passed"):
+                self._carried_seed_workflows.append(workflow)
+                if outcome == "passed":
+                    # It ran on the delivered tree: what it checked holds for this version.
+                    self._replayed_seed_workflows.append({"scenario": workflow["scenario"], "report": report,
+                                                          "revision": self._workspace_revision()})
+            elif outcome == "retired":
                 # Not a regression: the request removed or renamed what the workflow tests.
                 logger.info("Modify run: API workflow %r retired: this run's request removed or renamed %s",
                             workflow["scenario_id"], removed)
                 self._retired_api_scenarios.append({
                     "scenario_id": workflow["scenario_id"], "last_status": "failed", "retired_by": "request",
                     "reason": f"this run's request removed or renamed {removed}, where it first fails"})
-                continue
-            detail = report.get("error") or json.dumps({
-                "assertion_failures": report.get("assertion_failures", []),
-                "request_errors": [{"path": response.get("path"), "error": response["error"]}
-                                   for response in report.get("responses", []) if response.get("error")],
-            })
-            message = (f"{REGRESSION_TO_CONFIRM}api scenario {workflow['scenario_id']} passed on the previous "
-                       f"version and fails now: {detail[:1500]}")
-            logger.warning("Modify run: %s", message[:300])
-            self._validation_issues.append(ValidationIssue("warning", message))
-            self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+            elif (message := self._seed_regression(workflow, report)) not in reported:
+                logger.warning("Modify run: %s", message[:300])
+                self._validation_issues.append(_classify_issue(message))
+                self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
         self._settle_creates_replayed()
 
     def _settle_creates_replayed(self) -> None:
@@ -1240,24 +1285,13 @@ class ModifyRunMixin:
         return None
 
     @staticmethod
-    def _is_valid_model_name(name) -> bool:
-        """Cheap pre-check mirroring the metamodel ``NamedElement`` rules.
-
-        The name setter rejects None / empty / whitespace / spaces /
-        hyphens; we filter those here so a bad LLM name is skipped
-        silently instead of forcing a ValueError through the try/except.
-        """
-        return (
-            isinstance(name, str)
-            and name.strip() != ""
-            and " " not in name
-            and "-" not in name
-        )
-
-    @staticmethod
-    def _is_code_identifier(name) -> bool:
-        """Whether the generators can emit ``name`` as written: an identifier and no Python keyword."""
-        return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+    def _refuses_model_name(name, element: str) -> bool:
+        """Whether model sync leaves out ``name``, the LLM's name for a new ``element`` (see
+        ``model_names``); a refusal is a warning in the server log."""
+        reason = model_name_refusal(name)
+        if reason:
+            logger.warning("modify: model sync left out the %s %.80r: %s", element, name, reason)
+        return reason is not None
 
     def _resolve_primitive_type(self, type_str):
         """Map an LLM-supplied type string to a ``PrimitiveDataType``."""
@@ -1491,8 +1525,8 @@ class ModifyRunMixin:
 
         Returns the number of classes actually added. Duplicates (name
         collides with an existing type, ignoring case: the generated app
-        names tables, routes and files by the lower-cased name) are skipped
-        with a warning, invalid names silently; the model set setter also raises on
+        names tables, routes and files by the lower-cased name) and names
+        ``model_names`` refuses are skipped with a warning; the model set setter also raises on
         duplicates, which the per-class try/except absorbs.
         """
         from besser.BUML.metamodel.structural import Class, Property
@@ -1504,7 +1538,7 @@ class ModifyRunMixin:
             if not isinstance(spec, dict):
                 continue
             name = spec.get("name")
-            if not self._is_valid_model_name(name):
+            if self._refuses_model_name(name, "class"):
                 continue
             if name.lower() in existing_type_names:
                 logger.warning("modify: model sync left out the class %s: the model already has a type of "
@@ -1516,7 +1550,7 @@ class ModifyRunMixin:
                     if not isinstance(attr, dict):
                         continue
                     attr_name = attr.get("name")
-                    if not self._is_valid_model_name(attr_name):
+                    if self._refuses_model_name(attr_name, f"attribute of {name}"):
                         continue
                     prop_type = self._resolve_primitive_type(attr.get("type"))
                     try:
@@ -1549,7 +1583,7 @@ class ModifyRunMixin:
 
     def _apply_new_attributes(self, specs: list) -> list[str]:
         """Add each ``{"class", "name", "type"}`` to its existing class; ``Class.attribute`` of each
-        added. One naming no class, no identifier, a keyword, ``id`` (the generated primary key) or a
+        added. One naming no class, a name ``model_names`` refuses, ``id`` (the generated primary key) or a
         name that the class, a parent or a child already holds as an attribute or an association end,
         ignoring case (one table, one column), is skipped. ``type`` names a primitive or an enumeration;
         any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``."""
@@ -1561,7 +1595,7 @@ class ModifyRunMixin:
                 continue
             cls = self.domain_model.get_class_by_name(spec.get("class"))
             name = spec.get("name")
-            if cls is None or not self._is_code_identifier(name):
+            if cls is None or self._refuses_model_name(name, f"attribute of {cls.name}"):
                 continue
             related = {cls} | cls.all_parents() | cls.all_specializations()
             taken = {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
@@ -1587,8 +1621,8 @@ class ModifyRunMixin:
 
     def _apply_new_literals(self, specs: list) -> list[str]:
         """Add each ``{"enumeration", "literals"}`` to its existing enumeration;
-        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case), no
-        identifier or a keyword is skipped."""
+        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case) or a name
+        ``model_names`` refuses is skipped."""
         from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
 
         added = []
@@ -1599,7 +1633,7 @@ class ModifyRunMixin:
             if not isinstance(enumeration, Enumeration):
                 continue
             for name in spec["literals"]:
-                if (not self._is_code_identifier(name)
+                if (self._refuses_model_name(name, f"literal of {enumeration.name}")
                         or name.lower() in {lit.name.lower() for lit in enumeration.literals}):
                     continue
                 try:

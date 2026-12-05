@@ -2,8 +2,10 @@
 
 Before: a modify run started with no workflow, and the recipe, once over its size budget,
 kept a workflow's method and path only. Now ``.besser_api_workflows.json`` keeps each
-definition whole within its own bound, and a workflow that passed on the previous version
-and fails on the delivered tree is a regression to confirm, never a blocker.
+definition whole within its own bound. A workflow that passed on the previous version and
+fails on the delivered tree was a regression to confirm, never a blocker and never repaired;
+since S22 every Phase 3 sweep of a modify run replays them, and one that fails is a
+blocker the repair loop works on, unless this run's request removed what it tests.
 """
 
 from __future__ import annotations
@@ -37,12 +39,12 @@ class _Client:
         raise AssertionError("no LLM call expected")
 
 
-def _orch(tmp_path) -> LLMOrchestrator:
+def _orch(tmp_path, **kwargs) -> LLMOrchestrator:
     cls = Class(name="Book")
     cls.attributes = {Property(name="title", type=PrimitiveDataType("str"), is_id=True)}
     return LLMOrchestrator(
         llm_client=_Client(), domain_model=DomainModel(name="Library", types={cls}), output_dir=str(tmp_path),
-        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False, **kwargs,
     )
 
 
@@ -121,9 +123,11 @@ _FAILED = {"status": "failed", "boot": "ok", "assertion_failures": [
     {"request": 1, "field": "title", "expected": "Dune", "actual": None}], "responses": []}
 
 
-def test_a_workflow_the_change_broke_is_a_regression_to_confirm_not_a_blocker(tmp_path, monkeypatch):
+def test_a_workflow_the_change_broke_is_a_blocker_named_as_a_regression(tmp_path, monkeypatch):
+    """Before S22: a ``regression to confirm:`` warning, not confirmed, never a blocker."""
     orch = _orch(tmp_path)
     orch._modify_mode = True
+    orch._seed_baseline = []
     orch._seed_workflows = [_workflow("add-book"), _workflow("never-passed", status="failed")]
     calls = _replayed(monkeypatch, _FAILED)
 
@@ -131,11 +135,118 @@ def test_a_workflow_the_change_broke_is_a_regression_to_confirm_not_a_blocker(tm
 
     assert calls == [_requests()]
     [issue] = orch._validation_issues
-    assert issue.message.startswith("regression to confirm: api scenario add-book passed on the previous version "
+    assert issue.message.startswith("regression: api scenario add-book passed on the previous version "
                                     "and fails now: ")
-    assert not is_completion_issue(issue) and is_not_confirmed(issue)
-    assert orch._seed_regressions == []
+    assert issue.severity == "blocker" and is_completion_issue(issue) and not is_not_confirmed(issue)
+    # What the agent needs to repair it, or to replace a workflow the request changed.
+    assert '"path": "/book/"' in issue.message and "scenario_id 'add-book'" in issue.message
+    assert orch._seed_regressions == [issue.message]
     assert orch._api_workflows_to_keep() == []
+
+
+def test_the_phase3_sweep_replays_the_seeds_workflows_and_validate_app_does_not(tmp_path, monkeypatch):
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    calls = _replayed(monkeypatch, _FAILED)
+
+    assert not any(i.message.startswith("regression:") for i in orch._verify_workspace())
+    assert calls == []
+    swept = [i for i in orch._collect_validation_issues() if i.message.startswith("regression:")]
+    assert [i.severity for i in swept] == ["blocker"] and len(calls) == 1
+    # The same tree is not replayed twice.
+    orch._collect_validation_issues()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("repaired", [True, False], ids=["repaired", "not-repaired"])
+def test_a_regression_found_in_phase3_is_repaired_or_stays_a_blocker(tmp_path, monkeypatch, repaired):
+    """Scripted modify run whose edit broke the create flow of a workflow that passed before.
+    Before S22 the replay ran after Phase 3: no fix attempt ever saw the regression."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False, auto_fix_issues=True)
+    orch._modify_mode = True
+    orch._seed_baseline = []
+    orch._seed_workflows = [_workflow("add-book")]
+    (tmp_path / "notes.md").write_text("broken\n", encoding="utf-8")
+    monkeypatch.setattr(api_probe, "probe_api_scenario", lambda output_dir, requests, backend=None: (
+        {"status": "passed", "boot": "ok", "responses": []}
+        if (tmp_path / "notes.md").read_text(encoding="utf-8") == "fixed\n" else _FAILED))
+    handed = []
+
+    def fix(blockers, is_first_attempt):
+        handed.extend(b.message for b in blockers)
+        (tmp_path / "notes.md").write_text("fixed\n" if repaired else "still broken\n", encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr(orch, "_invoke_phase3_fix_loop", fix)
+
+    orch._run_phase3_repair_cycle()
+    orch._modify_end_checks()
+
+    assert any(message.startswith("regression: api scenario add-book") for message in handed)
+    regressions = [i for i in orch._validation_issues if i.message.startswith("regression:")]
+    if repaired:
+        assert regressions == [] and orch._seed_regressions == []
+        assert orch._phase3_exit_reason == "all blockers fixed"
+        assert orch._api_workflows_to_keep() == [_workflow("add-book")]
+    else:
+        assert [i.severity for i in regressions] == ["blocker"]
+        assert orch._seed_regressions == [regressions[0].message]
+        assert orch._api_workflows_to_keep() == []
+
+
+def test_a_workflow_this_run_replaced_under_its_id_in_phase3_is_not_a_regression(tmp_path, monkeypatch):
+    """The request changed what the workflow tests: the agent ran the corrected workflow under its id."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    _replayed(monkeypatch, _FAILED)
+    assert any(i.message.startswith("regression:") for i in orch._collect_validation_issues())
+
+    orch._api_scenarios = {"named:add-book": _record("add-book", title="Emma",
+                                                     revision=orch._workspace_revision())}
+
+    assert not any(i.message.startswith("regression:") for i in orch._collect_validation_issues())
+
+
+def test_the_phase3_sweep_does_not_report_a_workflow_about_what_the_request_removed(tmp_path, monkeypatch):
+    """A workflow whose first failing request is about a class the model change removed is retired, not a blocker."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    orch._model_change = _model_change(removed=("Book",))
+    orch._seed_workflows = [_workflow("add-book")]
+    calls = _replayed(monkeypatch, _NOT_FOUND)
+
+    assert not any(i.message.startswith("regression:") for i in orch._collect_validation_issues())
+    assert len(calls) == 1
+
+
+def test_the_phase3_sweep_does_not_replay_on_a_tree_whose_backend_does_not_start(tmp_path, monkeypatch):
+    """The sweep's own startup finding says the workflows cannot run; it is reported on its own."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    calls = _replayed(monkeypatch, _FAILED)
+    monkeypatch.setattr(orch, "_collect_execution_issues", lambda: [_STARTUP])
+
+    issues = orch._collect_validation_issues()
+
+    assert calls == [] and not any(i.message.startswith("regression:") for i in issues)
+
+
+def test_a_regression_names_no_header_value_of_its_requests(tmp_path, monkeypatch):
+    """The blocker quotes the workflow's requests; a header value may be a credential (``redact_scenario_headers``)."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    workflow = _workflow("add-book")
+    workflow["scenario"]["requests"][0]["headers"] = {"X-API-Key": "k-417-secret", "Accept": "application/json"}
+    orch._seed_workflows = [workflow]
+    _replayed(monkeypatch, _FAILED)
+
+    [regression] = [i.message for i in orch._collect_validation_issues() if i.message.startswith("regression:")]
+
+    assert "k-417-secret" not in regression and '"X-API-Key": "[REDACTED]"' in regression
+    assert '"Accept": "application/json"' in regression
 
 
 @pytest.mark.parametrize("report", [{"status": "passed", "boot": "ok", "responses": []},
@@ -271,7 +382,7 @@ def test_a_modify_run_replays_the_seeds_workflows_on_the_delivered_tree(tmp_path
 
     orch.modify("Rename the book title field")
 
-    assert any(i.message.startswith("regression to confirm: api scenario add-book") for i in orch._validation_issues)
+    assert any(i.message.startswith("regression: api scenario add-book") for i in orch._validation_issues)
     # Not carried: the next run does not replay a workflow the change broke.
     assert load_workflows(str(tmp_path)) == []
 
@@ -338,7 +449,7 @@ def test_a_workflow_whose_file_went_without_a_request_for_it_stays_a_regression(
     orch._modify_end_checks()
 
     [issue] = orch._validation_issues
-    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert issue.message.startswith("regression: api scenario add-book")
     assert orch._retired_api_scenarios == []
 
 
@@ -357,7 +468,7 @@ def test_a_workflow_of_another_class_with_a_field_of_the_same_name_stays_a_regre
     orch._modify_end_checks()
 
     [issue] = orch._validation_issues
-    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert issue.message.startswith("regression: api scenario add-book")
     assert orch._retired_api_scenarios == []
 
 
@@ -389,7 +500,7 @@ def test_a_checklist_item_that_only_names_the_file_that_went_does_not_retire_its
     orch._modify_end_checks()
 
     [issue] = orch._validation_issues
-    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert issue.message.startswith("regression: api scenario add-book")
     assert orch._retired_api_scenarios == []
 
 
@@ -402,7 +513,7 @@ def test_a_dropped_checklist_item_does_not_retire_the_workflow_of_a_file_that_we
     orch._modify_end_checks()
 
     [issue] = orch._validation_issues
-    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert issue.message.startswith("regression: api scenario add-book")
 
 
 _CREATED_AND_READ = {"status": "passed", "boot": "ok", "backend": "backend", "responses": [

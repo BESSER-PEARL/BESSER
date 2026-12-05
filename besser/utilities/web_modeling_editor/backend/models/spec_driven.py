@@ -14,11 +14,12 @@ them.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
-from typing import Any, List, Literal, Optional
+from typing import Any, List, Literal, Optional, get_args
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
 from besser.BUML.metamodel.traceability import RequirementKind
 from besser.spec_driven_agent.planning.specification import (
@@ -38,6 +39,13 @@ from besser.utilities.web_modeling_editor.backend.settings import get_settings
 # else to catch typos and prompt-injection attempts embedded in the
 # model name.
 _LLM_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:\-/]+$")
+
+logger = logging.getLogger(__name__)
+
+# The model kinds a run can be driven from (``primary_kind_override``).
+_PrimaryKind = Literal["class", "gui", "agent", "state_machine", "object", "bpmn", "nn", "quantum"]
+# How much of an ignored override value its warning quotes.
+_MAX_QUOTED_OVERRIDE_CHARS = 80
 
 # A requirement id is a trace artifact id: the assistant turn's id plus the
 # requirement's label, well under this.
@@ -131,16 +139,12 @@ class SmartGenerateRequest(BaseModel):
     max_cost_usd: float = Field(default=get_settings().llm_default_max_cost_usd, gt=0.0)
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     max_turns: int = Field(default=get_settings().llm_default_max_turns, gt=0)
-    # Optional plan override from the preview screen. When the user
-    # clicks "Adjust" and picks a different primary model or target
-    # generator, those overrides travel here. Unset values fall back to
-    # auto-detection — the backend never forces a primary.
-    primary_kind_override: Optional[
-        Literal[
-            "class", "gui", "agent", "state_machine", "object",
-            "bpmn", "nn", "quantum",
-        ]
-    ] = None
+    # Optional plan fields from the preview screen ("Adjust") or the modeling
+    # agent's handoff. Unset values fall back to auto-detection — the backend
+    # never forces a primary. Both are narrow-only: they pick among what the
+    # run would accept and mark nothing verified, and a value the backend does
+    # not know is ignored with a warning (``ignored_overrides``), not refused.
+    primary_kind_override: Optional[_PrimaryKind] = None
     # Optional binding choice of the Phase-1 deterministic generator.
     # When set (e.g. from an approved /spec-driven/preview plan), the
     # orchestrator skips its own LLM/keyword selection entirely — the
@@ -175,6 +179,50 @@ class SmartGenerateRequest(BaseModel):
     # BESSER_DEMO_TOKEN. SecretStr for the same reason as api_key — it must
     # never reach a log or an SSE frame.
     demo_token: Optional[SecretStr] = Field(default=None, max_length=200)
+    # The warnings of the override values dropped above; the runner shows them.
+    _ignored_overrides: List[str] = PrivateAttr(default_factory=list)
+
+    @property
+    def ignored_overrides(self) -> List[str]:
+        """One warning per override value the request carried that the backend does not know."""
+        return list(self._ignored_overrides)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _drop_unknown_overrides(cls, data: Any, handler: Any) -> "SmartGenerateRequest":
+        ignored: List[str] = []
+        if isinstance(data, dict):
+            data = dict(data)
+            from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
+
+            kinds = get_args(_PrimaryKind)
+            known = {
+                "target_generator_override": (
+                    {tool["name"] for tool in GENERATOR_TOOLS},
+                    "The plan's generator {} (target_generator_override) is not a BESSER generator: "
+                    "it was ignored, and the run selects its generator itself."),
+                "primary_kind_override": (
+                    set(kinds),
+                    "The plan's primary model {} (primary_kind_override) is not one of "
+                    f"{', '.join(kinds)}: it was ignored, and the run picks the model it is driven from."),
+            }
+            for field, (names, warning) in known.items():
+                value = data.get(field)
+                name = value.strip() if isinstance(value, str) else None
+                if value is None or name in names:
+                    data[field] = name
+                    continue
+                if name == "":  # blank means unset
+                    data[field] = None
+                    continue
+                del data[field]
+                quoted = repr(value if isinstance(value, str) else type(value).__name__)
+                ignored.append(warning.format(quoted[:_MAX_QUOTED_OVERRIDE_CHARS]))
+        request = handler(data)
+        for note in ignored:
+            logger.warning("Spec-driven request: %s", note)
+        request._ignored_overrides = ignored
+        return request
 
     @field_validator("instructions")
     @classmethod
@@ -225,20 +273,8 @@ class SmartGenerateRequest(BaseModel):
     @field_validator("target_generator_override")
     @classmethod
     def _validate_target_generator(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value:
-            return None
-        from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
-
-        registered = {tool["name"] for tool in GENERATOR_TOOLS}
-        if value not in registered:
-            raise ValueError(
-                f"target_generator_override must be one of: "
-                f"{', '.join(sorted(registered))}"
-            )
-        return value
+        # An unregistered name was dropped by ``_drop_unknown_overrides``.
+        return (value or "").strip() or None
 
     @model_validator(mode="after")
     def _validate_generator_plan(self) -> "SmartGenerateRequest":
@@ -595,6 +631,16 @@ class ImportGeneratedCodeResponse(ResponseModel):
     # A fresh run id whose stored files are the uploaded generator output;
     # ``POST /spec-driven/push-to-github`` pushes it like any other run.
     run_id: str
+
+
+class RunPrincipalResponse(ResponseModel):
+    """Response of ``POST /besser_api/run-principal``."""
+
+    # Sent back in the ``X-BESSER-Principal`` header of every spec-driven request.
+    principal: str
+    # "github": the same for every session of the signed-in GitHub user;
+    # "anonymous": a new random token.
+    kind: Literal["github", "anonymous"]
 
 
 class SmartPreviewRequest(BaseModel):

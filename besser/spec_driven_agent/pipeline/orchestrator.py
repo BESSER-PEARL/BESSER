@@ -898,6 +898,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._carried_seed_workflows: list[dict] = []
         # Those replayed on the delivered tree and passing, as ``_api_scenarios`` records: evidence too.
         self._replayed_seed_workflows: list[dict] = []
+        # Their replay reports in Phase 3 sweeps, by (tree revision, scenario id).
+        self._seed_replay_reports: dict[tuple[str, str], dict] = {}
         # The harness's checklist items an earlier run verified that this edit does not seed again.
         self._settled_seed_items: list[str] = []
         # Model-sync during modify (class-diagram only). When a
@@ -4351,6 +4353,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(execution_issues)
         if sweep:
             raw_issues.extend(self._authorization_issues())
+            if self._modify_mode:
+                # The previous version's workflows: one that fails now is a regression to repair.
+                raw_issues.extend(self._seed_regression_issues(execution_issues))
         # The TS collector reports a relevant disabled check as unknown; it
         # never enables tooling. Already-authorized dependency setup is an
         # actionable verification prerequisite, not a request for source edits.

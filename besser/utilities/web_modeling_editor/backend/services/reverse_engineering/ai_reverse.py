@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.providers.llm_client import (
     FREE_TIER_PROVIDER,
     SPONSORED_PROVIDER,
@@ -390,11 +391,14 @@ def _parse_reply(reply: str) -> Optional[dict]:
 
 
 def _identifier(value) -> Optional[str]:
-    """A name valid for a B-UML element, or None."""
+    """A name valid for a B-UML element that the generators can emit (``model_name_refusal``), or None."""
     if not isinstance(value, str):
         return None
     name = _IDENTIFIER_RE.sub("", sanitize_name(value.strip()))
-    return name if name and not name[0].isdigit() else None
+    reason = model_name_refusal(name)
+    if reason:
+        logger.warning("AI code reading left out the name %.80r: %s", name, reason)
+    return None if reason else name
 
 
 def _multiplicity(value, default: str) -> str:
@@ -471,7 +475,8 @@ def _normalise_spec(spec: dict) -> dict:
             "type": kind.capitalize(), "source": source, "target": target,
             "sourceMultiplicity": _multiplicity(rel.get("sourceMultiplicity"), "1"),
             "targetMultiplicity": _multiplicity(rel.get("targetMultiplicity"), "*"),
-            "name": _identifier(rel.get("name")) or target[0].lower() + target[1:],
+            # The target's name lower-cased, or as is when that is a reserved word (``Package``).
+            "name": _identifier(rel.get("name")) or _identifier(target[0].lower() + target[1:]) or target,
         })
 
     # In a reading with relationships, an empty class outside all of them says nothing: typically a

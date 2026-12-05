@@ -327,6 +327,12 @@ was cut and says so in ``note``, for example *kept 5 of 109 tool calls*. The run
 log (``.besser_trace.jsonl``) stays in the workspace and is deleted with it,
 after ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``.
 
+Who owns a run (:ref:`spec-driven-run-ownership`) is kept as the SHA-256 of its
+principal, never the principal itself, in ``besser_llm_<run id>.owner`` beside
+the run's workspace. It is deleted once the run's download is gone, and a run
+with no download keeps it ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` from its start;
+nothing else about the principal is stored or logged.
+
 The server keeps a run's full record only when the operator asks for it, by
 setting ``BESSER_INCIDENT_LOG_DIR`` (a blank value counts as unset). Each run
 started through the backend then appends to
@@ -452,10 +458,12 @@ startup:``, ``mapper config:``, ``missing module:``, ``tsc [``, a syntax error),
 and labels nothing when the reported failure names no entity. A blocker of the kinds that say the app no longer starts,
 creates a record or builds (``application startup:``, ``mapper config:``,
 ``missing module:``, ``create contract:``, ``read contract:``, ``action call:``,
-``tsc [``, ``frontend build [``) that the previous version did not have, where
-that check could run on it, is a regression to confirm: it stays a blocker, the
-recipe lists it under ``seed_regressions``, and the incomplete reason names it
-first ("New since the previous version, a regression to confirm: ...").
+``tsc [``, ``frontend build [``), or a workflow of the previous version that fails
+now (``regression:``, below), that the previous version did not have, where
+that check could run on it, is a regression: it stays a blocker, the run ends
+``completed_with_blockers``, the recipe lists it under ``seed_regressions``, and
+the incomplete reason names it first ("New since the previous version, a
+regression: ...").
 
 Every run records the class diagram it was given in the run's
 ``.besser_recipe.json`` as ``model.user_model``: classes (abstract, parents,
@@ -1045,13 +1053,20 @@ the delivered tree; otherwise without one, so it is not replayed), to
 ``.besser_api_workflows.json`` (at most ten, and at most 128 KiB: a workflow that
 does not fit is left out whole, with a warning). It travels with the app like the
 recipe, and a modify run reads it back (a file over the bound, or one holding an
-invalid definition, is ignored). After Phase 3 a modify run runs each workflow
-that passed on the previous version once on the delivered tree, unless the run
-kept one under the same id. One that fails now is ``regression to confirm: api
-scenario <id> passed on the previous version and fails now: ...``: not confirmed,
-never a blocker and never repaired, since the requested change may have meant it.
-One that passes and created a record it read back settles a create the startup
-check could not try on that route, as a workflow of the run does.
+invalid definition, is ignored). Every Phase 3 check and re-check of a modify
+run (not ``validate_app``) runs each workflow that passed on the previous version
+once on the tree it checks, unless the run kept one under the same id; a tree
+already checked, or one restored, is not run again. One that fails now is a
+blocker, ``regression: api scenario <id> passed on the previous version and fails
+now: ...``, with its failure, its requests (header values hidden) and what to do: the fix attempts work
+on it like any blocker, and an attempt that breaks such a workflow is not kept.
+If the request meant that change, the agent runs the corrected workflow with
+``test_api`` under the same ``scenario_id``, which replaces it. One the repair
+does not remove ends the run ``completed_with_blockers``. When Phase 3 did not
+check the delivered tree (it was skipped), the workflows are run on it after
+Phase 3, with the same result.
+One that passes on the delivered tree and created a record it read back settles a
+create the startup check could not try on that route, as a workflow of the run does.
 One whose first failing request is about what this run's request removed or
 renamed is instead retired by the request (``api_scenarios_retired`` with
 ``retired_by: request``) and left out of the report: a class the model change

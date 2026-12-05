@@ -122,6 +122,17 @@ events.
    ``-wal`` / ``-shm`` files beside it) from the old volume into the new one
    before starting it.
 
+To count the runs a server has served without reading their content, copy the
+store out of the volume and run
+``python -m tests.spec_driven_agent.scripts.run_counts COPY`` from a BESSER
+checkout. While the worker runs, take the copy with SQLite's backup (for
+example ``sqlite3 STORE ".backup COPY"``): copying the file and its ``-wal``
+one by one can catch a write between the two. With the worker stopped, copying
+the file with its ``-wal`` file is enough. It opens the copy read-only and prints one count per combination of
+target generator, class-count bucket, outcome, stop reason, interruption cause
+and key tier, each a fixed label: no request, file, message, name or run id.
+Runs whose events were already swept count with their status only.
+
 Container limits
 ----------------
 
@@ -347,6 +358,12 @@ Sandbox and network
   ``/besser_api/spec-driven/import-generated-code``, which stay on the backend
   with the rest of ``/besser_api/``: they need the GitHub session, which only
   the backend holds, and the worker answers them with a 401.
+  ``/besser_api/run-principal`` is outside ``/spec-driven/`` so that it stays
+  on the backend too: a GitHub user's principal is keyed by
+  ``GITHUB_CLIENT_SECRET``, which the worker does not have. The worker only
+  compares hashes, so it needs no secret for run ownership; give both
+  services the same ``BESSER_RUN_ACCESS_MODE`` (see
+  :ref:`spec-driven-run-ownership`).
 - Give ``/besser_api/transform-agent-model-json`` (agent personalization) a
   ``proxy_read_timeout`` of about 600 s. It makes one LLM call per selected
   option in sequence, so several options exceed nginx's 60 s default and

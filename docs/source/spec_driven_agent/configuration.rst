@@ -152,6 +152,13 @@ See :doc:`runs` for how the caps are enforced.
   and leaves the per-client cap off. uvicorn applies its own forwarded-header
   rule first (``FORWARDED_ALLOW_IPS``, default ``127.0.0.1``): a request it has
   already rewritten counts by the address it found.
+- ``BESSER_RUN_ACCESS_MODE`` (``log``) -- What a request does on a run-scoped
+  route when its ``X-BESSER-Principal`` is missing or is not the run's (see
+  :ref:`spec-driven-run-ownership`): ``log`` serves it and logs and counts the
+  mismatch; ``enforce`` answers ``404``, as for an unknown run, and refuses a
+  run start without a principal with ``401``. Any other value is ``log``. Set
+  the same value on the backend and the worker. ``log`` is for the rollout and
+  goes once every client sends a principal.
 - ``BESSER_LLM_CALL_TIMEOUT_SECONDS`` (300) -- Per-request SDK timeout, so a
   stalled provider call cannot hang a turn indefinitely. Inside a run a call
   gets the run's time left when that is less (see :doc:`runs`).
@@ -358,7 +365,13 @@ carry them. A new attribute whose type is neither a primitive nor an existing
 enumeration (a class, ``list[str]``) is left out, with a warning in the server
 log, and so is a new class whose name an existing class or enumeration already has,
 ignoring case (the generated app names tables, routes and files by the lower-cased
-name). The prompt lists each class with its typed attributes and each enumeration
+name). Every name the model writes, for a class, an attribute or a literal, must be an
+ASCII identifier (``[A-Za-z_][A-Za-z0-9_]*``, so no ``/``, ``.``, quotes or spaces) of at
+most 63 characters (PostgreSQL's limit on table and column names) that is neither a
+Python keyword nor a TypeScript reserved word (``delete``, ``interface``, ...) and does
+not start with ``__`` (``__tablename__``); any other name is left out before
+regeneration, with a warning in the server log. The repository import's AI reading
+applies the same rule to the model it proposes. The prompt lists each class with its typed attributes and each enumeration
 with its literals, and tells the model that a concept the class diagram already
 holds, as a class, an attribute or an enumeration, is not new. Every recipe says how it went, in ``model_sync``: ``status``
 (``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),

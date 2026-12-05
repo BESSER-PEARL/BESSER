@@ -161,6 +161,49 @@ Endpoints
        is unpacked (no links, no ``.besser_*`` files, 50,000 files and 500 MB
        at most), any other file is the run's only file. Upload limit 50 MB,
        the backend's request size limit (``413`` above it). Requires an ``X-GitHub-Session`` header.
+   * - ``/run-principal``
+     - POST
+     - Mint the client's run principal: ``{"principal", "kind"}``. With a
+       valid ``X-GitHub-Session`` header, ``kind`` is ``"github"`` and the
+       principal is the same for every session of that GitHub user; otherwise
+       ``"anonymous"`` and a new random token. See
+       :ref:`spec-driven-run-ownership`.
+
+.. _spec-driven-run-ownership:
+
+Run ownership
+~~~~~~~~~~~~~
+
+A run belongs to the principal that started it (``generate``) or imported it
+(``import-generated-code``, ``import-github-run``, and the run a ``merged``
+push returns as ``base_run_id``). A client asks ``/run-principal`` for one
+once, keeps it, and sends it in the ``X-BESSER-Principal`` header of every
+spec-driven request, including a ``cancel`` sent while the page unloads:
+``navigator.sendBeacon`` cannot set a header, a ``fetch`` with ``keepalive``
+can. CORS allows the header. Asking again after signing in to GitHub gives
+another principal, which does not own the runs started under the first.
+
+The run-scoped routes are ``runs/{run_id}``, its ``events`` and
+``events.json``, ``resume``, ``cancel``, ``finish``, ``download`` and
+``download/{run_id}/model``, ``generate`` and ``preview`` with a
+``base_run_id``, a ``generate`` retry that replays a run by its
+``Idempotency-Key``, and ``push-to-github``. On each, a request whose principal
+is missing or is not the run's is a mismatch. ``BESSER_RUN_ACCESS_MODE``
+(see :doc:`configuration`) decides what a mismatch does:
+
+- ``log`` (the default): the request is served as before; the mismatch is
+  logged at warning level with the run id, the route and the reason
+  (``no_principal``, ``no_owner`` or ``other_principal``), never the
+  principal, and counted per route and reason.
+- ``enforce``: ``404`` ``{"detail": "Spec-driven run not found"}``, as for a
+  run that does not exist. A ``generate`` without a principal is refused
+  with ``401``.
+
+``log`` exists for the rollout, until every client sends a principal; then
+the operator switches to ``enforce`` and ``log`` is removed.
+
+The server keeps only the SHA-256 of the principal, in a file beside the run's
+workspace that the run's own shell cannot reach (see :doc:`runs`).
 
 Request body
 ------------
@@ -277,12 +320,21 @@ Request body
      - string (optional)
      - Force the primary model kind (``class``, ``gui``, ``agent``,
        ``state_machine``, ``object``, ``bpmn``, ``nn``, ``quantum``) instead of
-       auto-detecting it.
+       auto-detecting it. Another value, or a kind with no model in the
+       project, is ignored with an ``INCOMPLETE`` warning event and the run
+       auto-detects it.
    * - ``target_generator_override``
      - string (optional)
      - Bind the Phase-1 deterministic generator (a registered generator-tool
-       name from an approved preview plan), skipping the agent's own
-       selection. Mutually exclusive with ``skip_deterministic_generator``.
+       name from an approved preview plan or the modeling agent), skipping the
+       agent's own selection: ``generate_web_app`` settles the target too, so
+       Phase 1 makes no routing call; any other generator still has the
+       target decided by one call. A name that is not a registered generator
+       is ignored with an ``INCOMPLETE`` warning event and the run selects its
+       generator itself; a registered one whose model is missing or could not
+       be converted refuses the run (``BAD_REQUEST``) before any paid call.
+       Neither field marks anything verified. Mutually exclusive with
+       ``skip_deterministic_generator``.
    * - ``skip_deterministic_generator``
      - bool
      - Explicitly skip Phase 1 and let the LLM scaffold from scratch.

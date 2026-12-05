@@ -143,10 +143,10 @@ CASES = [
     ("open since the previous version: ruff: backend/main_api.py:3:1: F821 Undefined name `Order`",
      "Open since the previous version: The backend code uses a name that is undefined or defined twice, "
      "so it fails when that code runs."),
-    ("regression to confirm: api scenario add-book passed on the previous version and fails now: "
-     '{"assertion_failures": []}',
-     "The test workflow 'add-book' passed on the previous version and fails now: check whether the requested "
-     "change meant that."),
+    ("regression: api scenario add-book passed on the previous version and fails now: "
+     '{"assertion_failures": []}. Its requests: []. Restore that behaviour; if this run\'s request changed it, '
+     "run the corrected workflow with test_api under scenario_id 'add-book', which replaces this one.",
+     "The test workflow 'add-book' passed on the previous version and fails now."),
 ]
 
 

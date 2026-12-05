@@ -153,6 +153,10 @@ services:
       # Key of the public run id the run's output names it by; the backend
       # reads the same value from ./.env, and the two must agree.
       - BESSER_PUBLIC_RUN_ID_SECRET=${BESSER_PUBLIC_RUN_ID_SECRET:-}
+      # Who may use a run: log (refuses no one; logs and counts each request
+      # that is not the run's principal) or enforce (404). The backend reads it
+      # from ./.env (push-to-github); set it there, so the two agree.
+      - BESSER_RUN_ACCESS_MODE=${BESSER_RUN_ACCESS_MODE:-log}
       # Opt-in run records, with the volume below: set, every run's full record
       # is kept in /app/incidents/runs for BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS.
       # - BESSER_INCIDENT_LOG_DIR=/app/incidents

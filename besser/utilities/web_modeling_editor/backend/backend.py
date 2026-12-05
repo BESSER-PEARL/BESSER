@@ -89,6 +89,7 @@ from besser.utilities.web_modeling_editor.backend.services.validators.alloy.sema
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     SpecDrivenRuntime,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_access
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import enable_run_log
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
 
@@ -256,6 +257,11 @@ async def lifespan(app: FastAPI):
         runtime.durable_runs.periodic_sweep(get_settings().llm_download_ttl_seconds),
         name="spec-driven-durable-run-sweeper",
     )
+    # A run's owner record (its principal's hash) goes with its download (decision D10).
+    run_owner_sweeper = asyncio.create_task(
+        run_access.periodic_sweep(get_settings().llm_archive_ttl_seconds),
+        name="spec-driven-run-owner-sweeper",
+    )
 
     yield
 
@@ -266,6 +272,7 @@ async def lifespan(app: FastAPI):
     cleanup_task.cancel()
     smart_gen_sweeper.cancel()
     durable_run_sweeper.cancel()
+    run_owner_sweeper.cancel()
     try:
         await cleanup_task
     except asyncio.CancelledError:
@@ -276,6 +283,10 @@ async def lifespan(app: FastAPI):
         pass
     try:
         await durable_run_sweeper
+    except asyncio.CancelledError:
+        pass
+    try:
+        await run_owner_sweeper
     except asyncio.CancelledError:
         pass
     runtime.close()
@@ -304,9 +315,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     # Idempotency-Key lets the spec-driven client safely retry a run start
-    # that failed at the transport layer (see spec_driven_router).
+    # that failed at the transport layer (see spec_driven_router); the run
+    # principal says whose run a spec-driven request is about (run_access).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
-                   "Authorization", "Idempotency-Key"],
+                   "Authorization", "Idempotency-Key", run_access.PRINCIPAL_HEADER],
     expose_headers=["Content-Disposition", "X-BESSER-Run-Id", EXPORT_WARNING_HEADER],
 )
 

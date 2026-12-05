@@ -200,6 +200,7 @@ class TestPollingKeepsTheRunAlive:
     cancelled as abandoned while it keeps polling."""
 
     def test_polled_run_is_not_abandoned_until_polling_stops(self):
+        from collections import Counter
         from types import SimpleNamespace
 
         from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
@@ -209,13 +210,14 @@ class TestPollingKeepsTheRunAlive:
             SqliteRunEventStore,
             format_sse,
         )
+        from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
         grace = 0.3
 
         async def scenario():
             store = SqliteRunEventStore(":memory:")
             manager = DurableRunManager(store)
-            runtime = SimpleNamespace(durable_runs=manager)
+            runtime = SimpleNamespace(durable_runs=manager, run_access_mismatches=Counter())
             run_id = "c" * 32
             cancel = asyncio.Event()
 
@@ -229,7 +231,8 @@ class TestPollingKeepsTheRunAlive:
             loop = asyncio.get_running_loop()
             polling_until = loop.time() + 3 * grace
             while loop.time() < polling_until:
-                await spec_driven_router.poll_smart_run_events(runtime, run_id, after=0, limit=250)
+                await spec_driven_router.poll_smart_run_events(
+                    runtime, get_settings(), None, run_id, after=0, limit=250)
                 await asyncio.sleep(grace / 5)
             polled_status = manager.get_run(run_id)
 

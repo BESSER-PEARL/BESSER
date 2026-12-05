@@ -89,6 +89,17 @@ def _abspath(value) -> Optional[str]:
     return os.path.abspath(os.path.expanduser(raw)) if raw else None
 
 
+_RUN_ACCESS_MODES = ("log", "enforce")
+
+
+def _run_access_mode(value) -> str:
+    """``log`` or ``enforce``, any case; anything else gives the default."""
+    raw = str(value).strip().lower()
+    if raw not in _RUN_ACCESS_MODES:
+        raise PydanticUseDefault()
+    return raw
+
+
 def _one_or_true(value) -> bool:
     return str(value).strip().lower() in ("1", "true")
 
@@ -110,6 +121,7 @@ _FlagOrUnset = Annotated[Optional[bool], BeforeValidator(_flag_or_default)]
 _IntOrDefault = Annotated[Optional[int], BeforeValidator(_number_or_default(int))]
 _FloatOrDefault = Annotated[Optional[float], BeforeValidator(_number_or_default(float))]
 _AbsPath = Annotated[Optional[str], BeforeValidator(_abspath)]
+_RunAccessMode = Annotated[str, BeforeValidator(_run_access_mode)]
 
 
 class BackendSettings(BaseSettings):
@@ -253,6 +265,12 @@ class BackendSettings(BaseSettings):
         SecretStr(""), validation_alias="BESSER_PUBLIC_RUN_ID_SECRET",
         description="Key of the public run id that a run's download and GitHub push carry instead of "
                     "its run id; the backend and the worker must share it. Unset: a fixed key.")
+    # log until every client sends a principal; then enforce, and log goes.
+    run_access_mode: _RunAccessMode = Field(
+        "log", validation_alias="BESSER_RUN_ACCESS_MODE",
+        description="What a request whose X-BESSER-Principal is not the run's does on a run-scoped route: "
+                    "log (logged and counted, then served) or enforce (404, as for an unknown run); "
+                    "the backend and the worker must agree.")
 
     # -- Telemetry and incidents -------------------------------------------
     telemetry_enabled: Annotated[bool, BeforeValidator(_one_or_true)] = Field(

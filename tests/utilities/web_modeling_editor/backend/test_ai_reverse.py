@@ -635,3 +635,22 @@ def test_the_ai_reader_does_not_import_the_deprecated_kg_module(monkeypatch):
     importlib.import_module(ai_reverse.__name__)
 
     assert "besser.utilities.kg_to_buml" not in sys.modules
+
+
+def test_a_name_the_generators_cannot_emit_is_left_out_of_the_reading():
+    """The AI reading writes model names an LLM authored from an imported repository (S38, P5). It
+    stripped characters such as ``/``, but kept Python keywords (``from``), TypeScript reserved words
+    (``delete``), ``__`` names (a column named ``__tablename__`` replaces the table name) and any length."""
+    spec = ai_reverse._normalise_spec({"classes": [
+        {"className": "Flight", "attributes": [{"name": name, "type": "str"} for name in
+                                               ["from", "delete", "__tablename__", "x" * 64, "origin"]]},
+        {"className": "class", "attributes": [{"name": "x", "type": "str"}]},
+        {"className": "Package", "attributes": [{"name": "weight", "type": "float"}]},
+    ], "enumerations": [{"name": "Status", "literals": ["None", "OPEN"]}],
+       "relationships": [{"source": "Flight", "target": "Package"}]})
+
+    assert [c["className"] for c in spec["classes"]] == ["Flight", "Package"]
+    assert [a["name"] for a in spec["classes"][0]["attributes"]] == ["origin"]
+    assert spec["enumerations"] == [{"name": "Status", "literals": ["OPEN"]}]
+    # The role defaults to the target's name lower-cased, unless that is a reserved word (``package``).
+    assert [rel["name"] for rel in spec["relationships"]] == ["Package"]

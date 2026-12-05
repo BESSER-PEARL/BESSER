@@ -149,6 +149,8 @@ async def github_callback(code: str, state: str, settings: SettingsDep, github_s
             "access_token": access_token,
             "username": username,
             "avatar_url": user_data.get("avatar_url"),
+            # Stable across renames: the key of the user's run principal (POST /run-principal).
+            "user_id": user_data.get("id"),
         })
 
         # The session id rides in the fragment, which browsers never send to a server or proxy log.

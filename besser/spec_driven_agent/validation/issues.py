@@ -329,6 +329,9 @@ MODEL_CONTRACT_UNCONFIRMED = "validation unverified: model contract not re-check
 RUNTIME_NOT_CHECKABLE = "no check can start this kind of backend"
 # The same for a program that is no server (a command-line tool, a desktop app).
 RUNTIME_NOT_RUNNABLE = "no check can run this kind of program"
+# The reason of a ``records`` class no check can cover: a check started the server (Django's
+# ``manage.py check`` and ``migrate``, ``django_check.py``) and none creates a record in it.
+RECORDS_NOT_CHECKABLE = "no check creates records in this kind of backend"
 # The reason of a ``runtime`` class an edit run could not set up: the backend's declared packages
 # were not installed, so a missing module says nothing about the app.
 RUNTIME_DEPENDENCIES_NOT_INSTALLED = "its dependencies could not be installed"

@@ -367,7 +367,8 @@ class DoneEvent(BaseSseEvent):
     # The classes of checks (``requirements``, ``runtime``, ``build``) this server has
     # switched off: the requirements check, the startup check, the build check or shell
     # tools, ``build`` when sources were not compiled (no compiler for their language here),
-    # and ``runtime`` when ``notCheckable`` is set (the editor renders only this list
+    # ``runtime`` when ``notCheckable`` is set, and ``records`` when a Django project started
+    # and no check creates a record in it (the editor renders only this list
     # so far). No edit can change it, so it never sets ``unverified``; the editor may say it once. Additive.
     checksOff: list[str] = Field(default_factory=list)
     # Why no check can run what the run built, a limit of its kind and not a server

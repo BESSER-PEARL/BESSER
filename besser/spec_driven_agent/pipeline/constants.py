@@ -351,3 +351,9 @@ _WRITE_TOOLS_ON_RECORD = frozenset({"modify_file", "replace_file_lines", "write_
 # The stop detail of a Phase 2 the user ended with "Finish now" (``should_finish``).
 # Phase 3 then checks and packages; it makes no repair turn.
 FINISH_NOW_DETAIL = "finished early at the user's request"
+
+# The stop detail of a Phase 2 request the provider refused as too long, when the one recovery
+# inference's shorter history was refused too or its history could not be shortened (stop ``context_window``).
+PROVIDER_WINDOW_REFUSAL = ("the provider refused the request as longer than the model's context window, "
+                           "and no shorter history made it fit. Use a model with a larger context window, "
+                           "or a smaller diagram or request.")

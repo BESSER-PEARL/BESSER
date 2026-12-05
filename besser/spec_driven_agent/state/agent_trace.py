@@ -28,7 +28,9 @@ The workspace is written by model-authored commands, so every read and write
 here goes through :mod:`~besser.utilities.workspace_fs`:
 a link planted at the state file, a source file or ``.agent-trace/`` is never
 followed. Parallel generator calls update the state concurrently; a module lock
-serializes each load-update-save cycle.
+serializes each load-update-save cycle. The state and the start state are sealed
+(:mod:`~besser.spec_driven_agent.state.record_seal`): one a command changed is
+refused like an unreadable one.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
+from besser.spec_driven_agent.state.record_seal import CHANGED_OUTSIDE, matches_seal, remove_sealed, write_sealed
 from besser.utilities.workspace_fs import (
     is_text,
     is_plain_entry,
@@ -121,7 +124,8 @@ class AttributionStateError(Exception):
     """The workspace has an attribution state that cannot be trusted.
 
     Raised for an unreadable or malformed state file, a link planted in its
-    place, or a state marked broken after a failed update. A record built on
+    place, a state marked broken after a failed update, or a sealed state
+    changed outside the harness. A record built on
     it would credit someone else's lines to whoever writes next.
     ``reason`` says why without naming a path, so a run record may carry it.
     """
@@ -272,15 +276,19 @@ class AttributionState:
         try:
             mode = os.lstat(path).st_mode
         except FileNotFoundError:
+            if not matches_seal(workspace, name, None):
+                raise AttributionStateError(f"{path} was removed outside BESSER", CHANGED_OUTSIDE) from None
             return None
         except OSError as exc:
             raise AttributionStateError(f"cannot stat {path}: {exc}", "unreadable") from exc
         if not stat.S_ISREG(mode):
             raise AttributionStateError(f"not a regular file (link or special): {path}", "not a regular file")
         try:
-            with open_plain(path, "r", root=workspace, encoding="utf-8") as handle:
-                data = json.load(handle)
-            state = cls._from_payload(data)
+            with open_plain(path, "rb", root=workspace) as handle:
+                raw = handle.read()
+            if not matches_seal(workspace, name, raw):
+                raise AttributionStateError(f"{path} differs from what BESSER wrote", CHANGED_OUTSIDE)
+            state = cls._from_payload(json.loads(raw.decode("utf-8")))
         except AttributionStateError:
             raise
         except Exception as exc:
@@ -360,11 +368,7 @@ class AttributionState:
             payload["unattributed_sha256"] = dict(sorted(self.unattributed_sha256.items()))
         if anchor:
             payload.update(anchor, line_hash=LINE_HASH_SCHEME)
-        write_atomic_plain(
-            os.path.join(workspace, name),
-            json.dumps(payload, separators=(",", ":"), sort_keys=True),
-            root=workspace,
-        )
+        write_sealed(workspace, name, json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
 
     # -- updates -----------------------------------------------------------
 
@@ -564,11 +568,8 @@ def _mark_broken(workspace: str) -> None:
     makes the run drop its record instead.
     """
     try:
-        write_atomic_plain(
-            os.path.join(workspace, ATTRIBUTION_FILENAME),
-            json.dumps({"version": _STATE_VERSION, "broken": True}),
-            root=workspace,
-        )
+        write_sealed(workspace, ATTRIBUTION_FILENAME,
+                     json.dumps({"version": _STATE_VERSION, "broken": True}).encode("utf-8"))
     except OSError:
         logger.warning("Could not mark the attribution state of %s broken", workspace, exc_info=True)
 
@@ -576,9 +577,7 @@ def _mark_broken(workspace: str) -> None:
 def discard_attribution(workspace: str) -> None:
     """Remove the workspace's attribution state (a link there is removed, not followed)."""
     try:
-        os.unlink(os.path.join(workspace, ATTRIBUTION_FILENAME))
-    except FileNotFoundError:
-        pass
+        remove_sealed(workspace, ATTRIBUTION_FILENAME)
     except OSError:
         logger.warning("Could not remove the attribution state of %s", workspace, exc_info=True)
 

@@ -173,6 +173,11 @@ _ENFORCEMENT_TOKENS = (
 # "check": a check or refusal at run time.
 MET_BY_FIELD = "met_by"
 MET_BY = ("declaration", "type", "check")
+# Set by the extraction, required: who the item asks to act. The optional ``kind`` came back empty
+# on 418 of 418 live items (December 2026), so neither class below ever came from it; an item
+# without a kind takes its subject's class, and a kind the extraction gave wins.
+SUBJECT_FIELD = "subject"
+_SUBJECT_KINDS = {"app": "", "existing": PRESERVATION_KIND, "builder": INSTRUCTION_KIND}
 
 # An item without the label (recorded by an older run, or stated by the editor) is read
 # as it was before the label existed, by these English words, so its verdict does not
@@ -586,8 +591,14 @@ _EXTRACT_SYSTEM_PROMPT = (
     "enumeration (one of listed values); 'check': a check or refusal at run time (a "
     "limit, a value's shape, a change allowed only under a condition, even if it "
     "names the initial state).\n"
+    f"- {SUBJECT_FIELD}: who the item asks to act. 'app': something the application "
+    "must do or have; 'existing': behaviour the application already has that must "
+    "keep working as it is ('preserve the existing API'); 'builder': how the builder "
+    "should work, test, verify or report, asking nothing of the application ('verify "
+    "the behavior by exercising the API', 'explain what you did').\n"
     "- Skip the technology stack. An instruction to the builder is not a "
-    "requirement on the application: if you list one, give it kind 'instruction'.\n"
+    f"requirement on the application: if you list one, give it {SUBJECT_FIELD} 'builder' "
+    "and kind 'instruction'.\n"
     "- Broad goals such as 'functional for any user' or 'no errors' do not add "
     "unstated authentication, authorization, user roles, integrations, or exhaustive "
     "accessibility/certification requirements. Extract the requested behavior, "
@@ -616,8 +627,9 @@ _SUBMIT_REQUIREMENTS_TOOL = {
                                      ABSENCE_KIND, PRESERVATION_KIND, INSTRUCTION_KIND],
                         },
                         MET_BY_FIELD: {"type": "string", "enum": list(MET_BY)},
+                        SUBJECT_FIELD: {"type": "string", "enum": list(_SUBJECT_KINDS)},
                     },
-                    "required": ["text", MET_BY_FIELD],
+                    "required": ["text", SUBJECT_FIELD, MET_BY_FIELD],
                 },
             },
         },
@@ -892,11 +904,11 @@ def _tool_input(response: dict, tool_name: str) -> dict | None:
 EXTRACTION_RETURNED_NOTHING = "extraction returned nothing"
 
 
-def extract_requirements(instructions: str, llm_client, *,
-                         can_call: Callable[[], bool] | None = None) -> list[dict] | None:
+def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[], bool] | None = None,
+                         element_names=frozenset()) -> list[dict] | None:
     """``[{"id": 1, "text": ..., "kind": ...}, ...]`` from the user's request,
     or None when no real provider is available or the call failed.
-    ``can_call`` as in :func:`_call_with_tool`."""
+    ``can_call`` as in :func:`_call_with_tool`; ``element_names`` as in :func:`instruction_refused`."""
     validate_specification(instructions)
     if not _is_real_provider(llm_client):
         return None
@@ -915,11 +927,12 @@ def extract_requirements(instructions: str, llm_client, *,
         logger.warning("Requirements ledger: 'requirements' came back as %s, not a list: %.200r",
                        type(extracted).__name__, extracted)
         return None
-    return _requirement_items(extracted)
+    return _requirement_items(extracted, element_names)
 
 
-def _requirement_items(extracted: list) -> list[dict]:
-    """The extraction tool's items as ledger requirements numbered from 1."""
+def _requirement_items(extracted: list, element_names=frozenset()) -> list[dict]:
+    """The extraction tool's items as ledger requirements numbered from 1. An item labelled an
+    instruction to the builder that :func:`instruction_refused` ties to the app has no kind: it is judged."""
     requirements: list[dict] = []
     for item in extracted:
         # A bare string is a requirement's text; a null or non-string text is
@@ -930,8 +943,17 @@ def _requirement_items(extracted: list) -> list[dict]:
         kind = item.get("kind") if isinstance(item, dict) else ""
         # No client enforces the enum, and "verification" is the harness's own
         # undischargeable gate: an unknown kind is no kind.
-        requirements.append({"id": len(requirements) + 1, "text": text.strip(),
-                             "kind": kind if kind in _EXTRACTED_KINDS else ""})
+        kind = kind if kind in _EXTRACTED_KINDS else ""
+        subject = item.get(SUBJECT_FIELD) if isinstance(item, dict) else None
+        if not kind and isinstance(subject, str):
+            kind = _SUBJECT_KINDS.get(subject, "")
+        # An instruction is never judged and gives no finding: the extraction's label is checked as the judge's is.
+        refused = kind == INSTRUCTION_KIND and instruction_refused({"text": text}, element_names)
+        if refused:
+            logger.warning("Requirements ledger: R%d labelled an instruction to the builder by the extraction; "
+                           "judged as a requirement: %s", len(requirements) + 1, refused)
+            kind = ""
+        requirements.append({"id": len(requirements) + 1, "text": text.strip(), "kind": kind})
         if isinstance(item, dict) and item.get(MET_BY_FIELD) in MET_BY:
             requirements[-1][MET_BY_FIELD] = item[MET_BY_FIELD]
     # Preserve every returned item, even if a provider ignores maxItems. A full
@@ -991,7 +1013,8 @@ def later_messages(instructions: str) -> list[str]:
 
 
 def extract_follow_up(previous: list[dict], instructions: str, previous_instructions: str | None,
-                      llm_client, *, can_call: Callable[[], bool] | None = None) -> dict | None:
+                      llm_client, *, can_call: Callable[[], bool] | None = None,
+                      element_names=frozenset()) -> dict | None:
     """What the user's messages since the previous run ask of the app ``previous`` describes.
 
     The new messages are the later messages of ``instructions`` after those it shares, from the
@@ -1027,7 +1050,7 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     known = {item["id"] for item in previous}
     replaces = payload.get("replaces")
     return {
-        "requirements": _requirement_items(payload["requirements"]),
+        "requirements": _requirement_items(payload["requirements"], element_names),
         "replaces": {rid for rid in map(_verdict_id, replaces if isinstance(replaces, list) else [])
                      if rid in known},
         "continues": payload.get("continues_earlier_work") is True,
@@ -1098,13 +1121,14 @@ def _digest_priority(rel: str, shares: dict[str, float | None] | None = None) ->
 
 
 def _generator_baselines(output_dir: str, files: dict[str, str]) -> dict[str, str]:
-    """The stored generator output of each judged file it holds; empty when there is no store."""
+    """The stored generator output of each judged file it holds; empty when there is no store, or
+    only one that came with the app unchecked (its files could pass the agent's lines off as generated)."""
     for out_dir in sorted({rel.split("/", 1)[0] for rel in files if "/" in rel}):
         try:
             stored = load_generator_output(output_dir, out_dir)
         except GeneratorOutputError:
             continue
-        if stored is None:
+        if stored is None or not stored.trusted:
             return {}
         return {rel: content.decode("utf-8", "replace") for rel, content in stored.files.items() if rel in files}
     return {}
@@ -1492,14 +1516,15 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
 
 def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, *, original_spec: str | None = None,
                          previous_verdicts: list[dict] | None = None, focus_paths: list[str] | None = None,
-                         stylesheets: bool = False) -> tuple[str, frozenset[str], frozenset[str]]:
+                         stylesheets: bool = False) -> tuple[str | None, frozenset[str], frozenset[str]]:
     """:func:`build_app_digest_details`, sized so the judge's request fits the served window.
 
     The window is the smaller of the primary and planning models' known windows. The request
     without the digest (the judge's instructions and tool, the specification, which is never cut,
     the feedback and the listing) and the reply's reservation come off it first; files then leave
     the digest by ``_digest_priority`` from the end, and its coverage footer names them. With no
-    known window the fixed ``_DIGEST_MAX_TOTAL_CHARS`` cap alone applies.
+    known window the fixed ``_DIGEST_MAX_TOTAL_CHARS`` cap alone applies. When the sizing leaves
+    no source file the digest is None: :func:`judge_coverage` does not ask the judge about no code.
     """
     def build(max_chars=None):
         return build_app_digest_details(output_dir, focus_paths=focus_paths, stylesheets=stylesheets,
@@ -1524,6 +1549,7 @@ def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, 
                                           previous_verdicts=previous_verdicts))
     without_digest = prompt_tokens("")
     unfitted = len(details[0])
+    shows_code = bool(details[2])
     for _ in range(_DIGEST_FIT_ROUNDS):
         digest = details[0]
         tokens = prompt_tokens(digest)
@@ -1532,6 +1558,12 @@ def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, 
         # Characters per token as this digest measured, applied to the tokens the budget leaves it.
         keep = max(0, budget - without_digest) * len(digest) // max(1, tokens - without_digest)
         details = build(min(keep, len(digest) - 1))
+    if shows_code and not details[2]:
+        # A judge shown no code answers from nothing: a "missing" there is a blocker on correct code.
+        logger.warning("Requirements ledger: the %d-token window of %s leaves the judge no room for a source "
+                       "file after the specification and the requirements; the judge is not asked",
+                       min(windows), getattr(llm_client, "model", "?"))
+        return None, details[1], details[2]
     if len(details[0]) < unfitted:
         logger.warning("Requirements ledger: the judge digest is fitted to the %d-token window of %s: "
                        "%d of %d characters", min(windows), getattr(llm_client, "model", "?"),
@@ -1786,7 +1818,7 @@ def judge_prompt(requirements: list[dict], digest: str, *, original_spec: str | 
     return authority + f"## Generated code\n\n{digest}\n\n" + repair_context + f"## Requirements\n\n{listing}"
 
 
-def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
+def judge_coverage(requirements: list[dict], digest: str | None, llm_client, *,
                    original_spec: str | None = None,
                    previous_verdicts: list[dict] | None = None,
                    can_call: Callable[[], bool] | None = None,
@@ -1796,12 +1828,18 @@ def judge_coverage(requirements: list[dict], digest: str, llm_client, *,
     ``can_call`` (the run's stop and spend check) is asked before every paid
     call: an attempt, the retry and the primary fallback each carry the digest.
     ``element_names`` are the model's element names (:func:`instruction_refused`).
+    A None ``digest`` (:func:`judge_digest_details`: the window holds no source file)
+    is not sent, and counts as a call that returned nothing.
     """
     if not requirements or not _is_real_provider(llm_client):
         return None
     application_requirements = [r for r in requirements if r.get("kind") not in ("verification", INSTRUCTION_KIND)]
     by_id = {r["id"]: r for r in requirements}
     verdicts: dict[int, dict] = {}
+    if application_requirements and digest is None:
+        logger.warning("Requirements ledger: the judge is not asked about %d requirements: no source file "
+                       "fits its request", len(application_requirements))
+        return None
     if application_requirements:
         prompt = judge_prompt(requirements, digest, original_spec=original_spec, previous_verdicts=previous_verdicts)
         # The first attempt uses the planning model first; a

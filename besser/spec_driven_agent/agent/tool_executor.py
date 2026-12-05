@@ -13,6 +13,7 @@ them intelligently — e.g., read the error, fix the code, retry.
 """
 
 import ast
+import copy
 import fnmatch
 import functools
 import hashlib
@@ -37,6 +38,7 @@ from typing import Any, Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators.registry import GENERATORS, GeneratorSpec
 from besser.utilities.provenance import get_besser_version
 # The canonical set, shared with get_tools_for() so the advertised list and the
 # dispatch gate can never disagree about which tools are shell tools.
@@ -111,6 +113,25 @@ _INPUT_SCHEMAS = {
 
 # The folder of each regenerable generator, to its generator.
 _REGENERABLE_OUTPUT_DIRS = {_APPLICATION_OUTPUT_DIRS[name]: name for name in REGENERABLE_GENERATORS}
+
+# Each model kind a generator tool ``requires``: the executor attribute holding it,
+# and how the refusal names it when the project has none. Checked in this order.
+_GENERATOR_MODELS = {
+    "domain": ("domain_model", "a domain model (ClassDiagram)"),
+    "gui": ("gui_model", "a GUI model (GUINoCodeDiagram)"),
+    "quantum": ("quantum_circuit", "a quantum circuit model (QuantumCircuitDiagram)"),
+    "object": ("object_model", "an object model (ObjectDiagram)"),
+    "agent": ("agent_model", "an agent model (AgentDiagram)"),
+    "bpmn": ("bpmn_model", "a BPMN model (BPMNDiagram)"),
+    "nn": ("nn_model", "a neural-network model (NNDiagram)"),
+}
+
+
+def _generator_handler(spec: GeneratorSpec) -> Callable[[Any, dict], dict]:
+    """The ``_handlers`` entry of a generator tool."""
+    def handler(executor: "ToolExecutor", args: dict) -> dict:
+        return executor._run_generator(spec, args)
+    return handler
 
 
 # OpenCode edit.ts serializes the complete read/validate/write transaction by
@@ -446,7 +467,8 @@ def _is_run_record(rel_path: str) -> bool:
 # Run records a shell command must leave as they were: replayed on resume, and
 # written only between tool batches, so any change during a command is the
 # command's. The trace, attribution and probe files are written while commands
-# run (other tool calls, the probe itself) and cannot be restored this way.
+# run (other tool calls, the probe itself) and cannot be restored this way; the
+# attribution and the generator store are sealed instead (``state.record_seal``).
 _COMMAND_GUARDED_RECORDS = (CHECKPOINT_FILENAME, RECIPE_FILENAME)
 # Above this a record is judged by its stat and never copied: a command could
 # plant a file of any size there. A long run's checkpoint passes 30 MB.
@@ -2361,320 +2383,109 @@ class ToolExecutor:
             "To add DRF: create a NEW serializers.py and viewsets.py, then modify urls.py to add router. "
             "To customize admin: use modify_file on admin.py to add list_display etc."
         ),
-        "generate_react": (
-            "To add theming: modify App.tsx to wrap with ThemeProvider. "
-            "To add new pages: create new component files and modify the router."
-        ),
-        "generate_web_app": (
-            "This generated frontend/ + backend/ + docker-compose.yml. "
-            "Modify each subdirectory's files separately. Never rewrite generated files."
-        ),
     }
 
-    def _gen_pydantic(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_pydantic")
-        if err:
-            return err
-        from besser.generators.pydantic_classes import PydanticGenerator
-        out = self._gen_dir("pydantic")
-        generator = PydanticGenerator(
-            model=self.domain_model, output_dir=out,
-            backend=args.get("backend", False),
-            nested_creations=args.get("nested_creations", False),
-        )
-        generator.generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_pydantic", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_pydantic", ""),
-        }
+    def _run_generator(self, spec: GeneratorSpec, args: dict) -> dict:
+        """Run a ``generate_*`` tool: the one path every generator tool takes.
 
-    def _gen_sqlalchemy(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_sqlalchemy")
-        if err:
-            return err
-        from besser.generators.sql_alchemy import SQLAlchemyGenerator
-        out = self._gen_dir("sqlalchemy")
-        generator = SQLAlchemyGenerator(model=self.domain_model, output_dir=out)
-        generator.generate(
-            dbms=args.get("dbms", "sqlite")
-        )
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_sqlalchemy", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_sqlalchemy", ""),
-        }
-
-    def _gen_fastapi_backend(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_fastapi_backend")
-        if err:
-            return err
-        from besser.generators.backend import BackendGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_fastapi_backend"])
-        generator = BackendGenerator(
-            model=self.domain_model, output_dir=out,
-            http_methods=args.get("http_methods", ["GET", "POST", "PUT", "DELETE"]),
-        )
-        generator.generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_fastapi_backend", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_fastapi_backend", ""),
-        }
-
-    def _gen_django(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_django")
-        if err:
-            return err
-        from besser.generators.django import DjangoGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_django"])
-        generator = DjangoGenerator(
-            model=self.domain_model,
-            project_name=args.get("project_name", "myproject"),
-            app_name=args.get("app_name", "myapp"),
-            gui_model=self.gui_model, output_dir=out,
-        )
-        generator.generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_django", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_django", ""),
-        }
-
-    def _gen_python_classes(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_python_classes")
-        if err:
-            return err
-        from besser.generators.python_classes import PythonGenerator
-        out = self._gen_dir("python")
-        generator = PythonGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_python_classes", generator)}
-
-    def _gen_qiskit(self, args: dict) -> dict:
-        if self.quantum_circuit is None:
-            return {
-                "error": (
-                    "generate_qiskit requires a quantum circuit model but this "
-                    "project does not include one. Skip this tool and use "
-                    "write_file / run_command instead."
-                ),
-            }
-        from besser.generators.qiskit.qiskit_generator import QiskitGenerator
-        out = self._gen_dir("qiskit")
-        generator = QiskitGenerator(
-            model=self.quantum_circuit, output_dir=out,
-            backend_type=args.get("backend_type", "aer_simulator"),
-            shots=int(args.get("shots", 1024)),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_qiskit", generator)}
-
-    def _gen_supabase(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_supabase")
-        if err:
-            return err
-        from besser.generators.supabase.supabase_generator import SupabaseGenerator
-        out = self._gen_dir("supabase")
-        generator = SupabaseGenerator(
-            model=self.domain_model, output_dir=out,
-            user_root=args.get("user_root", "User"),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_supabase", generator)}
-
-    def _gen_json_object(self, args: dict) -> dict:
-        if self.object_model is None:
-            return {
-                "error": (
-                    "generate_json_object requires an object model (ObjectDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        from besser.generators.json.json_object_generator import JSONObjectGenerator
-        out = self._gen_dir("json_object")
-        generator = JSONObjectGenerator(model=self.object_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_json_object", generator)}
-
-    def _gen_baf(self, args: dict) -> dict:
-        if self.agent_model is None:
-            return {
-                "error": (
-                    "generate_baf requires an agent model (AgentDiagram) but this "
-                    "project does not include one. Skip this tool and use write_file "
-                    "instead."
-                ),
-            }
-        # Pure templated generation (GenerationMode.FULL without a config emits the
-        # templated agent code); personalization needs a provider key we don't hold
-        # here, so we deliberately skip it. Wrapped so a generator error surfaces as
-        # a tool error rather than aborting the run.
+        The class, folder, model, options and run inputs come from the registry
+        entry. A generator that raises leaves its folder as it was before the
+        call; a missing library is the harness's fault, not the model's.
+        """
+        tool = spec.agent_tool
+        for kind, (attribute, described) in _GENERATOR_MODELS.items():
+            if kind in tool.requires and getattr(self, attribute) is None:
+                return {"error": (
+                    f"{tool.name} requires {described} but this project does not include one. "
+                    "Skip this tool and use write_file / run_command instead."
+                )}
+        model_kind = "domain" if "domain" in tool.requires else next(iter(tool.requires))
+        kwargs = {"model": getattr(self, _GENERATOR_MODELS[model_kind][0]), **self._generator_inputs(tool)}
+        for name, schema in tool.parameters.items():
+            if name in args:
+                kwargs[name] = args[name]
+            elif "default" in schema:
+                kwargs[name] = copy.deepcopy(schema["default"])
         try:
-            from besser.generators.agents.baf_generator import BAFGenerator
-            out = self._gen_dir("baf")
-            generator = BAFGenerator(model=self.agent_model, output_dir=out)
-            generator.generate()
-        except Exception as exc:
-            return {"status": "error", "error": f"BAF generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_baf", generator)}
-
-    def _gen_bpmn(self, args: dict) -> dict:
-        if self.bpmn_model is None:
-            return {
-                "error": (
-                    "generate_bpmn requires a BPMN model (BPMNDiagram) but this "
-                    "project does not include one. Skip this tool and use write_file "
-                    "instead."
-                ),
-            }
-        from besser.generators.bpmn.bpmn_generator import BPMNGenerator
-        out = self._gen_dir("bpmn")
-        generator = BPMNGenerator(model=self.bpmn_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_bpmn", generator)}
-
-    def _gen_pytorch(self, args: dict) -> dict:
-        if self.nn_model is None:
-            return {
-                "error": (
-                    "generate_pytorch requires a neural-network model (NNDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        # torch is an OPTIONAL dependency, not installed in the hosted image —
-        # import lazily and degrade to a clear tool error rather than crashing.
-        try:
-            from besser.generators.nn.pytorch.pytorch_code_generator import PytorchGenerator
-            out = self._gen_dir("pytorch")
-            generator = PytorchGenerator(
-                model=self.nn_model, output_dir=out,
-                generation_type=args.get("generation_type", "subclassing"),
-            )
-            generator.generate()
+            generator_class = spec.load_class()
         except ImportError as exc:
-            return {"status": "error", "error": f"PyTorch is not installed in this environment ({exc}).",
-                    "cause": HARNESS_CAUSE}
-        except Exception as exc:
-            return {"status": "error", "error": f"PyTorch generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_pytorch", generator)}
-
-    def _gen_tensorflow(self, args: dict) -> dict:
-        if self.nn_model is None:
-            return {
-                "error": (
-                    "generate_tensorflow requires a neural-network model (NNDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        # tensorflow is an OPTIONAL dependency — import lazily and degrade cleanly.
+            return self._missing_library(tool.name, exc)
+        created = not os.path.isdir(os.path.join(self.workspace, tool.output_dir))
+        out = self._gen_dir(tool.output_dir)
+        kept = {} if created else self._folder_bytes(out)
         try:
-            from besser.generators.nn.tf.tf_code_generator import TFGenerator
-            out = self._gen_dir("tensorflow")
-            generator = TFGenerator(
-                model=self.nn_model, output_dir=out,
-                generation_type=args.get("generation_type", "subclassing"),
-            )
+            generator = generator_class(output_dir=out, **kwargs)
             generator.generate()
-        except ImportError as exc:
-            return {"status": "error", "error": f"TensorFlow is not installed in this environment ({exc}).",
-                    "cause": HARNESS_CAUSE}
-        except Exception as exc:
-            return {"status": "error", "error": f"TensorFlow generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_tensorflow", generator)}
+        except BaseException as exc:
+            self._undo_generation(out, created, kept)
+            if isinstance(exc, ImportError):
+                return self._missing_library(tool.name, exc)
+            raise
+        result = {"status": "ok", "files": self._track_generated_files(out, tool.name, generator)}
+        if tool.name in self._MODIFICATION_GUIDES:
+            result["guide"] = self._MODIFICATION_GUIDES[tool.name]
+        return result
 
-    def _gen_java_classes(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_java_classes")
-        if err:
-            return err
-        from besser.generators.java_classes import JavaGenerator
-        out = self._gen_dir("java")
-        generator = JavaGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_java_classes", generator)}
+    def _generator_inputs(self, tool) -> dict:
+        """The run values ``tool.inputs`` names, by constructor argument."""
+        inputs = {name: getattr(self, name) for name in tool.inputs}
+        if "agent_model" in inputs:
+            # An agent no screen uses stays out of the web app, as on /generate-output.
+            ships_agent = gui_uses_agent(self.gui_model)
+            if self.agent_model is not None and not ships_agent:
+                logger.warning("%s: agent %s left out, no screen uses it", tool.name, self.agent_model.name)
+            inputs["agent_model"] = self.agent_model if ships_agent else None
+            inputs["agent_config"] = self.agent_config if ships_agent else None
+        return inputs
 
-    def _gen_sql(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_sql")
-        if err:
-            return err
-        from besser.generators.sql import SQLGenerator
-        out = self._gen_dir("sql")
-        generator = SQLGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_sql", generator)}
+    @staticmethod
+    def _missing_library(tool_name: str, error: ImportError) -> dict:
+        logger.warning("%s cannot run: %s", tool_name, error)
+        return {"status": "error",
+                "error": f"{tool_name} cannot run here: a library it needs is not installed ({error}).",
+                "cause": HARNESS_CAUSE}
 
-    def _gen_json_schema(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_json_schema")
-        if err:
-            return err
-        from besser.generators.json import JSONSchemaGenerator
-        out = self._gen_dir("jsonschema")
-        generator = JSONSchemaGenerator(
-            model=self.domain_model, output_dir=out,
-            mode=args.get("mode", "regular"),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_json_schema", generator)}
+    def _folder_bytes(self, directory: str) -> dict[str, bytes]:
+        """Each file's bytes in a generator folder that already exists, by workspace path.
+        A link or special file is left out: it cannot be read plainly, so it is not restored."""
+        kept = {}
+        for rel in self._pre_generation[os.path.normpath(directory)]:
+            try:
+                with open_plain(os.path.join(self.workspace, rel), "rb", root=self.workspace) as handle:
+                    kept[rel] = handle.read()
+            except OSError:
+                continue
+        return kept
 
-    def _gen_rest_api(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_rest_api")
-        if err:
-            return err
-        from besser.generators.rest_api import RESTAPIGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_rest_api"])
-        generator = RESTAPIGenerator(
-            model=self.domain_model, output_dir=out,
-            http_methods=args.get("http_methods", ["GET", "POST", "PUT", "DELETE"]),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_rest_api", generator)}
-
-    def _gen_react(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_react")
-        if err:
-            return err
-        if not self.gui_model:
-            return {"error": "No GUI model available. The React generator requires a GUI model."}
-        from besser.generators.react import ReactGenerator
-        out = self._gen_dir("react")
-        generator = ReactGenerator(model=self.domain_model, gui_model=self.gui_model, output_dir=out,
-                                   app_name=self.app_name)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_react", generator)}
-
-    def _gen_web_app(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_web_app")
-        if err:
-            return err
-        if not self.gui_model:
-            return {"error": "No GUI model available. The WebApp generator requires a GUI model."}
-        from besser.generators.web_app import WebAppGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_web_app"])
-        # An agent no screen uses stays out of the web app, as on /generate-output.
-        ships_agent = gui_uses_agent(self.gui_model)
-        if self.agent_model is not None and not ships_agent:
-            logger.warning("generate_web_app: agent %s left out, no screen uses it", self.agent_model.name)
-        generator = WebAppGenerator(
-            model=self.domain_model, gui_model=self.gui_model, output_dir=out,
-            agent_model=self.agent_model if ships_agent else None,
-            agent_config=self.agent_config if ships_agent else None,
-            app_name=self.app_name,
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_web_app", generator)}
-
-    def _gen_rdf(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_rdf")
-        if err:
-            return err
-        from besser.generators.rdf import RDFGenerator
-        out = self._gen_dir("rdf")
-        generator = RDFGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_rdf", generator)}
+    def _undo_generation(self, directory: str, created: bool, kept: dict[str, bytes]) -> None:
+        """Put a generator folder back as it was before a call that raised: a folder the
+        call created goes, a file it created goes, a file it changed or deleted comes back.
+        Nothing it wrote stays outside ``_generator_files``."""
+        key = os.path.normpath(directory)
+        before = self._pre_generation.pop(key, {})
+        self._generation_started.pop(key, None)
+        if created:
+            shutil.rmtree(directory, ignore_errors=True)
+            return
+        after = self._file_stamps(directory)
+        for rel in set(before) | set(after):
+            path = os.path.join(self.workspace, rel)
+            # Best effort, file by file: a failed step (a full disk) must not hide the
+            # generator's own error or leave the other files as the generator left them.
+            try:
+                if rel not in before:
+                    remove_plain(path, root=self.workspace)
+                    parent = os.path.dirname(path)
+                    while os.path.normpath(parent) != key and not os.listdir(parent):
+                        os.rmdir(parent)
+                        parent = os.path.dirname(parent)
+                elif rel in kept and after.get(rel) != before[rel]:
+                    makedirs_plain(os.path.dirname(path), root=self.workspace)
+                    write_atomic_plain_bytes(path, kept[rel], root=self.workspace)
+            except OSError:
+                logger.warning("Could not put back %s after a failed generator call", rel, exc_info=True)
+        logger.warning("A generator failed in %s; the folder was put back as it was",
+                       os.path.relpath(directory, self.workspace))
 
     # ------------------------------------------------------------------
     # File tools
@@ -4188,26 +3999,8 @@ class ToolExecutor:
     # ------------------------------------------------------------------
 
     _handlers: dict[str, Any] = {
-        # Generators
-        "generate_pydantic": _gen_pydantic,
-        "generate_sqlalchemy": _gen_sqlalchemy,
-        "generate_fastapi_backend": _gen_fastapi_backend,
-        "generate_django": _gen_django,
-        "generate_python_classes": _gen_python_classes,
-        "generate_java_classes": _gen_java_classes,
-        "generate_sql": _gen_sql,
-        "generate_json_schema": _gen_json_schema,
-        "generate_rest_api": _gen_rest_api,
-        "generate_react": _gen_react,
-        "generate_web_app": _gen_web_app,
-        "generate_rdf": _gen_rdf,
-        "generate_qiskit": _gen_qiskit,
-        "generate_supabase": _gen_supabase,
-        "generate_json_object": _gen_json_object,
-        "generate_baf": _gen_baf,
-        "generate_bpmn": _gen_bpmn,
-        "generate_pytorch": _gen_pytorch,
-        "generate_tensorflow": _gen_tensorflow,
+        # Generators: one per registry entry with an agent tool, all through _run_generator
+        **{spec.agent_tool.name: _generator_handler(spec) for spec in GENERATORS if spec.agent_tool is not None},
         # Files
         "list_files": _list_files,
         "read_file": _read_file_once,

@@ -149,7 +149,7 @@ def test_a_specification_the_window_cannot_hold_is_not_sent_cut(tmp_path):
     client = _OllamaClient()
     spec = SPEC + " " + " ".join(f"Note {i}: the clinic keeps every record for audit." for i in range(8_000))
     digest, _gaps, _shown = ledger.judge_digest_details(str(tmp_path), [REQUIREMENT], client, original_spec=spec)
-    assert "### " not in digest
+    assert digest is None  # no source file fits (S15b)
     assert ledger.judge_coverage([REQUIREMENT], digest, client, original_spec=spec) is None
     assert client.sent == []
 
@@ -222,6 +222,77 @@ def test_a_rule_in_a_file_the_fitted_digest_left_out_is_settled_by_the_focused_r
     assert f"[DIGEST TRUNCATED: {rule_file}" in rejudge["prompt"]
     assert orchestrator._requirement_verdicts[0]["status"] == "implemented", issues
     assert not [issue for issue in issues if is_completion_issue(_classify_issue(issue))], issues
+
+
+def _spec_leaving(tokens: int, previous_verdicts: list[dict] | None = None) -> str:
+    """SPEC padded so the judge's request without code leaves ``tokens`` of the digest budget:
+    room for the coverage footer, none for a source file."""
+    budget = (compaction.fitting_input_tokens(WINDOW, compaction.MIN_OUTPUT_TOKENS)
+              - compaction.estimate_prefix_tokens(ledger._JUDGE_SYSTEM_PROMPT, [ledger._SUBMIT_VERDICTS_TOOL]))
+    used = compaction._count_tokens(ledger.judge_prompt([REQUIREMENT], "", original_spec=SPEC,
+                                                        previous_verdicts=previous_verdicts))
+    return SPEC + (" The clinic keeps every record for audit." * WINDOW)[:4 * (budget - tokens - used)]
+
+
+def _orchestrator(tmp_path, client, spec) -> LLMOrchestrator:
+    orchestrator = LLMOrchestrator(llm_client=client, domain_model=DomainModel(name="Clinic", types={
+        Class(name="Appointment")}), output_dir=str(tmp_path), enable_tracing=False, enable_checkpointing=False)
+    orchestrator._instructions = spec
+    orchestrator._generator_used = "generate_fastapi_backend"
+    orchestrator._requirements = [dict(REQUIREMENT)]
+    return orchestrator
+
+
+def _judge_not_asked(issues: list[str]) -> None:
+    assert any(issue.startswith("validation unverified: the requirements judge") for issue in issues), issues
+    assert not [issue for issue in issues if is_completion_issue(_classify_issue(issue))], issues
+
+
+def test_a_specification_that_leaves_no_room_for_a_file_is_not_judged(tmp_path):
+    """S15b. A specification just under what the window holds: the request fits, but sizing
+    leaves the digest no source file. The judge would answer from no code, and a pessimistic one
+    answers "missing", a ``requirement:`` blocker on correct code. Not sent; the judge counts as
+    having returned nothing, as when the specification itself overflows."""
+    _app(tmp_path)
+    orchestrator = _orchestrator(tmp_path, _OllamaClient(), _spec_leaving(20))
+    issues = orchestrator._collect_requirement_issues()
+    assert orchestrator.client.sent == []
+    _judge_not_asked(issues)
+
+
+def test_a_focused_rejudge_that_leaves_no_room_for_a_file_is_not_sent(tmp_path):
+    """S15b, the second call site: the first judge saw files and named one it was not shown; the
+    re-judge's feedback then leaves the focused digest no source file. It is not sent and the
+    first verdict stands."""
+    _app(tmp_path)
+    rule_file = "backend/routers/appointment.py"
+    note = f"{rule_file} was not shown. " + "The overlap rule needs the create route to be read. " * 26
+    first = {"id": 1, "status": "unverified", "note": note, "inspection_paths": [rule_file]}
+
+    class Judge(_OllamaClient):
+        def chat(self, system, messages, tools, force_tool=None, model_override=None):
+            self.sent.append({"prompt": messages[-1]["content"]})
+            verdict = first if len(self.sent) == 1 else {"id": 1, "status": "missing", "note": "no overlap check"}
+            block = type("B", (), {"type": "tool_use", "name": force_tool, "input": {"verdicts": [verdict]}})()
+            return {"stop_reason": "tool_use", "content": [block]}
+
+    orchestrator = _orchestrator(tmp_path, Judge(), _spec_leaving(20, previous_verdicts=[{**first, "evidence": ""}]))
+    issues = orchestrator._collect_requirement_issues()
+    [request] = orchestrator.client.sent
+    assert "### backend/" in request["prompt"]  # the first judge was shown code
+    assert orchestrator._requirement_verdicts[0]["status"] == "unverified", issues
+    assert not [issue for issue in issues if is_completion_issue(_classify_issue(issue))], issues
+
+
+def test_an_app_with_no_source_file_is_still_judged(tmp_path):
+    """S15b holds back only a judge that sizing left without the code: an app with no source
+    file at all is judged as before, and its "missing" stays a finding."""
+    client = _OllamaClient()
+    digest, _gaps, shown = ledger.judge_digest_details(str(tmp_path), [REQUIREMENT], client, original_spec=SPEC)
+    assert shown == frozenset() and digest is not None
+    [verdict] = ledger.judge_coverage([REQUIREMENT], digest, client, original_spec=SPEC)
+    assert len(client.sent) == 1
+    assert verdict["status"] == "missing"
 
 
 def test_an_unknown_window_keeps_the_fixed_digest(tmp_path):

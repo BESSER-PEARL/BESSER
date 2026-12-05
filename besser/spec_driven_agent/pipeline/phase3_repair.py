@@ -63,6 +63,7 @@ from besser.spec_driven_agent.pipeline.constants import (
 )
 from besser.spec_driven_agent.pipeline.repair_scope import edit_scope, named_locations
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
+from besser.spec_driven_agent.state.record_seal import restore_entries, sealed_entries
 from besser.spec_driven_agent.state.tracing import (
     EVENT_EDIT_SCOPE,
     EVENT_PHASE_ENTER,
@@ -1815,6 +1816,8 @@ class Phase3RepairMixin:
             # The calls whose edits the snapshot holds; a restore discards the later ones.
             self._snapshot_calls = len(self.tool_calls_log)
             self._snapshot_task_writes = self.executor.task_writes()
+            # The snapshot copied the sealed records: a restore puts their seal back with them.
+            self._snapshot_seal = sealed_entries(self.output_dir)
             logger.info("Snapshot created at %s", snapshot_path)
             return True
         except Exception as e:
@@ -1888,6 +1891,7 @@ class Phase3RepairMixin:
 
         self._carry_over_ignored_dirs(discard_path)
         shutil.rmtree(discard_path, ignore_errors=True)
+        restore_entries(self.output_dir, self._snapshot_seal)
         if self._snapshot_calls is not None:
             for call in self.tool_calls_log[self._snapshot_calls:]:
                 call["rolled_back"] = True

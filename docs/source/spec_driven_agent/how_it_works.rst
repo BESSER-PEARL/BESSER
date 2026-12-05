@@ -348,7 +348,9 @@ reading a trace and wondering why a run did what it did.
        instructions and tool definitions, and what to change (a model with a
        larger window, a smaller diagram or request); a repair attempt ends the
        same way. A history that can shrink gets the one recovery inference
-       first. In repair that recovery, and any compaction, keeps the
+       first. A request the provider refuses as too long gets the same one
+       recovery; refused again, or with no history to shrink, customization
+       stops with ``context_window`` too, not as a provider error. In repair that recovery, and any compaction, keeps the
        attempt's instructions, findings, edit scope and toolchain commands,
        and replaces the pasted file bodies and workspace listings with
        references the model can re-read. When even the newest exchange holds

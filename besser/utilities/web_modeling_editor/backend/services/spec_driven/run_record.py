@@ -135,7 +135,7 @@ _STOP_MESSAGES = {
                      "checks on what it had."),
     OUTPUT_LIMIT: ("The model's replies were cut off at its output limit too often, so the customization "
                    "loop stopped before finishing every requested change."),
-    CONTEXT_WINDOW: ("The next request did not fit the model's context window, so it was not sent and the "
+    CONTEXT_WINDOW: ("The next request did not fit the model's context window, so the "
                      "customization loop stopped before finishing every requested change. Use a model with "
                      "a larger context window, or a smaller diagram or request."),
     HARNESS_UNAVAILABLE: ("The server could not run the agent's commands (its shell sandbox or a required "

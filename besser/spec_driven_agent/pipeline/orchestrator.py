@@ -223,6 +223,7 @@ from besser.spec_driven_agent.validation.issues import (
     keeps_checkpoint,
     uncompiled_language,
     RUNTIME_CHECK_UNVERIFIED,
+    RECORDS_NOT_CHECKABLE,
     RUNTIME_NOT_CHECKABLE,
     RUNTIME_NOT_RUNNABLE,
     RUNTIME_DEPENDENCIES_NOT_INSTALLED,
@@ -303,6 +304,7 @@ def _stopped_by(text: str) -> str:
 from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     EXCLUDED_OUTPUT_NAMES,
     FINISH_NOW_DETAIL,
+    PROVIDER_WINDOW_REFUSAL,
     WORKSPACE_SKIP_DIRS,
     TOOL_INPUTS_FILENAME,
     _LOG_VALUE_BUDGET,
@@ -659,6 +661,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # ``tool_calls_log`` length at the last snapshot (None: none taken by this process).
         self._snapshot_calls: int | None = None
         self._snapshot_task_writes: dict[int, list[str]] = {}
+        # The run record seal as the last snapshot copied its records (None: no seal, or no snapshot).
+        self._snapshot_seal: dict | None = None
         self.total_turns = 0
         # (loop key, succeeded) per non-readonly call. Success matters: counting
         # names alone flags a run of SUCCESSFUL edits as a loop.
@@ -2431,6 +2435,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._phase2_stop_reason = "context_window"
                 self._phase2_stop_detail = str(e)
                 break
+            except ContextWindowExceeded as e:
+                # Sent and refused as too long, and the one recovery inference could not shorten it
+                # enough: a retry cannot help, so it is not reported as a provider failure.
+                logger.warning("Phase 2 stopped on turn %d: %s", turn + 1, e)
+                self._phase2_stop_reason = "context_window"
+                self._phase2_stop_detail = PROVIDER_WINDOW_REFUSAL
+                break
             except Exception as e:
                 logger.error("LLM API call failed on turn %d: %s", turn + 1, e)
                 self._phase2_stop_reason = "api_error"
@@ -3734,6 +3745,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 logger.warning("Constructibility probe crashed; runtime unverified", exc_info=True)
                 issues.append(runtime_check_unverified(
                     "the constructibility probe", f"it crashed: {type(exc).__name__}: {exc}"))
+        issues.extend(self._django_check_issues(revision))
         # A probe that did not run (no sandbox, a timeout, a harness dependency
         # missing) is an unknown no edit can settle: a warning that still
         # refuses verified completion, never a blocker that buys repair rounds.
@@ -3741,6 +3753,32 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                   for item in issues]
         self._runtime_probe_cache = (revision, list(issues))
         return issues
+
+    def _django_check_issues(self, revision) -> list[str]:
+        """``manage.py check``, ``makemigrations`` and ``migrate`` of each Django project
+        (``django_check.py``); its per-project outcome is kept for ``_started_on_delivered_tree``."""
+        from besser.spec_driven_agent.validation import django_check
+
+        try:
+            report = django_check.collect_django_report(self.output_dir)
+        except Exception as exc:
+            logger.warning("Django startup check crashed; runtime unverified", exc_info=True)
+            self._django_check_facts = (revision, [])
+            return [runtime_check_unverified(django_check.CHECK_NAME, f"it crashed: {type(exc).__name__}: {exc}")]
+        self._django_check_facts = (revision, report["projects"])
+        return report["issues"]
+
+    def _django_projects(self) -> list[str]:
+        """Django projects the startup check runs (``django_check.django_projects``)."""
+        from besser.spec_driven_agent.validation.django_check import django_projects
+
+        return django_projects(self.output_dir)
+
+    def _django_started(self) -> bool:
+        """A Django project passed ``check`` and ``migrate`` on the delivered tree."""
+        facts = getattr(self, "_django_check_facts", None)
+        return bool(facts and facts[0] == self._workspace_revision()
+                    and any(project.get("boot") == "ok" for project in facts[1]))
 
     def _exercised_calls(self) -> set[tuple]:
         """``(backend, method, path)`` of each call a passing scenario made on the current source
@@ -5519,7 +5557,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if previous:
                 follow_up = _requirements_ledger.extract_follow_up(
                     previous, instructions, self._previous_instructions, self.client,
-                    can_call=self._verification_call_allowed)
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names())
                 self._requirements = follow_up["requirements"] if follow_up else None
             if previous and follow_up is None and self._verification_call_allowed():
                 # The follow-up call failed: judge the whole request, as a run without a previous ledger.
@@ -5528,10 +5566,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._previous_verdicts = None
                 self._requirement_extraction_attempts += 1
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed)
+                    instructions, self.client, can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names())
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed)
+                    instructions, self.client, can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names())
             call["outcome"] = "failed" if self._requirements is None else "ok"
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
@@ -6875,16 +6915,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """A backend to start, and nothing started it on the delivered tree: no probe
         boot and no ``test_api`` workflow that booted it or passed."""
         try:
-            if not self._probeable_backends():
+            if not self._probeable_backends() and not self._django_projects():
                 return False
         except Exception:
             logger.warning("Backend discovery failed; the app counts as never started", exc_info=True)
         return not self._started_on_delivered_tree()
 
     def _started_on_delivered_tree(self) -> bool:
-        """A probe boot or a ``test_api`` workflow that booted the app or passed, on the delivered tree."""
+        """A probe boot, a Django project that passed ``check`` and ``migrate``, or a ``test_api``
+        workflow that booted the app or passed, on the delivered tree."""
         booted, reports = self._runtime_evidence()
-        return bool(booted) or any(report.get("boot") == "ok" or report.get("status") == "passed"
+        return bool(booted) or self._django_started() or any(report.get("boot") == "ok" or report.get("status") == "passed"
                                    for report in reports)
 
     def run_outcome(self) -> RunOutcome:
@@ -6931,13 +6972,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ``(class, reason, configured_off)``: ``requirements`` (no verdict on this tree: the
         extraction or the judge failed, or it was stopped), ``runtime`` (the backend was never
         started), ``records`` (it started, but no entity was created and no workflow created a
-        record) or ``build`` (a frontend with a ``package.json`` was never built; or compiled
+        record; a Django project that started, where no check creates one, is ``records`` with
+        ``RECORDS_NOT_CHECKABLE``, marked ``configured_off``) or ``build`` (a frontend with a
+        ``package.json`` was never built; or compiled
         sources nothing compiled, ``uncompiled_language``, marked ``configured_off``). The reasons
         are fixed phrases, never an error's text: the run record carries them.
         ``configured_off`` marks a class the server has switched off (the ledger, the startup
         check, the build check or shell tools): a property of the server, not of this run.
         Individual findings that are not confirmed are not gaps. Only the FastAPI backends the
-        probe drives count for ``runtime``: a server the run built that no check can start is
+        probe drives and the Django projects ``django_check.py`` starts count for ``runtime``: a
+        server the run built that no check can start is
         ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, another program (an ``other`` target) with
         ``RUNTIME_NOT_RUNNABLE``, both marked ``configured_off``, since no edit can give it evidence.
         """
@@ -6971,6 +7015,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if (entities and not any(entry.get("verdict") == "created" for entry in entities)
                     and not any(confirmed_create_paths(report) for report in reports)):
                 gaps.append(("records", "every create the check tried was refused", False))
+            elif not booted and self._django_started():
+                gaps.append(("records", RECORDS_NOT_CHECKABLE, True))
         if (self._checks_that_ran()["frontend_build"] == "not_run"
                 and any(rel.rpartition("/")[2] == "package.json" for rel in self._workspace_file_list())):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
@@ -6997,7 +7043,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             return None
         try:
-            return None if self._probeable_backends() else reason
+            return None if self._probeable_backends() or self._django_projects() else reason
         except Exception:
             logger.warning("Backend discovery failed; the runtime class is left to _never_started", exc_info=True)
             return None

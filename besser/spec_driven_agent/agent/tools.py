@@ -493,7 +493,7 @@ def get_tools_for(
     is dropped from the tool list — the LLM then defaults to
     ``write_file`` / ``run_command`` and builds from the primary model
     (state machine, agent, GUI-only, etc.) in natural code. This
-    matches the ``_require_domain_model`` guards in ``ToolExecutor`` so
+    matches the model checks of ``ToolExecutor._run_generator`` so
     the LLM never sees a tool it would immediately get an error from.
 
     Parameters

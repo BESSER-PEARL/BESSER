@@ -172,8 +172,10 @@ Invariants and rules:
 - **A new agent tool needs three edits**: `agent/tools.py`, `_TOOL_MODEL_REQUIREMENTS` in the same file, and a
   handler in `ToolExecutor._handlers` (`agent/tool_executor.py`); without the requirements entry it is
   offered on projects that cannot satisfy it. A generator tool is instead the `agent_tool` of its entry in
-  `besser/generators/registry.py` (schema + requirements), its id in `AGENT_TOOL_ORDER`, plus the handler.
-  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has both.
+  `besser/generators/registry.py` (schema, requirements, `output_dir`, run `inputs`) and its id in
+  `AGENT_TOOL_ORDER`; every generator tool runs through `ToolExecutor._run_generator`, so it needs no handler.
+  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has a requirements entry
+  and a handler.
 - **New validator findings need a stable message prefix** classified in `_classify_issue` — the classifier
   keys on prefixes, not on which validator produced them. Severities: `blocker` (drives the auto-fix loop),
   `warning` (recorded), `style` (truncation-count notes, recorded; the lint selects no cosmetic rule).
@@ -255,9 +257,10 @@ in one response. (Spec-Driven code validation is a separate, fourth layer; see a
 4. `docs/source/generators/<name>.rst`, added to a toctree **and** the "Choosing a Generator" table in
    `docs/source/generators.rst`
 5. If the LLM agent should call it: an `agent_tool` (with its preview `label`) on its registry entry, its id in
-   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), a handler in
-   `ToolExecutor._handlers`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the pinned lists and
-   snapshots of `test_generator_registry.py`
+   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), the tool's `output_dir`
+   and run `inputs` on the `agent_tool`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the
+   pinned lists and snapshots of `test_generator_registry.py` and in `_HANDLER_CALLS` of
+   `tests/spec_driven_agent/test_generic_generator_runner.py`
 
 Walkthrough: `docs/source/generators/build_generator.rst` and `docs/source/contributing/create_generator.rst`.
 

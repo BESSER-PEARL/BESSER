@@ -162,7 +162,11 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
    by hand fails the check and is not used (see
    :ref:`spec-driven-regeneration-fallback`); the warning names the first
    generated file that differs. After a BESSER upgrade the check cannot run,
-   and the store is taken as it is.
+   and a store this server's runs wrote is taken as it is. A store the run
+   neither wrote nor inherited from a run that trusted it (one from a GitHub
+   import or from an expired run's download) is used only when this check
+   passes, so never after an upgrade; otherwise the run falls back to the line
+   attribution.
 #. **Merge each file.** Each generated file is merged three ways with
    `pygit2 <https://www.pygit2.org/>`_, the library behind libgit2:
 
@@ -410,12 +414,20 @@ Safety
   - The version string, the paths and the quoted lines in the agent's note
     are bounded or quoted.
   - The work is linear in the size of the app and of the store, which is capped.
-- **The records are trusted like the code beside them.** The base check above
-  catches a store that was edited by accident. It does not stop a forged one:
-  a store crafted by someone who can push to the repository (for example, one
-  claiming another BESSER version) can make an edited file look untouched, so
-  the next run replaces it. Review changes to the ``.besser_*`` files like any
-  other change; GitHub folds their diffs, but lists them.
+- **During a run the records are sealed.** Each time the harness writes the
+  store, the line attribution or its start state, it keeps the sha256 of what
+  it wrote beside the workspace, where the run's shell cannot write. A record a
+  command changed, added or removed is refused by its readers; at packaging a
+  changed store is removed and a changed attribution ships no record.
+- **Between runs the line attribution is trusted like the code beside it.** A
+  store that came with the app is used only once the base check above passes:
+  its files must be what this BESSER generates for its diagram, so a forged one
+  (for example, one claiming another BESSER version) is not used as the merge
+  base. A forged ``.besser_attribution.json``
+  can: someone who can push to the repository can mark an edited line as the
+  generator's, so the next run's fallback replaces it. Review changes to the
+  ``.besser_*`` files like any other change; GitHub folds their diffs, but
+  lists them.
 - **A push keeps the records current.** A run seeded from the repository
   deletes a carried ``.besser_*`` file the run no longer has, so a stale base
   does not outlive it. A run that did not start from the repository only adds
@@ -485,5 +497,6 @@ Limits
 - Only what the model comparison sees starts a regeneration: classes,
   attributes, enumerations and associations. A change to methods, ``is_id`` or
   OCL constraints alone does not.
-- The fallback trusts the line attribution the way the merge checks its base;
-  an edited ``.besser_attribution.json`` is not detected yet.
+- The fallback trusts the line attribution the way the merge checks its base:
+  one a command edits during a run is detected (the records are sealed), one
+  edited in the repository between runs is not.

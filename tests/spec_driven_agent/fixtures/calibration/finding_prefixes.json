@@ -72,6 +72,7 @@
     "constructibility probe:": {"not_a_finding": "a debug log line"},
     "rule check:": {"not_a_finding": "a warning log line"},
     "could not be launched:": {"not_a_finding": "the reason inside a did-not-run note or a probe report"},
+    "errors:": {"not_a_finding": "the header of Django's system check report, which django_check.py reads"},
     "javac could not be launched:": {"not_a_finding": "the reason inside an uncompiled-sources note"},
     "javac did not run:": {"not_a_finding": "the reason inside an uncompiled-sources note"},
     "could not launch build:": {"not_a_finding": "the reason inside a 'validation unverified:' note"},

@@ -91,9 +91,14 @@ from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaf
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
 from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS, COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
-from besser.spec_driven_agent.state import agent_trace
+from besser.spec_driven_agent.state import agent_trace, record_seal
 from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
-from besser.spec_driven_agent.state.generator_output import GENERATOR_OUTPUT_FILENAME, attach_model, stored_model
+from besser.spec_driven_agent.state.generator_output import (
+    GENERATOR_OUTPUT_FILENAME,
+    attach_model,
+    discard_generator_output,
+    stored_model,
+)
 from besser.spec_driven_agent.state.trace_model import (
     TRACE_MODEL_FILENAME,
     RunModel,
@@ -254,6 +259,11 @@ _COALESCIBLE_EVENTS = (TextDeltaEvent, CostEvent)
 _EXCLUDED_OUTPUT_DIRS = EXCLUDED_OUTPUT_NAMES
 
 
+# Run records the harness writes where the run's shell can too: sealed before the agent runs,
+# checked by their readers and at packaging (``record_seal``).
+_SEALED_RECORDS = (agent_trace.ATTRIBUTION_FILENAME, agent_trace.START_STATE_FILENAME, GENERATOR_OUTPUT_FILENAME)
+
+
 def run_download_dir(workspace: str) -> str:
     """Where the run's download and its manifest are kept: beside its workspace."""
     return workspace.rstrip("/\\") + _DOWNLOAD_DIR_SUFFIX
@@ -265,6 +275,7 @@ def _remove_run_workspace(path: str) -> None:
     close_sessions_for(path)
     shutil.rmtree(path, ignore_errors=True)
     shutil.rmtree(sandbox_home(path), ignore_errors=True)
+    record_seal.remove_seal(path)
 
 
 def _remove_run_dir(path: str) -> None:
@@ -1633,6 +1644,8 @@ class SmartGenerationRunner:
         # False once seeding the line attribution failed: the run then ships
         # no Agent Trace record (a person's edits would read as the AI's).
         self._attribution_ok = True
+        # The base run's workspace this run was seeded from: its seal says which records it trusted.
+        self._seed_dir: Optional[str] = None
         # The seed recipe's ``open_items``, which this run's recipe carries on.
         self._seed_open_items: Any = None
         self._seed_requirements: Optional[dict] = None
@@ -1926,6 +1939,7 @@ class SmartGenerationRunner:
                             await self._runtime.run_blocking(
                                 _seed_workspace_from_archive, base_archive, self.temp_dir, base_entry.packaged)
                         self._seeded = True
+                        self._seed_dir = base_dir
                         self._facts.mode_reason = run_record.EDIT
                         self._facts.seed_source = self._seed_source(base_entry, base_dir)
                         self._seed_open_items, self._seed_requirements = await self._runtime.run_blocking(
@@ -1967,6 +1981,9 @@ class SmartGenerationRunner:
                                 message="Failed to allocate a workspace for this run",
                             ))
                             return
+
+        # Before anything the agent runs can write the records. A resumed run keeps its seal.
+        await self._runtime.run_blocking(record_seal.start_seal, self.temp_dir, _SEALED_RECORDS, self._seed_dir)
 
         # ---- 3. Assemble BUML models from the project ------------------
         try:
@@ -3252,7 +3269,8 @@ class SmartGenerationRunner:
         # Every line that differs from the scaffold (or from the seed) was
         # written by the LLM; attribute it before the deterministic packaging
         # steps below change anything.
-        attribution_ok = self._attribution_ok and self._reconcile_attribution(
+        records_unchanged = self._records_unchanged(result_path)
+        attribution_ok = self._attribution_ok and records_unchanged and self._reconcile_attribution(
             result_path, agent_trace.ai_contributor(self._trace_model_id(), self.public_run_id),
         )
         self._attach_generator_model(result_path)
@@ -3592,6 +3610,22 @@ class SmartGenerationRunner:
         """``provider/model`` of the model that served the run (after any switch)."""
         model = self._t_model_switched_to or self._llm_model or self.request.llm_model
         return agent_trace.normalize_model_id(self.request.provider, model)
+
+    def _records_unchanged(self, result_path: str) -> bool:
+        """False when a command changed the attribution records the harness sealed. A changed
+        generator store is removed, so no later run merges against it."""
+        changed = record_seal.changed_records(result_path)
+        if GENERATOR_OUTPUT_FILENAME in changed:
+            logger.warning("Run %s: %s was changed outside BESSER and is not delivered",
+                           self.run_id, GENERATOR_OUTPUT_FILENAME)
+            discard_generator_output(result_path)
+            changed.remove(GENERATOR_OUTPUT_FILENAME)
+        if not changed:
+            return True
+        logger.warning("Run %s: %s changed outside BESSER; the run ships no Agent Trace record",
+                       self.run_id, ", ".join(changed))
+        self._attribution_failed(f"a run record was changed outside BESSER: {', '.join(changed)}")
+        return False
 
     def _reconcile_attribution(self, result_path: str, contributor: dict) -> bool:
         """Attribute changed lines to ``contributor``; False if attribution failed."""

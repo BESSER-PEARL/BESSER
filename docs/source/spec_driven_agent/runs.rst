@@ -690,8 +690,10 @@ the unchanged lines at the start and the end keep their contributor: a change
 in the middle gives every line from the first change to the last one to the
 new contributor (a full line diff of such files is too slow).
 
-When attribution cannot be trusted (the state file is unreadable, or a
-generator's update failed), the run ships without a record and without
+When attribution cannot be trusted (the state file is unreadable, a
+generator's update failed, or a command changed the state or its start state,
+which the harness seals: ``reason`` is then ``a run record was changed outside
+BESSER: <file>``), the run ships without a record and without
 ``.besser_attribution.json``, rather than with a record that credits someone
 else's lines to the AI; the next run on that code then starts from
 ``unknown``. The run section's ``attribution`` says how it went:
@@ -797,7 +799,7 @@ keys, always in this order:
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
-  ``output limit``, ``harness unavailable``, ``handed off to validation`` or
+  ``output limit``, ``context window``, ``harness unavailable``, ``handed off to validation`` or
   ``finished early at the user's request``), ``stop_message`` (the run card's
   sentence for that ending, without its variable parts), ``outcome`` and
   ``outcome_before_no_change`` (see ``changed_files``). ``not_done`` lists, for a
@@ -809,7 +811,11 @@ keys, always in this order:
   budget (auto-fix off, so no share was kept) or reached the runaway guard on
   turns; ``time limit`` and ``cost limit`` mean the cap itself, never only
   Phase 2's share of it; ``output limit`` means the model's replies were cut off at its output limit
-  more often than the four recoveries a run allows; ``harness unavailable`` means
+  more often than the four recoveries a run allows; ``context window`` means the next
+  customization request did not fit the model's context window: not sent because the known
+  window cannot hold it, or refused by the provider as too long when the one recovery
+  that shortens its history was refused too or had nothing to shorten (a cut-short run,
+  never a provider error); ``harness unavailable`` means
   three tool calls in a row were refused because the server could not run them (its
   shell sandbox or a required toolchain is missing), and its ``outcome`` is ``failed``,
   like ``provider error`` and ``internal error``. A handoff stays ``handed off
@@ -868,7 +874,9 @@ keys, always in this order:
   kind of backend.`` A finished run with
   another entry and no blocker ends ``completed_unverified``, and its
   ``stop_message`` names them: ``The app was generated, but it was not checked
-  against your request (too little time was left).``
+  against your request (too little time was left).`` ``records`` with the reason
+  ``no check creates records in this kind of backend`` (a Django project that passed
+  the Django startup check) has ``configured_off`` true and changes neither.
 - ``workflows_run``: the API workflows that ran against the app (passed or
   failed), a modify run's replayed ones that passed included. 0 means no requirement was confirmed by running the app; the outcome
   does not count it (see :ref:`spec-driven-not-verified`), and

@@ -258,6 +258,23 @@ blocker. One cause of a probe timeout is found without running anything: a
 ``if __name__ == "__main__":`` never finishes importing, and is reported as an
 ``application startup:`` blocker that names the line.
 
+A Django project the run delivers (a folder whose ``manage.py`` names its
+settings module) is started by the Django startup check (``django_check.py``),
+which runs with the other runtime checks: on a scratch copy, in the sandbox with
+no network, ``manage.py check``, ``makemigrations`` and ``migrate`` run against a
+scratch SQLite database, whatever database the settings name, within 60 seconds
+for the three. A command that fails is an ``application startup:`` blocker that
+names the command and Django's system check errors (a relation to a model that
+does not exist is ``fields.E300``) or the file and line of the exception, so the
+run is not completed. So is a module missing from one of the project's own
+packages (an import of a file the run never wrote, a ``manage.py`` naming a
+settings module that is not there). A package the server does not have, the
+time limit or no sandbox is ``validation unverified: runtime check (the Django startup check) did
+not run (...)``. The check creates no record: a project that passes is started,
+and its *records* class is a limit of its kind (see
+:ref:`spec-driven-not-verified`). The backend's requirements install
+``django-jazzmin``, the admin theme every generated Django project lists.
+
 When both toolchain validation and shell tools are explicitly enabled, npm is
 available, and project dependencies are missing, ``verification setup:`` is
 instead actionable. The agent may use its existing authorized dependency tool,
@@ -918,9 +935,10 @@ stays reserved for a known defect. The classes are:
   test workflow that booted it or passed. When no runtime check note already says
   why, the runtime gate records it as ``validation unverified: runtime gate:
   ...``, so a timed-out probe is listed once. Only the FastAPI backends the probe
-  drives are started. A run that built another kind of server (a
-  whole-application generator ran, or the target is a web app or a backend, and
-  the workspace holds no backend the probe drives, as a Django or Flask app)
+  drives and the Django projects the Django startup check runs are started. A
+  run that built another kind of server (a whole-application generator ran, or
+  the target is a web app or a backend, and the workspace holds neither, as a
+  Flask app)
   records the class with the reason "no check can start this kind of backend",
   and one that built another program (an ``other`` target, such as a
   command-line tool) with "no check can run this kind of program", a limit of its
@@ -933,7 +951,12 @@ stays reserved for a known defect. The classes are:
   through the app's API, and the progress steps do not announce a backend start;
 - *records*: the probe started the backend, no entity came back created, and no
   workflow created a record and read it back ("no record could be created through
-  the API"); a single refused create stays a finding not confirmed;
+  the API"); a single refused create stays a finding not confirmed. A Django
+  project that passed the Django startup check, with no FastAPI backend started,
+  records the class with the reason "no check creates records in this kind of
+  backend", marked like a check that is off (``configured_off``, ``records`` in
+  the ``done`` event's ``checksOff``): no edit can give it evidence, so it never
+  makes the run not verified;
 - *build*: a frontend with a ``package.json`` that was never built (its
   dependencies were not installed, or a limit stopped it).
 
@@ -1314,7 +1337,9 @@ request, the previous round's feedback, the requirement list and the reply (250
 tokens per requirement, at least 4,096) are counted, and the request goes through
 the same pre-send fit as every other call. The original request is never cut: a
 request whose fixed part alone overflows the window is not sent, and the judge
-counts as having returned nothing. Which files fit is decided by rank: the schema files first, then the backend code ranked by
+counts as having returned nothing. The same holds when the fixed part fits but
+leaves no room for a single source file (the first judge or the focused re-judge):
+a judge shown no code would report correct code missing. Which files fit is decided by rank: the schema files first, then the backend code ranked by
 the share of its lines the agent wrote (a module the generator never wrote
 first, untouched generator output last), with 30% reserved for pages and
 components. The shares are read against the stored generator output, which a
@@ -1408,6 +1433,17 @@ Then:
 When the focused round keeps a partial on its own note, the partial carries the
 focused judge's counterexample, or none. Counterexamples are not run against the app.
 
+Every extracted item also carries a required ``subject``, who it asks to act:
+``app`` (something the application must do or have), ``existing`` (behaviour the
+application already has that must keep working as it is) or ``builder`` (how the
+builder should work, test, verify or report). The ``kind`` is optional, and live
+extractions leave it empty, so an item without a kind takes its class from the
+subject: ``existing`` is a ``preservation``, ``builder`` an ``instruction``, and
+``app`` leaves the kind empty. A kind the extraction gave wins over the subject.
+An ``instruction`` the extraction gave, by its kind or its subject, passes the same
+check in code as the judge's ``instruction`` answer (below); where the check refuses
+it, the item has no kind and is judged as a requirement, with a warning in the log.
+
 The extraction may label a sentence that tells the builder how to work, test or
 report ("verify the behavior by exercising the API", "test it", "explain what you
 did") ``instruction``. Such an item stays in the ledger for traceability, is never
@@ -1416,8 +1452,9 @@ no finding and no line of the verification report. A sentence about what the app
 itself must do ("read the values from the database") is a requirement, not an
 instruction.
 
-The extraction often leaves that kind empty, so the judge may answer ``instruction``
-too, in the first judgment and the focused round; its prompt gives the recorded
+An item the extraction left without a class (no kind, and a ``subject`` of ``app`` or
+none, as in a record from before the field) may still be one, so the judge may answer
+``instruction`` too, in the first judgment and the focused round; its prompt gives the recorded
 process sentences as examples and "read values from the database" and "preserve the
 existing CRUD API" as requirements to judge. The answer takes the same path as the
 extraction's kind (the verdict's ``kind`` becomes ``instruction``), but only where a

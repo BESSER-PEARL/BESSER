@@ -355,7 +355,16 @@ the same deterministic generator you would run yourself from Python. They are
 what makes the agent an orchestrator rather than a code writer: for anything
 BESSER already templates, the LLM asks for the template output and edits it
 instead of writing it from scratch. They are declared with the generators
-themselves, in ``besser/generators/registry.py``.
+themselves, in ``besser/generators/registry.py``, and all run the same way: the
+registry entry's class, called with the model, the tool's options (each
+option's default when the call leaves it out) and the run values the entry
+names, writes into the entry's ``output_dir``. A generator that raises part-way
+leaves that folder as it was before the call: files it created are removed and
+files it changed or deleted are restored, so no partial output is left to be
+credited to the model. A generator whose import of a library fails
+(``ImportError``) is refused with ``cause: harness``. A child process a generator starts
+(the SQL generator's DDL script, Django's ``startproject``) gets the scrubbed
+environment, without the server's keys.
 
 .. list-table::
    :header-rows: 1
@@ -749,5 +758,6 @@ only there so a runaway command cannot fill the disk.
    when the models it needs are present), and a handler in
    ``ToolExecutor._handlers`` (``agent/tool_executor.py``). A generator tool is
    the ``agent_tool`` of the generator's entry in
-   ``besser/generators/registry.py`` (declaration and requirements in one), its
-   id in ``AGENT_TOOL_ORDER``, plus the handler. See :doc:`../contributor_guide`.
+   ``besser/generators/registry.py`` (declaration, requirements, output folder
+   and run inputs in one) and its id in ``AGENT_TOOL_ORDER``; it needs no
+   handler. See :doc:`../contributor_guide`.

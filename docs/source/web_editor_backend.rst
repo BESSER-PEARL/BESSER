@@ -134,6 +134,11 @@ schema per diagram type is the `UML v4 wire shape
 <https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__ document (``docs/source/migrations/uml-v4-shape.md`` in the
 repository). The converters read only this shape.
 
+The shape also carries optional editor state that the backend ignores: a node,
+an edge or the whole model can hold ``locked: true`` (an element or a diagram
+the editor keeps read-only). The converters neither read nor emit it. See
+:doc:`migrations/uml-v4`.
+
 A diagram in the **legacy v3** editor format
 (``{"version": "3.x", "elements": {...}, "relationships": {...}}``) is refused
 with **HTTP 400**, because converting it would silently produce an empty model.
@@ -1431,3 +1436,8 @@ For the full-stack experience with Docker:
 .. code-block:: bash
 
    docker-compose up --build
+
+.. toctree::
+   :hidden:
+
+   migrations/uml-v4

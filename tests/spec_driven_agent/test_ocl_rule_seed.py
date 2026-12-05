@@ -120,6 +120,18 @@ def test_a_minimum_on_records_that_need_their_owner_first_is_not_a_refusal(tmp_p
     assert "create and update endpoints" not in text
 
 
+def test_a_minimum_on_records_that_need_one_or_more_owners_is_not_a_refusal(tmp_path):
+    """A Book needs at least one Library and the create only links Books that exist, so the
+    first Library has no Book to link: refusing it, no Library and no Book could ever be created.
+    Found in a generated backend during the review of #877."""
+    seeds = _seeds(_library("context Library inv books_at_least_1: self.books->size() >= 1",
+                            book_needs_library=True, books_in_one_library=False), tmp_path)
+    assert len(seeds) == 1, seeds
+    assert seeds[0].startswith("Report the modeled rule 'books_at_least_1'")
+    assert "Each Book needs a Library first" in seeds[0]
+    assert "create and update endpoints" not in seeds[0]
+
+
 def test_a_later_step_that_needs_a_complete_record_may_still_refuse(tmp_path):
     """Only the steps that cannot meet the minimum are spared: a step that needs a
     complete record, such as submitting it, keeps its refusal."""
@@ -146,8 +158,6 @@ def test_an_exact_size_keeps_its_upper_bound_enforced(tmp_path):
 @pytest.mark.parametrize("expression, book_needs_library, books_in_one_library", [
     # The Books can exist first: the create can carry them, so the rule is enforceable.
     ("context Library inv books_at_least_1: self.books->size() >= 1", False, True),
-    # A Book in several Libraries already has one when a Library is created: the create links it.
-    ("context Library inv books_at_least_1: self.books->size() >= 1", True, False),
     # An upper bound, and no minimum at all, keep the refusal.
     ("context Library inv books_at_least_1: self.books->size() <= 5", True, True),
     ("context Library inv books_at_least_1: self.books->size() >= 0", True, True),

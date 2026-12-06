@@ -669,6 +669,19 @@ Cumulative live spend for all series: $13.23 of the $15 cap ($12.46 before, plus
 
 `harness-out/live/b8-clinic.jsonl`, workspaces in `kept-b8/clinic-claude-sonnet-5-5-{1..3}`; `git_dirty` false on every row. Figures recomputed from the file. 3 Clinic runs on claude-sonnet-5-5 (planning model claude-haiku-5-5): the round's $0.90 cap stopped the fourth ("another run could reach $1.00"). 3/3 accepted by the scorer, 3/3 clean (outcome `completed`, Phase 2 `completed`, 0 blockers, 0 repair attempts, 0 compactions, 0 context-window recoveries); Phase 3 "no blocker-class issues" in run 1, "validation clean" in runs 2 and 3. Requirements ledger: 16, 14 and 15 requirements. One warning in all: `requirement not provable` on run 1's R12, "Preserve the existing CRUD API and model", as at `9360fda02`; 0 `task unverified`, 0 `requirement unverified`. Wall 61.1, 70.4, 87.2 s (median 70.4); cost $0.1395, $0.1768, $0.2345 (catalog estimate), mean $0.1836, total $0.5508; cache read ratio 0.86-0.89; 12-17 provider requests and 11-23 tool calls per run. The benchmark drives `LLMOrchestrator` on a create run; the eighth batch's tickets act on modify runs, the backend's routes and the modeling agent, so this shows the batch did not degrade the create path, not that its tickets work live. Cumulative live spend: $14.62 of the $15 cap ($14.07 before, plus $0.55). The $0.38 left is below what one more Clinic run may cost, so no further live run is possible under this cap.
 
+### E0 full baseline at `7d9616f4c` (6 December 2026)
+
+Plan ticket S12, run after the maintainer approved $15 more for it. `harness-out/live/e0full-baseline.jsonl`, workspaces in `kept-e0full/`; clean tree, ruff on PATH, macOS (no namespace sandbox), 3 runs per cell.
+
+| Task | Model | Accepted | Clean | Wall s (each run) | Cost $ (each run) | Repair attempts |
+|---|---|---|---|---|---|---|
+| Shelf | claude-sonnet-5-5 | 3/3 | 3/3 | 42, 42, 49 | 0.1045, 0.1006, 0.1129 | 0 |
+| Clinic | claude-sonnet-5-5 | 3/3 | 3/3 | 65, 58, 62 | 0.1614, 0.1349, 0.1475 | 0 |
+| Shelf | claude-opus-5-5 | 3/3 | 3/3 | 46, 48, 45 | 0.1830, 0.1885, 0.1643 | 0 |
+| Clinic | claude-opus-5-5 | 3/3 | 3/3 | 132, 146, 141 | 0.5609, 0.6767, 0.6049 | 0 |
+
+12 of 12 accepted by the scorer, 12 of 12 with no blocker, 0 repair attempts, $3.1401 in all. Warnings in the 12 runs: one `task unverified` and one `requirement not provable`, both in one Clinic run on Opus. Opus on Clinic takes about 2.3 times the wall time and 4 times the cost of Sonnet for the same result. Cumulative live spend $17.76 ($14.62 under the first $15 cap, $3.14 of the second $15). Three runs per cell show no failure in this sample; they do not give a rate. Not covered: modify runs, other generators, OpenAI and the free tier, the Linux sandbox under a live model.
+
 ### Reference side of the comparison (one attempt each, 4 December 2026)
 
 The two tasks were given to Claude Code subagents as a reference harness. Each got a fresh `--prepare` starter and its `TASK.md`, was confined to that directory, and was scored afterwards with `--score` (Shelf with `--unsandboxed` on macOS).

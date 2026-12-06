@@ -9,7 +9,7 @@ two models without any LLM call (#659):
   model the user sent, before a modify run's model-sync added classes to it.
 * ``describe_model_change`` lists the changes for the modify run: classes
   (added, removed, renamed, abstract, parents), attributes (added, removed,
-  renamed, type, optional/required), enumeration literals and association
+  renamed, type, optional/required, value range), enumeration literals and association
   ends. Methods and OCL constraints are not compared.
 * ``compare_models`` gives a verdict (small / large / unrelated) so the UI can
   ask "update the existing app / start fresh" before a run.
@@ -53,8 +53,16 @@ def _with_id(element, entry: dict) -> dict:
     return entry
 
 
+def _value_range(attr) -> str:
+    """An attribute's value range as ``min..max`` (a side is empty when unbounded), or ``""``."""
+    low, high = getattr(attr, "min_value", None), getattr(attr, "max_value", None)
+    if low is None and high is None:
+        return ""
+    return f"{'' if low is None else low}..{'' if high is None else high}"
+
+
 def model_summary(domain_model) -> dict:
-    """Classes (abstract, parents, attribute types, optional/required),
+    """Classes (abstract, parents, attribute types, optional/required, value ranges),
     enumerations and associations of ``domain_model``, as stored in the recipe."""
     from besser.BUML.metamodel.structural.structural import UNLIMITED_MAX_MULTIPLICITY
 
@@ -66,6 +74,9 @@ def model_summary(domain_model) -> dict:
                      "optional": bool(attr.is_optional)}
             if getattr(attr, "is_derived", False):
                 entry["derived"] = True
+            value_range = _value_range(attr)
+            if value_range:
+                entry["range"] = value_range
             attributes[attr.name] = _with_id(attr, entry)
         classes[cls.name] = _with_id(cls, {
             "abstract": bool(cls.is_abstract),
@@ -191,6 +202,8 @@ def _attribute_changes(old_cls: str, before: dict, new_cls: str, after: dict,
         if "optional" in b and "optional" in a and b["optional"] != a["optional"]:
             change = "required -> optional" if a["optional"] else "optional -> required"
             lines.append(f"{new_cls}.{new} {change}")
+        if b.get("range") != a.get("range"):
+            lines.append(f"{new_cls}.{new} value range {b.get('range') or 'none'} -> {a.get('range') or 'none'}")
     return lines
 
 

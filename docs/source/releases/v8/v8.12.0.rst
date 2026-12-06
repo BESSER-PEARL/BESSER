@@ -1,0 +1,20 @@
+Version 8.12.0 (unreleased)
+===========================
+
+B-UML
+-----
+
+* **Value ranges on numeric attributes.** An ``int`` or ``float`` attribute
+  can declare an optional inclusive range with ``Property.min_value`` and
+  ``Property.max_value`` (``age`` in ``[0..130]``) instead of an OCL
+  invariant. Either bound can be set alone; a range on any other type, a
+  fractional bound on an ``int``, a non-numeric bound or a minimum above the
+  maximum raises ``ValueError``, and so does changing the type of an attribute
+  whose bounds the new type cannot hold. ``Property.value_range_constraint()``
+  and ``DomainModel.value_range_constraints()`` give the equivalent OCL
+  invariants, derived and not stored in ``DomainModel.constraints``. The
+  editor's class diagram JSON carries the bounds as the optional ``minValue``
+  and ``maxValue`` of a ``ClassAttribute``, the B-UML code export writes them,
+  and the Spec-Driven Agent sees them in the model and in an edit run's list of
+  model changes. See :doc:`../../buml_language/model_types/structural`
+  (`#883 <https://github.com/BESSER-PEARL/BESSER/issues/883>`_).

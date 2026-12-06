@@ -2,10 +2,12 @@ import copy as _copy  # aliased: `from .structural import *` would re-export it
 from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal as _Decimal  # aliased: `from .structural import *` would re-export it
 from enum import Enum
 from typing import Any, Union, List, TYPE_CHECKING, Literal
 import keyword
 import logging
+import math as _math  # aliased: `from .structural import *` would re-export it
 import threading
 
 if TYPE_CHECKING:
@@ -628,6 +630,61 @@ class Multiplicity(Element):
         return f'Multiplicity({self.min}, {self.max}, is_derived={self.is_derived})'
 
 
+_RANGE_TYPE_NAMES = ("int", "float")
+
+
+def _check_range_bound(attr_name: str, type_: Any, bound: Any) -> int | float:
+    """Validate one value-range bound against the attribute's type and return it normalised.
+
+    A bound must be a finite int or float (not a bool), the type must be the int or float
+    primitive, and an int type only accepts whole numbers (``5.0`` is stored as ``5``).
+
+    Raises:
+        ValueError: when the bound or the type does not allow a value range.
+    """
+    if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+        raise ValueError(
+            f"The value range of '{attr_name}' needs numeric bounds; got {bound!r}."
+        )
+    if isinstance(bound, float) and not _math.isfinite(bound):
+        raise ValueError(f"The value range of '{attr_name}' needs finite bounds; got {bound!r}.")
+    type_name = getattr(type_, "name", None)
+    if not isinstance(type_, PrimitiveDataType) or type_name not in _RANGE_TYPE_NAMES:
+        raise ValueError(
+            f"Only int and float attributes can have a value range; '{attr_name}' is of type "
+            f"{type_name if type_name is not None else type_!r}."
+        )
+    if type_name == "int":
+        if isinstance(bound, float):
+            if not bound.is_integer():
+                raise ValueError(
+                    f"The value range of the int attribute '{attr_name}' needs integer bounds; got {bound!r}."
+                )
+            return int(bound)
+    return bound
+
+
+def _format_range_bound(bound: int | float) -> str:
+    """str: A bound written as an OCL numeric literal (never in exponent notation)."""
+    if isinstance(bound, int):
+        return str(bound)
+    text = repr(bound)
+    if "e" in text or "E" in text:
+        text = format(_Decimal(text), "f")
+        if "." not in text:
+            text += ".0"
+    return text
+
+
+def _describe_range(min_value: int | float | None, max_value: int | float | None) -> str:
+    """str: A plain-language description of a value range."""
+    if min_value is not None and max_value is not None:
+        return f"between {_format_range_bound(min_value)} and {_format_range_bound(max_value)}"
+    if min_value is not None:
+        return f"at least {_format_range_bound(min_value)}"
+    return f"at most {_format_range_bound(max_value)}"
+
+
 # Properties are owned by a class or an association and point to a type with a multiplicity
 class Property(TypedElement):
     """A property can represents an attribute of a class or an end of an association.
@@ -646,6 +703,10 @@ class Property(TypedElement):
         is_read_only (bool): Indicates whether the property is read only (False as default).
         is_optional (bool): Indicates whether the property is optional/nullable (False as default).
         default_value (Any): The default value of the property (None as default).
+        min_value (int | float | None): Optional inclusive lower bound of the attribute's values (None as default).
+            Only allowed when the type is int or float; an int property only accepts integer bounds.
+        max_value (int | float | None): Optional inclusive upper bound of the attribute's values (None as default).
+            Same rules as ``min_value``; it may not be lower than ``min_value``.
         timestamp (datetime): Object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
          is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
@@ -662,6 +723,8 @@ class Property(TypedElement):
         is_read_only (bool): Indicates whether the property is read only (False as default).
         is_optional (bool): Indicates whether the property is optional/nullable (False as default).
         default_value (Any): The default value of the property (None as default).
+        min_value (int | float | None): Optional inclusive lower bound of the values (None when unbounded).
+        max_value (int | float | None): Optional inclusive upper bound of the values (None when unbounded).
         timestamp (datetime): Inherited from NamedElement; object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
@@ -673,8 +736,12 @@ class Property(TypedElement):
                  is_external_id: bool = False,
                  default_value: Any = None,
                  timestamp: datetime = None, metadata: Metadata = None, is_derived: bool = False,
-                 uncertainty: float = 0.0, id: str = None):
+                 uncertainty: float = 0.0, id: str = None,
+                 min_value: int | float | None = None, max_value: int | float | None = None):
 
+        # The bounds exist before the type setter runs, so it can re-check them.
+        self.__min_value = None
+        self.__max_value = None
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.owner: Type = owner
         self.multiplicity: Multiplicity = multiplicity
@@ -690,6 +757,101 @@ class Property(TypedElement):
         self.is_optional: bool = is_optional
         self.is_external_id: bool = is_external_id
         self.default_value: Any = default_value
+        self.min_value = min_value
+        self.max_value = max_value
+
+    @property
+    def type(self) -> Type:
+        """Type: Get the type of the property."""
+        return TypedElement.type.fget(self)
+
+    @type.setter
+    def type(self, type: Type):
+        """
+        Type: Set the type of the property.
+
+        Raises:
+            ValueError: if the property has a value range the new type cannot hold
+                (a type other than int or float, or int with a fractional bound).
+        """
+        for bound in (self.__min_value, self.__max_value):
+            if bound is not None:
+                _check_range_bound(self.name, type, bound)
+        TypedElement.type.fset(self, type)
+
+    @property
+    def min_value(self) -> int | float | None:
+        """int | float | None: Get the inclusive lower bound of the values (None when unbounded)."""
+        return self.__min_value
+
+    @min_value.setter
+    def min_value(self, min_value: int | float | None):
+        """
+        int | float | None: Set the inclusive lower bound of the values (None removes it).
+
+        Raises:
+            ValueError: if the bound is not a finite number, the type is not int or float,
+                the type is int and the bound is fractional, or the bound exceeds ``max_value``.
+        """
+        if min_value is not None:
+            min_value = _check_range_bound(self.name, self.type, min_value)
+            if self.__max_value is not None and min_value > self.__max_value:
+                raise ValueError(
+                    f"The min_value of '{self.name}' ({min_value}) cannot be greater than "
+                    f"its max_value ({self.__max_value})."
+                )
+        self.__min_value = min_value
+
+    @property
+    def max_value(self) -> int | float | None:
+        """int | float | None: Get the inclusive upper bound of the values (None when unbounded)."""
+        return self.__max_value
+
+    @max_value.setter
+    def max_value(self, max_value: int | float | None):
+        """
+        int | float | None: Set the inclusive upper bound of the values (None removes it).
+
+        Raises:
+            ValueError: if the bound is not a finite number, the type is not int or float,
+                the type is int and the bound is fractional, or the bound is below ``min_value``.
+        """
+        if max_value is not None:
+            max_value = _check_range_bound(self.name, self.type, max_value)
+            if self.__min_value is not None and max_value < self.__min_value:
+                raise ValueError(
+                    f"The max_value of '{self.name}' ({max_value}) cannot be lower than "
+                    f"its min_value ({self.__min_value})."
+                )
+        self.__max_value = max_value
+
+    def has_value_range(self) -> bool:
+        """bool: Whether the property has a lower or an upper bound."""
+        return self.__min_value is not None or self.__max_value is not None
+
+    def value_range_constraint(self) -> "Constraint | None":
+        """Constraint | None: The OCL invariant equivalent to the property's value range.
+
+        The invariant is ``self.<attr> >= min and self.<attr> <= max`` on the owning class,
+        with one side only when one bound is set. It is derived: the model does not store it
+        in ``DomainModel.constraints``. Returns None when the property has no range or no
+        owning class.
+        """
+        if not self.has_value_range() or not isinstance(self.owner, Class):
+            return None
+        parts = []
+        if self.__min_value is not None:
+            parts.append(f"self.{self.name} >= {_format_range_bound(self.__min_value)}")
+        if self.__max_value is not None:
+            parts.append(f"self.{self.name} <= {_format_range_bound(self.__max_value)}")
+        name = f"{self.owner.name}_{self.name}_range"
+        return Constraint(
+            name=name,
+            context=self.owner,
+            expression=f"context {self.owner.name} inv {name}: {' and '.join(parts)}",
+            language="OCL",
+            description=f"{self.name} must be {_describe_range(self.__min_value, self.__max_value)}.",
+        )
 
     @property
     def owner(self) -> Type:
@@ -819,6 +981,7 @@ class Property(TypedElement):
             f'is_read_only={self.is_read_only}, is_optional={self.is_optional}, '
             f'is_external_id={self.is_external_id}, '
             f'default_value={self.default_value}, '
+            f'min_value={self.min_value}, max_value={self.max_value}, '
             f'{self.timestamp}, {self.metadata}, '
             f'is_derived={self.is_derived})'
         )
@@ -2568,6 +2731,21 @@ class DomainModel(Model):
             raise ValueError(f"Constraint '{constraint.name}' is not in the model")
         self.__constraints.discard(constraint)
         self._update_elements()
+
+    def value_range_constraints(self) -> list[Constraint]:
+        """list[Constraint]: The OCL invariants equivalent to the attributes' value ranges.
+
+        One invariant per attribute with a ``min_value`` or ``max_value``, ordered by class
+        and attribute name. They are derived from the attributes and not stored in
+        ``constraints``.
+        """
+        result = []
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                constraint = attr.value_range_constraint()
+                if constraint is not None:
+                    result.append(constraint)
+        return result
 
     def get_classes(self) -> set[Class]:
         """set[Class]: Get all classes within the domain model."""

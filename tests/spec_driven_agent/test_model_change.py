@@ -107,6 +107,27 @@ def test_optionality_changes_are_listed():
     ]
 
 
+def test_value_range_changes_are_listed():
+    def with_ranges(**ranges):
+        model = _domain(HOTEL)
+        for key, (low, high) in ranges.items():
+            cls_name, attr_name = key.split("__")
+            attr = next(a for a in model.get_class_by_name(cls_name).attributes if a.name == attr_name)
+            attr.min_value, attr.max_value = low, high
+        return model_summary(model)
+
+    plain = with_ranges()
+    assert "range" not in plain["classes"]["Room"]["attributes"]["maxOccupancy"]
+    bounded = with_ranges(Room__maxOccupancy=(1, 8))
+    assert bounded["classes"]["Room"]["attributes"]["maxOccupancy"]["range"] == "1..8"
+    assert describe_model_change(plain, bounded) == ["Room.maxOccupancy value range none -> 1..8"]
+    assert describe_model_change(bounded, with_ranges(Room__maxOccupancy=(1, None))) == [
+        "Room.maxOccupancy value range 1..8 -> 1..",
+    ]
+    assert describe_model_change(bounded, plain) == ["Room.maxOccupancy value range 1..8 -> none"]
+    assert describe_model_change(bounded, bounded) == []
+
+
 def test_enumerations_classes_and_associations_added_or_removed():
     old = _summary(HOTEL, enums={"Status": ["OPEN", "CLOSED"], "Old": ["A"]})
     new_classes = {c: a for c, a in HOTEL.items() if c != "Employee"}

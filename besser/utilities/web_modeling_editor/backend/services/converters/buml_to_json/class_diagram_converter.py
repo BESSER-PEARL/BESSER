@@ -320,6 +320,11 @@ def class_buml_to_json(domain_model):
                         if not isinstance(default_value, (str, int, float, bool)):
                             default_value = getattr(default_value, "name", None) or str(default_value)
                         attr_element["defaultValue"] = default_value
+                    # The optional value range is written only when a bound is set.
+                    if attr.min_value is not None:
+                        attr_element["minValue"] = attr.min_value
+                    if attr.max_value is not None:
+                        attr_element["maxValue"] = attr.max_value
                     _set_timestamp(attr_element, attr)
                     elements[attr_id] = attr_element
                     attribute_ids.append(attr_id)

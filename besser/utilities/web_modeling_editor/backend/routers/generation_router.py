@@ -78,6 +78,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/besser_api", tags=["generation"])
 
 
+@router.post("/generate-team-card")
+async def generate_team_card_endpoint(payload: Dict[str, Any] = Body(...)):
+    """Generate JSON and Markdown for the editor's team-only card."""
+    from besser.utilities.web_modeling_editor.backend.services.generation.team_card import (
+        generate_team_card, team_card_markdown,
+    )
+    try:
+        document = generate_team_card(payload.get("name", ""), payload.get("description", ""), payload.get("teamCard"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"document": document, "markdown": team_card_markdown(document)}
+
+
 def _require_github_session(github_sessions: GitHubSessions, github_session: Optional[str]) -> None:
     """Verify a GitHub OAuth session is present and active (HTTP 401 otherwise).
 

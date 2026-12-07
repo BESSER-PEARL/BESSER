@@ -105,7 +105,9 @@ OUTPUT_TAIL_CHARS = 6_000
 _FAILURE_TAIL_CHARS = 4_000
 _FORMAT_BUDGET_CHARS = 20_000
 
-_TESTS_TIMEOUT = 1_800.0
+#: The touched areas' tests may take a quarter of a run (40 minutes by default), not most of it: the pull
+#: request's CI runs the whole suite.
+_TESTS_TIMEOUT = 600.0
 #: A changed module runs its package's tests while they are at most this many files; a bigger (flat) test
 #: folder takes longer than a build can wait, so only its tests that import the module run.
 _WHOLE_PACKAGE_MAX_TESTS = 60

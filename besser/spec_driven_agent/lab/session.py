@@ -314,6 +314,7 @@ class LabSession:
         try:
             loop = self._loop(executor, system, messages, run.started)
             changes, checks = self._run_checks(change, repos, runner)
+            checks = _what_ran(checks, tool_checks)
             rounds = 0
             while True:
                 failed = [c for c in checks if not c.passed and not c.skipped]
@@ -412,6 +413,18 @@ class LabSession:
                     "you change before changing it.")
 
 
+#: How the summary of a check starts when the run's time limit left none of it to run.
+_NOT_RUN = "Not run:"
+
+
+def _what_ran(checks: list[CheckResult], tool_checks: list[list[CheckResult]]) -> list[CheckResult]:
+    """``checks`` (those after the loop), or the model's last ``run_checks`` results when the time limit left
+    none of the final ones to run: the build then reports the checks that did run, not five "Not run"."""
+    if checks and tool_checks and all(check.summary.startswith(_NOT_RUN) for check in checks):
+        return tool_checks[-1]
+    return checks
+
+
 class _CheckRunner:
     """The checks' runner of one build: each check cut at the time the run has left (none starts after the cap),
     its repository's environment made first, once per batch of checks.
@@ -438,7 +451,7 @@ class _CheckRunner:
     def __call__(self, spec: CheckSpec, cwd: str) -> tuple[int, str]:
         left = self._time_left()
         if left <= 0:
-            return lab_checks.TIMED_OUT, f"Not run: the run reached its {self._limits.max_runtime_seconds:.0f} s limit"
+            return lab_checks.TIMED_OUT, f"{_NOT_RUN} the run reached its {self._limits.max_runtime_seconds:.0f} s limit"
         if spec.repo not in self._ensured:
             self._ensured[spec.repo] = self._ensure(spec.repo)
         error, note = self._ensured[spec.repo]

@@ -552,7 +552,8 @@ in the change's sandbox, with no network (a check that needs it would set
 code 127, or a missing ``pytest``, ``sphinx``, ``sphinx_immaterial``,
 ``ruff`` or ``importlinter`` module) is reported as *skipped* with the reason
 and logged as a warning; it does not start a fix round. Each check has its
-own timeout (30 minutes for tests), cut to the time the run has left; a
+own timeout (10 minutes for the tests of the touched areas: the pull
+request's CI runs the whole suite), cut to the time the run has left; a
 timeout or a stop kills the whole process tree. The lab runs only the checks
 of the touched areas before a push, never the full suites, and says so.
 

@@ -859,7 +859,11 @@ def test_the_models_own_run_checks_call_stops_at_the_runs_time_limit(ws, scripte
     # Inside the tool call: the first check is cut to the time left, the rest never start; so after the loop.
     assert len(timeouts) == 1 and timeouts[0] <= 60
     assert outcome.stop_reason == "timeout" and len(client.calls) == 2
-    assert all(c.summary == "Not run: the run reached its 60 s limit" for c in outcome.build.checks)
+    # The build reports the check that did run, not every check as "Not run" (a real run, 7 Dec: 27 minutes of
+    # tests ran, and the card said no check had).
+    first, *rest = outcome.build.checks
+    assert first.passed and first.summary == "ok"
+    assert rest and all(c.summary == "Not run: the run reached its 60 s limit" for c in rest)
 
 
 def test_a_cancelled_build_runs_no_check(ws, scripted_client, runner):

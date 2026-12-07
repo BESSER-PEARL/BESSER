@@ -353,8 +353,12 @@ def _resolve_references(value, previous, *, in_path=False, in_header=False, reda
 
     def resolve(match):
         index = int(match.group(1))
-        if index >= len(previous) or previous[index] is _NO_JSON:
-            raise ValueError(f"response {index} has no preceding JSON value to reference")
+        if index >= len(previous):
+            what = (f"response {index} is this request's own" if index == len(previous)
+                    else f"no earlier request has index {index}")
+            raise ValueError(f"{what}; a reference reads only an earlier request's response")
+        if previous[index] is _NO_JSON:
+            raise ValueError(f"response {index} has no JSON value to reference")
         body, path = previous[index], match.group(2) or ""
         read = _reference_path(body, path)
         if read != path and notes is not None:
@@ -711,10 +715,10 @@ async def _run_requests(app, requests):
                             resolved_notes: list[str] = []
                             try:
                                 resolved = _resolve_references(written, previous, notes=resolved_notes)
-                                unresolved = False
-                            except ValueError:
+                                unresolved = None
+                            except ValueError as exc:
                                 # Braces that resolve to nothing: the expectation is the text as written.
-                                resolved, unresolved = written, True
+                                resolved, unresolved = written, str(exc)
                             notes.extend(resolved_notes)
                             if not _same_literal(actual, resolved):
                                 # A message is a string: redact the response values before quoting
@@ -724,7 +728,10 @@ async def _run_requests(app, requests):
                                 if expected_value != written:
                                     expected_value = _scrub(expected_value, (), names)
                                 actual = _scrub(actual, (), names)
-                                item["failures"].append(f"{path}: expected {_bounded(expected_value)!r}, got {_bounded(actual)!r}")
+                                failure = f"{path}: expected {_bounded(expected_value)!r}, got {_bounded(actual)!r}"
+                                if unresolved:
+                                    failure += f"; compared as text, since its reference did not resolve: {unresolved}"
+                                item["failures"].append(failure)
                         except ValueError as exc:
                             item["failures"].append(str(exc))
                 except Exception as exc:

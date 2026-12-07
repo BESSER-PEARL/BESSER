@@ -287,7 +287,10 @@ def class_buml_to_json(domain_model):
             # Process attributes/literals
             y_offset = y + header_height  # Members start below the header
             if isinstance(type_obj, Class):
-                for attr in sorted(type_obj.attributes, key=lambda a: a.name):
+                # In the order the generators read them (by timestamp). The JSON -> BUML processor
+                # creates them in list order, so the drawn order survives a round trip and the
+                # reloaded model generates what this one does (an attribute added since comes last).
+                for attr in sort_by_timestamp(type_obj.attributes):
                     attr_id = take_id(attr)
                     attr_type = (
                         attr.type.name if hasattr(attr.type, "name") else str(attr.type)
@@ -441,7 +444,11 @@ def class_buml_to_json(domain_model):
                 # otherwise fall back to alphabetical sort for deterministic output.
                 ordered_literals = getattr(type_obj, '_ordered_literals', None)
                 if ordered_literals is not None:
-                    literals_iter = ordered_literals
+                    # Only those the enumeration still has; one added since (model sync)
+                    # follows, in the order the generators read it (by timestamp).
+                    current = {lit.name: lit for lit in type_obj.literals}
+                    literals_iter = [current.pop(lit.name) for lit in ordered_literals if lit.name in current]
+                    literals_iter += sort_by_timestamp(current.values())
                 else:
                     literals_iter = sorted(type_obj.literals, key=lambda lit: lit.name)
                 for literal in literals_iter:

@@ -150,6 +150,18 @@ server's local time, so the same JSON gives the same B-UML on every host).
 Method parameters live
 in the method signature string, so they are recreated with a fresh timestamp.
 
+Since a defaulted timestamp is left out, the order of the JSON lists carries it:
+``process_class_diagram`` creates a class's attributes, and an enumeration's
+literals, in list order, and ``class_buml_to_json`` lists attributes by
+timestamp (it listed them by name before), and an enumeration read from JSON
+keeps its literals' list order, with one added since at the end. A converted
+model therefore keeps the attribute and literal order of the model it came
+from, and a drawn attribute order survives a round trip. An enumeration built
+in Python still lists its literals by name. Two things a generator reads are
+not exported: an OCL constraint the converter rejected, and the creation order
+of the parents of a class with several parents (the export lists classes by
+name).
+
 The editor itself does not keep the field yet: its element model serializes a
 fixed set of properties, so a diagram opened and saved in the editor loses its
 timestamps. They survive conversions that do not pass through the editor, such

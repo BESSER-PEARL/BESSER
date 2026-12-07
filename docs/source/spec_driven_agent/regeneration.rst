@@ -158,7 +158,16 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
    its diagram, its files must be what the generator writes for that diagram;
    files an earlier run left to the agent (``pending``) are exempt, since they
    keep an older base. This relies on the generator writing the same bytes for
-   the same model in every process, BAL method bodies included. A store edited
+   the same model in every process, BAL method bodies included, and on the
+   model-synced diagram listing each class's attributes, and each enumeration's
+   literals, in the order the generators read them (an element the sync added
+   comes last), so that it generates what the run's model generated. A store
+   written before that held (a synced diagram listing attributes by name, or
+   lacking a literal the sync added) fails the check once: that run falls back
+   to the line attribution, and the store it writes passes. A synced diagram
+   with an OCL constraint the converter rejected, or with a class whose
+   several parents were not drawn in name order, still fails it after each
+   such run (the export does not keep them). A store edited
    by hand fails the check and is not used (see
    :ref:`spec-driven-regeneration-fallback`); the warning names the first
    generated file that differs. After a BESSER upgrade the check cannot run,

@@ -95,6 +95,7 @@ from besser.spec_driven_agent.validation.issues import (
 )
 from besser.spec_driven_agent.validation.model_conformance import model_conformance_issues
 from besser.spec_driven_agent.validation.user_wording import user_sentence
+from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.workspace_fs import open_plain
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,8 @@ def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
     sent, against which ``compare_with_base`` reads the user's change. An element of ``user_model`` that
     ``model`` lacks was removed or renamed by the user, so it is never brought back. A class the user
     renamed (``renames``: the change's ``(old, new)`` class renames) is matched by its new name.
+    Attributes and literals come in ``stored``'s order (by timestamp, the generators' order), so the
+    regenerated files keep them where the stored ones have them.
     A whole enumeration is never kept (model sync adds none), and no literal is when ``user_model`` (an
     older recipe) lists no enumerations. Nothing is kept when ``model`` carries the editor id of an
     element only an earlier sync added: the user loaded the synced model, so what of it ``model`` lacks
@@ -182,12 +185,12 @@ def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
         if target is None:
             if user is None:
                 kept["new_classes"].append({"name": cls.name, "attributes": [
-                    spec(a) for a in sorted(cls.attributes, key=lambda a: a.name)]})
+                    spec(a) for a in sort_by_timestamp(cls.attributes)]})
             continue
         had = {name.lower() for name in ((user or {}).get("attributes") or {})}
         has = {a.name.lower() for a in target.attributes}
         kept["new_attributes"] += [{"class": target.name, **spec(a)}
-                                   for a in sorted(cls.attributes, key=lambda a: a.name)
+                                   for a in sort_by_timestamp(cls.attributes)
                                    if a.name.lower() not in has | had]
     if isinstance(user_model.get("enumerations"), dict):
         user_enumerations = {name.lower(): entry for name, entry in user_model["enumerations"].items()}
@@ -199,7 +202,8 @@ def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
             had = {str(name).lower() for name in
                    (user_enumerations.get(enumeration.name.lower()) or {}).get("literals") or ()}
             has = {lit.name.lower() for lit in target.literals}
-            literals = sorted(lit.name for lit in enumeration.literals if lit.name.lower() not in has | had)
+            literals = [lit.name for lit in sort_by_timestamp(enumeration.literals)
+                        if lit.name.lower() not in has | had]
             if literals:
                 kept["new_literals"].append({"enumeration": target.name, "literals": literals})
     return kept

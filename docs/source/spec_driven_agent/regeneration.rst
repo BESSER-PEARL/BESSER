@@ -35,7 +35,7 @@ When it runs
 Before Phase 2 of a modify run, when all of these hold:
 
 - the class model changed since the previous run, or the
-  :ref:`model sync <spec-driven-modify-mode>` added elements; with the same
+  :ref:`model sync <spec-driven-modify-mode>` added or changed elements; with the same
   model there is nothing to bring in;
 - the app came from ``generate_fastapi_backend`` or ``generate_web_app``. Of a
   web app only the part derived from the domain model alone is regenerated:
@@ -96,7 +96,7 @@ The stored generator output (format 1)::
 ``files`` is the generator's text, exactly as written. ``pending`` lists the
 files an earlier run left to the agent: they keep an older base on purpose
 (see below). ``model`` is the class diagram the files came from: the diagram
-the run received, or the model-synced one when model sync added elements. Only a
+the run received, or the model-synced one when model sync changed it. Only a
 store written in that run gets one. A store over 1.5 MB is not written, and a
 larger one is not read.
 

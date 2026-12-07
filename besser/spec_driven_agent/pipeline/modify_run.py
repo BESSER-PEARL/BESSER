@@ -117,22 +117,65 @@ MODEL_SYNC_ERRORS = {
 _CREATE_NOT_TRIED = re.compile(r"(?:runtime unverified: )?create unverified: (.+?): POST (\S+) -")
 
 
-# What model sync never changes: it only adds the classes, the attributes of existing classes
-# and the literals of existing enumerations the request implies.
-MODEL_SYNC_NOT_COVERED = ("associations", "new_enumerations", "changes_to_existing_elements", "gui",
-                          "other_diagrams")
-# The model-sync answer's lists, by the recipe key of the names each adds.
-_MODEL_SYNC_DELTAS = {"new_classes": "added_classes", "new_attributes": "added_attributes",
-                      "new_literals": "added_literals"}
+# What model sync never changes: it adds enumerations, classes, attributes (optional or derived ones
+# too), literals and binary associations, and changes an existing attribute's optionality, nothing else.
+MODEL_SYNC_NOT_COVERED = ("removals", "renames", "type_changes", "changes_to_existing_associations",
+                          "generalizations", "methods", "constraints", "derived_values", "gui", "other_diagrams")
+# The model-sync answer's lists, by the recipe key of the names each adds or changes. Applied in this
+# order: an attribute may be typed by a new enumeration, an association may join new classes.
+_MODEL_SYNC_DELTAS = {"new_enumerations": "added_enumerations", "new_classes": "added_classes",
+                      "new_attributes": "added_attributes", "new_literals": "added_literals",
+                      "new_associations": "added_associations", "optionality_changes": "changed_optionality"}
 # What ``model_sync.left_out`` keeps of an element's name (the LLM's text, unbounded) and of its type.
 _LEFT_OUT_CHARS = 120
 _LEFT_OUT_TYPE_CHARS = 80
 _METAMODEL_REFUSED = "the metamodel refused it"
+_NAME_TAKEN = "the generated id, the class, a parent or a child already holds that name"
+# An association end's multiplicity as the answer writes it: ``1``, ``0..1``, ``0..*``, ``*``, ``2..5``.
+_MULTIPLICITY = re.compile(r"(\d+)(?:\.\.(\d+|\*))?|\*")
 
 
 def _type_not_held(type_name) -> str:
     """Why model sync leaves out an attribute typed ``type_name`` (``_sync_attribute_type`` gave None)."""
     return f"its type {str(type_name)[:_LEFT_OUT_TYPE_CHARS]!r} is no primitive or enumeration"
+
+
+def _multiplicity(text):
+    """The ``Multiplicity`` an association end's ``multiplicity`` text names, or None: not a string of
+    ``_MULTIPLICITY``, a maximum of 0 or below the minimum (``2..1``)."""
+    from besser.BUML.metamodel.structural import Multiplicity
+
+    match = _MULTIPLICITY.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    low, high = (0, "*") if text == "*" else (int(match[1]), match[2] or int(match[1]))
+    try:
+        return Multiplicity(low, high if high == "*" else int(high))
+    except ValueError:
+        return None
+
+
+def _multiplicity_label(multiplicity) -> str:
+    """``1``, ``0..1``, ``0..*``: how the prompt and the agent's note write an end's multiplicity."""
+    from besser.BUML.metamodel.structural.structural import UNLIMITED_MAX_MULTIPLICITY
+
+    high = "*" if multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else multiplicity.max
+    return str(high) if multiplicity.min == high else f"{multiplicity.min}..{high}"
+
+
+def _association_ends(association) -> list[tuple[str, object]]:
+    """``(holder, end)`` of each end of a binary association in declaration order: ``holder`` is the
+    class name that reaches the end (the other end's class), as the answer's ``class`` names it."""
+    ends = sort_by_timestamp(association.ends)
+    return [(other.type.name, end) for end, other in zip(ends, ends[::-1])]
+
+
+def _association_spec(association, renames: dict) -> dict:
+    """A binary association as a ``new_associations`` entry, its name kept."""
+    return {"name": association.name, "ends": [
+        {"class": renames.get(holder, holder), "name": end.name,
+         "multiplicity": _multiplicity_label(end.multiplicity), "navigable": end.is_navigable}
+        for holder, end in _association_ends(association)]}
 
 
 def model_sync_record(status: str, reason: str | None, added: dict[str, list[str]] | None = None,
@@ -141,8 +184,10 @@ def model_sync_record(status: str, reason: str | None, added: dict[str, list[str
     ``not_applicable``; ``reason``: ``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
     ``no_new_elements`` (the answer proposed nothing), ``all_left_out`` (it proposed only elements the
     run left out), ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced).
-    ``added`` holds the names added, by recipe key (``added_classes``: ``Class``,
-    ``added_attributes``: ``Class.attribute``, ``added_literals``: ``Enumeration.LITERAL``).
+    ``added`` holds the names added or changed, by recipe key (``added_enumerations``: ``Enumeration``,
+    ``added_classes``: ``Class``, ``added_attributes``: ``Class.attribute``, ``added_literals``:
+    ``Enumeration.LITERAL``, ``added_associations``: the association's name, ``changed_optionality``:
+    ``Class.attribute: optional`` or ``Class.attribute: required``).
     Only when not empty, ``extra`` adds ``left_out`` (``{"element", "reason"}`` of each proposed
     element the run did not add) and ``kept_from_earlier_runs`` (the names of the stored model the
     request's model lacked and the run kept, see ``earlier_sync_elements``)."""
@@ -153,7 +198,7 @@ def model_sync_record(status: str, reason: str | None, added: dict[str, list[str
 
 def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
     """What ``stored`` has, ``model`` lacks and ``user_model`` lacks too, as a model-sync answer
-    (``new_classes``, ``new_attributes``, ``new_literals``) that adds it to ``model``.
+    (the keys of ``_MODEL_SYNC_DELTAS``) that adds it to ``model``.
 
     ``stored`` is the model the stored generator output came from (the user's model plus what earlier
     runs' model sync added); ``user_model`` is the seed recipe's ``model_summary`` of the model the user
@@ -161,23 +206,26 @@ def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
     ``model`` lacks was removed or renamed by the user, so it is never brought back. A class the user
     renamed (``renames``: the change's ``(old, new)`` class renames) is matched by its new name.
     Attributes and literals come in ``stored``'s order (by timestamp, the generators' order), so the
-    regenerated files keep them where the stored ones have them.
-    A whole enumeration is never kept (model sync adds none), and no literal is when ``user_model`` (an
-    older recipe) lists no enumerations. Nothing is kept when ``model`` carries the editor id of an
-    element only an earlier sync added: the user loaded the synced model, so what of it ``model`` lacks
-    the user removed or renamed.
+    regenerated files keep them where the stored ones have them; an attribute keeps its optional and
+    derived flags, an association its name, ends and multiplicities. An attribute of both models whose
+    optionality ``stored`` has changed (the user's model and ``model`` agree on it) gets ``stored``'s.
+    No enumeration or literal is kept when ``user_model`` (an older recipe) lists no enumerations, and no
+    association when it lists none. Nothing is kept when ``model`` carries the editor id of an element
+    only an earlier sync added: the user loaded the synced model, so what of it ``model`` lacks the user
+    removed or renamed.
     """
     renames = dict(renames)
     user_classes = {name.lower(): entry for name, entry in (user_model.get("classes") or {}).items()}
     classes = {cls.name.lower(): cls for cls in model.get_classes()}
-    kept: dict[str, list] = {"new_classes": [], "new_attributes": [], "new_literals": []}
+    kept: dict[str, list] = {key: [] for key in _MODEL_SYNC_DELTAS}
     if _earlier_sync_ids(stored, user_model) & _element_ids(model):
         logger.info("modify: the request's model holds elements of an earlier run's synced model; "
                     "what of that model it lacks is the user's change, nothing is kept")
         return kept
 
     def spec(attribute) -> dict:
-        return {"name": attribute.name, "type": attribute.type.name}
+        return {"name": attribute.name, "type": attribute.type.name, "optional": bool(attribute.is_optional),
+                "derived": bool(attribute.is_derived)}
 
     for cls in sorted(stored.get_classes(), key=lambda c: c.name):
         user = user_classes.get(cls.name.lower())
@@ -187,17 +235,25 @@ def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
                 kept["new_classes"].append({"name": cls.name, "attributes": [
                     spec(a) for a in sort_by_timestamp(cls.attributes)]})
             continue
-        had = {name.lower() for name in ((user or {}).get("attributes") or {})}
-        has = {a.name.lower() for a in target.attributes}
-        kept["new_attributes"] += [{"class": target.name, **spec(a)}
-                                   for a in sort_by_timestamp(cls.attributes)
-                                   if a.name.lower() not in has | had]
+        user_attributes = {name.lower(): entry for name, entry in ((user or {}).get("attributes") or {}).items()}
+        has = {a.name.lower(): a for a in target.attributes}
+        for attribute in sort_by_timestamp(cls.attributes):
+            entry, current = user_attributes.get(attribute.name.lower()), has.get(attribute.name.lower())
+            if current is None and entry is None:
+                kept["new_attributes"].append({"class": target.name, **spec(attribute)})
+            elif (current is not None and isinstance(entry, dict)
+                  and bool(entry.get("optional")) == current.is_optional != attribute.is_optional):
+                kept["optionality_changes"].append(
+                    {"class": target.name, "name": current.name, "optional": attribute.is_optional})
     if isinstance(user_model.get("enumerations"), dict):
         user_enumerations = {name.lower(): entry for name, entry in user_model["enumerations"].items()}
         enumerations = {e.name.lower(): e for e in model.get_enumerations()}
         for enumeration in sorted(stored.get_enumerations(), key=lambda e: e.name):
             target = enumerations.get(enumeration.name.lower())
             if target is None:
+                if enumeration.name.lower() not in user_enumerations:
+                    kept["new_enumerations"].append({"name": enumeration.name, "literals": [
+                        lit.name for lit in sort_by_timestamp(enumeration.literals)]})
                 continue
             had = {str(name).lower() for name in
                    (user_enumerations.get(enumeration.name.lower()) or {}).get("literals") or ()}
@@ -206,20 +262,26 @@ def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
                         if lit.name.lower() not in has | had]
             if literals:
                 kept["new_literals"].append({"enumeration": target.name, "literals": literals})
+    if isinstance(user_model.get("associations"), dict):
+        user_associations = {name.lower() for name in user_model["associations"]}
+        present = {a.name.lower() for a in model.associations}
+        for association in sorted(stored.associations, key=lambda a: a.name):
+            if len(association.ends) == 2 and association.name.lower() not in user_associations | present:
+                kept["new_associations"].append(_association_spec(association, renames))
     return kept
 
 
 def _element_ids(model) -> set[str]:
-    """The editor ids of ``model``'s classes, attributes, enumerations and literals."""
-    elements = [*model.get_classes(), *model.get_enumerations()]
+    """The editor ids of ``model``'s classes, attributes, enumerations, literals and associations."""
+    elements = [*model.get_classes(), *model.get_enumerations(), *model.associations]
     elements += [a for cls in model.get_classes() for a in cls.attributes]
     elements += [lit for enumeration in model.get_enumerations() for lit in enumeration.literals]
     return {element.id for element in elements if getattr(element, "id", None)}
 
 
 def _earlier_sync_ids(stored, user_model: dict) -> set[str]:
-    """The editor ids of the classes, attributes and literals of ``stored`` that ``user_model`` lacks
-    (what earlier runs' model sync added, see ``earlier_sync_elements``)."""
+    """The editor ids of the classes, attributes, enumerations, literals and associations of ``stored``
+    that ``user_model`` lacks (what earlier runs' model sync added, see ``earlier_sync_elements``)."""
     user_classes = {name.lower(): entry for name, entry in (user_model.get("classes") or {}).items()}
     enumerations = user_model.get("enumerations")
     user_enumerations = {name.lower(): entry for name, entry in
@@ -236,6 +298,11 @@ def _earlier_sync_ids(stored, user_model: dict) -> set[str]:
         if user is not None:
             had = {str(name).lower() for name in user.get("literals") or ()}
             added += [lit for lit in enumeration.literals if lit.name.lower() not in had]
+        elif isinstance(enumerations, dict):
+            added.append(enumeration)
+    if isinstance(user_model.get("associations"), dict):
+        user_associations = {name.lower() for name in user_model["associations"]}
+        added += [a for a in stored.associations if a.name.lower() not in user_associations]
     return {element.id for element in added if getattr(element, "id", None)}
 
 
@@ -404,7 +471,7 @@ class ModifyRunMixin:
         if notes:
             self._inventory = f"{self._inventory}\n\n{notes}"
         model_note = self._render_model_change()
-        regeneration_note = self._regeneration.note() if self._regeneration else ""
+        regeneration_note = self._regeneration_note()
         if model_note:
             self._inventory = (
                 f"{self._inventory}\n\n## Model change since the last run\n{model_note}")
@@ -521,7 +588,7 @@ class ModifyRunMixin:
         # The model change leads the issues, after the reported failure's
         # headline in a fix run. A resume has no regeneration note: the
         # restored inventory carries it.
-        regeneration_note = self._regeneration.note() if self._regeneration else ""
+        regeneration_note = self._regeneration_note()
         leading = [note for note in (self._render_model_change(), regeneration_note) if note]
         if leading and fix_seed_issues:
             leading = fix_seed_issues[:1] + leading
@@ -822,6 +889,62 @@ class ModifyRunMixin:
             + ". Update the code (generated and hand-written files) to this model "
             "change. The new model wins: do not bring back removed or renamed elements."
         )
+
+    def _regeneration_note(self) -> str:
+        """The agent's view of this run's regeneration (none on a resume, whose restored inventory
+        carries it): what model sync put in the class model, whose code regeneration wrote, then the
+        regeneration's own note of the files."""
+        if not self._regeneration:
+            return ""
+        return "\n".join(note for note in (self._model_sync_note(), self._regeneration.note()) if note)
+
+    def _model_sync_note(self) -> str:
+        """Each element model sync added or changed (``model_sync``), with its flags, literals or ends,
+        and that its generated code is written: on the live CRM chains the agent rewrote by hand the
+        foreign keys, Create fields and router lines regeneration had just written for them."""
+        sync = self._model_sync if self._model_sync.get("status") == "synced" else {}
+        model, items, derived = self.domain_model, [], False
+
+        def attribute(name: str):
+            cls_name, _, attr_name = name.partition(".")
+            cls = model.get_class_by_name(cls_name)
+            return next((a for a in cls.attributes if a.name == attr_name), None) if cls else None
+
+        for name in sync.get("added_enumerations") or []:
+            enumeration = model.get_type_by_name(name)
+            literals = ", ".join(lit.name for lit in sort_by_timestamp(getattr(enumeration, "literals", set())))
+            items.append(f"enumeration {name} ({literals})")
+        for name in sync.get("added_classes") or []:
+            items.append(f"class {name}")
+            cls = model.get_class_by_name(name)
+            derived |= any(a.is_derived for a in (cls.attributes if cls else ()))
+        for name in sync.get("added_attributes") or []:
+            found = attribute(name)
+            flags = [flag for flag, on in (("optional", found and found.is_optional),
+                                           ("derived", found and found.is_derived)) if on]
+            derived |= "derived" in flags
+            items.append(name + (f" ({', '.join(flags)})" if flags else ""))
+        items += sync.get("added_literals") or []
+        associations = {a.name: a for a in model.associations}
+        for name in sync.get("added_associations") or []:
+            ends = ", ".join(f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
+                             for holder, end in _association_ends(associations[name])) if name in associations else ""
+            items.append(f"association {name} ({ends})")
+        items += ["{} made {}".format(*change.rsplit(": ", 1)) for change in sync.get("changed_optionality") or []]
+        if not items:
+            return ""
+        # Where regeneration kept an edited file as it was (``to_update``), the change is the agent's.
+        regeneration, kept_as_is = self._regeneration, " where you apply the change yourself."
+        if regeneration.written or regeneration.merged or regeneration.moved:
+            written = ("BESSER regenerated their code from the model (database model, API schemas and routes, in "
+                       "the files below): do not write it again"
+                       + (", except in the edited files below that were kept as they are," + kept_as_is
+                          if regeneration.to_update else "."))
+        else:
+            written = "BESSER wrote none of their code: the files below say" + kept_as_is
+        return ("Model sync added to the class model from this request: " + "; ".join(items) + ". " + written
+                + (" A derived attribute is left out of the Create schema and stored with a default; the code "
+                   "that computes its value is yours." if derived else ""))
 
     def _collect_model_conformance_issues(self) -> list[str]:
         """Phase 3: the FastAPI backend's ORM and schemas against the model change."""
@@ -1496,8 +1619,9 @@ class ModifyRunMixin:
 
         Asks the orchestrator's LLM for genuinely-new domain entities
         implied by ``instructions`` (e.g. "add authentication" → a ``User``
-        class), new attributes of existing classes and new literals of
-        existing enumerations, applies them to ``self.domain_model`` IN PLACE, and
+        class), new enumerations, new attributes (optional or derived ones too), new literals, new
+        binary associations and optionality changes of existing attributes (``_MODEL_SYNC_DELTAS``),
+        applies them to ``self.domain_model`` IN PLACE, and
         re-serialises an updated project export onto
         ``self._updated_project_export`` so the GitHub push writes
         ``buml/diagrams.json`` + ``buml/*.py`` from the UPDATED model.
@@ -1565,34 +1689,47 @@ class ModifyRunMixin:
             self._model_sync = model_sync_record("failed", "serialise_failed", added_names, **left_out)
 
     def _request_model_deltas(self, instructions: str) -> dict | None:
-        """Structured LLM call returning the model elements the edit adds.
+        """Structured LLM call returning the model elements the edit adds or changes.
 
         Uses the same forced-tool structured-prediction infra as
-        ``_select_generator_structured``. Returns ``{"new_classes": [{"name",
-        "attributes": [{"name", "type"}]}], "new_attributes": [{"class", "name",
-        "type"}], "new_literals": [{"enumeration", "literals": [str]}]}`` (each list
-        possibly empty), or None when the answer called no tool.
+        ``_select_generator_structured``. Returns each list of ``_MODEL_SYNC_DELTAS`` (possibly empty):
+        ``new_enumerations`` ``[{"name", "literals": [str]}]``, ``new_classes`` ``[{"name", "attributes":
+        [attribute]}]``, ``new_attributes`` ``[{"class", **attribute}]`` (an attribute: ``{"name", "type",
+        "optional"?, "derived"?}``), ``new_literals`` ``[{"enumeration", "literals": [str]}]``,
+        ``new_associations`` ``[{"ends": [{"class", "name", "multiplicity", "navigable"?}] * 2}]`` and
+        ``optionality_changes`` ``[{"class", "name", "optional"}]``; or None when the answer called no tool.
         """
+        string, boolean = {"type": "string"}, {"type": "boolean"}
+        names = {"type": "array", "items": string}
         attribute = {
             "type": "object",
-            "properties": {"name": {"type": "string"}, "type": {"type": "string"}},
+            "properties": {"name": string, "type": string, "optional": boolean, "derived": boolean},
             "required": ["name", "type"],
         }
+        end = {"type": "object",
+               "properties": {"class": string, "name": string, "multiplicity": string, "navigable": boolean},
+               "required": ["class", "name", "multiplicity"]}
         delta_tool = {
             "name": "derive_model_deltas",
             "description": (
-                "Report the elements the underlying data MODEL should gain "
-                "because of a modification request."
+                "Report the elements the underlying data MODEL should gain, and the existing attributes "
+                "whose optionality changes, because of a modification request."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
+                    "new_enumerations": {
+                        "type": "array",
+                        "description": "NEW enumerations, each with all its literals.",
+                        "items": {"type": "object", "properties": {"name": string, "literals": names},
+                                  "required": ["name", "literals"]},
+                    },
                     "new_classes": {
                         "type": "array",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "name": {"type": "string"},
+                                "name": string,
                                 "attributes": {"type": "array", "items": attribute},
                             },
                             "required": ["name"],
@@ -1601,7 +1738,7 @@ class ModifyRunMixin:
                     "new_attributes": {
                         "type": "array",
                         "description": "New attributes of EXISTING classes.",
-                        "items": {**attribute, "properties": {"class": {"type": "string"}, **attribute["properties"]},
+                        "items": {**attribute, "properties": {"class": string, **attribute["properties"]},
                                   "required": ["class", "name", "type"]},
                     },
                     "new_literals": {
@@ -1609,13 +1746,25 @@ class ModifyRunMixin:
                         "description": "New values of EXISTING enumerations.",
                         "items": {
                             "type": "object",
-                            "properties": {"enumeration": {"type": "string"},
-                                           "literals": {"type": "array", "items": {"type": "string"}}},
+                            "properties": {"enumeration": string, "literals": names},
                             "required": ["enumeration", "literals"],
                         },
                     },
+                    "new_associations": {
+                        "type": "array",
+                        "description": "New links between two classes, each with exactly two ends.",
+                        "items": {"type": "object", "properties": {"ends": {"type": "array", "items": end}},
+                                  "required": ["ends"]},
+                    },
+                    "optionality_changes": {
+                        "type": "array",
+                        "description": "EXISTING attributes that become optional (true) or required (false).",
+                        "items": {"type": "object",
+                                  "properties": {"class": string, "name": string, "optional": boolean},
+                                  "required": ["class", "name", "optional"]},
+                    },
                 },
-                "required": ["new_classes", "new_attributes", "new_literals"],
+                "required": list(_MODEL_SYNC_DELTAS),
             },
         }
         prompt = (
@@ -1623,21 +1772,41 @@ class ModifyRunMixin:
             f"'{latest_user_message(instructions)}'\n\n"
             f"The conversation so far (context only):\n\n{user_request(instructions)}\n\n"
             f"The app's current domain model:\n{self._model_sync_outline()}\n\n"
-            "Report ONLY what the MODEL must gain because of this change. The model above is what "
+            "Report ONLY what the MODEL must gain or change because of this change. The model above is what "
             "the app already holds: a concept it holds as a class, an attribute or an enumeration is "
             "NOT new, whatever name the request gives it; extend it below or leave it out.\n"
+            "- new_enumerations: NEW fixed sets of named values, each with every literal the conversation "
+            "names (a priority that is LOW, MEDIUM or HIGH). An enumeration the model holds gets "
+            "new_literals instead.\n"
             "- new_classes: genuinely NEW domain entities, e.g. adding authentication "
             "implies a User/Account entity with username/password/role. Do NOT repeat "
             "classes that already exist, and a fixed set of named values is an enumeration's "
-            "literals, never a class (a new enumeration is not yours to add: leave it out).\n"
+            "literals, never a class. Their attributes are written as in new_attributes.\n"
             "- new_attributes: new attributes of EXISTING classes. type is one of str, int, "
-            "float, bool, date, datetime, time, or the name of an existing enumeration; leave "
-            "out a field of any other type (a link to a class is an association, not an attribute).\n"
+            "float, bool, date, datetime, time, or the name of an enumeration of the model or of "
+            "new_enumerations; leave out a field of any other type (a link to a class is an association). "
+            "Set optional true when the conversation says a record may lack the value; set derived true "
+            "when the server computes it and clients never send it.\n"
             "- new_literals: new values of EXISTING enumerations, only values the conversation "
             "names; never invent one to reach a count.\n"
+            "- new_associations: new links between two classes of the model or of new_classes, each with "
+            "exactly two ends. An end {class, name, multiplicity} says that each object of class reaches "
+            "the class of the other end through name, and how many of them: 1, 0..1, 0..* or 1..*. "
+            "\"a deal line belongs to exactly one deal (lineDeal); a deal has many lines\" is the ends "
+            "{DealLine, lineDeal, 1} and {Deal, lines, 0..*}. Set navigable false on an end only when "
+            "the conversation says that class must not reach the other.\n"
+            "- optionality_changes: EXISTING attributes that become optional (optional true) or required "
+            "(optional false). Only optionality: a type change, a rename or a removal is not yours, leave "
+            "it out.\n"
+            "Every name must be one the conversation uses (a class, an attribute, an enumeration, a "
+            "literal, an association end); never invent one. Only where it gives none: name a new "
+            "enumeration after its class and attribute (DealPriority for Deal.priority), and an end after "
+            "the word the conversation uses for it (\"a deal has many lines\": lines). Model sync only adds "
+            "and changes "
+            "optionality: never remove or rename an element, and never repeat one the model holds.\n"
             "Leave every list EMPTY if the change is purely code-level (styling, "
-            "responsiveness, routing, copy, config, performance) or asks for what the model "
-            "already holds. Empty lists are the common, expected answer."
+            "responsiveness, routing, copy, config, performance, a rule or a computation) or asks for "
+            "what the model already holds. Empty lists are the common, expected answer."
         )
         planning_model = getattr(self.client, "planning_model", None)
         # The user's key may not reach the planning model: retry on the
@@ -1670,14 +1839,23 @@ class ModifyRunMixin:
 
     def _model_sync_outline(self) -> str:
         """The class model as the model-sync prompt lists it: each class with its typed attributes
-        (so an attribute holding an enumeration is visible), each enumeration with its literals."""
+        (so an attribute holding an enumeration is visible) and their optional and derived flags, each
+        enumeration with its literals, each association with its ends (``Holder.end [multiplicity]``)."""
+        def attribute(a) -> str:
+            flags = [flag for flag, on in (("optional", a.is_optional), ("derived", a.is_derived)) if on]
+            return f"{a.name}: {a.type.name}" + (f" ({', '.join(flags)})" if flags else "")
+
         classes = sorted(self.domain_model.get_classes(), key=lambda c: c.name)
         enumerations = sorted(self.domain_model.get_enumerations(), key=lambda e: e.name)
         lines = [f"- class {c.name}: "
-                 + (', '.join(sorted(f"{a.name}: {a.type.name}" for a in c.attributes)) or '(no attributes)')
+                 + (', '.join(sorted(attribute(a) for a in c.attributes)) or '(no attributes)')
                  for c in classes]
         lines += [f"- enumeration {e.name}: {', '.join(sorted(lit.name for lit in e.literals))}"
                   for e in enumerations]
+        lines += [f"- association {a.name}: " + ", ".join(
+                      f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
+                      for holder, end in _association_ends(a))
+                  for a in sorted(self.domain_model.associations, key=lambda a: a.name) if len(a.ends) == 2]
         return "\n".join(lines) or "(no classes)"
 
     def _model_deltas_call(self, prompt: str, tool: dict, model_override: str | None) -> dict:
@@ -1699,17 +1877,91 @@ class ModifyRunMixin:
                            "tool_choice auto")
             return self.client.chat(**call)
 
+    def _attribute_flags(self, spec: dict, element: str) -> dict | None:
+        """``is_optional`` and ``is_derived`` of an attribute model sync adds, from the answer's
+        ``optional`` and ``derived`` (False when absent); None, and ``element`` left out, when either is
+        not a boolean."""
+        flags = {}
+        for key, flag in (("optional", "is_optional"), ("derived", "is_derived")):
+            value = spec.get(key, False)
+            if not isinstance(value, bool):
+                self._leave_out(element, f"its {key} flag is not true or false")
+                return None
+            flags[flag] = value
+        return flags
+
+    def _new_property(self, owner: str, spec: dict):
+        """The ``Property`` of an attribute model sync adds to ``owner`` (``{"name", "type", "optional"?,
+        "derived"?}``), or None when it leaves it out: a name ``model_names`` refuses, a type
+        ``_sync_attribute_type`` cannot hold or a flag that is no boolean."""
+        from besser.BUML.metamodel.structural import Property
+
+        name = spec.get("name")
+        if self._refuses_model_name(name, owner):
+            return None
+        prop_type = self._sync_attribute_type(spec.get("type"))
+        if prop_type is None:
+            self._leave_out(f"{owner}.{name}", _type_not_held(spec.get("type")))
+            return None
+        flags = self._attribute_flags(spec, f"{owner}.{name}")
+        return None if flags is None else Property(name=name, type=prop_type, **flags)
+
+    def _apply_new_enumerations(self, specs: list) -> list[str]:
+        """Add each ``{"name", "literals"}`` as a new enumeration, its literals in the answer's order;
+        the name of each added. One whose name ``model_names`` refuses or a type of the model already has
+        (ignoring case), or with no literals, is left out (``_leave_out``), and so is the whole
+        enumeration when one literal is refused or repeats another ignoring case (part of a set of
+        values is a wrong set). The literal order is kept as the editor keeps it (``_ordered_literals``),
+        so the export lists the literals as the generators do (by creation)."""
+        from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
+
+        added = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            name, literals = spec.get("name"), spec.get("literals")
+            if self._refuses_model_name(name):
+                continue
+            if name.lower() in {t.name.lower() for t in self.domain_model.types}:
+                self._leave_out(name, "the model already has a type of that name")
+                continue
+            if not isinstance(literals, list) or not literals:
+                self._leave_out(name, "it has no literals")
+                continue
+            reasons = [(literal, model_name_refusal(literal)) for literal in literals]
+            refused = next(((literal, reason) for literal, reason in reasons if reason), None)
+            if refused is not None:
+                self._leave_out(name, f"its literal {str(refused[0])[:_LEFT_OUT_TYPE_CHARS]!r} is {refused[1]}")
+                continue
+            repeated = next((b for i, b in enumerate(literals) if b.lower() in {a.lower() for a in literals[:i]}),
+                            None)
+            if repeated is not None:
+                self._leave_out(name, f"its literal {repeated!r} repeats another")
+                continue
+            try:
+                enumeration = Enumeration(name=name)
+                ordered = [EnumerationLiteral(name=literal) for literal in literals]
+                for literal in ordered:
+                    enumeration.add_literal(literal)
+                enumeration._ordered_literals = ordered
+                self.domain_model.add_type(enumeration)
+            except Exception:
+                logger.debug("modify: skipped invalid enumeration %r", name, exc_info=True)
+                self._leave_out(name, _METAMODEL_REFUSED)
+                continue
+            added.append(name)
+        return added
+
     def _apply_new_classes(self, new_classes: list[dict]) -> int:
         """Apply ``new_classes`` to ``self.domain_model`` in place.
 
         Returns the number of classes actually added. Duplicates (name
         collides with an existing type, ignoring case: the generated app
         names tables, routes and files by the lower-cased name) and names
-        ``model_names`` refuses are left out (``_leave_out``), as is an attribute whose type is no
-        primitive or enumeration of the model (``_sync_attribute_type``); the model set setter also
-        raises on duplicates, which the per-class try/except absorbs.
+        ``model_names`` refuses are left out (``_leave_out``), as is an attribute ``_new_property``
+        refuses; the model set setter also raises on duplicates, which the per-class try/except absorbs.
         """
-        from besser.BUML.metamodel.structural import Class, Property
+        from besser.BUML.metamodel.structural import Class
 
         # Existing type names (classes + enums + primitives), lower-cased.
         existing_type_names = {t.name.lower() for t in self.domain_model.types}
@@ -1728,20 +1980,14 @@ class ModifyRunMixin:
                 for attr in spec.get("attributes") or []:
                     if not isinstance(attr, dict):
                         continue
-                    attr_name = attr.get("name")
-                    if self._refuses_model_name(attr_name, name):
-                        continue
-                    prop_type = self._sync_attribute_type(attr.get("type"))
-                    if prop_type is None:
-                        self._leave_out(f"{name}.{attr_name}", _type_not_held(attr.get("type")))
+                    prop = self._new_property(name, attr)
+                    if prop is None:
                         continue
                     try:
-                        new_cls.add_attribute(
-                            Property(name=attr_name, type=prop_type)
-                        )
+                        new_cls.add_attribute(prop)
                     except Exception:
                         # Duplicate attribute name, etc. — skip that attr.
-                        self._leave_out(f"{name}.{attr_name}", _METAMODEL_REFUSED)
+                        self._leave_out(f"{name}.{attr.get('name')}", _METAMODEL_REFUSED)
                         continue
                 self.domain_model.add_type(new_cls)
             except Exception:
@@ -1755,27 +2001,38 @@ class ModifyRunMixin:
         return added
 
     def _apply_model_deltas(self, deltas: dict) -> dict[str, list[str]]:
-        """Apply a model-sync answer to ``self.domain_model`` in place; the names added, by the
-        recipe key of ``model_sync``. Classes go first, so an attribute may name a new class. What it
-        leaves out is in ``self._model_sync_left_out``."""
+        """Apply a model-sync answer to ``self.domain_model`` in place; the names added or changed, by the
+        recipe key of ``model_sync``. Enumerations go first, so an attribute may be typed by one, and
+        classes before attributes and associations, which may name them. What it leaves out is in
+        ``self._model_sync_left_out``."""
         self._model_sync_left_out: list[dict] = []
         before = {c.name for c in self.domain_model.get_classes()}
+        enumerations = self._apply_new_enumerations(deltas.get("new_enumerations") or [])
         self._apply_new_classes(deltas.get("new_classes") or [])
         return {
+            "added_enumerations": enumerations,
             "added_classes": sorted({c.name for c in self.domain_model.get_classes()} - before),
             "added_attributes": self._apply_new_attributes(deltas.get("new_attributes") or []),
             "added_literals": self._apply_new_literals(deltas.get("new_literals") or []),
+            "added_associations": self._apply_new_associations(deltas.get("new_associations") or []),
+            "changed_optionality": self._apply_optionality_changes(deltas.get("optionality_changes") or []),
         }
 
-    def _apply_new_attributes(self, specs: list) -> list[str]:
-        """Add each ``{"class", "name", "type"}`` to its existing class; ``Class.attribute`` of each
-        added. One naming no class, a name ``model_names`` refuses, ``id`` (the generated primary key) or a
-        name that the class, a parent or a child already holds as an attribute or an association end,
-        ignoring case (one table, one column), is skipped. ``type`` names a primitive or an enumeration;
-        any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``.
-        Each skipped one is left out (``_leave_out``)."""
-        from besser.BUML.metamodel.structural import Property
+    @staticmethod
+    def _names_taken(cls) -> set[str]:
+        """What a new attribute or association end of ``cls`` may not be named, lower-cased: ``id`` (the
+        generated primary key) and every attribute and association end the class, a parent or a child
+        holds (one table, one column)."""
+        related = {cls} | cls.all_parents() | cls.all_specializations()
+        return {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
 
+    def _apply_new_attributes(self, specs: list) -> list[str]:
+        """Add each ``{"class", "name", "type", "optional"?, "derived"?}`` to its existing class;
+        ``Class.attribute`` of each added. One naming no class, or a name ``_names_taken`` holds (an
+        attribute the class itself has: model sync never changes its type or name), is skipped, and so is
+        one ``_new_property`` refuses (a name ``model_names`` refuses, a type that is no primitive or
+        enumeration, never made a ``str``, a flag that is no boolean). Each skipped one is left out
+        (``_leave_out``)."""
         added = []
         for spec in specs:
             if not isinstance(spec, dict):
@@ -1787,18 +2044,18 @@ class ModifyRunMixin:
                 continue
             if self._refuses_model_name(name, cls.name):
                 continue
-            related = {cls} | cls.all_parents() | cls.all_specializations()
-            taken = {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
-            if name.lower() in taken:
-                self._leave_out(f"{cls.name}.{name}",
-                                "the generated id, the class, a parent or a child already holds that name")
+            if name in {a.name for a in cls.attributes}:
+                self._leave_out(f"{cls.name}.{name}", "the class already has that attribute; model sync changes "
+                                                       "only its optionality, never its type or name")
                 continue
-            prop_type = self._sync_attribute_type(spec.get("type"))
-            if prop_type is None:
-                self._leave_out(f"{cls.name}.{name}", _type_not_held(spec.get("type")))
+            if name.lower() in self._names_taken(cls):
+                self._leave_out(f"{cls.name}.{name}", _NAME_TAKEN)
+                continue
+            prop = self._new_property(cls.name, spec)
+            if prop is None:
                 continue
             try:
-                cls.add_attribute(Property(name=name, type=prop_type))
+                cls.add_attribute(prop)
             except Exception:
                 logger.debug("modify: skipped invalid model delta %s.%r", cls.name, name, exc_info=True)
                 self._leave_out(f"{cls.name}.{name}", _METAMODEL_REFUSED)
@@ -1835,6 +2092,162 @@ class ModifyRunMixin:
                     continue
                 added.append(f"{enumeration.name}.{name}")
         return added
+
+    def _association_ends_or_refusal(self, ends) -> tuple[list[tuple], str | None]:
+        """The ends of a ``new_associations`` entry as ``(holder class, name, Multiplicity, navigable)``,
+        or why model sync leaves the association out: not two ends, a class the model lacks, a name
+        ``model_names`` refuses or ``_names_taken`` holds on the class that reaches it, an end whose key
+        column (``<name>_id``, which the ORM generator writes) is an attribute of that class, a
+        multiplicity ``_multiplicity`` refuses, a navigable flag that is no boolean, a mandatory end that
+        is not navigable (the generator gives it no Create field: a key column no create can fill), two
+        ends of one name, no navigable end, two mandatory ends (neither record could be created first),
+        or a mandatory end closing a cycle of mandatory links (``_mandatory_cycle``)."""
+        if not (isinstance(ends, list) and len(ends) == 2 and all(isinstance(end, dict) for end in ends)):
+            return [], "an association has exactly two ends"
+        parts = []
+        for end in ends:
+            holder, name = self.domain_model.get_class_by_name(end.get("class")), end.get("name")
+            if holder is None:
+                return [], f"the model has no class {str(end.get('class'))[:_LEFT_OUT_TYPE_CHARS]!r}"
+            label = f"{holder.name}.{str(name)[:_LEFT_OUT_TYPE_CHARS]}"
+            refusal = model_name_refusal(name)
+            if refusal:
+                return [], f"{label}: {refusal}"
+            if name.lower() in self._names_taken(holder):
+                return [], f"{label}: {_NAME_TAKEN}"
+            if f"{name}_id".lower() in {a.name.lower() for a in holder.all_attributes()}:
+                return [], f"{label}: its key column {name}_id is an attribute of the class"
+            multiplicity = _multiplicity(end.get("multiplicity"))
+            if multiplicity is None:
+                return [], (f"{label}: multiplicity {str(end.get('multiplicity'))[:_LEFT_OUT_TYPE_CHARS]!r} is "
+                            "not 1, 0..1, 0..*, 1..* or n..m with 0 <= n <= m and m > 0"
+                            if isinstance(end.get("multiplicity"), str) else
+                            f"{label}: multiplicity {end.get('multiplicity')!r} is no text")
+            navigable = end.get("navigable", True)
+            if not isinstance(navigable, bool):
+                return [], f"{label}: its navigable flag is not true or false"
+            if multiplicity.min >= 1 and not navigable:
+                return [], f"{label}: a mandatory end must be navigable, or no create could set it"
+            parts.append((holder, name, multiplicity, navigable))
+        (_, first, low, ahead), (_, second, high, back) = parts
+        if first.lower() == second.lower():
+            return [], f"both ends are named {first.lower()!r}"
+        if not (ahead or back):
+            return [], "neither end is navigable"
+        if low.min >= 1 and high.min >= 1:
+            return [], "both ends are mandatory, so neither record could be created first"
+        cycle = self._mandatory_cycle(parts)
+        if cycle:
+            return [], f"a {cycle} could never be created first: its mandatory links lead back to {cycle}"
+        return parts, None
+
+    def _mandatory_cycle(self, parts: list[tuple]) -> str | None:
+        """The class whose records the new association's ends ``parts`` would make impossible to create
+        first, or None. A mandatory end (minimum 1 or more) of class A reaching B means a new A needs an
+        existing B (the generated Create schema requires the link); a cycle of such links through the
+        model's binary associations and the new ends, a mandatory self link included, means no record of
+        the cycle can be the first (CRM-shaped probe: ``Contact.mentor [1]`` made every Contact create
+        fail)."""
+        needs: dict[str, set[str]] = {}
+        for association in self.domain_model.associations:
+            if len(association.ends) == 2:
+                for holder, end in _association_ends(association):
+                    if end.multiplicity.min >= 1:
+                        needs.setdefault(holder, set()).add(end.type.name)
+        new = [(holder.name, other.name) for (holder, _, multiplicity, _), (other, *_) in zip(parts, parts[::-1])
+               if multiplicity.min >= 1]
+        for holder, other in new:
+            needs.setdefault(holder, set()).add(other)
+        for holder, other in new:
+            seen, stack = set(), [other]
+            while stack:
+                current = stack.pop()
+                if current == holder:
+                    return holder
+                if current not in seen:
+                    seen.add(current)
+                    stack.extend(needs.get(current, ()))
+        return None
+
+    def _association_name(self, spec: dict, holders: list) -> str | None:
+        """The new association's name: ``spec["name"]`` when given (an association kept from an earlier
+        run, see ``earlier_sync_elements``; the LLM's schema has no name), else
+        ``<FirstHolder>_<SecondHolder>`` as the editor names an unnamed one, numbered (``_1``, ...) when a
+        type or an association already has it, ignoring case. None when a given name is refused or taken."""
+        taken = {t.name.lower() for t in self.domain_model.types} | {
+            a.name.lower() for a in self.domain_model.associations}
+        if "name" in spec:
+            name = spec["name"]
+            return None if model_name_refusal(name) or name.lower() in taken else name
+        base = name = f"{holders[0].name}_{holders[1].name}"
+        counter = 0
+        while name.lower() in taken:
+            counter += 1
+            name = f"{base}_{counter}"
+        return None if model_name_refusal(name) else name
+
+    def _apply_new_associations(self, specs: list) -> list[str]:
+        """Add each ``{"ends": [end, end]}`` as a binary association; its name (``_association_name``) for
+        each added. An end ``{"class", "name", "multiplicity", "navigable"?}`` says that each object of
+        ``class`` reaches the class of the other end through ``name``, ``multiplicity`` of them; it becomes
+        the B-UML end typed by the other end's class. One ``_association_ends_or_refusal`` refuses, or
+        whose name is refused, is left out (``_leave_out``) whole."""
+        from besser.BUML.metamodel.structural import BinaryAssociation, Property
+
+        added = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            ends = spec.get("ends")
+            label = " - ".join(f"{end.get('class')}.{end.get('name')}" for end in ends
+                               if isinstance(end, dict)) if isinstance(ends, list) else "an association"
+            parts, refusal = self._association_ends_or_refusal(ends)
+            name = self._association_name(spec, [holder for holder, *_ in parts]) if parts else None
+            if refusal or name is None:
+                self._leave_out(label, refusal or "its name is refused or taken")
+                continue
+            association = None
+            try:
+                properties = [Property(name=end, type=other, multiplicity=multiplicity, is_navigable=navigable)
+                              for (_, end, multiplicity, navigable), (other, *_) in zip(parts, parts[::-1])]
+                association = BinaryAssociation(name=name, ends=set(properties))
+                self.domain_model.add_association(association)
+            except Exception:
+                logger.debug("modify: skipped invalid association %s", label, exc_info=True)
+                if association is not None:  # the ends setter registered it with both classes
+                    for holder, *_ in parts:
+                        holder.associations.discard(association)
+                self._leave_out(label, _METAMODEL_REFUSED)
+                continue
+            added.append(name)
+        return added
+
+    def _apply_optionality_changes(self, specs: list) -> list[str]:
+        """Make each ``{"class", "name", "optional"}`` attribute of an existing class optional or required;
+        ``Class.attribute: optional`` (or ``required``) of each changed. One naming no class or no
+        attribute of the class itself, whose ``optional`` is no boolean, that already is so, or the
+        class's identifier made optional, is left out (``_leave_out``). Only optionality: model sync never
+        changes an attribute's type or name."""
+        changed = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            cls, name, optional = (self.domain_model.get_class_by_name(spec.get("class")), spec.get("name"),
+                                   spec.get("optional"))
+            element = f"{spec.get('class')}.{name}"
+            attribute = next((a for a in cls.attributes if a.name == name), None) if cls else None
+            reason = ("the model has no such class" if cls is None
+                      else "the class has no such attribute" if attribute is None
+                      else "its optional flag is not true or false" if not isinstance(optional, bool)
+                      else f"it is {'optional' if optional else 'required'} already"
+                      if attribute.is_optional == optional
+                      else "it is the class's identifier, never optional" if attribute.is_id else None)
+            if reason:
+                self._leave_out(element, reason)
+                continue
+            attribute.is_optional = optional
+            changed.append(f"{cls.name}.{name}: {'optional' if optional else 'required'}")
+        return changed
 
     def _build_updated_project_export(self, updated_class_json: dict):
         """Slot ``updated_class_json`` into a copy of the run's export.

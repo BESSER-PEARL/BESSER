@@ -475,7 +475,7 @@ def test_a_modify_step_that_ran_as_a_create_run_is_recorded_as_one_and_ends_the_
 
 def test_a_scoring_failure_keeps_the_row_and_the_chain_and_no_row_or_kept_file_holds_the_key(tmp_path_factory):
     """Step 0's scoring raises; step 1's app echoes the key in a failure message."""
-    def acceptance(benchmark, workspace, intent_number):
+    def acceptance(benchmark, workspace, intent_number, ui_kit=None):
         if intent_number == 0:
             raise RuntimeError("port in use")
         return {"tests": {"test_echo": {"status": "failed", "reason": f"server said {SECRET}"}}}
@@ -492,7 +492,7 @@ def test_a_scoring_failure_keeps_the_row_and_the_chain_and_no_row_or_kept_file_h
 
 
 def test_a_run_interrupted_while_it_is_scored_still_writes_its_row(tmp_path_factory):
-    def acceptance(benchmark, workspace, intent_number):
+    def acceptance(benchmark, workspace, intent_number, ui_kit=None):
         raise KeyboardInterrupt
 
     session = _session(tmp_path_factory, "--max-usd-per-run", "0.30", "--max-usd-total", "5.50",
@@ -525,3 +525,389 @@ def test_a_junit_report_reads_as_passed_failed_and_not_run():
         "test_ok": {"status": "passed"}, "test_bad": {"status": "failed", "reason": "assert 1 == 2"},
         "test_setup": {"status": "failed", "reason": "fixture company failed"},
         "test_ui": {"status": "not-run", "reason": "it needs the frontend"}}
+
+
+# ----------------------------------------------------------------------------------------------
+# --score-ui: the browser half, with a stand-in npm, vite and browser (no network, no node needed)
+# ----------------------------------------------------------------------------------------------
+
+UI_CONFTEST = '''
+import os
+import urllib.request
+
+import pytest
+
+INTENT = int(os.environ["INTENT"])
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "intent(n): check introduced by intent n")
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        mark = item.get_closest_marker("intent")
+        if mark and mark.args[0] > INTENT:
+            item.add_marker(pytest.mark.skip(reason=f"intent {mark.args[0]} not played yet"))
+
+
+@pytest.fixture(scope="session")
+def ui():
+    with urllib.request.urlopen(os.environ["UI_URL"] + "/pipeline", timeout=10) as response:
+        return response.read().decode()
+'''
+UI_ACCEPTANCE = '''
+import pytest
+
+intent = pytest.mark.intent
+
+
+@intent(0)
+def test_plain():
+    pass
+
+
+@intent(0)
+def test_screens(ui):
+    assert "CRM screens" in ui
+
+
+@intent(1)
+def test_priority_column(ui):
+    assert "priority" in ui, "no priority column"
+'''
+# The stand-in vite: serves one page naming the backend it was pointed at (VITE_API_URL) on --port.
+FAKE_VITE = '''
+import http.server, os, sys
+port = int(sys.argv[sys.argv.index("--port") + 1])
+page = ("<html><body>CRM screens api=" + os.environ.get("VITE_API_URL", "none") + "</body></html>").encode()
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(page)
+
+    def log_message(self, *args):
+        pass
+
+http.server.HTTPServer(("127.0.0.1", port), Page).serve_forever()
+'''
+FAKE_NPM = '''
+import json, os, pathlib, sys, time
+with open({log!r}, "a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd()}}) + "\\n")
+mode = {mode!r}
+if mode == "fail":
+    print("npm ERR! code ERESOLVE fake conflict", file=sys.stderr)
+    sys.exit(1)
+if mode == "hang":
+    time.sleep(60)
+if mode == "bad-bytes":
+    sys.stdout.buffer.write(b"npm ERR! \\xff\\xfe not utf-8\\n")
+    sys.exit(1)
+dot_bin = pathlib.Path.cwd() / "node_modules" / ".bin"
+dot_bin.mkdir(parents=True, exist_ok=True)
+vite = dot_bin / "vite"
+vite.write_text("#!" + sys.executable + "\\n" + ({vite!r} if mode != "vite-exits" else
+                "import sys; print('vite: bad config', file=sys.stderr); sys.exit(1)"))
+vite.chmod(0o755)
+'''
+API_URL = "http://127.0.0.1:5"
+
+
+def ui_benchmark(root):
+    stand_in_benchmark(root)
+    (root / "acceptance" / "conftest.py").write_text(textwrap.dedent(UI_CONFTEST), encoding="utf-8")
+    (root / "acceptance" / "test_acceptance.py").write_text(textwrap.dedent(UI_ACCEPTANCE), encoding="utf-8")
+    return root
+
+
+def generated_app(root):
+    """A kept workspace with a frontend (its source only, as kept)."""
+    (root / "frontend" / "src").mkdir(parents=True)
+    (root / "frontend" / "package.json").write_text('{"name": "crm-frontend"}', encoding="utf-8")
+    (root / "frontend" / "src" / "App.tsx").write_text("export default 1\n", encoding="utf-8")
+    return root
+
+
+def ui_kit(root, with_playwright=True):
+    if with_playwright:
+        (root / "node_modules" / "playwright").mkdir(parents=True)
+        (root / "node_modules" / "playwright" / "package.json").write_text("{}", encoding="utf-8")
+    else:
+        root.mkdir(parents=True)
+    return root
+
+
+@pytest.fixture
+def ui_rig(tmp_path, monkeypatch):
+    """A stand-in npm on PATH (``mode``: ok, fail, hang, vite-exits), a backend that 'serves' at ``API_URL``, and a
+    browser check that passes. Returns ``score(mode, **kwargs)`` -> (acceptance result, npm calls)."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def served(workspace):
+        yield SimpleNamespace(base_url=API_URL), {}, None
+
+    monkeypatch.setattr(bench, "_served", served)
+    monkeypatch.setattr(bench, "_browser_error", lambda kit, url: None)
+    benchmark = ui_benchmark(tmp_path / "bench")
+
+    def score(mode="ok", intent_number=1, workspace=None, kit=None):
+        tools = tmp_path / f"bin-{mode}"
+        tools.mkdir(exist_ok=True)
+        log = tools / "npm.log"
+        npm = tools / "npm"
+        npm.write_text(f"#!{bench.sys.executable}\n" + textwrap.dedent(FAKE_NPM).format(
+            log=str(log), mode=mode, vite=textwrap.dedent(FAKE_VITE)), encoding="utf-8")
+        npm.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tools}{bench.os.pathsep}{bench.os.environ['PATH']}")
+        workspace = workspace or generated_app(tmp_path / f"ws-{bench.uuid.uuid4().hex[:6]}")
+        if kit is None:
+            kit = tmp_path / "kit" if (tmp_path / "kit").exists() else ui_kit(tmp_path / "kit")
+        result = bench.acceptance(benchmark, workspace, intent_number, ui_kit=kit)
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return result, calls
+    return score
+
+
+def test_score_ui_serves_a_scratch_copy_of_the_frontend_pointed_at_the_scored_backend(ui_rig, tmp_path):
+    workspace = generated_app(tmp_path / "ws")
+    before = _listing(workspace)
+    result, calls = ui_rig(workspace=workspace)
+    tests = result["tests"]
+    assert {name: t["status"] for name, t in tests.items()} == {
+        "test_plain": "passed", "test_screens": "passed", "test_priority_column": "failed"}
+    # A failing screen test is a failure with the test's own message, not a not-run.
+    assert "no priority column" in tests["test_priority_column"]["reason"]
+    assert "ui_error" not in result
+    # The dependencies were installed in a scratch copy (scripts off), never in the kept workspace.
+    [install] = calls
+    assert install["argv"][0] == "install" and "--ignore-scripts" in install["argv"]
+    assert bench.Path(install["cwd"]).name == "frontend" and not bench.Path(install["cwd"]).is_relative_to(workspace)
+    assert not bench.Path(install["cwd"]).exists(), "the scratch copy is removed after scoring"
+    assert _listing(workspace) == before
+
+
+def test_the_served_frontend_reads_the_scored_backend(ui_rig, monkeypatch, tmp_path):
+    """The page the stand-in vite serves names the backend URL it was given."""
+    seen = {}
+    real = bench._run_acceptance
+
+    def run_acceptance(benchmark, api_url, intent_number, ui=None):
+        import urllib.request
+        with urllib.request.urlopen(ui["url"] + "/pipeline", timeout=10) as response:
+            seen["page"] = response.read().decode()
+        return real(benchmark, api_url, intent_number, ui)
+    monkeypatch.setattr(bench, "_run_acceptance", run_acceptance)
+    ui_rig()
+    assert f"api={API_URL}" in seen["page"]
+
+
+@pytest.mark.parametrize("mode, cause", [
+    ("fail", "npm install failed"),
+    ("vite-exits", "the frontend did not serve"),
+])
+def test_a_frontend_that_cannot_be_set_up_leaves_its_ui_tests_not_run(ui_rig, mode, cause):
+    started = bench.time.monotonic()
+    result, _ = ui_rig(mode)
+    seconds = bench.time.monotonic() - started
+    tests = result["tests"]
+    assert tests["test_plain"]["status"] == "passed"
+    for name in ("test_screens", "test_priority_column"):
+        assert tests[name]["status"] == "not-run", tests[name]
+        assert cause in tests[name]["reason"]
+    assert cause in result["ui_error"]
+    if mode == "fail":
+        assert "ERESOLVE" in result["ui_error"]
+    if mode == "vite-exits":
+        # Seen as exited at once, not after waiting out UI_BOOT_TIMEOUT_SECONDS for a port nothing will open.
+        assert "bad config" in result["ui_error"] and "it exited" in result["ui_error"]
+        assert seconds < bench.UI_BOOT_TIMEOUT_SECONDS / 2, seconds
+
+
+def test_an_npm_install_that_hangs_is_bounded_and_not_run(ui_rig, monkeypatch):
+    monkeypatch.setattr(bench, "NPM_INSTALL_TIMEOUT_SECONDS", 1)
+    started = bench.time.monotonic()
+    result, _ = ui_rig("hang")
+    assert bench.time.monotonic() - started < 30
+    assert {t["status"] for name, t in result["tests"].items() if name != "test_plain"} == {"not-run"}
+    assert "over 1 s" in result["ui_error"]
+
+
+def test_no_npm_no_frontend_or_no_browser_leave_the_ui_tests_not_run(ui_rig, monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, "NPM", "npm-that-is-not-installed")
+    result, _ = ui_rig()
+    assert "npm-that-is-not-installed not found" in result["ui_error"]
+    monkeypatch.setattr(bench, "NPM", "npm")
+    (tmp_path / "bare").mkdir()
+    result, _ = ui_rig(workspace=tmp_path / "bare")
+    assert "no frontend/package.json" in result["ui_error"]
+    monkeypatch.setattr(bench, "_browser_error", lambda kit, url: "browserType.launch: Executable doesn't exist")
+    result, _ = ui_rig()
+    assert "no browser: browserType.launch: Executable doesn't exist" in result["ui_error"]
+    for name in ("test_screens", "test_priority_column"):
+        assert result["tests"][name] == {"status": "not-run", "reason": result["ui_error"]}
+
+
+def test_a_kit_without_playwright_gets_it_from_npm_and_a_failed_install_is_not_run(ui_rig, tmp_path):
+    kit = ui_kit(tmp_path / "kit", with_playwright=False)
+    result, calls = ui_rig("fail", kit=kit)
+    assert calls[0]["cwd"] == str(kit) and f"playwright@{bench.PLAYWRIGHT_VERSION}" in calls[0]["argv"]
+    assert "--ignore-scripts" in calls[0]["argv"]
+    assert result["ui_error"].startswith("the browser library could not be installed")
+    assert {t["status"] for name, t in result["tests"].items() if name != "test_plain"} == {"not-run"}
+
+
+def test_the_real_browser_check_reports_a_kit_without_playwright(tmp_path):
+    if not bench.shutil.which("node"):
+        pytest.skip("node is not installed")
+    error = bench._browser_error(ui_kit(tmp_path / "kit", with_playwright=False), "http://127.0.0.1:9")
+    assert error and "playwright" in error
+
+
+def test_without_score_ui_a_ui_test_is_not_run_with_the_default_reason(ui_rig, monkeypatch, tmp_path):
+    result = bench.acceptance(ui_benchmark(tmp_path / "b2"), generated_app(tmp_path / "w2"), 1)
+    assert result["tests"]["test_screens"]["status"] == "not-run"
+    assert "--score-ui" in result["tests"]["test_screens"]["reason"]
+
+
+@pytest.mark.parametrize("where", ["repository", "benchmark"])
+def test_the_ui_kit_must_be_outside_the_repository_and_the_benchmark(tmp_path, where):
+    benchmark = stand_in_benchmark(tmp_path / "bench")
+    kit = bench.REPO_ROOT / "ui-kit" if where == "repository" else benchmark / "ui-kit"
+    err = io.StringIO()
+    with redirect_stderr(err), pytest.raises(SystemExit):
+        bench.main(["--rescore", str(tmp_path), "--benchmark", str(benchmark), "--out", str(tmp_path / "o.jsonl"),
+                    "--score-ui", str(kit)])
+    assert "--score-ui" in err.getvalue() and not kit.exists()
+
+
+# ----------------------------------------------------------------------------------------------
+# --rescore: kept chains scored again, no model call
+# ----------------------------------------------------------------------------------------------
+
+def test_rescore_scores_every_kept_step_again_without_a_model_and_changes_nothing_kept(chain, tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(bench, "harness_revision", lambda: dict(CLEAN))
+    benchmark = stand_in_benchmark(tmp_path / "bench")
+    before, benchmark_before = _listing(chain["kept"]), _listing(benchmark)
+    factory, out = Scripted(), tmp_path / "rescore.jsonl"
+    code, stdout, stderr = run_main(["--rescore", str(chain["kept"]), "--benchmark", str(benchmark),
+                                     "--out", str(out)], factory)
+    assert code == 0, stderr
+    assert factory.keys == [] and factory.agents == []
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    live = chain["records"]
+    assert [(r["chain_id"], r["step"], r["intent"]) for r in rows] == [
+        (r["chain_id"], r["step"], r["intent"]) for r in live]
+    for row, record in zip(rows, live):
+        assert row["mode"] == "rescore" and row["git_revision"] == CLEAN["git_revision"]
+        assert row["workspace"] == record["workspace"]
+        assert {n: t["status"] for n, t in row["acceptance"].items()} == {
+            n: t["status"] for n, t in record["acceptance"].items()}
+        assert row["acceptance_counts"] == record["acceptance_counts"]
+    assert _listing(chain["kept"]) == before
+    assert _listing(benchmark) == benchmark_before
+
+
+def test_rescore_needs_out_and_a_folder(tmp_path):
+    benchmark = stand_in_benchmark(tmp_path / "bench")
+    for argv in (["--rescore", str(tmp_path / "missing"), "--out", str(tmp_path / "o.jsonl")],
+                 ["--rescore", str(tmp_path)]):
+        err = io.StringIO()
+        with redirect_stderr(err), pytest.raises(SystemExit):
+            bench.main([*argv, "--benchmark", str(benchmark)])
+        assert "--rescore" in err.getvalue()
+
+
+# ----------------------------------------------------------------------------------------------
+# Review of M4: unhappy paths of the ui setup
+# ----------------------------------------------------------------------------------------------
+
+def _unreadable_frontend(root):
+    workspace = generated_app(root)
+    locked = workspace / "frontend" / "src" / "locked.ts"
+    locked.write_text("export {}\n", encoding="utf-8")
+    locked.chmod(0)
+    return workspace
+
+
+@pytest.mark.parametrize("case", ["kit is a file", "frontend file unreadable"])
+def test_a_ui_setup_that_raises_keeps_the_backend_results_and_leaves_the_ui_tests_not_run(ui_rig, tmp_path, case):
+    """An OSError while setting the ui up (a KIT_DIR that is a file, a kept frontend file the copy cannot read)
+    was raised out of ``acceptance``: the step lost its backend results too and no ui test was recorded."""
+    kit = workspace = None
+    if case == "kit is a file":
+        kit = tmp_path / "kit-file"
+        kit.write_text("not a folder", encoding="utf-8")
+    else:
+        workspace = _unreadable_frontend(tmp_path / "ws-locked")
+    result, _ = ui_rig(kit=kit, workspace=workspace)
+    tests = result["tests"]
+    assert tests["test_plain"] == {"status": "passed"}
+    assert "the ui could not be set up" in result["ui_error"]
+    for name in ("test_screens", "test_priority_column"):
+        assert tests[name] == {"status": "not-run", "reason": result["ui_error"]}
+
+
+def test_npm_output_that_is_not_utf8_is_still_an_install_failure_with_its_reason(ui_rig):
+    result, _ = ui_rig("bad-bytes")
+    assert result["ui_error"].startswith("npm install failed (exit 1)"), result["ui_error"]
+    assert "not utf-8" in result["ui_error"]
+
+
+def test_a_backend_that_does_not_serve_leaves_the_ui_tests_not_run_not_failed(ui_rig, monkeypatch):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def not_served(workspace):
+        yield None, {}, {"boot": "uvicorn", "error": "ImportError: no module named app"}
+    monkeypatch.setattr(bench, "_served", not_served)
+    result, calls = ui_rig()
+    assert calls == [], "nothing is installed for a backend that does not serve"
+    assert "the backend did not serve" in result["ui_error"]
+    for name in ("test_screens", "test_priority_column"):
+        assert result["tests"][name]["status"] == "not-run"
+
+
+def test_the_ui_kit_may_not_be_inside_the_kept_folder_it_rescores(chain, tmp_path):
+    """npm would write node_modules and package.json into the kept chains that --rescore only reads."""
+    benchmark = stand_in_benchmark(tmp_path / "bench")
+    before, kit = _listing(chain["kept"]), chain["kept"] / "ui-kit"
+    err = io.StringIO()
+    with redirect_stderr(err), pytest.raises(SystemExit):
+        bench.main(["--rescore", str(chain["kept"]), "--benchmark", str(benchmark),
+                    "--out", str(tmp_path / "o.jsonl"), "--score-ui", str(kit)])
+    assert "--score-ui" in err.getvalue() and not kit.exists()
+    assert _listing(chain["kept"]) == before
+
+
+def test_a_rescore_that_finds_no_kept_step_fails(chain, tmp_path, monkeypatch):
+    """Pointing --rescore at one chain (not the folder of chains) scored nothing and still exited 0."""
+    monkeypatch.setattr(bench, "harness_revision", lambda: dict(CLEAN))
+    benchmark = stand_in_benchmark(tmp_path / "bench")
+    one_chain = chain["kept"] / chain["records"][0]["chain_id"]
+    code, _, stderr = run_main(["--rescore", str(one_chain), "--benchmark", str(benchmark),
+                                "--out", str(tmp_path / "o.jsonl")], Scripted())
+    assert code != 0 and "no kept step" in stderr
+
+
+def test_a_rescore_with_score_ui_records_per_row_why_the_ui_tests_did_not_run(chain, tmp_path, monkeypatch):
+    """The scripted chain's apps have no frontend: every row says so in ``ui_error`` and its ui tests are not run
+    with that reason; no npm is called and the kit is left untouched."""
+    monkeypatch.setattr(bench, "harness_revision", lambda: dict(CLEAN))
+    monkeypatch.setattr(bench, "NPM", "npm-must-not-be-called")
+    benchmark, kit, out = stand_in_benchmark(tmp_path / "bench"), ui_kit(tmp_path / "kit"), tmp_path / "o.jsonl"
+    kit_before = _listing(kit)
+    code, _, stderr = run_main(["--rescore", str(chain["kept"]), "--benchmark", str(benchmark), "--out", str(out),
+                                "--score-ui", str(kit)], Scripted())
+    assert code == 0, stderr
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == len(chain["records"])
+    for row in rows:
+        assert row["ui_error"] == "the workspace has no frontend/package.json"
+        ui_tests = {n: t for n, t in row["acceptance"].items() if n in ("test_screens", "test_full_name_column")}
+        assert ui_tests and all(t == {"status": "not-run", "reason": row["ui_error"]} for t in ui_tests.values())
+    assert _listing(kit) == kit_before

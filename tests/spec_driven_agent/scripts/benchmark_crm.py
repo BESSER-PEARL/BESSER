@@ -17,12 +17,21 @@ One JSON row per run is appended to ``--out`` as soon as the run ends.
 After each run, the internal benchmark's acceptance tests of the intents done so far run black box against the
 produced backend, served from a fresh copy of the run's workspace on a local port (``benchmark_clinic._served``),
 from a pytest child that reads nothing but the benchmark folder (no cache, no bytecode). A test that needs the
-``ui`` fixture (a served frontend and a browser) is recorded as not run. With ``--keep-workspaces DIR`` every
-run's workspace is copied to ``DIR/<chain>/<step>-<intent>/`` (with its record seal beside it), for the S35 scan.
+``ui`` fixture (a served frontend and a browser) is recorded as not run, unless ``--score-ui KIT_DIR`` is given:
+then the run's ``frontend/`` is copied to a scratch folder, its dependencies installed there from npm (install
+scripts off), served by its own Vite on a local port with ``VITE_API_URL`` the scored backend, and the ui tests
+run with the browser library (``playwright``, installed into KIT_DIR from npm when missing) and the Chromium of
+the user's Playwright cache. Any failure to set that up leaves each ui test not run with the reason, never failed
+or passed; each setup step is bounded in time. The generated backend and frontend (its ``vite.config``) run
+unconfined on this machine, as for the backend alone. With ``--keep-workspaces DIR`` every run's workspace is
+copied to ``DIR/<chain>/<step>-<intent>/`` (with its record seal beside it), for the S35 scan. ``--rescore DIR``
+scores such kept workspaces again, one row per step, with no model call.
 
 Run with python -m from the repository root:
     python -m tests.spec_driven_agent.scripts.benchmark_crm --live --benchmark <internal benchmark>/bench \
         --model claude-sonnet-5-5 --max-usd-per-run 1.00 --max-usd-total 5.50 --out crm.jsonl --keep-workspaces kept/
+    python -m tests.spec_driven_agent.scripts.benchmark_crm --rescore kept/ --benchmark <internal benchmark>/bench \
+        --score-ui <scratch>/ui-kit --out rescore.jsonl
 """
 
 import argparse
@@ -32,7 +41,10 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -43,6 +55,8 @@ import xml.etree.ElementTree as ElementTree
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
+from urllib.request import urlopen
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, BooleanType, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType,
@@ -67,6 +81,25 @@ ACCEPTANCE_PLUGIN = "tests.spec_driven_agent.scripts.crm_acceptance_plugin"
 # Where the acceptance tests point when the backend does not serve: nothing listens there, so every API test fails.
 NOT_SERVED_URL = "http://127.0.0.1:9"
 ACCEPTANCE_TIMEOUT_SECONDS = 600
+# --score-ui. The browser library the benchmark's ui_snapshot.js requires (its package.json asks for ^1.65.0):
+# 1.65.1 drives Chromium build 1255, the one a Playwright cache holds after `playwright install` of that version.
+NPM, NODE = "npm", "node"
+PLAYWRIGHT_VERSION = "1.65.1"
+NPM_INSTALL_TIMEOUT_SECONDS = 300   # a Vite + React app installs in about 10 s from the npm cache
+UI_BOOT_TIMEOUT_SECONDS = 60        # Vite serves in under a second once installed
+BROWSER_CHECK_TIMEOUT_SECONDS = 90  # a browser launch plus one page load (30 s)
+FRONTEND_COPY_IGNORED = ("node_modules", "dist", ".vite")
+STEP_DIR = re.compile(r"(\d{2})-(i\d{2})")
+# Launches the browser once and opens the served app (which also lets Vite pre-bundle its dependencies before
+# the tests look); only a failed launch is reported, a page that does not load is the tests' to judge.
+BROWSER_CHECK_JS = """const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  await page.goto(process.argv[2] + '/', { waitUntil: 'networkidle', timeout: 30000 }).catch(() => {});
+  await browser.close();
+})().catch(error => { console.error(String(error)); process.exit(1); });
+"""
 REGRESSION_PREFIX = "regression:"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # The provider's count_tokens answer is documented as an estimate that can differ a little from the billed count.
@@ -132,25 +165,35 @@ def intent_request(benchmark: Path, intent: str) -> str:
 # Scoring: the internal benchmark's acceptance tests, black box
 # ----------------------------------------------------------------------------------------------
 
-def acceptance(benchmark: Path, workspace: Path, intent_number: int) -> dict:
-    """``{"tests": {test id: {"status": passed|failed|not-run, "reason"?}}, "error"?}`` for intents 0 to
-    ``intent_number``. A backend that does not serve fails every API test; ``error`` then says why."""
+def acceptance(benchmark: Path, workspace: Path, intent_number: int, ui_kit: Path | None = None) -> dict:
+    """``{"tests": {test id: {"status": passed|failed|not-run, "reason"?}}, "error"?, "ui_error"?}`` for intents 0
+    to ``intent_number``. A backend that does not serve fails every API test; ``error`` then says why. With
+    ``ui_kit`` the frontend is served for the ui tests too; ``ui_error`` says why it was not (they are not run)."""
     with _served(workspace) as (client, _spec, not_served):
         url = NOT_SERVED_URL if not_served else str(client.base_url)
-        result = _run_acceptance(benchmark, url, intent_number)
+        with _ui_served(workspace, url, ui_kit, backend_served=not not_served) as ui:
+            result = _run_acceptance(benchmark, url, intent_number, ui)
     if not_served:
         result["error"] = f"the backend did not serve ({not_served['boot']}): {not_served['error']}"[-500:]
+    if ui_kit is not None and ui.get("not_run"):
+        result["ui_error"] = ui["not_run"]
     return result
 
 
-def _run_acceptance(benchmark: Path, api_url: str, intent_number: int) -> dict:
+def _run_acceptance(benchmark: Path, api_url: str, intent_number: int, ui: dict | None = None) -> dict:
+    from tests.spec_driven_agent.scripts.crm_acceptance_plugin import SCORE_UI_ENV, UI_NOT_RUN_ENV
+
     tests = benchmark / "acceptance" / "test_acceptance.py"
     with tempfile.TemporaryDirectory(prefix="besser_crm_acceptance_") as scratch:
         report, ini = Path(scratch) / "report.xml", Path(scratch) / "pytest.ini"
         ini.write_text("[pytest]\n", encoding="utf-8")
-        env = safe_subprocess_env()
+        env = _ui_env()
         env.update(API_URL=api_url, INTENT=str(intent_number), PYTHONDONTWRITEBYTECODE="1",
                    PYTHONPATH=str(REPO_ROOT))
+        if ui and ui.get("url"):
+            env.update({SCORE_UI_ENV: "1", "UI_URL": ui["url"], "NODE_PATH": ui["node_path"]})
+        elif ui and ui.get("not_run"):
+            env[UI_NOT_RUN_ENV] = ui["not_run"]
         # The scratch folder is the root and the ini: the repository's pytest settings do not apply, and the
         # benchmark folder gets no cache (-p no:cacheprovider) and no bytecode.
         command = [sys.executable, "-m", "pytest", str(tests), "-c", str(ini), "--rootdir", scratch,
@@ -186,6 +229,154 @@ def junit_results(report: str) -> dict:
 
 def acceptance_counts(tests: dict) -> dict:
     return {status: sum(t["status"] == status for t in tests.values()) for status in ("passed", "failed", "not-run")}
+
+
+# ----------------------------------------------------------------------------------------------
+# --score-ui: the frontend served from a scratch copy, and a browser
+# ----------------------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _ui_served(workspace: Path, api_url: str, kit: Path | None, backend_served: bool = True):
+    """Yields ``{"url", "node_path"}`` while the run's frontend serves on a local port against ``api_url``, or
+    ``{"not_run": reason}`` (reason None without ``kit``: the plugin's default) when it was not set up."""
+    if kit is None:
+        yield {"not_run": None}
+        return
+    with contextlib.ExitStack() as stack:
+        try:
+            ui = _ui_setup(stack, workspace, api_url, kit, backend_served)
+        except Exception as error:  # e.g. a kept file the copy cannot read, a KIT_DIR that is a file
+            ui = {"not_run": f"the ui could not be set up: {type(error).__name__}: {error}"[:500]}
+        yield ui
+
+
+def _ui_setup(stack: contextlib.ExitStack, workspace: Path, api_url: str, kit: Path, backend_served: bool) -> dict:
+    """``_ui_served``'s setup; what it starts (scratch folder, Vite) is ended by ``stack``."""
+    package = Path(workspace) / "frontend" / "package.json"
+    reason = ("the backend did not serve, so the screens have no backend to read" if not backend_served
+              else None if package.is_file() else "the workspace has no frontend/package.json")
+    if reason is None and (error := _kit_error(kit)):
+        reason = f"the browser library could not be installed in {kit}: {error}"
+    if reason:
+        return {"not_run": reason}
+    scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="besser_crm_ui_")))
+    frontend = scratch / "frontend"
+    shutil.copytree(package.parent, frontend, ignore=shutil.ignore_patterns(*FRONTEND_COPY_IGNORED))
+    if error := _npm(["install", "--no-audit", "--no-fund", "--ignore-scripts"], frontend, "npm install"):
+        return {"not_run": error}
+    url, error = stack.enter_context(_frontend_server(frontend, api_url, scratch / "vite.log"))
+    if error:
+        return {"not_run": f"the frontend did not serve: {error}"}
+    if error := _browser_error(kit, url):
+        return {"not_run": f"no browser: {error}"}
+    return {"url": url, "node_path": str(kit / "node_modules")}
+
+
+def _ui_env() -> dict:
+    """The scoring children's environment: no secrets, and the user's Playwright cache when it is not the default."""
+    env = safe_subprocess_env()
+    if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+    return env
+
+
+def _bounded(command: list[str], cwd: Path, env: dict, timeout: int) -> tuple[int | None, str]:
+    """(exit code, output) of ``command``, or (None, output) when it ran over ``timeout``; on time its whole
+    process group is killed, so no child is left behind."""
+    with tempfile.TemporaryFile("w+", errors="replace") as log:
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            _stop(process)
+            code = None
+        log.seek(0)
+        return code, log.read()
+
+
+def _npm(args: list[str], cwd: Path, what: str) -> str | None:
+    """None when ``npm args`` succeeded in ``cwd``, else why not."""
+    npm = shutil.which(NPM)
+    if npm is None:
+        return f"{NPM} not found"
+    code, output = _bounded([npm, *args], cwd, _ui_env(), NPM_INSTALL_TIMEOUT_SECONDS)
+    if code is None:
+        return f"{what} ran over {NPM_INSTALL_TIMEOUT_SECONDS} s"
+    return f"{what} failed (exit {code}): {output.strip()[-500:]}" if code else None
+
+
+def _kit_error(kit: Path) -> str | None:
+    """None when ``kit`` holds the browser library, after installing it there from npm when it does not."""
+    if (kit / "node_modules" / "playwright" / "package.json").is_file():
+        return None
+    kit.mkdir(parents=True, exist_ok=True)
+    return _npm(["install", "--no-audit", "--no-fund", "--ignore-scripts", f"playwright@{PLAYWRIGHT_VERSION}"],
+                kit, "npm install of the browser library")
+
+
+@contextlib.contextmanager
+def _frontend_server(frontend: Path, api_url: str, log_path: Path):
+    """Yields (url, None) while the frontend's own Vite serves it on a free local port, or (None, why not)."""
+    vite = frontend / "node_modules" / ".bin" / "vite"
+    if not vite.is_file():
+        yield None, "npm install left no node_modules/.bin/vite"
+        return
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    env = _ui_env()
+    env["VITE_API_URL"] = api_url
+    with log_path.open("w+", errors="replace") as log:
+        server = subprocess.Popen([str(vite), "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
+                                  cwd=frontend, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                  start_new_session=True)
+        try:
+            deadline, serving = time.monotonic() + UI_BOOT_TIMEOUT_SECONDS, False
+            while not serving and server.poll() is None and time.monotonic() < deadline:
+                try:
+                    with urlopen(url + "/", timeout=5) as response:
+                        serving = response.status == 200
+                except (URLError, OSError):
+                    time.sleep(0.3)
+            if serving:
+                yield url, None
+            else:
+                log.seek(0)
+                why = "it exited" if server.poll() is not None else f"nothing on {url} after {UI_BOOT_TIMEOUT_SECONDS} s"
+                yield None, f"{why}: {log.read().strip()[-500:]}"
+        finally:
+            _stop(server)
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """Ends ``process`` and its group (started with ``start_new_session``)."""
+    for sent in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, sent)
+        try:
+            process.wait(5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _browser_error(kit: Path, url: str) -> str | None:
+    """None when the kit's browser library launches a browser (and opens ``url``), else why not."""
+    node = shutil.which(NODE)
+    if node is None:
+        return f"{NODE} not found"
+    with tempfile.TemporaryDirectory(prefix="besser_crm_browser_") as scratch:
+        script = Path(scratch) / "check.js"
+        script.write_text(BROWSER_CHECK_JS, encoding="utf-8")
+        env = _ui_env()
+        env["NODE_PATH"] = str(kit / "node_modules")
+        code, output = _bounded([node, str(script), url], Path(scratch), env, BROWSER_CHECK_TIMEOUT_SECONDS)
+    if code is None:
+        return f"the browser check ran over {BROWSER_CHECK_TIMEOUT_SECONDS} s"
+    # The head: node and Playwright print the error first and a stack after it.
+    return (output.strip()[:500] or f"exit {code}") if code else None
 
 
 # ----------------------------------------------------------------------------------------------
@@ -473,14 +664,7 @@ def run_chain(args, key, runtime, repetition, guard: SpendGuard, out) -> tuple[l
 def score_and_keep(args, key, record: dict, workspace: Path) -> None:
     """Adds the step's acceptance results to ``record`` and, with ``--keep-workspaces``, keeps its workspace. A
     failure of either is recorded in the row (``acceptance_error``, ``keep_error``), not raised."""
-    try:
-        scored = acceptance(args.benchmark, workspace, record["step"])
-    except Exception as error:
-        scored = {"tests": {}, "error": f"scoring failed: {type(error).__name__}: {error}"[:500]}
-    record["acceptance"] = scored["tests"]
-    record["acceptance_counts"] = acceptance_counts(scored["tests"])
-    if "error" in scored:
-        record["acceptance_error"] = scored["error"]
+    score(args, record, workspace)
     if not args.keep_workspaces:
         return
     findings = {name: record.get(name) for name in (
@@ -493,6 +677,47 @@ def score_and_keep(args, key, record: dict, workspace: Path) -> None:
         record["keep_error"] = f"{type(error).__name__}: {error}"[:500]
     else:
         record["workspace"] = str(kept)
+
+
+def score(args, record: dict, workspace: Path) -> None:
+    """Adds the acceptance results of ``workspace`` (intents 0 to the record's step) to ``record``; a scoring
+    failure is recorded (``acceptance_error``), not raised. With ``--score-ui`` the ui tests are scored too, and
+    ``ui_error`` says why they were not run when the frontend or the browser could not be set up."""
+    started = time.monotonic()
+    try:
+        scored = acceptance(args.benchmark, workspace, record["step"], ui_kit=args.score_ui)
+    except Exception as error:
+        scored = {"tests": {}, "error": f"scoring failed: {type(error).__name__}: {error}"[:500]}
+    record["acceptance"] = scored["tests"]
+    record["acceptance_counts"] = acceptance_counts(scored["tests"])
+    record["score_seconds"] = round(time.monotonic() - started, 1)
+    if "error" in scored:
+        record["acceptance_error"] = scored["error"]
+    if "ui_error" in scored:
+        record["ui_error"] = scored["ui_error"]
+
+
+def rescore(args, out) -> list[dict]:
+    """Scores every kept step ``DIR/<chain>/<step>-<intent>/`` again (reading it only; the backend and the
+    frontend are served from scratch copies) and writes one row per step to ``out``. No model is called."""
+    records = []
+    for chain in sorted(p for p in args.rescore.iterdir() if p.is_dir()):
+        for step_dir in sorted(chain.iterdir()):
+            match = STEP_DIR.fullmatch(step_dir.name)
+            if not match or not step_dir.is_dir():
+                continue
+            record = {"task": "crm", "mode": "rescore", "chain_id": chain.name, "step": int(match[1]),
+                      "intent": match[2], "workspace": str(step_dir), **harness_revision()}
+            print(f"{chain.name} {step_dir.name}: scoring", file=sys.stderr)
+            try:
+                score(args, record, step_dir)
+            finally:
+                records.append(record)
+                out.write(json.dumps(record, default=str) + "\n")
+                out.flush()
+            print(f"{chain.name} {step_dir.name} acceptance {record['acceptance_counts']}"
+                  + (f" ui not run: {record['ui_error']}" if record.get("ui_error") else ""))
+    return records
 
 
 def run_live_session(args, key, guard: SpendGuard, out) -> list[dict]:
@@ -522,7 +747,14 @@ def run_live_session(args, key, guard: SpendGuard, out) -> list[dict]:
 def main(argv=None, client_factory=None, after_build=None) -> int:
     """``client_factory`` and ``after_build`` stand in for the provider client and see the orchestrator (tests)."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--live", action="store_true", required=True, help="Run against a real provider (spends money)")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--live", action="store_true", help="Run against a real provider (spends money)")
+    mode.add_argument("--rescore", type=Path, metavar="DIR",
+                      help="Score the kept workspaces DIR/<chain>/<step>-<intent>/ again, no model call; needs --out")
+    parser.add_argument("--score-ui", type=Path, metavar="KIT_DIR",
+                        help="Serve each step's frontend and run the ui tests too, with the playwright package in "
+                             "KIT_DIR (installed there from npm when missing; outside the repository and the "
+                             "benchmark) and the browser of the user's Playwright cache")
     parser.add_argument("--benchmark", type=Path, required=True,
                         help="The internal benchmark's folder holding intents/, spec/SPEC.md and acceptance/")
     parser.add_argument("--provider", choices=["anthropic"], default="anthropic",
@@ -545,6 +777,24 @@ def main(argv=None, client_factory=None, after_build=None) -> int:
         parser.error(f"--benchmark {args.benchmark} lacks {', '.join(missing)}")
     args.benchmark = args.benchmark.resolve()
     args.keep_workspaces = args.keep_workspaces.resolve() if args.keep_workspaces else None
+    if args.score_ui:
+        args.score_ui = args.score_ui.resolve()
+        # npm writes node_modules and package.json into KIT_DIR: never into the repository, the benchmark or kept runs.
+        kept = [d.resolve() for d in (args.rescore, args.keep_workspaces) if d is not None]
+        if any(args.score_ui.is_relative_to(d) for d in (REPO_ROOT, args.benchmark, *kept)):
+            parser.error("--score-ui KIT_DIR must be outside the repository, the benchmark folder and the kept "
+                         "workspaces")
+    if args.rescore is not None:
+        if not args.rescore.is_dir() or not args.out:
+            parser.error("--rescore DIR needs an existing DIR and --out")
+        args.rescore = args.rescore.resolve()
+        with args.out.open("a", encoding="utf-8") as out:
+            records = rescore(args, out)
+        if not records:
+            print(f"no kept step <chain>/<step>-<intent>/ under {args.rescore}", file=sys.stderr)
+            return 1
+        print(f"{len(records)} step(s) rescored", file=sys.stderr)
+        return 0
     key = os.environ.get(KEY_ENV[args.provider], "").strip()
     if not key:
         print(f"{KEY_ENV[args.provider]} is not set; --live reads the key only from the environment", file=sys.stderr)

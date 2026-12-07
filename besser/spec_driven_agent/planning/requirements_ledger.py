@@ -1465,6 +1465,30 @@ def focus_paths_in_turn(path_lists: list[list[str]]) -> list[str]:
     return ordered
 
 
+def focus_batches(own: dict[int, list[str]], files: dict[str, str], max_batches: int) -> list[list[int]]:
+    """The requirement ids of a focused re-judge split into at most ``max_batches`` calls, so that
+    each requirement is shown the files it names (``own``, resolved in ``files``): it joins the first
+    call whose files and its own fit one focused digest (``_MAX_FOCUS_FILES``). Those no call has
+    room for join the last call, which takes their files in turn, as one call took them all before.
+    One call when everything fits. Live CRM chain, step i02: one call per round showed 26
+    requirements the same ten files, and the 12 whose files came later stayed unverified."""
+    batches: list[tuple[list[int], list[str]]] = []
+    for rid, paths in own.items():
+        mine = resolved_focus_paths(files, paths)
+        for ids, shown in batches:
+            together = list(dict.fromkeys([*shown, *mine]))
+            if len(together) <= _MAX_FOCUS_FILES:
+                ids.append(rid)
+                shown[:] = together
+                break
+        else:
+            if len(batches) < max_batches:
+                batches.append(([rid], mine))
+            else:
+                batches[-1][0].append(rid)
+    return [ids for ids, _ in batches]
+
+
 def _glob_matches(pattern: str, rel: str) -> bool:
     """``rel`` matches a judge's glob (``src/**/*.css``), from the root or as a suffix;
     ``**/`` may stand for no folder."""

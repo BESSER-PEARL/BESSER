@@ -358,38 +358,74 @@ sentence in ``model_sync_error``): ``quota_exhausted``, ``rate_limited``,
 endpoint that refuses a forced tool (a 400 on ``tool_choice``, such as one that
 allows only ``"auto"``) is asked once more with ``tool_choice`` ``auto``.
 
-Model sync adds to the class diagram the new classes, the new attributes of
-existing classes and the new literals of existing enumerations the newest message
-implies, before Phase 2, so the regenerated files and the pushed ``buml/`` folder
-carry them. A new attribute whose type is neither a primitive nor an existing
-enumeration (a class, ``list[str]``) is left out, with a warning in the server
-log, and so is a new class whose name an existing class or enumeration already has,
-ignoring case (the generated app names tables, routes and files by the lower-cased
-name). Every name the model writes, for a class, an attribute or a literal, must be an
+Model sync changes the class diagram as the newest message implies, before Phase 2, so
+the regenerated files and the pushed ``buml/`` folder carry the change and the agent
+does not write its generated code by hand. Its answer has six lists, applied in this
+order: ``new_enumerations`` (each with all its literals), ``new_classes`` (with their
+attributes), ``new_attributes`` of existing classes, ``new_literals`` of existing
+enumerations, ``new_associations`` (binary associations between classes of the model
+or of the answer) and ``optionality_changes`` (an existing attribute made optional or
+required). An attribute takes a primitive type or an enumeration of the model or of the
+answer, and the flags ``optional`` (a record may lack it) and ``derived`` (the server
+computes it: the generated Create schema leaves it out and the column gets a default,
+while the code computing it is the agent's). An association end ``{class, name,
+multiplicity, navigable}`` says that each object of ``class`` reaches the other end's
+class through ``name``, ``multiplicity`` of them (``1``, ``0..1``, ``0..*``, ``1..*`` or
+``n..m``); the association is named ``<Class>_<Class>`` as the editor names an unnamed
+one, numbered when taken. Model sync never removes or renames an element and never
+changes an attribute's type. What it cannot hold is left out, with a warning in the
+server log: an attribute whose type is neither a primitive nor an enumeration (a class,
+which is an association, ``list[str]``), or that names an attribute the class already
+has (a type change or a rename), a flag that is no boolean, a new class or enumeration
+whose name an existing type already has, ignoring case (the generated app names tables,
+routes and files by the lower-cased name), an enumeration without literals or with one
+refused or repeated (the whole enumeration), an association with an end of no class of
+the model, a name the class reaching it already holds (an attribute, an end, ``id``, a
+parent's or a child's), a key column ``<end>_id`` that is an attribute of that class, a
+multiplicity that contradicts itself (``2..1``, ``0``), two ends of one name, no
+navigable end, a mandatory end (minimum 1 or more) that is not navigable (the generated
+Create schema gives it no field, so no create could set it), two mandatory ends, or a
+mandatory end that closes a cycle of mandatory links through the model's associations, a
+mandatory self link included (in both cases no record of the cycle could be created
+first), and an
+optionality change of no attribute of the class, of an identifier or that changes
+nothing. Every name the model writes, for a class, an attribute, a literal or an
+association end, must be an
 ASCII identifier (``[A-Za-z_][A-Za-z0-9_]*``, so no ``/``, ``.``, quotes or spaces) of at
 most 63 characters (PostgreSQL's limit on table and column names) that is neither a
 Python keyword nor a TypeScript reserved word (``delete``, ``interface``, ...) and does
 not start with ``__`` (``__tablename__``); any other name is left out before
 regeneration, with a warning in the server log. The repository import's AI reading
-applies the same rule to the model it proposes. The prompt lists each class with its typed attributes and each enumeration
-with its literals, and tells the model that a concept the class diagram already
-holds, as a class, an attribute or an enumeration, is not new. Every recipe says how it went, in ``model_sync``: ``status``
+applies the same rule to the model it proposes. The prompt lists each class with its
+typed attributes (and their optional and derived flags), each enumeration with its
+literals and each association with its ends, says what each list may hold, that every
+name must be one the conversation uses, and that a concept the class diagram already
+holds, as a class, an attribute or an enumeration, is not new. When regeneration ran,
+Phase 2 is told, before the regenerated files, each element model sync added or changed
+and that its generated code is already written, except in the edited files regeneration
+kept as they were, where the agent applies the change. Every recipe says how it went, in
+``model_sync``: ``status``
 (``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
 ``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
 ``no_new_elements`` (the answer proposed nothing), ``all_left_out`` (it proposed only
 elements the run left out), ``no_answer``, ``llm_error`` or ``serialise_failed``;
-``null`` when synced), ``added_classes``, ``added_attributes`` (``Class.attribute``)
-and ``added_literals`` (``Enumeration.LITERAL``), ``not_covered`` (what model sync
-never changes: ``associations``, ``new_enumerations``,
-``changes_to_existing_elements``, ``gui`` and ``other_diagrams``) and, on
+``null`` when synced), ``added_enumerations``, ``added_classes``, ``added_attributes``
+(``Class.attribute``), ``added_literals`` (``Enumeration.LITERAL``),
+``added_associations`` (by name), ``changed_optionality`` (``Class.attribute:
+optional`` or ``Class.attribute: required``), ``not_covered`` (what model sync never
+changes: ``removals``, ``renames``, ``type_changes``,
+``changes_to_existing_associations``, ``generalizations``, ``methods``,
+``constraints``, ``derived_values``, ``gui`` and ``other_diagrams``) and, on
 ``llm_error``, the ``error_code`` above. When the answer proposed elements the run
 left out, ``left_out`` lists each as ``{"element", "reason"}``.
 
 A user who did not load an earlier run's synced model sends a diagram without what
 that sync added, while the generator output stored with the app came from the synced
-model. A modify run keeps in its model every class, attribute and literal of that
-stored model which the request's diagram lacks and which the user never had (the base
-run's ``user_model``), so regeneration does not delete their generated code; the
+model. A modify run keeps in its model every enumeration, class, attribute (with its
+flags), literal and association of that stored model which the request's diagram lacks
+and which the user never had (the base run's ``user_model``), and the optionality an
+earlier sync gave an attribute whose optionality the user did not change, so
+regeneration does not delete or undo their generated code; the
 recipe lists them in ``model_sync.kept_from_earlier_runs``, and the pushed ``buml/``
 folder and the offered ``updatedModel`` carry them. An element of ``user_model`` that
 the request lacks is the user's deletion and stays deleted, and nothing is kept when the
@@ -405,14 +441,21 @@ Every recipe also says, in ``model_drift``, what the delivered code has that the
 run's class model (after model sync) lacks, so a regeneration from the model would
 drop it. It compares the app's SQLAlchemy models (``sql_alchemy.py``: mapped
 classes, their columns other than relationships, foreign keys, the surrogate ``id``
-and the polymorphic discriminator, and enumerations) with the class model:
+and the polymorphic discriminator, their relationships and foreign keys, the
+nullability of their columns, and enumerations) with the class model:
 ``status`` (``found``, ``none``, ``not_checked`` or ``not_applicable``), on
 ``found`` and ``none`` the lists ``classes``, ``attributes``
-(``Class.attribute``), ``enumerations`` and ``literals``
-(``Enumeration.LITERAL``), and on the other two a ``reason``
+(``Class.attribute``), ``enumerations``, ``literals``
+(``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or a
+foreign key ``<end>_id`` naming no association end of the class) and
+``optionality`` (``Class.attribute (optional)`` or ``(required)``: a column whose
+nullability contradicts the attribute; identifiers and derived attributes are not
+judged), and on the other two a ``reason``
 (``no_sqlalchemy_models`` for another stack, ``failed``, ``no_class_diagram``).
 Drift that was found is a warning in the server log and a line of the *This run*
-section of ``BESSER_GENERATION.md``. The other direction is ``not_in_code`` (on
+section of ``BESSER_GENERATION.md``. It does not compare an association end's
+multiplicity or navigability, a derived flag (no ORM column shows it) or anything
+outside ``sql_alchemy.py``. The other direction is ``not_in_code`` (on
 ``found`` and ``none``): the ``classes``, ``attributes`` (``Class.attribute``) and
 ``associations`` (by name) the class model still has and the code no longer has,
 since model sync never removes or renames an element. Found, it is a server-log

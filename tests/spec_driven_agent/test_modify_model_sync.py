@@ -609,7 +609,8 @@ def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
                               source_export=_source_export())
     orch._derive_and_apply_model_deltas("add users")
     assert orch._model_sync == {"status": "synced", "reason": None, "added_classes": ["User"],
-                                "added_attributes": [], "added_literals": [],
+                                "added_attributes": [], "added_literals": [], "added_enumerations": [],
+                                "added_associations": [], "changed_optionality": [],
                                 "not_covered": list(MODEL_SYNC_NOT_COVERED)}
 
     orch = _make_orchestrator(tmp_path, _DeltaClient([]))
@@ -637,7 +638,8 @@ def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
     orch = _make_orchestrator(tmp_path, client)
     orch._derive_and_apply_model_deltas("add auth")
     assert orch._model_sync == {"status": "failed", "reason": "llm_error", "added_classes": [],
-                                "added_attributes": [], "added_literals": [],
+                                "added_attributes": [], "added_literals": [], "added_enumerations": [],
+                                "added_associations": [], "changed_optionality": [],
                                 "not_covered": list(MODEL_SYNC_NOT_COVERED), "error_code": "request_rejected"}
 
 

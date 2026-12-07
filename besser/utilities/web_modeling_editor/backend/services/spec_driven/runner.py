@@ -541,7 +541,7 @@ def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
 
 
 def _model_sync_changes(recipe: dict) -> list[str]:
-    """What model sync added to the class diagram, worded as ``model_change`` words a change."""
+    """What model sync added to or changed in the class diagram, worded as ``model_change`` words a change."""
     sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
     if sync.get("status") != "synced":
         return []
@@ -553,10 +553,14 @@ def _model_sync_changes(recipe: dict) -> list[str]:
     for name in added("added_literals"):
         enumeration, _, literal = name.partition(".")
         literals.setdefault(enumeration, []).append(literal)
-    return ([f"class {name} added from the request" for name in added("added_classes")]
+    return ([f"enumeration {name} added from the request" for name in added("added_enumerations")]
+            + [f"class {name} added from the request" for name in added("added_classes")]
             + [f"{name} added from the request" for name in added("added_attributes")]
             + [f"enumeration {enumeration}: {', '.join(names)} added from the request"
-               for enumeration, names in literals.items()])
+               for enumeration, names in literals.items()]
+            + [f"association {name} added from the request" for name in added("added_associations")]
+            + ["{} made {} from the request".format(*name.rsplit(": ", 1))
+               for name in added("changed_optionality") if ": " in name])
 
 
 # Items listed per verification state; the counts give the totals.
@@ -693,12 +697,17 @@ def run_summary_markdown(
         lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack elements this "
                      "run's request implies")
     elif sync.get("status") == "synced":
-        added = [name for key in ("added_classes", "added_attributes", "added_literals")
+        added = [name for key in ("added_enumerations", "added_classes", "added_attributes", "added_literals",
+                                  "added_associations")
                  if isinstance(sync.get(key), list) for name in sync[key]]
         if added:
             lines.append(f"- Model sync: added {', '.join(map(one_line, added))} to the class diagram")
+        made = [str(name).rsplit(": ", 1) for name in sync.get("changed_optionality") or [] if ": " in str(name)]
+        if made:
+            lines.append("- Model sync: made " + ", ".join(f"{one_line(name)} {state}" for name, state in made)
+                         + " in the class diagram")
     drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
-    differs = [name for key in ("classes", "attributes", "enumerations", "literals")
+    differs = [name for key in ("classes", "attributes", "enumerations", "literals", "associations", "optionality")
                if isinstance(drift.get(key), list) for name in drift[key]]
     if drift.get("status") == "found" and differs:
         shown = ", ".join(map(one_line, differs[:_MAX_DRIFT_NAMES]))

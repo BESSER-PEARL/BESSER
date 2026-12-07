@@ -1396,9 +1396,13 @@ the round is shown the files it is about by the app's structure: the tests when 
 verdict cites nothing or names a test, a server-rendered app's templates and static
 files, and the files that declare routes (mounted routers, a router of pages, URL
 patterns). Tests and HTML templates are shown only there: neither is judged source, so
-neither is citable. The focused round shows up to
-ten distinct files, taken from each requirement's files in turn, so one
-requirement's files cannot crowd out another's. That focused answer replaces the
+neither is citable. A focused call shows up to
+ten distinct files, the files each requirement names first, taken from each in turn,
+so one requirement's files cannot crowd out another's. When a round's requirements
+name more files than one call shows, the round is split into up to three calls, each
+requirement joining the first call its own files fit in; the requirements no call has
+room for join the last one. Each call is a ``requirements_rejudge`` trace event and
+counts in the run's usage like any other. That focused answer replaces the
 verdict only when it is a verified "implemented"; otherwise a missing or partial
 from it proves no absence, so the checked verdict keeps its status (but an
 ``unverified`` answer, or an ``implemented`` one without a citation, turns a

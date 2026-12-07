@@ -538,8 +538,11 @@ SSE event types
        the model change regeneration wrote, merged, moved (new path) or
        removed (the recipe's ``regenerated_files``), and ``modelChanges`` how the model
        differs from the one the base app was built from, then what model sync added to
-       it (``class Category added from the request``, ``Recommendation.rating added
-       from the request``, ``enumeration Status: Paused added from the request``)
+       it (``enumeration Priority added from the request``, ``class Category added
+       from the request``, ``Recommendation.rating added from the request``,
+       ``enumeration Status: Paused added from the request``, ``association
+       DealLine_Deal added from the request``, ``Deal.closeDate made optional from
+       the request``)
        (modify runs).
        ``updatedModel`` (additive) is set only when model sync changed the
        model: ``url``, where to ``GET`` it (``/spec-driven/download/{run_id}/model``),

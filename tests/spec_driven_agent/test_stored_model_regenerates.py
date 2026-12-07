@@ -154,6 +154,22 @@ _SYNC_VARIANTS = {
         {"name": "sku", "type": "str"}, {"name": "name", "type": "str"}]}]),
     "literal_of_an_existing_enumeration": dict(
         new_literals=[{"enumeration": "Genre", "literals": ["ESSAY", "DRAMA"]}]),
+    # M1, the CRM chain's intents: i01, i03, i02 (new class, and between existing classes), i04.
+    "new_enumeration_and_an_optional_attribute_typed_by_it": dict(
+        new_enumerations=[{"name": "Format", "literals": ["HARDCOVER", "EBOOK"]}],
+        new_attributes=[{"class": "Book", "name": "format", "type": "Format", "optional": True}]),
+    "derived_attribute": dict(new_attributes=[{"class": "Book", "name": "label", "type": "str", "derived": True}]),
+    "association_of_a_new_class": dict(
+        new_classes=[{"name": "Review", "attributes": [{"name": "stars", "type": "int"}]}],
+        new_associations=[{"ends": [{"class": "Review", "name": "book", "multiplicity": "1"},
+                                    {"class": "Book", "name": "reviews", "multiplicity": "0..*"}]}]),
+    "association_between_existing_classes": dict(new_associations=[{"ends": [
+        {"class": "Library", "name": "featured", "multiplicity": "0..1"},
+        {"class": "Book", "name": "featuredIn", "multiplicity": "0..*"}]}]),
+    "many_to_many_association": dict(new_associations=[{"ends": [
+        {"class": "Book", "name": "shelvedIn", "multiplicity": "0..*"},
+        {"class": "Library", "name": "shelved", "multiplicity": "0..*"}]}]),
+    "optionality_change": dict(optionality_changes=[{"class": "Book", "name": "pages", "optional": True}]),
 }
 
 
@@ -164,7 +180,7 @@ def test_the_model_stored_after_a_sync_regenerates_the_stored_files(tmp_path, mo
     orch = _modify(monkeypatch, app, _diagram(), **sync)
 
     assert orch._regeneration is not None and orch._regeneration.method == METHOD_MERGE
-    assert orch._model_sync["status"] == "synced"
+    assert orch._model_sync["status"] == "synced" and "left_out" not in orch._model_sync
     _assert_the_attached_model_regenerates_the_store(app)
     _assert_the_next_regeneration_merges(app)
 
@@ -267,7 +283,73 @@ def test_the_model_stored_after_a_resumed_run_regenerates_the_stored_files(tmp_p
     _assert_the_next_regeneration_merges(app)
 
 
-def _synced(model):
+_WIDER_SYNC = dict(
+    new_enumerations=_SYNC_VARIANTS["new_enumeration_and_an_optional_attribute_typed_by_it"]["new_enumerations"],
+    new_classes=_SYNC_VARIANTS["association_of_a_new_class"]["new_classes"],
+    new_attributes=(_SYNC_VARIANTS["new_enumeration_and_an_optional_attribute_typed_by_it"]["new_attributes"]
+                    + _SYNC_VARIANTS["derived_attribute"]["new_attributes"]),
+    new_associations=(_SYNC_VARIANTS["association_of_a_new_class"]["new_associations"]
+                      + _SYNC_VARIANTS["association_between_existing_classes"]["new_associations"]
+                      + _SYNC_VARIANTS["many_to_many_association"]["new_associations"]),
+    optionality_changes=_SYNC_VARIANTS["optionality_change"]["optionality_changes"],
+)
+
+
+def _diagram_after_wider_syncs(tmp_path) -> dict:
+    """The shelf diagram after an earlier run's sync of every M1 operation, as that run stored it."""
+    from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
+        class_buml_to_json,
+    )
+
+    model = _model(_diagram())
+    orch = LLMOrchestrator(llm_client=_DeltaClient([]), domain_model=model, output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    orch._apply_model_deltas(json.loads(json.dumps(_WIDER_SYNC)))
+    assert not orch._model_sync_left_out
+    return {**_diagram(), "model": {**class_buml_to_json(model), "type": "ClassDiagram"}}
+
+
+def test_wider_elements_kept_from_earlier_runs_keep_their_place_in_the_generated_files(tmp_path, monkeypatch):
+    """K1 for M1: the user's diagram, sent again, lacks an earlier sync's enumeration, the optional and
+    derived attributes, the class and its associations, and Book.pages made optional; all are kept, so
+    this run's regeneration changes only what this run's sync (Library.city) changes."""
+    stored_diagram = _diagram_after_wider_syncs(tmp_path)
+    app = _seed(tmp_path, stored_diagram, user_diagram=_diagram())
+
+    orch = _modify(monkeypatch, app, _diagram(), **_SYNC_VARIANTS["attribute_of_an_existing_class"])
+
+    assert sorted(orch._kept_from_earlier_runs) == [
+        "Book.format", "Book.label", "Book.pages: optional", "Book_Library", "Format", "Library_Book", "Review",
+        "Review_Book"]
+    assert orch._regeneration is not None and orch._regeneration.to_update == []
+    expected_model = _model(stored_diagram)
+    expected_model.get_class_by_name("Library").add_attribute(Property(name="city", type=StringType))
+    expected, error = regeneration_module._generate(GENERATOR, expected_model, OUT_DIR)
+    assert not error
+    moved = sorted(rel for rel in expected if (app / rel).read_bytes() != expected[rel])
+    assert moved == []
+    _assert_the_attached_model_regenerates_the_store(app)
+    _assert_the_next_regeneration_merges(app)
+
+
+def test_the_model_stored_after_a_resumed_wider_sync_regenerates_the_stored_files(tmp_path, monkeypatch):
+    app = _seed(tmp_path, _diagram(), user_diagram=_diagram())
+    orch = _modify(monkeypatch, app, _diagram(), **json.loads(json.dumps(_WIDER_SYNC)))
+    assert "left_out" not in orch._model_sync
+    state = json.loads(json.dumps(orch._modify_checkpoint_state()))
+    stored_files = load_generator_output(str(app), OUT_DIR).files
+
+    resumed = LLMOrchestrator(llm_client=_DeltaClient([]), domain_model=_model(_diagram()), output_dir=str(app),
+                              enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    resumed._restore_modify_state(state)
+
+    generated, error = regeneration_module._generate(GENERATOR, resumed.domain_model, OUT_DIR)
+    assert not error and generated == stored_files
+    _assert_the_attached_model_regenerates_the_store(app)
+    _assert_the_next_regeneration_merges(app)
+
+
+def _synced(model, tmp_path):
     """``model`` changed the way a model sync changes the run's model in place."""
     model.get_class_by_name("Library").add_attribute(Property(name="city", type=StringType))
     product = Class(name="Product")
@@ -275,20 +357,133 @@ def _synced(model):
     product.add_attribute(Property(name="name", type=StringType))
     model.add_type(product)
     model.get_type_by_name("Genre").add_literal(EnumerationLiteral(name="ESSAY"))
+    # M1: a new enumeration (literals not by name), an optional attribute typed by it, derived attributes,
+    # associations (one to many with an end not navigable, many to many) and an attribute made optional.
+    orch = LLMOrchestrator(llm_client=_DeltaClient([]), domain_model=model, output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    orch._apply_model_deltas({
+        "new_enumerations": [{"name": "Edition", "literals": ["SECOND", "FIRST"]}],
+        "new_attributes": [
+            {"class": "Book", "name": "edition", "type": "Edition", "optional": True},
+            {"class": "Book", "name": "label", "type": "str", "derived": True},
+            {"class": "Product", "name": "rank", "type": "int", "derived": True, "optional": True}],
+        "new_associations": [
+            {"ends": [{"class": "Product", "name": "book", "multiplicity": "1"},
+                      {"class": "Book", "name": "products", "multiplicity": "0..*", "navigable": False}]},
+            {"ends": [{"class": "Book", "name": "stockedBy", "multiplicity": "0..*"},
+                      {"class": "Library", "name": "stock", "multiplicity": "0..*"}]}],
+        "optionality_changes": [{"class": "Book", "name": "pages", "optional": True}]})
+    assert not orch._model_sync_left_out
     return model
 
 
+def test_the_exported_model_keeps_what_the_wider_sync_added(tmp_path):
+    """The flags, the associations' ends and the new enumeration's literal order survive the export."""
+    from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
+        class_buml_to_json,
+    )
+    from besser.utilities.utils import sort_by_timestamp
+
+    synced = _synced(_model(_diagram()), tmp_path)
+    exported = _model({**_diagram(), "model": {**class_buml_to_json(synced), "type": "ClassDiagram"}})
+
+    def without_ids(value):
+        if isinstance(value, dict):
+            return {key: without_ids(item) for key, item in value.items() if key != "id"}
+        return value
+
+    assert without_ids(model_summary(exported)) == without_ids(model_summary(synced))
+    assert [lit.name for lit in sort_by_timestamp(exported.get_type_by_name("Edition").literals)] == [
+        "SECOND", "FIRST"]
+
+    def ends(model):
+        return {(a.name, e.name): (e.is_navigable, e.multiplicity.min, e.multiplicity.max)
+                for a in model.associations for e in a.ends}
+
+    assert ends(exported) == ends(synced)
+    assert len(ends(synced)) == 2 * 3 and ends(synced)[("Product_Book", "products")] == (False, 0, 9999)
+
+
 @pytest.mark.parametrize("generator", sorted(REGENERABLE_GENERATORS))
-def test_every_regenerable_generator_generates_the_same_from_the_exported_model(generator):
+def test_every_regenerable_generator_generates_the_same_from_the_exported_model(generator, tmp_path):
     """What the run generated from its synced model, the exported model generates too."""
     from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
         class_buml_to_json,
     )
 
-    synced = _synced(_model(_diagram()))
+    synced = _synced(_model(_diagram()), tmp_path)
     exported = _model({**_diagram(), "model": {**class_buml_to_json(synced), "type": "ClassDiagram"}})
     out_dir = _APPLICATION_OUTPUT_DIRS[generator]
 
     in_run, error = regeneration_module._generate(generator, synced, out_dir)
     assert not error
     assert regeneration_module._generate(generator, exported, out_dir) == (in_run, "")
+
+
+def test_the_agent_is_told_which_elements_the_model_gained_and_that_their_code_is_written(tmp_path, monkeypatch):
+    """The regeneration note named files, never elements: on the live CRM chains the agent rewrote by hand
+    the foreign keys, Create fields and router lines regeneration had just written for the synced model."""
+    app = _seed(tmp_path, _diagram(), user_diagram=_diagram())
+
+    orch = _modify(monkeypatch, app, _diagram(), **json.loads(json.dumps(_WIDER_SYNC)))
+
+    section = orch._inventory.split("## Regenerated files\n", 1)[1]
+    synced = section.splitlines()[0]
+    assert synced == (
+        "Model sync added to the class model from this request: enumeration Format (HARDCOVER, EBOOK); "
+        "class Review; Book.format (optional); Book.label (derived); association Review_Book (Review.book [1], "
+        "Book.reviews [0..*]); association Library_Book (Library.featured [0..1], Book.featuredIn [0..*]); "
+        "association Book_Library (Book.shelvedIn [0..*], Library.shelved [0..*]); Book.pages made optional. "
+        "BESSER regenerated their code from the model (database model, API schemas and routes, in the files "
+        "below): do not write it again. A derived attribute is left out of the Create schema and stored with "
+        "a default; the code that computes its value is yours.")
+    assert "BESSER regenerated the generated files nobody had edited" in section
+    # Phase 2 opens with the same note.
+    assert synced in orch._modify_scoped_issues([])[0]
+
+
+def test_no_element_is_named_when_regeneration_did_not_run(tmp_path, monkeypatch):
+    app = _seed(tmp_path, _diagram(), user_diagram=_diagram())
+    orch = LLMOrchestrator(
+        llm_client=_DeltaClient([], **_SYNC_VARIANTS["optionality_change"]), domain_model=_model(_diagram()),
+        output_dir=str(app), enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        source_project_export=_export(_diagram()))
+    _neutralise_modify_phases(monkeypatch, orch)
+    orch._seed_generator_used = None  # an app written without a BESSER generator
+    orch.modify("Make pages optional")
+
+    assert orch._model_sync["status"] == "synced"
+    assert "Model sync added" not in orch._inventory
+
+
+def test_the_agent_is_not_told_the_code_is_written_where_regeneration_kept_an_edited_file(tmp_path, monkeypatch):
+    """Review: an edit next to Library.name kept sql_alchemy.py as it was (the merge conflicted), and the
+    note still said the database model was regenerated, "do not write it again", above the regeneration's
+    own "apply the model change to them yourself": the agent could leave the column out."""
+    app = _seed(tmp_path, _diagram(), user_diagram=_diagram())
+    sql = app / OUT_DIR / "sql_alchemy.py"
+    text = sql.read_text(encoding="utf-8")
+    name = next(line for line in text[text.index("class Library"):].splitlines() if line.strip().startswith("name:"))
+    sql.write_text(text.replace(name, name + "  # edited by hand", 1), encoding="utf-8")
+
+    orch = _modify(monkeypatch, app, _diagram(), **_SYNC_VARIANTS["attribute_of_an_existing_class"])
+
+    assert [update.path for update in orch._regeneration.to_update] == [f"{OUT_DIR}/sql_alchemy.py"]
+    synced = orch._inventory.split("## Regenerated files\n", 1)[1].splitlines()[0]
+    assert synced == (
+        "Model sync added to the class model from this request: Library.city. BESSER regenerated their code "
+        "from the model (database model, API schemas and routes, in the files below): do not write it again, "
+        "except in the edited files below that were kept as they are, where you apply the change yourself.")
+
+
+def test_the_agent_is_not_told_the_code_is_written_when_regeneration_wrote_no_file(tmp_path):
+    from besser.spec_driven_agent.pipeline.regeneration import FileUpdate, Regeneration
+
+    orch = LLMOrchestrator(llm_client=_DeltaClient([]), domain_model=_model(_diagram()), output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    orch._model_sync = {"status": "synced", "added_classes": ["Library"]}
+    orch._regeneration = Regeneration(generator=GENERATOR, to_update=[FileUpdate(path=f"{OUT_DIR}/sql_alchemy.py")])
+
+    assert orch._regeneration_note().splitlines()[0] == (
+        "Model sync added to the class model from this request: class Library. BESSER wrote none of their "
+        "code: the files below say where you apply the change yourself.")

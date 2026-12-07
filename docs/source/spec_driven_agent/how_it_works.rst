@@ -121,7 +121,10 @@ The three phases
    request as the request, and the modeling agent's "Assistant's notes" in a
    separate block labelled as context that is not the user's words and adds no
    task the request does not name (the requirements ledger reads the request
-   the same way). It is also told what is being built, from the routing
+   the same way). In a modify run, the requirements the previous run delivered
+   are listed as delivered, not as work (see
+   :ref:`requirements of a modify run <spec-driven-modify-requirements>`).
+   It is also told what is being built, from the routing
    answer: for a web app, that people use it through screens and that the
    harness already adds the item that builds a missing frontend. An HTTP path the request names (``GET
    /stats``, "a /health/live endpoint") that the FastAPI scaffold does not
@@ -431,8 +434,10 @@ reading a trace and wondering why a run did what it did.
        calls, tokens and ``cost_usd`` it added, and for a judge the verdict
        count per status, how many "implemented" citations the check verified
        (``citations``) and why each other failed (``failures``, by requirement
-       id). Each also names ``model`` (and ``planning_model``, which gap analysis
-       and the judge try first). A ``compaction`` record (the history's
+       id), and for a modify run's gap analysis the ids of the requirements handed
+       over as delivered by the previous run (``delivered_requirements``). Each
+       also names ``model`` (and ``planning_model``, which gap analysis and the
+       judge try first). A ``compaction`` record (the history's
        estimated ``tokens_before`` and ``tokens_after``) or an ``eviction``
        record (how many stale file bodies were ``stubbed``, the ``reason``:
        ``superseded`` for a batch, ``threshold`` at the compaction

@@ -579,6 +579,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A modify run's verdicts of the previous run on the tree it delivered
         # (requirements_ledger.previous_run_verdicts); None in a create run.
         self._previous_verdicts: list[dict] | None = None
+        self._previous_verdicts_on_seed = False  # given on the tree the run starts from (see _split_delivered)
         self._previous_instructions: str | None = None  # the previous run's request, from its recipe
         # Ids of the previous run's requirements this run still holds, and whether the
         # newest messages only ask to retry or finish earlier work (then those are in scope).
@@ -2140,6 +2141,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             planner_instructions = self._planner_instructions(instructions)
             with self._traced_llm_call("gap_analysis") as call:
+                if self._modify_mode:  # the carried requirements the planner was handed as delivered, not as work
+                    call["delivered_requirements"] = [
+                        item["id"] for item in self._split_delivered(self._requirements_for_validation())[1]]
                 gap_tasks = analyze_gaps_via_llm(
                     # The user's words; the notes go apart, as the ledger reads them.
                     instructions=_requirements_ledger.original_request(planner_instructions),
@@ -4853,8 +4857,40 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return (
             f"{instructions}\n\n"
             "## Requirements the user stated (each is verified after generation)\n\n"
-            f"{_requirements_ledger.render_requirements(requirements)}"
+            f"{self._rendered_requirements(requirements)}"
         )
+
+    def _rendered_requirements(self, requirements: list[dict]) -> str:
+        """``R<n>.`` lines for the planner and the Phase 2 prompt; in an edit, those the previous
+        run delivered come last, introduced as work done rather than work to do."""
+        to_do, delivered = self._split_delivered(requirements)
+        if not delivered:
+            return _requirements_ledger.render_requirements(requirements)
+        return "\n\n".join(filter(None, [
+            _requirements_ledger.render_requirements(to_do),
+            "Delivered by the previous run: keep them working, and plan no task for them unless the new "
+            "request changes them.\n\n"
+            + _requirements_ledger.render_requirements(delivered),
+        ]))
+
+    def _split_delivered(self, requirements: list[dict]) -> tuple[list[dict], list[dict]]:
+        """``requirements`` split into those to plan and those the previous run delivered: in an
+        edit, its "implemented" verdicts whose cited files, and the files they rest on, are
+        unchanged since, and that no message changed. Phase 3 still judges them all.
+
+        None is delivered when the verdicts were not given on the seeded tree, or when the model
+        changed: a file the code depends on outside the cited files' imports (the backend under a
+        frontend citation) can then have changed without the fingerprint showing it."""
+        change = getattr(self, "_model_change", None)
+        if not self._previous_verdicts_on_seed or self._model_sync_deltas or (
+                change is not None and (change.changes or change.removed or change.added or change.renamed)):
+            return list(requirements), []
+        delivered_ids = {item["id"] for item in self._previous_verdicts or []
+                         if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids
+                         and not item.get(_requirements_ledger.RETIRED_IN_RUN)
+                         and item["status"] == "implemented" and self._fingerprint_unchanged(item)}
+        return ([item for item in requirements if item["id"] not in delivered_ids],
+                [item for item in requirements if item["id"] in delivered_ids])
 
     def _requirements_for_validation(self) -> list[dict]:
         """Keep rejected model rules as obligations, independent of LLM extraction.
@@ -5950,7 +5986,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             primary_kind=self.primary_kind,
             scaffold_snapshot=scaffold_snapshot,
             endpoint_manifest=endpoint_manifest,
-            requirements=_requirements_ledger.render_requirements(requirements),
+            requirements=self._rendered_requirements(requirements),
             # ``_modify_mode`` is False on the run()/resume() paths, so the
             # from-scratch prompt stays byte-identical; only ``modify()``
             # flips it to prepend the "preserve what works" directive.

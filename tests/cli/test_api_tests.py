@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 # One line, ending with what pytest said: "tests: 3 passed in 1.92s".
-_APPLY_OK = re.compile(r"^OK: 1 output, 0 failed: \[backend\] .*; tests: (\d+) passed in [\d.]+s\n$")
+_APPLY_OK = re.compile(r"^OK: 1 output, 0 failed: \[backend\] .*; tests: (\d+) passed(?:, \d+ warnings?)? in [\d.]+s\n$")
 
 USER_TEST = '''\
 def test_a_library_is_listed_after_it_is_created(client):
@@ -87,7 +87,7 @@ def test_init_for_a_gui_project_tests_the_web_app_s_backend(besser, tmp_path):
     assert "options = { tests = true, uniform_responses = true }" in (tmp_path / "besser.toml").read_text()
     assert "from web_app.backend.tests.conftest import client" in (tmp_path / "conftest.py").read_text()
     assert applied.returncode == 0, applied.stdout + applied.stderr
-    assert re.search(r"; tests: 2 passed in [\d.]+s$", applied.stdout.strip()), applied.stdout
+    assert re.search(r"; tests: 2 passed(, \d+ warnings?)? in [\d.]+s$", applied.stdout.strip()), applied.stdout
 
 
 @pytest.mark.parametrize("kind", ["domain", "gui", "project"])

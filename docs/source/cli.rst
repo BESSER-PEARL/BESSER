@@ -756,8 +756,12 @@ name one of each).
        expression does not start with it), named ``<class>_rule_<n>`` without
        ``--name``. It must parse against the model
        (see :ref:`OCL constraints <cli-ocl>`). The line says whether a
-       generated backend enforces it (422 on create and update), by the
-       generators' own rule, or leaves the rule to ``extensions.py``.
+       generated backend enforces it, by the generators' own rules: in the
+       request schemas (422 on create and update), when a change is
+       committed (a rule that reads related objects), or not at all, which
+       leaves the rule to ``extensions.py``. A rule that reads an attribute
+       the server sets (``--derived``, ``--read-only``) is one of those: the
+       request bodies do not carry it.
    * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N]``
      - A screen of the file's GUI model (``--use`` names one when there are
        several) that shows a table of the class: a column per attribute,
@@ -1425,8 +1429,9 @@ command:
 
 It prints the first 12 error lines, then the ``FAILED`` line, exits with
 status 1 and runs no test. Each check has ``test_timeout`` seconds. A frontend
-whose packages are not installed (no ``node_modules``) is not checked and a
-note says so: run ``npm install`` there once. ``frontend_check = false`` in
+whose packages are not installed (no ``node_modules``) is not checked and the
+result line says so (``frontend not checked: no packages in ...``): run
+``npm install`` there once. ``frontend_check = false`` in
 ``besser.toml`` turns the check off.
 
 ``-c FILE`` reads another configuration file. ``--json`` is the object of

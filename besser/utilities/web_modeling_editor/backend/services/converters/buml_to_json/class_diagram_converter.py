@@ -311,6 +311,8 @@ def class_buml_to_json(domain_model):
                         "isExternalId": attr.is_external_id,
                         "isDerived": attr.is_derived,
                     }
+                    if attr.is_read_only:  # written only when set: a file without it reads as not read-only
+                        attr_element["isReadOnly"] = True
                     if attr.default_value is not None:
                         # default_value may be an EnumerationLiteral (or other
                         # metamodel object); coerce it to a JSON-serialisable

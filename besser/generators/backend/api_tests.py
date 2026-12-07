@@ -40,7 +40,8 @@ from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.generators.backend.api_generator import get_association_classes, get_pk_names
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -348,6 +349,12 @@ class _ApiShape:
         self.link_class = {info["association"]: name for name, info in self.assoc_classes.items()}
         self.pk_names = get_pk_names(model)
         self.constraints_map = build_constraints_map(model, include_model_level=True, include_skipped=True)
+        skip_rules_on_server_owned_attributes(self.constraints_map, model)
+        # The rules database.py checks when a change is committed (ocl_invariants): they read related
+        # objects, which no payload derived here is known to satisfy.
+        self.commit_rules: dict[str, list[str]] = {}
+        for invariant in collect_invariants(model):
+            self.commit_rules.setdefault(invariant["class_name"], []).append(invariant["name"])
         self.classes = {cls.name: cls for cls in model.get_classes()}
         self.unmapped, self.uncreatable = self._generator_limits()
 
@@ -609,6 +616,11 @@ def _class_test(shape: _ApiShape, cls: Class) -> _ClassTest:
         return _ClassTest(name, cls, skip="the API has no POST route (http_methods), so nothing can be created")
     if shape.unmapped:
         return _ClassTest(name, cls, skip=shape.unmapped)
+    for owner in [cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)]:
+        if owner.name in shape.commit_rules:
+            return _ClassTest(name, cls, skip=f"the rule {shape.commit_rules[owner.name][0]} of {owner.name} is "
+                                               "checked on the stored objects when a change is committed: "
+                                               "test it in your own tests")
     planner = _Planner(shape)
     try:
         obj = planner.build(cls)

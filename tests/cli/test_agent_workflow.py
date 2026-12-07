@@ -134,7 +134,7 @@ def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
     assert applied.returncode == 0
     # The generated API tests run (tests/cli/test_api_tests.py has the rest of that story).
     assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 14 files in shop/backend with the "
-                        r"'backend' generator; tests: 3 passed in [\d.]+s\n", applied.stdout), applied.stdout
+                        r"'backend' generator; tests: 3 passed(, \d+ warnings?)? in [\d.]+s\n", applied.stdout), applied.stdout
     assert (tmp_path / "shop" / "backend" / "main_api.py").is_file()
 
 
@@ -547,6 +547,8 @@ def test_apply_does_not_check_a_frontend_whose_packages_are_not_installed(besser
 
     assert run.returncode == 0 and run.json["frontend"] is None
     assert "frontend not checked: no packages in api (run 'npm install' there)" in run.json["notes"]
+    # In the one line too: without -v the notes are not printed, and "OK" alone read as "the pages work".
+    assert "; frontend not checked: no packages in api (run 'npm install' there); tests: " in besser("apply", output=None).stdout
 
 
 @needs_pygit2

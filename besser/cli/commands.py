@@ -2075,11 +2075,18 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
         return _tests_not_run(result, built, str(exc), EXIT_USAGE, exc)
     command, config_name = test.command, Path(config_path).name
     if test.frontend_check:
+        noted = len(result.notes)
         checks = _check_frontends(config_path, test.timeout, result.notes)
         result.data["frontend"] = checks or None
         if checks and checks[-1]["exit_code"] != 0:
-            return _frontend_failed(result, built, checks[-1], test.timeout)
-        if checks:
+            return _frontend_failed(result, built, checks[-1], test.timeout, config_name)
+        unchecked = result.notes[noted:]
+        if unchecked:
+            # In the one line too: the notes are not printed without -v, and an unchecked page is the
+            # case this check exists for.
+            said = "; ".join(unchecked)
+            built = dataclasses.replace(built, text=f"{built.text}\n{said}", brief=f"{built.brief}; {said}")
+        elif checks:
             built = dataclasses.replace(built, text=f"{built.text}\nfrontend: ok", brief=f"{built.brief}; frontend: ok")
     if command is None:
         result.notes.append(f"no tests run: {config_path} has no 'test' command")
@@ -2117,10 +2124,11 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
     return _with_tests(result, built, tail[-1].strip() if tail else "no output")
 
 
-def _frontend_failed(result: Result, built: Result, check: dict[str, Any], timeout: float) -> Result:
+def _frontend_failed(result: Result, built: Result, check: dict[str, Any], timeout: float,
+                     config_name: str) -> Result:
     """``result`` failed on a frontend check: its first error lines, then one FAILED line; no test ran."""
     what = f"frontend {check['check']} in {check['dir']}"
-    status = (f"timed out after {timeout:g} s" if check["exit_code"] is None
+    status = (f"timed out after {timeout:g} s: test_timeout in {config_name}" if check["exit_code"] is None
               else f"exit status {check['exit_code']}")
     error = f"the {what} failed ({status})"
     result.exit_code = EXIT_FAILED

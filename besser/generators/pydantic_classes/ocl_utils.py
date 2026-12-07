@@ -330,6 +330,52 @@ def build_constraints_map(
     return constraints_map
 
 
+#: Reason given for a rule that reads an attribute the Create and Update schemas of a backend leave out.
+_SERVER_OWNED_REASON = (
+    "it reads '{attribute}', which the server sets (derived or read-only): request bodies do not carry it, "
+    "so the schema cannot check it"
+)
+
+
+def rule_attributes(parsed: Dict[str, Any]) -> set:
+    """The attributes of its class a translated rule reads: its property, or each ``self.x`` of its expression."""
+    if 'model_expression' in parsed:
+        return set(re.findall(r"\bself\.(\w+)", parsed['model_expression']))
+    return {parsed['property']} if 'property' in parsed else set()
+
+
+def skip_rules_on_server_owned_attributes(constraints_map: Dict[str, List[Dict[str, Any]]], domain_model) -> None:
+    """Turn each rule that reads a server-owned attribute into a skipped one, in place.
+
+    A backend's Create and Update schemas leave out the attributes the server sets
+    (``is_server_owned_attribute``). A ``field_validator`` on a field the schema does not have stops the
+    module from importing, and a ``model_validator`` that reads it raises on every request: such a rule
+    gets the trace comment of a rule the schemas cannot enforce instead.
+    """
+    from besser.generators.structural_utils import is_server_owned_attribute  # it imports this package
+    for cls in domain_model.get_classes():
+        entries = constraints_map.get(cls.name)
+        if not entries:
+            continue
+        owned = {attribute.name for attribute in cls.all_attributes() if is_server_owned_attribute(attribute)}
+        for index, parsed in enumerate(entries):
+            if parsed.get('skipped') or parsed.get('rejected'):
+                continue
+            read = sorted(rule_attributes(parsed) & owned)
+            if not read:
+                continue
+            constraint = parsed.get('constraint')
+            entries[index] = {
+                'skipped': True,
+                'server_owned': True,
+                'constraint_name': parsed.get('constraint_name'),
+                'constraint': constraint,
+                'comment_lines': _format_unenforced_comment(
+                    parsed.get('constraint_name'), getattr(constraint, 'expression', ''),
+                    _SERVER_OWNED_REASON.format(attribute=read[0])),
+            }
+
+
 # ---------------------------------------------------------------------------
 # ANTLR-based extraction
 # ---------------------------------------------------------------------------

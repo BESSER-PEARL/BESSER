@@ -1263,20 +1263,31 @@ def add_constraint(editor: ModelEditor, class_name: str, expression: str, name: 
         return None if any(c.name == name for c in model.constraints) else f"no constraint {name}"
 
     enforced = _backend_enforces(editor.model, cls, name, expression)
-    said = {True: "; a generated backend enforces it (422 on create and update)",
-            False: "; a generated backend does not enforce this one: write the rule in extensions.py"}.get(enforced, "")
+    said = {"schema": "; a generated backend enforces it (422 on create and update)",
+            "commit": "; a generated backend enforces it when a change is committed",
+            "no": "; a generated backend does not enforce this one: write the rule in extensions.py"}.get(enforced, "")
     return Edited(editor.finish(), f"added constraint {name} on {class_name}{said}", check)
 
 
-def _backend_enforces(model: DomainModel, cls: Class, name: str, expression: str) -> bool | None:
-    """Whether the backend generators turn the invariant into a check, by their own rule; None when that
-    cannot be told. Without it a session wrote a test to find out."""
+def _backend_enforces(model: DomainModel, cls: Class, name: str, expression: str) -> str | None:
+    """Where the backend generators check the invariant, by their own rules: ``"schema"`` (the request
+    schemas), ``"commit"`` (database.py, when a change is committed) or ``"no"``; None when that cannot be
+    told. Without it a session wrote a test to find out."""
     try:
-        from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
-        parsed = parse_ocl_constraint(Constraint(name=name, context=cls, expression=expression, language="OCL"), model)
-    except Exception:  # the generators' parser is not this command's to fail on
+        from besser.generators.backend.ocl_invariants import translate_invariant
+        from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes
+        from besser.generators.structural_utils import is_server_owned_attribute
+        constraint = Constraint(name=name, context=cls, expression=expression, language="OCL")
+        parsed = parse_ocl_constraint(constraint, model)
+        if not parsed:
+            return "no"
+        if parsed.get("skipped"):
+            return "commit" if translate_invariant(constraint, model) is not None else "no"
+        # The request schemas leave out what the server sets, so they cannot check a rule that reads it.
+        owned = {attribute.name for attribute in cls.all_attributes() if is_server_owned_attribute(attribute)}
+        return "no" if rule_attributes(parsed) & owned else "schema"
+    except Exception:  # the generators' parsers are not this command's to fail on
         return None
-    return bool(parsed) and not parsed.get("skipped")
 
 
 def _rename_model(editor: ModelEditor, model: Any, new_name: str) -> Edited:

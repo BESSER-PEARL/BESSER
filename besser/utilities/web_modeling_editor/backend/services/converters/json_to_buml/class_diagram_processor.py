@@ -267,6 +267,7 @@ def _process_classes(
                         is_id = attr.get("isId", False)
                         is_external_id = attr.get("isExternalId", False)
                         is_derived = attr.get("isDerived", False)
+                        is_read_only = bool(attr.get("isReadOnly", False))
                         default_value = attr.get("defaultValue", None)
                     else:
                         # Legacy format - parse from name string
@@ -275,6 +276,7 @@ def _process_classes(
                         is_id = False
                         is_external_id = False
                         is_derived = False
+                        is_read_only = False
                         default_value = None
 
                     if not name:  # Skip if no name was returned
@@ -285,7 +287,7 @@ def _process_classes(
 
                     # Resolve the attribute type via O(1) lookup
                     type_obj = _resolve_type(attr_type, type_lookup)
-                    property_ = Property(name=name, type=type_obj, visibility=visibility, is_optional=is_optional, is_id=is_id, is_external_id=is_external_id, is_derived=is_derived, default_value=default_value,
+                    property_ = Property(name=name, type=type_obj, visibility=visibility, is_optional=is_optional, is_id=is_id, is_external_id=is_external_id, is_derived=is_derived, is_read_only=is_read_only, default_value=default_value,
                                          timestamp=parse_iso_timestamp(attr.get("timestamp")), id=attr_id)
                     cls.add_attribute(property_)
 

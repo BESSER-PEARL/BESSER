@@ -838,3 +838,43 @@ def test_a_read_only_attribute_is_set_by_the_server_only(starter, change, besser
         "model.py: added Author.status:Status=PENDING (read-only); column added to table author_table")
     assert "is_read_only=True" in (tmp_path / "model.py").read_text(encoding="utf-8")
     assert "status:Status='PENDING' (read-only)" in besser("info", "model.py").stdout
+
+
+def test_a_rule_on_a_read_only_attribute_does_not_stop_the_backend(starter, change, besser, tmp_path):
+    # Before: the rule became a validator of a field the request schema does not have, and the generated
+    # app did not import (one attribute) or raised on every POST (two attributes), while apply said OK.
+    change("add-attribute", "Book", "copies:int=1", "--read-only")
+    assert change("add-constraint", "Book", "self.copies >= 0", "--name", "copies_positive").endswith(
+        "a generated backend does not enforce this one: write the rule in extensions.py")
+    change("add-constraint", "Book", "self.pages >= self.copies", "--name", "pages_copies")
+    out = tmp_path / "out"
+    assert besser("generate", "backend", "model.py", "-o", str(out)).returncode == 0
+    schemas = (out / "pydantic_classes.py").read_text(encoding="utf-8")
+    compile(schemas, "pydantic_classes.py", "exec")
+    code = [line for line in schemas.splitlines() if not line.lstrip().startswith("#")]
+    assert not any("field_validator('copies')" in line or "self.copies" in line for line in code)
+    assert schemas.count("it reads 'copies', which the server sets") == 2
+
+
+def test_a_rule_checked_at_commit_is_said_to_be_enforced(starter, change):
+    # Before: "does not enforce this one: write the rule in extensions.py", for a rule database.py checks.
+    assert change("add-constraint", "Book", "self.authors->size() >= 2", "--name", "two_authors").endswith(
+        "on Book; a generated backend enforces it when a change is committed")
+
+
+def test_a_read_only_attribute_is_out_of_the_request_schemas_and_survives_editor_json(starter, change, besser, tmp_path):
+    # Before: 'besser convert' to editor JSON and back dropped the flag, so the attribute became the
+    # client's to set again, with no warning.
+    change("add-attribute", "Book", "copies:int=1", "--read-only")
+    out = tmp_path / "out"
+    assert besser("generate", "backend", "model.py", "-o", str(out)).returncode == 0
+    schemas = (out / "pydantic_classes.py").read_text(encoding="utf-8")
+    create = schemas[schemas.index("class BookCreate("):].split("\nclass ")[0]
+    assert "copies" not in create and "pages: int" in create
+    attributes = besser("info", "model.py", "--json").json["models"][0]["classes"]
+    book = next(entry for entry in attributes if entry["name"] == "Book")
+    assert {"name": "copies", "type": "int", "optional": False, "default": 1, "derived": False,
+            "read_only": True} in book["attributes"]
+    pytest.importorskip("deep_translator")  # editor JSON needs the Web Modeling Editor backend's packages
+    assert besser("convert", "model.py", "-o", "model.json").returncode == 0
+    assert "copies:int=1 (read-only)" in besser("info", "model.json").stdout

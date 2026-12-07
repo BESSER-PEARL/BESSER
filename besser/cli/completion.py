@@ -444,9 +444,9 @@ _RENDERERS = {"bash": render_bash, "zsh": render_zsh, "fish": render_fish}
 
 
 def _generator_ids() -> tuple[str, ...]:
-    from besser.generators.registry import GENERATORS
+    from besser.generators.registry import all_generators
 
-    return tuple(spec.id for spec in GENERATORS)
+    return tuple(spec.id for spec in all_generators())
 
 
 def completion_script(shell: str, parser: argparse.ArgumentParser) -> Result:

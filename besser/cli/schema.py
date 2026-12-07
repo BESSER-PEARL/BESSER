@@ -13,7 +13,7 @@ from typing import Any
 
 from besser.cli.loading import _CONVERTED_DIAGRAM_KINDS, MODEL_KINDS
 from besser.cli.output import EXIT_FAILED, EXIT_OK, EXIT_USAGE
-from besser.generators.registry import GENERATORS
+from besser.generators.registry import all_generators
 
 # Model kind -> the package its classes are imported from.
 KIND_PACKAGES: dict[str, str] = {
@@ -120,7 +120,7 @@ def describe_kind(kind: str) -> dict[str, Any]:
         "root_class": root.__name__,
         "doc": _first_sentence(root),
         "editor_diagram": editor_diagram_type(kind),
-        "generators": [spec.id for spec in GENERATORS if kind in spec.models],
+        "generators": [spec.id for spec in all_generators() if kind in spec.models],
         **describe_package(KIND_PACKAGES[kind]),
     }
 

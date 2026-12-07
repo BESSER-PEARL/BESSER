@@ -174,7 +174,19 @@ def guide_text(gui: bool = False, tests: bool = True, uniform_responses: bool = 
 
 def guide_for(generated: "Sequence[GeneratedDir]") -> str:
     """The guide of a project with the outputs ``generated``: an option counts as on unless an output that
-    has it leaves it off."""
+    has it leaves it off. An output whose generator brings its own guide is described by that text, with
+    ``{dir}`` as the output's folder; the guide to BESSER's backend and web app stays for the others."""
+    own = list(dict.fromkeys(
+        output.guide.replace("{dir}", output.path).rstrip("\n") + "\n" for output in generated if output.guide))
+    generated = [output for output in generated if not output.guide]
+    if own and not generated:
+        return "\n".join(own)
+    text = _builtin_guide(generated)
+    return "\n".join([text, *own]) if own else text
+
+
+def _builtin_guide(generated: "Sequence[GeneratedDir]") -> str:
+    """The guide to BESSER's own generators, for the outputs ``generated``."""
     text = guide_text(
         gui=any(output.reads_gui for output in generated),
         tests=all(output.generates_tests is not False for output in generated),
@@ -203,6 +215,12 @@ class GeneratedDir:
     # The options of the output's generator that change what the guide says; None: it has no such option.
     generates_tests: bool | None = None
     uniform_responses: bool | None = None
+    # What the output's generator says of its own output (``GeneratorInterface.agent_guide``), in place of
+    # the guide to BESSER's backend and web app; None: it has nothing of its own to say.
+    guide: str | None = None
+    # The output's generator could not be read (unknown, or its class does not import): what the guide
+    # should say of it is not known.
+    unknown: bool = False
 
 
 def _with_block(text: str, begin: str, end: str, block: str) -> str:
@@ -278,7 +296,8 @@ def sync_guide(folder: Path, generated: Sequence[GeneratedDir]) -> list[str]:
     """Bring the guide in ``AGENTS.md`` up to the outputs of ``besser.toml`` and their options, when it has
     the guide's block; ``AGENTS.md`` without one is left alone. Returns the files that changed."""
     agents = folder / AGENTS_FILENAME
-    if not _has_block(agents, _GUIDE_BEGIN):
+    # A generator that could not be read may bring its own guide: the one there is stays until it loads.
+    if not _has_block(agents, _GUIDE_BEGIN) or any(output.unknown for output in generated):
         return []
     changed: list[str] = []
     block = f"{_GUIDE_BEGIN}\n{guide_for(generated)}{_GUIDE_END}"

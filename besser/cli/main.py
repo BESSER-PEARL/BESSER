@@ -748,6 +748,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         set_verbosity(_verbosity(args))
         # --quiet also mutes the warnings BESSER logs, which would otherwise reach standard error.
         logging.disable(logging.WARNING if getattr(args, "quiet", False) else logging.NOTSET)
+        # The generators the project's besser.toml declares (that of -c for build and apply), known by
+        # name to every command. Not to the MCP server: listing them imports the project's code, which
+        # it runs only when started with --exec-py, and its tools take BESSER's generators.
+        if args.command != "mcp":
+            commands.register_project_generators(getattr(args, "config", CONFIG_FILENAME))
         result = _run(args, parser)
     except _UsageError as exc:
         result = failure(exc.command, str(exc))

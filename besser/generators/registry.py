@@ -697,8 +697,44 @@ AGENT_TOOL_ORDER: tuple[str, ...] = (
 )
 
 
+# Generators that are not BESSER's own, by id: a project's (``[generator.NAME]`` of ``besser.toml``) or a
+# package's. They are offered where ``all_generators()`` is read (the command line), not by the web
+# editor or the Spec-Driven Agent, which list ``GENERATORS``.
+_REGISTERED: dict[str, GeneratorSpec] = {}
+
+
+def register_generator(spec: GeneratorSpec) -> None:
+    """Add a generator that is not one of BESSER's; registering the same id again replaces the entry.
+
+    Its class is a :class:`~besser.generators.generator_interface.GeneratorInterface` whose
+    constructor takes the models ``spec.models`` names, in order, then ``output_dir`` and the
+    options as keyword arguments.
+
+    Raises:
+        ValueError: ``spec.id`` is the id of one of BESSER's generators, or ``class_path`` is not
+            ``package.module:ClassName``.
+    """
+    if any(spec.id == own.id for own in GENERATORS):
+        raise ValueError(f"'{spec.id}' is one of BESSER's generators: give yours another name")
+    module_name, _, class_name = spec.class_path.partition(":")
+    if not module_name or not class_name:
+        raise ValueError(f"the class of the '{spec.id}' generator must be written 'package.module:ClassName', "
+                         f"not {spec.class_path!r}")
+    _REGISTERED[spec.id] = spec
+
+
+def clear_registered_generators() -> None:
+    """Forget every registered generator: a process that serves several projects starts each from none."""
+    _REGISTERED.clear()
+
+
+def all_generators() -> tuple[GeneratorSpec, ...]:
+    """BESSER's generators, then the registered ones (``register_generator``) in the order they were added."""
+    return GENERATORS + tuple(_REGISTERED.values())
+
+
 def get_generator(generator_id: str) -> GeneratorSpec:
-    """The registry entry of ``generator_id``.
+    """The registry entry of ``generator_id``: one of BESSER's generators or a registered one.
 
     Raises:
         KeyError: No generator has that id.
@@ -706,6 +742,8 @@ def get_generator(generator_id: str) -> GeneratorSpec:
     for spec in GENERATORS:
         if spec.id == generator_id:
             return spec
+    if generator_id in _REGISTERED:
+        return _REGISTERED[generator_id]
     raise KeyError(generator_id)
 
 

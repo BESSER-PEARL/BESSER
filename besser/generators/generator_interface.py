@@ -95,6 +95,12 @@ class GeneratorInterface(ABC):
     # from and that no generation writes (``extensions.py`` of the backend); None when there is none.
     extension_file = None
 
+    # What ``AGENTS.md`` of a ``besser`` project tells a coding agent about this generator's output, in
+    # place of the guide to BESSER's own backend and web app: where hand-written code goes, what the
+    # generated API looks like. Markdown; ``{dir}`` is replaced by the output's folder. None: the
+    # generator has nothing of its own to say.
+    agent_guide = None
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         if "generate" in cls.__dict__:

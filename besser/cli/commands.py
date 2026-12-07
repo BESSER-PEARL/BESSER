@@ -29,6 +29,7 @@ from besser.cli.config import (
     OutputConfig,
     load_config,
     load_default_model,
+    load_generators,
     load_test_config,
 )
 from besser.cli.importing import IMPORT_FORMATS, ImportFormat, format_of, import_format, import_models
@@ -66,7 +67,14 @@ from besser.cli.summary import (
     summary_lines,
 )
 from besser.generators import regeneration
-from besser.generators.registry import GENERATORS, GeneratorSpec, get_generator
+from besser.generators.generator_interface import GeneratorInterface
+from besser.generators.registry import (
+    GeneratorSpec,
+    all_generators,
+    clear_registered_generators,
+    get_generator,
+    register_generator,
+)
 from besser.generators.runner import (
     GeneratorInputError,
     preview_generator,
@@ -434,7 +442,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     hint = _starter_hint(model_path, loaded)
     if hint:
         lines.append(hint)
-    runnable = [spec.id for spec in GENERATORS if all(loaded.of_kind(kind) for kind in spec.models)]
+    runnable = [spec.id for spec in all_generators() if all(loaded.of_kind(kind) for kind in spec.models)]
     generators_line = (f"Generators that read {'these models' if len(models) > 1 else 'this model'}: "
                        f"{', '.join(runnable) or 'none'}")
     return Result(
@@ -476,7 +484,7 @@ def _starter_list() -> Result:
     """The kinds ``new`` writes a starter for, with what each models and the generators that read it."""
     kinds = []
     for kind, starter in STARTERS.items():
-        generators = [spec.id for spec in GENERATORS if kind in spec.models]
+        generators = [spec.id for spec in all_generators() if kind in spec.models]
         kinds.append({"kind": kind, "summary": starter.summary, "generators": generators,
                       "editor_diagram": schema_module.editor_diagram_type(kind)})
     width = max(len(kind) for kind in STARTERS)
@@ -512,13 +520,16 @@ def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
             continue
         try:
             spec = get_generator(output.generator)
-            extension_file, reads_gui = spec.load_class().extension_file, "gui" in spec.models
-            offered = spec.options
-        except (KeyError, ImportError):  # an unknown generator: build reports it
-            extension_file, reads_gui, offered = None, False, {}
+            cls = spec.load_class()
+            extension_file, reads_gui = cls.extension_file, "gui" in spec.models
+            offered, guide = spec.options, getattr(cls, "agent_guide", None)
+            unknown = False
+        except Exception:  # an unknown generator, or a project's own that does not import: build reports it
+            extension_file, reads_gui, offered, guide, unknown = None, False, {}, None, True
         on = {name: output.options.get(name) is True if name in offered else None
               for name in ("tests", "uniform_responses")}
-        dirs.append(GeneratedDir(path, extension_file, reads_gui, on["tests"], on["uniform_responses"]))
+        dirs.append(GeneratedDir(path, extension_file, reads_gui, on["tests"], on["uniform_responses"],
+                                 guide if isinstance(guide, str) and guide.strip() else None, unknown))
     return dirs
 
 
@@ -755,7 +766,7 @@ def _generator_entry(spec: GeneratorSpec) -> dict[str, Any]:
     return {
         "id": spec.id, "summary": spec.summary, "category": spec.category,
         "models": list(spec.models), "options": spec.options,
-        "supports_regenerate": spec.supports_regenerate,
+        "supports_regenerate": _regenerable(spec),
     }
 
 
@@ -776,16 +787,66 @@ def _generator_text(spec: GeneratorSpec) -> list[str]:
     return lines
 
 
+def _regenerable(spec: GeneratorSpec) -> bool:
+    """Whether the generator takes part in ``regenerate``; False for a project's own (named in
+    ``besser.toml``) whose class does not import: the command that runs it says why."""
+    if spec.category != _PROJECT:
+        return spec.supports_regenerate
+    try:
+        return bool(spec.supports_regenerate)
+    except Exception:  # the import of a class BESSER did not write
+        return False
+
+
+# The category of a generator a besser.toml declares.
+_PROJECT = "project"
+# Why the [generator.NAME] tables of the project's besser.toml were not read, for the command that then
+# does not know a generator by name.
+_project_generators_error: str | None = None
+
+
+def register_project_generators(config_path: str = CONFIG_FILENAME) -> None:
+    """Register the generators the configuration file at ``config_path`` declares (``[generator.NAME]``), so
+    that every command knows them by name. A missing or invalid file registers none: the command that
+    reads the file reports it. Nothing is imported until a generator is used. The generators of an
+    earlier call are forgotten: the list is that of one project."""
+    global _project_generators_error
+    clear_registered_generators()
+    _project_generators_error = None
+    if not os.path.isfile(config_path):
+        return
+    try:
+        declared = load_generators(config_path)
+    except ConfigError as exc:
+        _project_generators_error = str(exc)
+        return
+    for generator in declared:
+        if generator.path is not None:
+            # After what is there: the folder is for the generator's modules, not to stand in for the
+            # standard library's or BESSER's.
+            folder = os.path.abspath(generator.path)
+            if folder not in sys.path:
+                sys.path.append(folder)
+        try:
+            register_generator(GeneratorSpec(
+                id=generator.name, class_path=generator.class_path, category=_PROJECT, output_type="zip",
+                file_extension=".zip", models=generator.models, extra_options=generator.options,
+                label=generator.label or f"{generator.class_path} (this project's generator)",
+            ))
+        except ValueError:  # the name of one of BESSER's generators: build says so
+            continue
+
+
 def generators() -> Result:
     """List the registered generators with the models they read and their options."""
     lines = ["Generators (id, the models it reads, what it generates):", ""]
-    for spec in GENERATORS:
+    for spec in all_generators():
         lines.extend(_generator_text(spec))
-    regenerable = ", ".join(spec.id for spec in GENERATORS if spec.supports_regenerate)
+    regenerable = ", ".join(spec.id for spec in all_generators() if _regenerable(spec))
     lines.extend(["", f"'besser regenerate' keeps hand edits with: {regenerable}"])
     return Result(
         command="generators",
-        data={"generators": [_generator_entry(spec) for spec in GENERATORS]},
+        data={"generators": [_generator_entry(spec) for spec in all_generators()]},
         text="\n".join(lines), text_is_result=True,
     )
 
@@ -909,12 +970,31 @@ def _models_for(
 
 def _find_generator(command: str, generator_id: str, data: dict[str, Any]) -> GeneratorSpec:
     try:
-        return get_generator(generator_id)
+        spec = get_generator(generator_id)
     except KeyError:
-        known = ", ".join(spec.id for spec in GENERATORS)
+        known = ", ".join(spec.id for spec in all_generators())
+        # A generator of the project that is not known because its besser.toml does not load: say that.
+        why = f" (the generators of {CONFIG_FILENAME} were not read: {_project_generators_error})" \
+            if _project_generators_error else ""
         raise _Stopped(failure(
-            command, f"unknown generator '{generator_id}'; available generators: {known}", data=data,
+            command, f"unknown generator '{generator_id}'; available generators: {known}{why}", data=data,
         )) from None
+    if spec.category == _PROJECT:
+        # A class BESSER did not write, named in besser.toml: a wrong name is the project's to fix, not a
+        # defect to print a traceback for.
+        try:
+            cls = spec.load_class()
+        except Exception as exc:
+            raise _Stopped(failure(
+                command, f"the '{spec.id}' generator of {CONFIG_FILENAME} cannot be loaded: {spec.class_path}: "
+                         f"{type(exc).__name__}: {exc} (its 'class' is 'package.module:ClassName', imported from "
+                         "its 'path' or from the installed packages)", data=data,
+            )) from None
+        if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
+            raise _Stopped(failure(
+                command, f"the '{spec.id}' generator of {CONFIG_FILENAME} is not a generator: {spec.class_path} "
+                         "must be a subclass of besser.generators.GeneratorInterface", data=data))
+    return spec
 
 
 @dataclasses.dataclass
@@ -1358,7 +1438,7 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
     try:
         spec = _find_generator("regenerate", generator_id, data)
         if not spec.supports_regenerate:
-            supported = ", ".join(spec.id for spec in GENERATORS if spec.supports_regenerate)
+            supported = ", ".join(spec.id for spec in all_generators() if _regenerable(spec))
             raise _Stopped(failure(
                 "regenerate",
                 f"the '{spec.id}' generator does not support regenerate: its output differs from run to run for "
@@ -1761,13 +1841,21 @@ def _build_output(output: OutputConfig, dry_run: bool, rerun: str) -> Result:
     folder = Path(output.output_dir)
     empty = not os.path.lexists(folder) or (folder.is_dir() and not any(folder.iterdir()))
     try:
-        regenerable = get_generator(output.generator).supports_regenerate
+        spec = get_generator(output.generator)
     except KeyError:  # generate reports it, naming the generators there are
-        regenerable = False
+        spec, regenerable = None, False
+    else:
+        try:
+            regenerable = spec.supports_regenerate
+        except Exception:
+            if spec.category != _PROJECT:
+                raise
+            regenerable = None  # a project's own whose class does not import: generate reports it
     if empty or output.overwrite or not regenerable:
         result = generate(output.generator, output.model, output.output_dir, assignments, output.use,
                           force=output.overwrite, dry_run=dry_run)
-        if result.exit_code == EXIT_USAGE and not empty and not output.overwrite:
+        if result.exit_code == EXIT_USAGE and not empty and not output.overwrite and regenerable is False \
+                and spec is not None:
             result.errors.append(f"to overwrite it on every build, set 'overwrite = true' in [output.{output.name}]")
         return result
     return regenerate(output.generator, output.model, output.output_dir, assignments, output.use, dry_run=dry_run,

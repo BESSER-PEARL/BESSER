@@ -1305,6 +1305,13 @@ all (``besser schema config`` prints this example):
    options = { dbms = "postgresql" }
    overwrite = false               # optional: true regenerates from scratch, discarding edits made in dir
 
+   [generator.mine]                # optional: a generator of your own, usable as generator = "mine"
+   class = "my_generators.api:ApiGenerator"   # a GeneratorInterface: (model..., output_dir=None, **options)
+   path = "tools"                  # optional: the folder to import it from (default: the installed packages)
+   models = ["domain", "gui"]      # optional: the models its constructor takes, in order (default ["domain"])
+   label = "our API layer"         # optional: what 'besser generators' says it generates
+   options = { strict = { type = "boolean", default = false } }   # optional: its options, as JSON Schema properties
+
 .. code-block:: console
 
    $ besser build
@@ -1360,6 +1367,61 @@ The ``backend`` generator (and the backend of ``web_app``) loads
 outside the output directory and imports the generated code. Either way it
 survives every ``build``. A directory generated before the header existed
 adopts (``regenerate --adopt``) without reading the header as an edit.
+
+.. _cli-own-generator:
+
+A generator of your own
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``[generator.NAME]`` table of ``besser.toml`` makes a generator that is not
+one of BESSER's usable by that name in the project: as the ``generator`` of an
+output, in ``besser generate NAME`` and ``besser regenerate NAME``, and listed
+by ``besser generators``. The model commands, ``build`` and ``apply`` work on
+it as on BESSER's own, so a project keeps one command line whatever writes its
+code.
+
+.. code-block:: toml
+
+   [output.app]
+   generator = "mine"
+   dir = "generated"
+
+   [generator.mine]
+   class = "my_generators.api:ApiGenerator"
+   path = "tools"
+   models = ["domain", "gui"]
+
+``class`` is ``package.module:ClassName``, a subclass of
+``besser.generators.GeneratorInterface`` whose constructor takes the models
+``models`` lists, in order, then ``output_dir`` and the options as keyword
+arguments. It is imported from ``path`` (a folder, relative to the file) when
+given, else from the installed packages, and only when the generator is used.
+``options`` declares the options an output may set, as JSON Schema properties:
+a ``type`` of ``boolean``, ``integer``, ``string`` or ``array`` (with
+``items = { type = ... }``), and optionally ``default``, ``description`` and
+``enum``; an option it does not declare is refused. The name cannot be that of one of BESSER's generators. A
+class that does not import, or is not a generator, is reported by the command
+that uses it (exit status 2).
+
+Two attributes of the class tell ``besser`` what its own generators say of
+themselves:
+
+- ``regenerable = True``: the output is the same from run to run, so
+  ``build`` and ``apply`` merge a model change into a folder that was edited
+  (see :ref:`cli-regenerate`). Without it they generate into an empty folder
+  only, or over it with ``overwrite = true``.
+- ``agent_guide``: Markdown for the guide in ``AGENTS.md`` (see
+  :ref:`cli-agents`), in place of the lines on BESSER's backend and web app:
+  where hand-written code goes, what the generated API looks like. ``{dir}``
+  is replaced by the output's folder. A project whose outputs all bring their
+  guide gets those texts alone; one that mixes them with BESSER's generators
+  gets BESSER's guide, then theirs.
+
+The generators are those of the ``besser.toml`` of the current directory;
+``build`` and ``apply`` read those of ``-c FILE``. ``path`` is searched after
+the installed packages, so a module there cannot stand in for one of Python's
+or BESSER's. The web editor, the Spec-Driven Agent and ``besser mcp`` do not
+offer them.
 
 .. _cli-apply:
 

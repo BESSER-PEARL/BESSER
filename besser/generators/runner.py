@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping
 
 from besser.generators import regeneration
 from besser.generators.generator_interface import GeneratorInterface
-from besser.generators.registry import GENERATORS, GeneratorSpec, get_generator
+from besser.generators.registry import GeneratorSpec, all_generators, get_generator
 
 
 class GeneratorInputError(ValueError):
@@ -157,7 +157,7 @@ def build_generator(
     """The generator ``generator_id``, built on ``models`` to write to ``output_dir``.
 
     Args:
-        generator_id: The ``id`` of an entry of ``besser.generators.registry.GENERATORS``.
+        generator_id: The ``id`` of a generator (``besser.generators.registry.all_generators``).
         models: The B-UML models to generate from, by kind (``GeneratorSpec.models``:
             ``{"domain": domain_model}``, ``{"domain": ..., "gui": ...}``, ...). Kinds the
             generator does not read are ignored.
@@ -171,7 +171,7 @@ def build_generator(
     try:
         spec = get_generator(generator_id)
     except KeyError:
-        known = ", ".join(spec.id for spec in GENERATORS)
+        known = ", ".join(spec.id for spec in all_generators())
         raise GeneratorInputError(f"Unknown generator '{generator_id}'. Available generators: {known}") from None
 
     missing = [kind for kind in spec.models if models.get(kind) is None]

@@ -31,6 +31,13 @@ model = "other_model.py"        # optional: this output's own model file
 use = ["library_model"]         # optional: the model to read when the file holds several of a kind
 options = { dbms = "postgresql" }
 overwrite = false               # optional: true regenerates from scratch, discarding edits made in dir
+
+[generator.mine]                # optional: a generator of your own, usable as generator = "mine"
+class = "my_generators.api:ApiGenerator"   # a GeneratorInterface: (model..., output_dir=None, **options)
+path = "tools"                  # optional: the folder to import it from (default: the installed packages)
+models = ["domain", "gui"]      # optional: the models its constructor takes, in order (default ["domain"])
+label = "our API layer"         # optional: what 'besser generators' says it generates
+options = { strict = { type = "boolean", default = false } }   # optional: its options, as JSON Schema properties
 '''
 
 # Seconds 'besser apply' lets the test command run: minutes for a real suite, not forever for one that
@@ -38,6 +45,12 @@ overwrite = false               # optional: true regenerates from scratch, disca
 DEFAULT_TEST_TIMEOUT = 600
 
 _OUTPUT_KEYS = {"generator": str, "dir": str, "model": str, "use": list, "options": dict, "overwrite": bool}
+_GENERATOR_KEYS = {"class": str, "path": str, "models": list, "label": str, "options": dict}
+# The model kinds a generator's constructor can take (GeneratorSpec.models).
+MODEL_KINDS = ("domain", "object", "gui", "agent", "state_machine", "quantum", "nn", "bpmn", "deployment",
+               "uml_deployment", "component", "kg", "feature")
+# The types of an option a command line and a besser.toml can set (the generators' own options use them).
+_OPTION_TYPES = {"boolean": bool, "integer": int, "string": str, "array": list}
 _TYPE_NAMES = {str: "a string", list: "a list of strings", dict: "a table", bool: "true or false"}
 
 
@@ -87,10 +100,11 @@ def _read_config(path: str) -> dict[str, Any]:
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: not a TOML file: {exc}") from exc
 
-    unknown = sorted(set(data) - {"model", "test", "test_timeout", "frontend_check", "output"})
+    unknown = sorted(set(data) - {"model", "test", "test_timeout", "frontend_check", "output", "generator"})
     if unknown:
         raise ConfigError(f"{path}: unknown key {', '.join(unknown)}; the file takes 'model', 'test', "
-                          "'test_timeout', 'frontend_check' and [output.NAME] tables")
+                          "'test_timeout', 'frontend_check', [output.NAME] and [generator.NAME] tables")
+    _check_generators(path, data.get("generator", {}))
     for key, what in (("model", "the path of a model file"), ("test", "a command line")):
         if key in data and not isinstance(data[key], str):
             raise ConfigError(f"{path}: {key} must be a string, {what}")
@@ -100,6 +114,100 @@ def _read_config(path: str) -> dict[str, Any]:
     if not isinstance(data.get("frontend_check", True), bool):
         raise ConfigError(f"{path}: frontend_check must be true or false")
     return data
+
+
+@dataclass(frozen=True)
+class GeneratorConfig:
+    """One ``[generator.NAME]`` table: a generator that is not BESSER's, by the class to import."""
+
+    name: str
+    class_path: str  # "package.module:ClassName"
+    # The folder the class is imported from, as the commands take paths; None: the installed packages.
+    path: str | None = None
+    models: tuple[str, ...] = ("domain",)
+    label: str | None = None
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+def _check_generators(path: str, tables: Any) -> None:
+    """Raise ConfigError for a ``[generator.NAME]`` table that is not what ``load_generators`` reads."""
+    if not isinstance(tables, dict) or not all(isinstance(table, dict) for table in tables.values()):
+        raise ConfigError(f"{path}: 'generator' holds [generator.NAME] tables, each with a 'class'")
+    for name, table in tables.items():
+        where = f"{path}: [generator.{name}]"
+        unknown = sorted(set(table) - set(_GENERATOR_KEYS))
+        if unknown:
+            raise ConfigError(f"{where}: unknown key {', '.join(unknown)}; a generator takes "
+                              f"{', '.join(_GENERATOR_KEYS)}")
+        for key, value in table.items():
+            expected = _GENERATOR_KEYS[key]
+            if not isinstance(value, expected) or (expected is list and not all(isinstance(v, str) for v in value)):
+                raise ConfigError(f"{where}: {key} must be {_TYPE_NAMES[expected]}")
+        from besser.generators.registry import GENERATORS  # imports no generator
+        if any(name == spec.id for spec in GENERATORS):
+            raise ConfigError(f"{where}: '{name}' is one of BESSER's generators: give yours another name")
+        module_name, _, class_name = table.get("class", "").partition(":")
+        if not module_name or not class_name.isidentifier():
+            raise ConfigError(f"{where}: class must name the generator's class as 'package.module:ClassName'")
+        models = table.get("models", ["domain"])
+        unknown_kinds = [kind for kind in models if kind not in MODEL_KINDS]
+        if not models or unknown_kinds or len(set(models)) != len(models):
+            raise ConfigError(f"{where}: models must list the models the constructor takes, each once, of "
+                              f"{', '.join(MODEL_KINDS)}" + (f"; not {', '.join(unknown_kinds)}" if unknown_kinds else ""))
+        for option, schema in table.get("options", {}).items():
+            problem = _option_schema_problem(schema)
+            if problem:
+                raise ConfigError(f"{where}: option {option} {problem}")
+
+
+def _fits(value: Any, type_name: str) -> bool:
+    expected = _OPTION_TYPES[type_name]
+    return isinstance(value, expected) and not (expected is int and isinstance(value, bool))
+
+
+def _option_schema_problem(schema: Any) -> str | None:
+    """Why ``schema`` is not an option the commands can read and check, or None: a table with a ``type``
+    of ``_OPTION_TYPES``, for an array the ``type`` of its ``items``, and an ``enum`` and a ``default``
+    of that type."""
+    types = ", ".join(_OPTION_TYPES)
+    if not isinstance(schema, dict) or schema.get("type") not in _OPTION_TYPES:
+        return f"must be a table with a 'type' of {types}"
+    item = schema
+    if schema["type"] == "array":
+        item = schema.get("items")
+        if not isinstance(item, dict) or item.get("type") not in _OPTION_TYPES or item["type"] == "array":
+            return "is an array: give the type of its values as items = { type = \"string\" } (boolean, integer or string)"
+    for holder, name in ((schema, "option"), (item, "items")) if item is not schema else ((schema, "option"),):
+        allowed = holder.get("enum")
+        if allowed is not None and (not isinstance(allowed, list) or not allowed
+                                    or not all(_fits(value, holder["type"]) for value in allowed)):
+            return f"has an enum that is not a list of {holder['type']} values"
+    if "description" in schema and not isinstance(schema["description"], str):
+        return "has a description that is not a string"
+    if "default" in schema:
+        default = schema["default"]
+        fits = _fits(default, schema["type"]) and (
+            schema["type"] != "array" or all(_fits(value, item["type"]) for value in default))
+        if not fits:
+            return f"has a default that is not of its type ({schema['type']})"
+    return None
+
+
+def load_generators(path: str) -> list[GeneratorConfig]:
+    """The ``[generator.NAME]`` tables of the configuration file at ``path``, in the file's order.
+
+    Raises:
+        ConfigError: The file is missing, is not TOML, or holds a key or a value no command reads.
+    """
+    file = Path(path)
+    return [
+        GeneratorConfig(
+            name=name, class_path=table["class"],
+            path=(file.parent / table["path"]).as_posix() if "path" in table else None,
+            models=tuple(table.get("models", ["domain"])), label=table.get("label"), options=table.get("options", {}),
+        )
+        for name, table in _read_config(path).get("generator", {}).items()
+    ]
 
 
 def load_test_config(path: str) -> TestConfig:

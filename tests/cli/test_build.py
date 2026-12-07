@@ -164,7 +164,24 @@ def test_paths_are_relative_to_the_configuration_file(besser, write, model, tmp_
     (None, "besser.toml: no such file; 'besser schema config' prints an example to start from"),
     ("model = ", "besser.toml: not a TOML file: "),
     ('modle = "library.py"\n', "besser.toml: unknown key modle; the file takes 'model', 'test', "
-                                   "'test_timeout', 'frontend_check' and [output.NAME] tables"),
+                                   "'test_timeout', 'frontend_check', [output.NAME] and [generator.NAME] tables"),
+    ('[generator.mine]\npath = "tools"\n',
+     "besser.toml: [generator.mine]: class must name the generator's class as 'package.module:ClassName'"),
+    ('[generator.mine]\nclass = "a:B"\nmodel = "x"\n',
+     "besser.toml: [generator.mine]: unknown key model; a generator takes class, path, models, label, options"),
+    ('[generator.mine]\nclass = "a:B"\nmodels = ["domain", "page"]\n',
+     "besser.toml: [generator.mine]: models must list the models the constructor takes, each once, of domain, "
+     "object, gui, agent, state_machine, quantum, nn, bpmn, deployment, uml_deployment, component, kg, feature; "
+     "not page"),
+    ('[generator.mine]\nclass = "a:B"\noptions = { n = { type = "number" } }\n',
+     "besser.toml: [generator.mine]: option n must be a table with a 'type' of boolean, integer, string, array"),
+    ('[generator.mine]\nclass = "a:B"\noptions = { n = { type = "array" } }\n',
+     "besser.toml: [generator.mine]: option n is an array: give the type of its values as "
+     'items = { type = "string" } (boolean, integer or string)'),
+    ('[generator.mine]\nclass = "a:B"\noptions = { n = { type = "boolean", default = "yes" } }\n',
+     "besser.toml: [generator.mine]: option n has a default that is not of its type (boolean)"),
+    ('[generator.backend]\nclass = "a:B"\n',
+     "besser.toml: [generator.backend]: 'backend' is one of BESSER's generators: give yours another name"),
     ('frontend_check = "no"\n', "besser.toml: frontend_check must be true or false"),
     ('test_timeout = 0\n', "besser.toml: test_timeout must be a positive number of seconds"),
     ('test_timeout = "10"\n', "besser.toml: test_timeout must be a positive number of seconds"),

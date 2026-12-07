@@ -59,9 +59,9 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
   what an earlier line adds.
 Never patch `model.py` with a script; edit it by hand only where a command says so.
 
-Then one command, `besser apply`: it validates, builds every output keeping your edits, runs `test` of
-`besser.toml`; one line on success, else only the errors or failing tests. Never `--force` or
-`overwrite = true`: they discard edits.
+Then one command, `besser apply`, after any change (your own code too): it validates, builds every output
+keeping your edits, runs `test` of `besser.toml`; one line on success, else only the errors or failing
+tests. Never `--force` or `overwrite = true`: they discard edits.
 
 Hand-written code never goes in a generated file; a build never overwrites it:
 - Backend routes, middleware and startup hooks: `extensions.py` beside `main_api.py`, with

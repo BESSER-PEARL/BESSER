@@ -199,7 +199,10 @@ def test_guide_prints_the_rules_in_little_space(besser):
     # Re-read on every turn of every session, so it stays small.
     # (Raised from 4200 bytes and 60 lines for the lines two audited runs showed sessions paying for: the
     # lines rename and remove print, a test's shape, an enumeration in extensions.py, the stale database.)
-    assert len(GUIDE.encode("utf-8")) < 4800 and len(GUIDE.splitlines()) <= 62
+    assert len(GUIDE.encode("utf-8")) < 4850 and len(GUIDE.splitlines()) <= 62
+    # After hand-written code too: a run that edited extensions.tsx at three steps ran no apply at those
+    # steps, so nothing type-checked or built what it wrote.
+    assert "`besser apply`, after any change (your own code too)" in GUIDE
 
 
 def test_the_guide_has_the_lines_on_pages_only_in_a_project_that_builds_a_gui(besser, tmp_path):

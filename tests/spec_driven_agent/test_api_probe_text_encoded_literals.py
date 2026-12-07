@@ -69,10 +69,47 @@ def test_a_number_boolean_or_null_sent_as_its_json_text_matches(expected_fields)
     ("note", ""),
     ("note", "None"),
     ("code", 7),          # a response string never matches a number
-    ("customer", "{}"),   # only scalars are read from text
+    ("line_ids", "[3, 4]"),  # only scalars are read from text
 ])
 def test_text_that_spells_another_value_still_fails(path, expected):
     assert _check({path: expected}) == [f"{path}: expected {expected!r}, got {api_probe._walk(_ORDER, path)!r}"]
+
+
+def _customer_app():
+    """A defect the probe must keep catching: the id is text on create and a number on read."""
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.post("/customer/")
+    def create_customer():
+        return {"id": "7", "region": 1, "branch": 2}
+
+    @app.get("/customer/7")
+    def read_customer():
+        return {"id": 7, "code": 12}
+
+    return app
+
+
+def _read_customer(expected_fields):
+    report = asyncio.run(api_probe._run_requests(_customer_app(), [
+        {"method": "POST", "path": "/customer/"},
+        {"method": "GET", "path": "/customer/7", "expected_fields": expected_fields}]))
+    return report["responses"][1]["failures"]
+
+
+@pytest.mark.parametrize("expected_fields, failure", [
+    ({"id": "{{0.id}}"}, "id: expected '7', got 7"),
+    ({"code": "{{0.region}}{{0.branch}}"}, "code: expected '12', got 12"),
+])
+def test_a_referenced_value_is_compared_strictly(expected_fields, failure):
+    """A referenced value comes from the app, not from a provider's encoding of the test."""
+    assert _read_customer(expected_fields) == [failure]
+
+
+def test_the_same_value_written_as_text_still_matches():
+    assert _read_customer({"id": "7"}) == []
 
 
 def test_reading_back_a_record_still_compares_response_values_strictly():

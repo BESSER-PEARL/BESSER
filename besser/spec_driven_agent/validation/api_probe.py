@@ -704,7 +704,8 @@ async def _run_requests(app, requests):
                         try:
                             actual = _json_path(body, path)
                             # Braces that name no earlier value are part of the text: the
-                            # value as written is accepted too.
+                            # value as written is accepted too. Only that may be a provider's JSON
+                            # text: a referenced value is the app's own and compared strictly.
                             if _same_literal(actual, written, text_scalars=True):
                                 continue
                             resolved_notes: list[str] = []
@@ -715,7 +716,7 @@ async def _run_requests(app, requests):
                                 # Braces that resolve to nothing: the expectation is the text as written.
                                 resolved, unresolved = written, True
                             notes.extend(resolved_notes)
-                            if not _same_literal(actual, resolved, text_scalars=True):
+                            if not _same_literal(actual, resolved):
                                 # A message is a string: redact the response values before quoting
                                 # them. An expected value written out in full is the test's own text.
                                 names = _path_names(path)

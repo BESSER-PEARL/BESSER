@@ -63,12 +63,13 @@ RUN_DIR_PREFIX = "besser_llm_"
 # Dependency, build and run-internal directories that are not part of the app.
 _RECIPE_EXCLUDED_DIRS = {
     "target", "node_modules", "__pycache__", ".git", "dist", "build",
-    ".next", ".gradle", "venv", ".venv", ".pytest_cache", _SNAPSHOT_DIR,
-    _SNAPSHOT_STAGING_DIR, _ROLLBACK_DISCARD_DIR, COMMAND_OUTPUT_DIR,
+    ".next", ".gradle", "venv", ".venv", ".pytest_cache", ".ruff_cache", ".mypy_cache",
+    _SNAPSHOT_DIR, _SNAPSHOT_STAGING_DIR, _ROLLBACK_DISCARD_DIR, COMMAND_OUTPUT_DIR,
 }
 
 # Files a build or a run of the app leaves behind (fnmatch globs).
-_EXCLUDED_OUTPUT_FILE_GLOBS = ("*.zip", "*.db", "*.sqlite", "*.sqlite3", "*.db-journal", "*.pyc", "*.log")
+_EXCLUDED_OUTPUT_FILE_GLOBS = ("*.zip", "*.db", "*.sqlite", "*.sqlite3", "*.db-journal", "*.pyc", "*.log",
+                               ".coverage", ".coverage.*")
 
 # Base names left out of everything a run delivers: the recipe's output_files
 # manifest, the download, the seed of a later run and a GitHub push. One list,
@@ -341,3 +342,7 @@ _REDUNDANT_GENERATOR_TOOLS_BY_PRIMARY = {
 # recipe. Untruncated write-tool inputs go to TOOL_INPUTS_FILENAME.
 _LOG_VALUE_BUDGET = 500
 _WRITE_TOOLS_ON_RECORD = frozenset({"modify_file", "replace_file_lines", "write_file", "delete_file"})
+
+# The stop detail of a Phase 2 the user ended with "Finish now" (``should_finish``).
+# Phase 3 then checks and packages; it makes no repair turn.
+FINISH_NOW_DETAIL = "finished early at the user's request"

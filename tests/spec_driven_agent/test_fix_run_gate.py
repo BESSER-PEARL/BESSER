@@ -453,6 +453,24 @@ def test_a_not_confirmed_finding_on_the_reported_entity_is_corroborated(tmp_path
     assert orch._fix_target_resolved is False
 
 
+def test_an_entity_only_the_routing_call_guessed_promotes_nothing(tmp_path):
+    """A fix request that named no entity was given one by the routing call, and every warning
+    about that entity became a blocker of the reported failure."""
+    orch = _orch(tmp_path, _domain("Order", "Customer"))
+    orch._is_fix_run = True
+    orch._fix_target = parse_reported_target("Check that it starts and fix what stops it.", orch.domain_model,
+                                             "Order")
+    finding = ValidationIssue("warning", "authorization: backend: a caller who is not logged in could "
+                                         "successfully send DELETE /order/{id}/")
+
+    assert orch._fix_target.entities == ("Order",)
+    assert orch._promote_fix_target_findings([finding]) == [finding]
+
+    orch._fix_target = parse_reported_target("Deleting an order fails.", orch.domain_model, "Order")
+    [promoted] = orch._promote_fix_target_findings([finding])
+    assert promoted.severity == "blocker"
+
+
 def test_a_not_confirmed_finding_elsewhere_is_not_the_failure_persisting(tmp_path):
     """A check that did not run names nothing the user reported: not promoted, gate not held."""
     orch = _orch(tmp_path, _domain("Order"))

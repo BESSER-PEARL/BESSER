@@ -51,7 +51,7 @@ from .component_helpers import (
 from besser.generators.structural_utils import form_parent_ends, is_server_owned_attribute
 
 from .constants import ALERT_SEVERITY_MAP, INPUT_COMPONENT_TYPES, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE, TEXT_TAGS
-from .utils import css_class_names, extract_text_content, html_attributes, clean_attribute_name, get_element_by_id
+from .utils import css_class_names, extract_text_content, html_to_plain_text, html_attributes, clean_attribute_name, get_element_by_id
 
 
 def _attach_component_metadata(element, component: Dict[str, Any], meta: Dict[str, Any] = None) -> None:
@@ -109,9 +109,9 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
     """
     attributes = component.get("attributes") if isinstance(component.get("attributes"), dict) else {}
 
-    # Extract label from multiple sources
-    label = None
-    if isinstance(attributes, dict):
+    # Extract label from multiple sources; the editor draws the component's ``button-label`` trait
+    label = component.get("button-label")
+    if not label and isinstance(attributes, dict):
         label = attributes.get("button-label") or attributes.get("label")
     if not label:
         label = extract_text_content(component)
@@ -1049,7 +1049,7 @@ def parse_text(component: Dict[str, Any], styling, name: str, meta: Dict) -> Tex
     Returns:
         Text instance
     """
-    content = extract_text_content(component)
+    content = html_to_plain_text(extract_text_content(component))
     text_element = Text(
         name=name,
         content=content or "",

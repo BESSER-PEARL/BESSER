@@ -200,6 +200,16 @@ def test_a_finished_run_counts_only_the_files_it_changed():
     assert changes["changedFileCount"] == 3
 
 
+def test_the_files_a_shell_command_changed_are_changes_of_the_run():
+    """A repair edited routers through shell scripts after the agent's last message; the done event
+    listed only the files the edit tools wrote."""
+    recipe = {"history": [{"mode": "modify"}],
+              "tool_calls": [{"tool": "modify_file", "input": {"path": "app/main.py"}, "success": True}],
+              "shell_edited_files": ["app/security.py", "app/main.py"]}
+
+    assert run_changes(recipe)["changedFiles"] == ["app/main.py", "app/security.py"]
+
+
 def test_a_run_whose_changes_all_come_from_the_regeneration_counts_them():
     recipe = {"history": [{"mode": "modify"}], "tool_calls": [], "regenerated_files": ["app/models.py"]}
     assert run_changes(recipe)["changedFileCount"] == 1

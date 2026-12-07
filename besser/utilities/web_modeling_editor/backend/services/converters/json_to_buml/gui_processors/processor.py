@@ -530,6 +530,13 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             attach_meta(container, meta)
             return container
 
+        # === LINK PARSER (before text: a text-type <a> is still a link) ===
+        if comp_type in {"link", "link-button"} or tag == "a":
+            name = get_unique_name(component, "Link")
+            link = parse_link(component, styling, name, meta)
+            attach_meta(link, meta)
+            return link
+
         # === TEXT PARSER ===
         if comp_type == "text" or tag in TEXT_TAGS:
             name = get_unique_name(component, "Text")
@@ -543,13 +550,6 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             image = parse_image(component, styling, name, meta)
             attach_meta(image, meta)
             return image
-
-        # === LINK PARSER ===
-        if comp_type in {"link", "link-button"} or tag == "a":
-            name = get_unique_name(component, "Link")
-            link = parse_link(component, styling, name, meta)
-            attach_meta(link, meta)
-            return link
 
         # === MAP PARSER ===
         if comp_type == "map":

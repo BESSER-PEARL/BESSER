@@ -26,7 +26,7 @@ import tomllib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 import yaml
 
@@ -275,12 +275,14 @@ def _redact_rule_matches(rule: _TokenRule, text: str) -> tuple[str, int]:
     return ("".join(pieces) + text[end:], findings) if findings else (text, 0)
 
 
-def _redact_vendored_tokens(text: str) -> tuple[str, int]:
+def _redact_vendored_tokens(text: str, kinds: Optional[set] = None) -> tuple[str, int]:
     indexes = set().union(*(_RULE_INDEXES_BY_KEYWORD[keyword] for keyword in _keywords_in(text.lower())))
     findings = 0
     for index in sorted(indexes):  # in vendored order, as when every rule ran
         text, count = _redact_rule_matches(_TOKEN_RULES[index], text)
         findings += count
+        if count and kinds is not None:
+            kinds.add(_TOKEN_RULES[index].id)
     return text, findings
 
 
@@ -326,7 +328,7 @@ def _own_secrets(secrets: Iterable[str]) -> list[str]:
 
 
 def redact_text(
-    value: str, *, env_style: bool = True, secrets: Iterable[str] = (),
+    value: str, *, env_style: bool = True, secrets: Iterable[str] = (), kinds: Optional[set] = None,
 ) -> tuple[str, int]:
     """Return ``value`` with credential material replaced and a match count.
 
@@ -345,14 +347,17 @@ def redact_text(
 
     ``secrets`` are literal values (the run's own API key) redacted whatever
     their shape, since a key with no known prefix escapes the token pattern.
+    ``kinds``, when given, gets the name of each kind of secret found (never a value).
     """
     findings = 0
+    found = kinds if kinds is not None else set()
     # Literal secrets first: the token pattern may rewrite part of one.
     for secret in _own_secrets(secrets):
         count = value.count(secret)
         if count:
             value = value.replace(secret, REDACTED_SECRET)
             findings += count
+            found.add("own_api_key")
 
     def _assignment_replacement(match: re.Match[str]) -> str:
         nonlocal findings
@@ -365,14 +370,20 @@ def redact_text(
     # .env-family content ONLY - see the docstring.
     redacted = value
     if env_style:
+        before = findings
         redacted = _SECRET_ENV_ASSIGNMENT_RE.sub(_assignment_replacement, redacted)
+        if findings > before:
+            found.add("env_assignment")
     if len(redacted) < _MIN_VALUE_SECRET_LENGTH:
         return redacted, findings
     # Always safe: these match the secret itself, never the quotes around it.
     redacted, token_count = _SECRET_VALUE_TOKEN_RE.subn(REDACTED_SECRET, redacted)
     redacted, pem_count = _PEM_PRIVATE_KEY_RE.subn(REDACTED_SECRET, redacted)
-    redacted, vendored_count = _redact_vendored_tokens(redacted)
+    redacted, vendored_count = _redact_vendored_tokens(redacted, found)
     redacted, url_count = _redact_db_url_passwords(redacted)
+    for kind, count in (("provider_token", token_count), ("private_key", pem_count), ("database_password", url_count)):
+        if count:
+            found.add(kind)
     return redacted, findings + token_count + pem_count + vendored_count + url_count
 
 
@@ -391,26 +402,26 @@ def _redact_credential_headers(text: str) -> tuple[str, int]:
     return text, findings
 
 
-def redact_data(value: Any, secrets: Iterable[str] = ()) -> tuple[Any, int]:
-    """Recursively redact strings in JSON-like event or recipe data."""
+def redact_data(value: Any, secrets: Iterable[str] = (), *, env_style: bool = True) -> tuple[Any, int]:
+    """Recursively redact strings in JSON-like event or recipe data (``env_style``: see :func:`redact_text`)."""
     if isinstance(value, str):
-        return redact_text(value, secrets=secrets)
+        return redact_text(value, env_style=env_style, secrets=secrets)
     if isinstance(value, list):
         output = []
         findings = 0
         for item in value:
-            safe_item, item_findings = redact_data(item, secrets)
+            safe_item, item_findings = redact_data(item, secrets, env_style=env_style)
             output.append(safe_item)
             findings += item_findings
         return output, findings
     if isinstance(value, tuple):
-        safe_list, findings = redact_data(list(value), secrets)
+        safe_list, findings = redact_data(list(value), secrets, env_style=env_style)
         return tuple(safe_list), findings
     if isinstance(value, dict):
         output = {}
         findings = 0
         for key, item in value.items():
-            safe_item, item_findings = redact_data(item, secrets)
+            safe_item, item_findings = redact_data(item, secrets, env_style=env_style)
             output[key] = safe_item
             findings += item_findings
         return output, findings
@@ -645,6 +656,8 @@ class SecretScrubResult:
     removed_files: tuple[str, ...] = ()
     redacted_files: tuple[str, ...] = ()
     findings: int = 0
+    # The kinds of secret found (``env_file``, ``own_api_key``, a gitleaks rule id...), never a value.
+    kinds: tuple[str, ...] = ()
 
 
 def scrub_secret_files(
@@ -666,6 +679,7 @@ def scrub_secret_files(
     removed: list[str] = []
     redacted_files: list[str] = []
     findings = 0
+    kinds: set[str] = set()
 
     # walk_plain/open_plain skip links and special files: open() on a FIFO
     # the run left behind (``mkfifo``) blocks packaging forever.
@@ -694,8 +708,9 @@ def scrub_secret_files(
             # heuristic is a .env rule and destroys source code (see redact_text).
             lowered = name.lower()
             is_env = lowered.startswith(".env")
+            file_kinds: set[str] = set()
             safe_content, file_findings = redact_text(
-                content, env_style=is_env, secrets=secrets)
+                content, env_style=is_env, secrets=secrets, kinds=file_kinds)
             if not file_findings:
                 continue
 
@@ -707,6 +722,7 @@ def scrub_secret_files(
                 except OSError:
                     continue
                 removed.append(relative)
+                file_kinds.add("env_file")
             else:
                 try:
                     with open_plain_write(full_path, "w", root=root_path,
@@ -716,9 +732,11 @@ def scrub_secret_files(
                     continue
                 redacted_files.append(relative)
             findings += file_findings
+            kinds |= file_kinds
 
     return SecretScrubResult(
         removed_files=tuple(removed),
         redacted_files=tuple(redacted_files),
         findings=findings,
+        kinds=tuple(sorted(kinds)),
     )

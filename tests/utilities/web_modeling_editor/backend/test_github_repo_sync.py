@@ -17,6 +17,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 
@@ -25,6 +26,8 @@ import pytest
 import yaml
 from httpx._transports.asgi import ASGITransport
 
+from besser.spec_driven_agent.state import agent_trace
+from besser.utilities.provenance import get_besser_version
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api, spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
@@ -245,8 +248,10 @@ class _PushGitHub(_ImportGitHub):
             os.path.relpath(os.path.join(root, name), directory_path).replace("\\", "/")
             for root, _dirs, names in os.walk(directory_path) for name in names
         )
+        link_path = os.path.join(directory_path, ".besser", "project.json")
+        link = json.load(open(link_path, encoding="utf-8")) if os.path.isfile(link_path) else None
         self.push = dict(branch=branch, base_commit_sha=base_commit_sha, files=files,
-                         message=commit_message)
+                         message=commit_message, link=link)
         sha = MERGED if self.status == "merged" else OURS
         return {"commit_sha": sha, "total_files": len(files), "status": self.status, "conflict_branch": None,
                 "own_commit_sha": OURS, "uploaded_files": files, "deleted_files": []}
@@ -606,17 +611,182 @@ def test_the_agent_push_commit_carries_ai_headers_with_the_public_model_label(mo
     assert lines[0].startswith("AI-Tool: besser-spec-driven-agent/")
     # AI-Role takes a value from the spec's fixed list: a modify run is a code-transformation.
     assert lines[1:] == ["AI-Model: gateway", "AI-Role: code-transformation",
-                         "AI-Tokens: input=1200, output=340", "BESSER-Origin: spec-driven-agent"]
+                         "AI-Tokens: input=1200, output=340", f"BESSER-Run: {run_id}",
+                         "BESSER-Origin: spec-driven-agent"]
+
+
+def test_the_ai_tokens_trailer_carries_cache_writes_and_api_calls(monkeypatch, tmp_path):
+    """Cache writes bill at a premium on Anthropic, and the trailer had input, cached and output only."""
+    fake = _PushGitHub()
+    run_id = _seed_run(tmp_path)
+    (tmp_path / "run" / ".besser_recipe.json").write_text(json.dumps(
+        {"usage": {"input_tokens": 1200, "cache_read_tokens": 42000, "output_tokens": 340,
+                   "cache_creation_tokens": 5000, "api_calls": 12}}), encoding="utf-8")
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert "AI-Tokens: input=1200, cached=42000, output=340, cache_write=5000, api_calls=12" in _trailers(
+        fake.push["message"])
 
 
 def test_a_push_without_a_recorded_model_omits_ai_model(monkeypatch, tmp_path):
     fake = _PushGitHub()
-    r = _push(monkeypatch, fake, _seed_run(tmp_path))
+    run_id = _seed_run(tmp_path)
+    r = _push(monkeypatch, fake, run_id)
 
     assert r.status_code == 200, r.text
     lines = _trailers(fake.push["message"])
     assert not any(line.startswith(("AI-Model", "AI-Tokens")) for line in lines)
-    assert lines[-2:] == ["AI-Role: code-generation", "BESSER-Origin: spec-driven-agent"]
+    assert lines[-3:] == ["AI-Role: code-generation", f"BESSER-Run: {run_id}", "BESSER-Origin: spec-driven-agent"]
+
+
+def _trace_records(run_dir, *run_ids):
+    """Agent Trace records of ``run_ids``, oldest first, and the folder's index."""
+    trace_dir = os.path.join(run_dir, ".agent-trace")
+    os.makedirs(trace_dir, exist_ok=True)
+    for run_id in run_ids:
+        with open(os.path.join(trace_dir, f"{run_id}.json"), "w", encoding="utf-8") as fh:
+            json.dump({"metadata": {}}, fh)
+    with open(os.path.join(trace_dir, "index.json"), "w", encoding="utf-8") as fh:
+        json.dump([{"run_id": run_id, "timestamp": f"2026-11-20T1{i}:00:00+00:00",
+                    "file": f".agent-trace/{run_id}.json"} for i, run_id in enumerate(run_ids)], fh)
+
+
+def test_the_push_commit_names_the_run_it_carries_and_its_base(monkeypatch, tmp_path):
+    """rectracker@4f22b98's trailers are AI-Tool, AI-Model, AI-Role and BESSER-Origin: no run id."""
+    fake = _PushGitHub()
+    run_id = _seed_run(tmp_path)
+    (tmp_path / "run" / ".besser_recipe.json").write_text(json.dumps(
+        {"history": [{"mode": "modify"}], "run": {"run_id": run_id, "base_run_id": "a" * 32}}), encoding="utf-8")
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    lines = _trailers(fake.push["message"])
+    assert lines[-3:] == [f"BESSER-Run: {run_id}", f"BESSER-Base-Run: {'a' * 32}", "BESSER-Origin: spec-driven-agent"]
+    assert not any(line.startswith("BESSER-Runs:") for line in lines)  # the repo's own records are unknown
+
+
+def test_a_push_that_folds_several_runs_names_each_run_it_adds(monkeypatch, tmp_path):
+    """pockindle@b0c111c adds the records of runs 7e59d087 and 9d88a2d5 in one commit, whose
+    trailers and usage named neither."""
+    run_id, earlier, in_repo = _seed_run(tmp_path), "1" * 32, "0" * 32
+    run_dir = str(tmp_path / "run")
+    _trace_records(run_dir, in_repo, earlier, run_id)
+    with open(os.path.join(run_dir, runner_module.GITHUB_SOURCE_FILENAME), "w", encoding="utf-8") as fh:
+        json.dump({"owner": "me", "repo": "app", "commitSha": BASE,
+                   "paths": {"main.py": "sha256:x", f".agent-trace/{in_repo}.json": "sha256:y"}}, fh)
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    lines = _trailers(fake.push["message"])
+    assert [line for line in lines if line.startswith("BESSER-Run")] == [
+        f"BESSER-Run: {run_id}", f"BESSER-Runs: {earlier}", f"BESSER-Runs: {run_id}"]
+
+
+def _run_read(tmp_path, run_id, class_model):
+    """A recipe whose run read ``class_model`` as diagram cd1."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
+    (tmp_path / "run" / ".besser_recipe.json").write_text(json.dumps({"run": {"run_id": run_id, "input_diagrams": [
+        {"diagram_type": "ClassDiagram", "diagram_id": "cd1", "sha256": diagram_sha256(class_model)}]}}),
+        encoding="utf-8")
+
+
+def test_the_link_file_says_the_pushed_model_is_not_the_one_the_run_built_from(monkeypatch, tmp_path):
+    """rectracker@5a070bc pushed the editor's newer model (10 RecommendationCategory literals) beside code
+    and a recipe built from 7, and nothing in the repo said they differ."""
+    run_id = _seed_run(tmp_path)
+    _run_read(tmp_path, run_id, {**CLASS_DIAGRAM_MODEL, "elements": {}})
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert fake.push["link"]["run_model"] == {
+        "run_id": run_id, "source": "editor_export", "matches_run": False, "differing_diagrams": ["cd1"]}
+
+
+def test_the_link_file_says_the_pushed_model_is_the_runs(monkeypatch, tmp_path):
+    """The same check on a push whose model is the one the run read."""
+    run_id = _seed_run(tmp_path)
+    _run_read(tmp_path, run_id, CLASS_DIAGRAM_MODEL)
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert fake.push["link"]["run_model"]["matches_run"] is True
+
+
+def test_the_link_file_says_a_model_synced_push_is_the_runs_own_model(monkeypatch, tmp_path):
+    """A modify run whose model sync added a class pushes its own updated model; comparing it with the
+    model the run read before the sync said every such push was not the run's."""
+    run_id = _seed_run(tmp_path)
+    _run_read(tmp_path, run_id, CLASS_DIAGRAM_MODEL)
+    entry = asyncio.run(current_runtime().registry.get(run_id))
+    entry.updated_project_export = _project({**CLASS_DIAGRAM_MODEL, "elements": {}})
+    fake = _PushGitHub()
+    r = _push(monkeypatch, fake, run_id)
+
+    assert r.status_code == 200, r.text
+    assert fake.push["link"]["run_model"] == {
+        "run_id": run_id, "source": "run_export", "matches_run": True, "differing_diagrams": []}
+
+
+def test_the_link_file_lists_each_diagram_with_its_hash_and_buml_source():
+    """Only buml/domain_model.py, gui_model.py and agent_model_*.py are written; the repo did not say which
+    diagram each came from, or which diagrams have none."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
+    envelope = _envelope()
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Books", "model": {"elements": {}}}]
+
+    link = json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])
+
+    assert link["buml_sources_built"] is True
+    assert link["diagrams"] == [
+        {"type": "ClassDiagram", "id": "cd1", "title": "Library", "sha256": diagram_sha256(CLASS_DIAGRAM_MODEL),
+         "buml_source": "buml/domain_model.py"},
+        {"type": "ObjectDiagram", "id": "od1", "title": "Books", "sha256": diagram_sha256({"elements": {}}),
+         "buml_source": None},
+    ]
+
+
+def test_a_diagram_holding_a_key_has_the_same_hash_in_the_run_and_in_the_repo():
+    """The run hashed the diagram as it read it, the link file the copy the repo got with its key redacted,
+    so the hash the docs say to match against the repo never matched for such a diagram."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import diagram_sha256
+    keyed = {"elements": {"o1": {"name": "config", "value": "sk-or-v1-0123456789abcdef0123456789abcdef"}}}
+    envelope = _envelope()
+    envelope["project"]["diagrams"]["ObjectDiagram"] = [{"id": "od1", "title": "Config", "model": keyed}]
+
+    files = repo_model.model_files(envelope)
+    in_repo = json.loads(files[repo_model.MODEL_FILE])["project"]["diagrams"]["ObjectDiagram"][0]["model"]
+    linked = json.loads(files[repo_model.LINK_FILE])["diagrams"][1]
+
+    assert "sk-or-v1" not in json.dumps(in_repo)
+    assert linked["sha256"] == diagram_sha256(keyed) == diagram_sha256(in_repo)
+
+
+def test_the_link_file_says_whether_the_project_kept_the_editors_default_name():
+    """quizapplication@53f029a: the project is still "New_Project", a value the editor fills in, and nothing
+    in the repo said that it is a placeholder."""
+    envelope = _envelope()
+    envelope["project"]["name"] = "New_Project"
+    assert json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])["name_is_default"] is True
+
+    envelope["project"]["name"] = "Quiz_App"
+    assert json.loads(repo_model.model_files(envelope)[repo_model.LINK_FILE])["name_is_default"] is False
+
+
+def test_the_link_file_records_a_failed_buml_export(monkeypatch):
+    """A failed B-UML export only logged a warning; the repo kept no note of it."""
+    def broken(_export):
+        raise RuntimeError("export failed at /srv/secret/path")
+    monkeypatch.setattr(repo_model, "_buml_sources", broken)
+
+    link = json.loads(repo_model.model_files(_envelope())[repo_model.LINK_FILE])
+
+    assert link["buml_sources_built"] is False
+    assert link["buml_export_error"] == "RuntimeError"
+    assert [d["buml_source"] for d in link["diagrams"]] == [None]
 
 
 def test_a_merge_commit_carries_only_the_origin():
@@ -655,6 +825,23 @@ def test_agent_credentials_never_reach_the_repo_model_file():
     assert saved["agentConfigForm"]["db"]["sqlDatabases"][0]["username"] == "admin"
     # The class diagram is untouched.
     assert json.loads(text)["project"]["diagrams"]["ClassDiagram"] == envelope["project"]["diagrams"]["ClassDiagram"]
+
+
+def test_the_model_file_names_the_besser_version_and_build_that_wrote_it(monkeypatch):
+    """quizapplication@caedc43, rectracker 62f5cba, pockindle a87ed4f and TeachUsingAIVideo 101545f: no
+    besserVersion in buml/diagrams.json, since the push paths never load the editor's cached version."""
+    monkeypatch.setenv("BESSER_BUILD_SHA", "9deaedacf")
+    envelope = {**_envelope(), "besserVersion": "0.0.1-from-a-browser-cache", "editorVersion": "8.9.4"}
+
+    saved = json.loads(repo_model.model_files(envelope)[repo_model.MODEL_FILE])
+    assert (saved["besserVersion"], saved["besserBuild"]) == (get_besser_version(), "9deaedacf")
+    assert saved["editorVersion"] == "8.9.4" and envelope["besserVersion"] == "0.0.1-from-a-browser-cache"
+
+    monkeypatch.delenv("BESSER_BUILD_SHA")
+    unstamped = json.loads(repo_model.model_files(_envelope())[repo_model.MODEL_FILE])
+    assert "besserBuild" not in unstamped and unstamped["besserVersion"] == get_besser_version()
+    bare = json.loads(repo_model.model_files(_project(CLASS_DIAGRAM_MODEL))[repo_model.MODEL_FILE])
+    assert "besserVersion" not in bare  # a bare project has no envelope to carry it
 
 
 def test_agent_credentials_in_any_yaml_shape_never_reach_the_repo_model_file():
@@ -858,3 +1045,37 @@ def test_file_exists_still_reads_404_as_missing(monkeypatch):
     _github_answers(monkeypatch, 404)
 
     assert asyncio.run(GitHubService("token").file_exists("me", "app", "a.json")) is False
+
+
+class _StateCapturingGitHub(_PushGitHub):
+    """Keeps a copy of the tree it was asked to push."""
+
+    def __init__(self, pushed_dir, **kwargs):
+        super().__init__(**kwargs)
+        self.pushed_dir = pushed_dir
+
+    async def push_directory_to_repo(self, owner, repo_name, directory_path, **kwargs):
+        shutil.copytree(directory_path, self.pushed_dir)
+        return await super().push_directory_to_repo(owner, repo_name, directory_path, **kwargs)
+
+
+def test_lines_the_push_writes_are_not_a_persons_at_the_next_seed_and_the_state_is_anchored(monkeypatch, tmp_path):
+    """quiz@d4e537d traces 899d5992, c76bb2a7: human = .besser/project.json (6 lines) and .gitattributes
+    (2 lines), written by the push after the run's state was saved; the state named no run or commit."""
+    run_id = _seed_run(tmp_path)
+    run_dir = str(tmp_path / "run")
+    agent_trace.reconcile_workspace(run_dir, agent_trace.ai_contributor("openai/gpt-4o", run_id))
+    fake = _StateCapturingGitHub(str(tmp_path / "pushed"))
+    r = _push(monkeypatch, fake, run_id, base_commit_sha=BASE)
+    assert r.status_code == 200, r.text
+
+    pushed = str(tmp_path / "pushed")
+    with open(os.path.join(pushed, agent_trace.ATTRIBUTION_FILENAME), encoding="utf-8") as fh:
+        anchored = json.load(fh)
+    assert anchored["run_id"] == run_id and anchored["base_commit_sha"] == BASE
+    assert ".gitattributes" in anchored["files_sha256"]
+    agent_trace.seed_attribution(pushed)                 # continue from the pushed repo
+    state = agent_trace.AttributionState.load(pushed)
+    kinds = {state.contributors[i]["kind"] for _, owners in state.files.values() for i in owners}
+    assert agent_trace.KIND_HUMAN not in kinds
+    assert ".besser/project.json" not in state.files

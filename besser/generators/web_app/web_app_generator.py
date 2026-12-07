@@ -6,6 +6,7 @@ from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.agents.baf_version import BAF_VERSION
+from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 
 
@@ -91,9 +92,11 @@ class WebAppGenerator(GeneratorInterface):
             Pass ``False`` when the services do not share a volume (e.g. separate
             hosting services); the agent config then keeps its placeholders.
         app_name (str, optional): The application's name as its users see it: the
-            browser tab title, the README headings and the API title. Without it the
-            README is titled after the domain model, the API is ``<model name> API``
-            and the browser tab reads ``BESSER App``.
+            browser tab title, the README headings and the API title. Without it, or when
+            it is an editor default (``New_Project``), the app is named after the domain
+            model, and when that is a default too (``Class_Diagram_2``), ``Generated app``.
+        built_with_besser (bool, optional): Put a small "Built with BESSER" link at the
+            foot of the web app (default ``True``).
         uniform_responses (bool, optional): Passed to the :class:`BackendGenerator` of
             ``backend/``: its ``POST`` and ``PUT`` answer what ``GET /x/{x_id}/`` answers
             for every class. Defaults to False. The React app does not read those answers.
@@ -109,12 +112,18 @@ class WebAppGenerator(GeneratorInterface):
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
+                 built_with_besser: bool = True,
+                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
                  uniform_responses: bool = False, tests: bool = False):
         super().__init__(model, output_dir)
         self.tests = tests
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
+        self.read_aloud_budget = read_aloud_budget
         self.gui_model = gui_model
         self.app_name = app_name
         self.uniform_responses = uniform_responses
+        self.built_with_besser = built_with_besser
         self.link_agent_database = link_agent_database
         if agent_model is not None and not agent_models:
             agent_models = [agent_model]
@@ -169,25 +178,29 @@ class WebAppGenerator(GeneratorInterface):
         """Write only the output derived from the domain model alone, as ``generate`` writes it:
         the backend and the frontend's typed API client
         (``backend/`` and ``frontend/src/api/generated/``). Needs no GUI model."""
-        self._generate_backend(self.env)
-        self._generate_backend_dockerfile(self.env)
-        frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-        client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
-        client.generate_api_client()
-        self._merge_traced_files(client, "frontend")
+        with self._placeholders_pruned():
+            self._generate_backend(self.env)
+            self._generate_backend_dockerfile(self.env)
+            frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
+            client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
+            client.generate_api_client()
+            self._merge_traced_files(client, "frontend")
 
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder
         frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name)
+        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
+                                      built_with_besser=self.built_with_besser,
+                                  read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
+                                  read_aloud_budget=self.read_aloud_budget)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
     def _generate_backend(self, env):
         # Generate backend code in 'backend' subfolder
         backend_dir = os.path.join(self.output_dir, "backend") if self.output_dir else "backend"
-        # Without an app name the backend keeps its default title, "<model name> API".
-        api_title = f"{self._title()} API" if self.app_name else None
+        # Without a project name the backend keeps its default title, "<model name> API".
+        api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
                                        uniform_responses=self.uniform_responses, tests=self.tests)
         backend_gen.generate()
@@ -195,7 +208,7 @@ class WebAppGenerator(GeneratorInterface):
 
     def _title(self) -> str:
         """The application's name as its users read it."""
-        return (self.app_name or self.model.name).replace("_", " ")
+        return resolve_app_name(self.app_name, self.model.name)[0]
 
     def _generate_agent(self, env):
         """Generate agent code for every configured agent model.

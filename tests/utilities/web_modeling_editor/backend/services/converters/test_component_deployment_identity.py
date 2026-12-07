@@ -77,11 +77,11 @@ def component_diagram():
                 "bounds": _bounds(0, 0, 20, 20)},
     }
     relationships = {
-        "r-del": _edge("r-del", "ComponentDependency", "reviewer", "coder",
-                       stereotype="delegates {permission: repo:write}"),
+        "r-supervises": _edge("r-supervises", "ComponentDependency", "reviewer", "coder",
+                       stereotype="supervises"),
         "r-uses": _edge("r-uses", "ComponentDependency", "coder", "llm", stereotype="uses"),
         "r-plain": _edge("r-plain", "ComponentDependency", "frontend", "human", stereotype="«use»"),
-        "r-prov": _edge("r-prov", "ComponentInterfaceProvided", "coder", "api"),
+        "r-prov": _edge("r-prov", "ComponentInterfaceProvided", "llm", "api"),
         "r-req": _edge("r-req", "ComponentInterfaceRequired", "frontend", "api"),
     }
     return {"title": "Components", "model": {
@@ -135,7 +135,12 @@ def _assert_identity(original: dict, round_tripped: dict):
 class TestComponentIdentity:
     def test_json_buml_json_is_identity(self, component_diagram):
         original = copy.deepcopy(component_diagram)
-        _assert_identity(original, component_object_to_json(process_component_diagram(component_diagram)))
+        model = process_component_diagram(component_diagram)
+        uses, = (edge for edge in model.agentic_edges() if edge.layout["id"] == "r-uses")
+        api, = model.interfaces
+        assert uses.interface_binding is None
+        assert model.resolve_interface_binding(uses) == (api, api)
+        _assert_identity(original, component_object_to_json(model))
 
     def test_json_buml_file_json_is_identity(self, component_diagram):
         original = copy.deepcopy(component_diagram)
@@ -144,7 +149,7 @@ class TestComponentIdentity:
 
     def test_invalid_edge_raises_instead_of_being_dropped(self, component_diagram):
         component_diagram["model"]["relationships"]["r-bad"] = _edge(
-            "r-bad", "ComponentDependency", "frontend", "llm", stereotype="has")
+            "r-bad", "ComponentDependency", "frontend", "llm", stereotype="knows")
         with pytest.raises(ConversionError, match="r-bad"):
             process_component_diagram(component_diagram)
 
@@ -158,6 +163,14 @@ class TestDeploymentIdentity:
         original = copy.deepcopy(deployment_diagram)
         source = deployment_model_to_code(process_deployment_diagram(deployment_diagram))
         _assert_identity(original, deployment_buml_to_json(source))
+
+    def test_permission_suffix_does_not_change_deployment_locality(self, deployment_diagram):
+        deployment_diagram["model"]["elements"]["host"]["stereotype"] = (
+            "device {permission: external, repo:read}"
+        )
+        model = process_deployment_diagram(deployment_diagram)
+        output = deployment_object_to_json(model)
+        assert output["elements"]["host"]["stereotype"] == "device"
 
     def test_invalid_association_raises_instead_of_being_dropped(self, deployment_diagram):
         deployment_diagram["model"]["relationships"]["r-bad"] = _edge(

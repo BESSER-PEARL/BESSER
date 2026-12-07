@@ -18,6 +18,7 @@ import besser.spec_driven_agent.pipeline.orchestrator as orchestrator_module
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.target import WEB_APP, Target
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.validation.user_wording import user_sentence
 
 
 class _Block:
@@ -130,8 +131,8 @@ def test_task_snapshot_restore_preserves_done_state_and_verifier(tmp_path):
 
 
 def test_end_turn_with_open_tasks_is_nudged_then_released(tmp_path, monkeypatch):
-    """A model that end_turns past open items gets 2 nudges, then the run
-    completes anyway (bounded — no budget loop)."""
+    """A model that end_turns past open items gets 2 nudges, then Phase 2 hands
+    off to validation anyway (bounded — no budget loop), never as completed."""
     monkeypatch.setattr(
         orchestrator_module, "analyze_gaps_via_llm",
         lambda **kwargs: ["Add auth", "Style the pages"],
@@ -143,8 +144,8 @@ def test_end_turn_with_open_tasks_is_nudged_then_released(tmp_path, monkeypatch)
 
     assert client.chat_calls == 3  # initial end_turn + 2 nudged retries
     assert orch._end_turn_task_nudges == 2
-    assert orch._phase2_stop_reason == "completed"
-    assert orch._phase2_exited_cleanly is True
+    assert orch._phase2_stop_reason == "validation_required"
+    assert orch._phase2_exited_cleanly is False
 
 
 class _RecordingClient(_ScriptedClient):
@@ -367,7 +368,7 @@ def test_a_never_passing_check_cannot_hold_phase2_open(tmp_path, monkeypatch):
     cap = orch._MAX_TASK_NUDGES + 2
     assert orch._end_turn_task_nudges == cap
     assert client.chat_calls == 2 * (cap + 1)
-    assert orch._phase2_stop_reason == "completed"
+    assert orch._phase2_stop_reason == "validation_required"
     assert [t["text"] for t in orch.executor.open_tasks()] == ["Build the frontend"]
 
 
@@ -397,4 +398,118 @@ def test_changing_blockers_leave_a_checked_item_its_nudges(tmp_path, monkeypatch
     cap = orch._MAX_TASK_NUDGES + 2
     assert orch._end_turn_task_nudges == cap
     assert client.chat_calls == 4 + cap + 1
+    assert orch._phase2_stop_reason == "validation_required"
+
+
+# ----------------------------------------------------------------------
+# A blocked item is unfinished work
+# ----------------------------------------------------------------------
+
+
+def test_a_blocked_item_holds_the_gate_like_an_open_one_then_hands_off(tmp_path, monkeypatch):
+    """Marking an item blocked does not close it: the gate sends the model back to it
+    (bounded), and a Phase 2 that ends with it unfinished is a handoff, not completed."""
+    monkeypatch.setattr(orchestrator_module, "analyze_gaps_via_llm",
+                        lambda **kwargs: ["Add the order screens"])
+    client = _RecordingClient([
+        _tool_use("task_list", "t1", {"action": "blocked", "id": 1, "reason": "still being written"}),
+        _end_turn(), _end_turn(), _end_turn()])
+    orch = _make_orch(tmp_path, client)
+
+    orch._run_phase2("build it", extra_issues=[])
+
+    assert orch._end_turn_task_nudges == orch._MAX_TASK_NUDGES
+    assert client.chat_calls == 2 + orch._MAX_TASK_NUDGES
+    nudge = client.sent[2][-1]["content"][0]["text"]
+    assert "Add the order screens" in nudge and "blocked" in nudge
+    assert orch._phase2_stop_reason == "validation_required"
+    assert [t["id"] for t in orch.executor.blocked_tasks()] == [1]
+
+
+def test_a_blocked_item_the_model_then_finishes_lets_the_run_complete(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "analyze_gaps_via_llm",
+                        lambda **kwargs: ["Add the order screens"])
+    client = _ScriptedClient([
+        _tool_use("task_list", "t1", {"action": "blocked", "id": 1, "reason": "still being written"}),
+        _end_turn(),
+        _tool_use("write_file", "w1", {"path": "orders.html", "content": "<h1>Orders</h1>\n"}),
+        _tool_use("task_list", "t2", {"action": "done", "id": 1}),
+        _end_turn()])
+    orch = _make_orch(tmp_path, client)
+
+    orch._run_phase2("build it", extra_issues=[])
+
+    assert orch._end_turn_task_nudges == 1
     assert orch._phase2_stop_reason == "completed"
+
+
+def _blocked_item(tmp_path, *texts, reason="the file is generated"):
+    for rel in ("backend/main.py", "backend/routers/invoice.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x = 1\n", encoding="utf-8")
+    orch = _make_orch(tmp_path, _ScriptedClient([]))
+    orch.executor.set_tasks(list(texts))
+    orch.executor.execute("modify_file", {"path": "backend/main.py", "old_text": "x = 1", "new_text": "x = 2"})
+    orch.executor.execute("task_list", {"action": "blocked", "id": 1, "reason": reason})
+    orch._phase2_stop_reason = "validation_required"
+    return orch
+
+
+def test_a_blocked_item_whose_files_a_later_edit_finished_is_done(tmp_path):
+    """The agent blocked an item, then the repair deleted the file it names: the item is done
+    and the handoff completes instead of staying not verified."""
+    orch = _blocked_item(tmp_path, "Delete backend/routers/invoice.py and its include in backend/main.py")
+    orch._collect_task_issues()
+    assert orch.executor.blocked_tasks(), "nothing was written since it was blocked"
+
+    assert json.loads(orch.executor.execute("delete_file", {"path": "backend/routers/invoice.py"}))["status"] == "deleted"
+    [issue] = orch._collect_task_issues()
+    # Its own line, with the agent's reason, not the anonymous count of items closed with no check.
+    assert issue.startswith("task unverified: task 1 was not confirmed: Delete backend/routers/invoice.py")
+    assert "deleted after the agent recorded the item as blocked (the file is generated)" in issue
+    assert user_sentence(issue) == ("A planned change could not be confirmed as done: Delete backend/routers/"
+                                    "invoice.py and its include in backend/main.py (a file it names was deleted "
+                                    "after the agent recorded it as blocked: the file is generated)")
+    assert not orch.executor.blocked_tasks() and not orch.executor.open_tasks()
+    [task] = orch.executor.task_snapshot()
+    assert task["done"] and task["verification"] == "unverified"  # closed by no check
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "completed"
+
+
+def test_a_blocked_item_that_edited_its_file_before_the_block_closes_when_it_is_deleted(tmp_path):
+    orch = _blocked_item(tmp_path, "Delete backend/main.py")  # written before the block
+    orch.executor.execute("delete_file", {"path": "backend/main.py"})
+    orch._collect_task_issues()
+    assert not orch.executor.blocked_tasks()
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "completed"
+
+
+def test_a_blocked_item_whose_file_another_item_then_edits_stays_blocked(tmp_path):
+    """Live-shaped mirror: item 1 is blocked for a reason no edit settles, then item 2's work makes
+    the first write to the file both name. That edit is not item 1's work: it stays blocked, its
+    reason stays in its line, and the run does not complete."""
+    orch = _blocked_item(tmp_path, "Send each invoice by email from backend/routers/invoice.py",
+                         "Add a total field to backend/routers/invoice.py",
+                         reason="no mail server or SMTP credentials")
+    orch.executor.execute("modify_file", {"path": "backend/routers/invoice.py", "old_text": "x = 1",
+                                          "new_text": "x = 1\ntotal = 0"})
+    orch.executor.execute("task_list", {"done": [2]})
+
+    issues = orch._collect_task_issues()
+    assert [task["id"] for task in orch.executor.blocked_tasks()] == [1]
+    assert any(issue.startswith("task unverified: task 1 was not confirmed")
+               and "The agent recorded it as blocked: no mail server or SMTP credentials." in issue
+               for issue in issues)
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "validation_required"
+
+
+def test_a_blocked_item_with_a_file_never_written_stays_blocked(tmp_path):
+    orch = _blocked_item(tmp_path, "Move the totals from backend/main.py into backend/services/totals.py")
+    orch.executor.execute("modify_file", {"path": "backend/main.py", "old_text": "x = 2", "new_text": "x = 3"})
+    [issue] = orch._collect_task_issues()
+    assert issue.startswith("task unverified: task 1") and "recorded it as blocked" in issue
+    orch._complete_repair_if_verified()
+    assert orch._phase2_stop_reason == "validation_required"

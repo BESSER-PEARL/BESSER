@@ -52,7 +52,7 @@ application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` end
 Invoke the generate method to produce the backend code.The generated files will be placed in the ``<<current_directory>>/output_backend``.
 This method will generate a modular project (rather than one large file) so each concern lives in its own module:
 
-   + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged.
+   + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
    + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
@@ -403,6 +403,36 @@ For many-to-many relationships, additional endpoints are generated:
      - ``/{entity}/{id}/{relationship}/{related_id}/``
      - Remove a relationship
 
+
+Model Rules Across Associations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An OCL invariant that compares attributes of one record becomes a validator in ``pydantic_classes.py`` (see
+:doc:`pydantic`). One that navigates associations needs other records, so ``database.py`` checks it before
+each commit instead, and refuses a change that breaks it with HTTP 422 naming the rule:
+
+.. code-block:: text
+
+   context Result inv LabelBelongsToRequest:
+       self.request->isEmpty() or self.request.labels->includes(self.label)
+   context Request inv OneResultPerLabel:
+       self.results->isUnique(label)
+
+It checks the records the request changed and the records directly linked to them, so a change to a
+request's labels also re-checks that request's results. A record that already breaks a rule (for example
+in a database created before the rule was added) is refused again on any change that touches it or a
+record linked to it.
+
+The rules it can check navigate from ``self`` through attributes and association ends and use
+``isEmpty``, ``notEmpty``, ``size``, ``includes``, ``excludes``, ``isUnique`` (on an attribute or a
+single-valued end), comparisons of numbers, strings and booleans, ``and``, ``or``, ``xor``, ``implies``,
+``not`` and literals. An ordering comparison (``<``, ``<=``, ``>``, ``>=``) that meets an empty
+value leaves the rule undefined, so it is not applied to that record; ``=`` and ``<>`` treat an empty
+value as ``null``. Any other rule
+(``forAll``, ``select``, ``collect``, ``sum``, the length of a string, enumeration literals, dates, …)
+keeps a ``TODO`` comment in ``pydantic_classes.py``. So does a minimum on an end whose records each need
+a record of the rule's class (``self.items->notEmpty()`` when every item needs an order): checked at
+commit, it would refuse creating the first record.
 
 Class Methods Endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^

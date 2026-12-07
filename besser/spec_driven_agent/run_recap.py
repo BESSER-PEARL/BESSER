@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 # Set on the recipe of a repo opened from GitHub; a run's own recipe never has it.
 COMMITS_SINCE_RUN = "commits_since_run"
+# Set on the recipe of a cancelled edit: the requirements and request of the last run that was not
+# cancelled, which the next edit continues from instead of the cancelled run's own ledger.
+CARRIED_REQUIREMENTS = "requirements_before_cancel"
 
 # The modeling agent's framing of a chat request (see its ``prompts/spec_driven.py``).
 _ASSISTANT_NOTES_HEADING = "## Assistant's notes"

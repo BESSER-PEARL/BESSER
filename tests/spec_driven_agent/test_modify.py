@@ -444,6 +444,19 @@ def test_save_recipe_accumulates_history(tmp_path):
     assert history[1]["instructions"] == "add a search bar"
 
 
+def test_the_history_entry_lists_the_files_a_shell_command_changed(tmp_path, monkeypatch):
+    """A repair edited files through the shell; the run's history entry named only those the edit
+    tools wrote."""
+    orch = _make_orchestrator(tmp_path, _ScriptedClient([]))
+    orch.tool_calls_log = [{"turn": 1, "tool": "modify_file", "input": {"path": "a.py"}, "success": True}]
+    monkeypatch.setattr(orch.executor.shell_edits, "edited", lambda since=0: ["b.py"])
+
+    orch._save_recipe("restrict the routes", elapsed=1.0)
+
+    history = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))["history"]
+    assert history[-1]["files_touched"] == ["a.py", "b.py"]
+
+
 def test_only_the_same_run_replaces_its_history_entry(tmp_path):
     """A resume after a hard crash finds the seed run's entry last: it adds its own.
     Without a run id nothing says two entries are one run."""

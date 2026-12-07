@@ -150,7 +150,10 @@ The three phases
    the frontend" on the checklist, and Phase 3 reports a blocker if the output
    ends with no frontend files. With no GUI model, the item names the classes that have
    backend routes, says that a narrower UI scope in the request wins, and
-   closes only once a routed app with at least one entity screen exists. A new project with both a class model and an agent model
+   closes only once a routed app with at least one entity screen exists: a component named
+   for a class, or a generic one whose entity metadata names it (a file that only links to
+   a class's route is no screen). Phase 3 checks every closed item that has a check again
+   on the tree the run ends with. A new project with both a class model and an agent model
    gets a checklist item to connect them (with a GUI model, only when a
    screen uses the agent or the run targets the agent; the generated web app
    includes the agent only when a screen uses it, as in the editor's own web
@@ -355,15 +358,26 @@ reading a trace and wondering why a run did what it did.
        again with the same blockers on an unchanged tree. While an open
        machine-checked item has nudges left, such a repeat spends one of them
        instead; a blocker report that changed costs none. The harness closes an item itself when its check
-       passes, and refuses ``done`` while the check fails; the model closes
+       passes, and refuses ``done`` while the check fails. A model action's check
+       only shows its handler is no longer a stub, so that item counts as verified
+       only once a passing ``test_api`` scenario on the final source called its
+       route; otherwise it is listed as implemented, not tested. The model closes
        an item without a check with ``task_list(done=[...])``, without
        quoting code. An edit to a file the item names never closes it. Work
-       the model cannot finish is recorded with ``blocked`` and
-       stops holding the gate. An item the user did not ask for is closed
+       the model cannot finish is recorded with ``blocked``; such an item is
+       not done, so it holds the gate like an open one, and the report lists it
+       as not done. When open or blocked items remain once the nudges are spent,
+       Phase 2 hands off to validation rather than finishing, so the run is never
+       ``completed`` with them, unless every file a blocked item without a check
+       names was written and one of them was deleted after the block: that item is
+       then done, closed by no check, and the report lists it on its own line with
+       the agent's reason for blocking it. An edit after the block does not close it
+       (another item's work may write the same file). An item the user did not ask for is closed
        honestly with ``task_list(drop=[{id, reason}])`` rather
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
-       confirmed.
+       confirmed, and so, in one line with their count and ids, are the items
+       closed with no check and no evidence.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for
@@ -530,8 +544,9 @@ shapes, such as a backend beside a frontend of another framework, or an entry
 file Python cannot import by name. The README BESSER writes ends with an HTML
 comment line saying so: a later run rewrites that README to match its output (a
 modify run that adds a frontend gets the two-service README) and removes it when
-no shape fits any more. A README without that line is the user's and is never
-touched. The *This run* section then points to the README.
+no shape fits any more. Its heading follows the project's name, unless it was
+edited after the previous run wrote it. A README without that line is the user's
+and is never touched. The *This run* section then points to the README.
 
 Every ``BESSER_LLM_*`` switch named above is collected in
 :doc:`configuration`.

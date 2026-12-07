@@ -79,3 +79,22 @@ def test_dialog_labels_do_not_show_type_names(build_app):
 
     assert "col.type)" not in label and ": col.type" not in label
     assert "{col.type === 'list' && (" in label and "(comma-separated)" in label
+
+
+def test_the_dialog_names_the_class_as_a_reader_would(build_app, run_ts):
+    """The Add/Edit dialog, its button, the empty text and the delete prompt said
+    "Add ProgressEntry": the class name as written in the model."""
+    app = build_app({"ProgressEntry": [("note", "str")]}, {"Entries": [
+        {"type": "table", "attributes": {"id": "entries", "data-source": "cls-ProgressEntry", "action-buttons": "true"}},
+    ]})
+    table = app.file("components", "table", "TableComponent.tsx")
+
+    assert not [literal for literal in re.findall(r"`[^`]*`", table) if "${dataBinding?.entity" in literal]
+    assert 'const entityLabel = humanize(dataBinding?.entity || "");' in table
+    for text in ("`Add ${entityLabel || 'Register'}`", "`Edit ${entityLabel || 'Register'}`",
+                 '`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`'):
+        assert text in table
+
+    humanize = app.file("components", "runtime", "humanize.ts")
+    shown = run_ts(humanize + '\nconsole.log(JSON.stringify(humanize("ProgressEntry")));\n')
+    assert shown == "Progress entry"

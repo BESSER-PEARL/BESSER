@@ -95,6 +95,7 @@ from besser.spec_driven_agent.errors import (
 )
 from besser.spec_driven_agent.planning.gap_analyzer import (
     _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
+    derived_attributes, task_paths,
 )
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints, action_gap_tasks, action_implementation_issues, merge_action_tasks,
@@ -143,8 +144,11 @@ from besser.spec_driven_agent.planning.stack_metadata import (
 )
 from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
+    app_runtime_files,
     remove_app_runtime_files,
+    reached_new_files,
     remove_run_folder_bound_files,
+    unreferenced_new_files,
 )
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, ends_shell_session
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS, dumps_for_model
@@ -157,6 +161,7 @@ from besser.spec_driven_agent.validation.docker_context import (
     missing_copy_manifests,
 )
 from besser.spec_driven_agent.validation.frontend_build import install_markers
+from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
     _import_smoke_issues,
@@ -187,6 +192,7 @@ from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_pla
 # Preserve established imports while lower-level consumers use these leaves.
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    MODEL_CONTRACT_UNCONFIRMED,
     PHASE3_SKIPPED,
     REQUIREMENTS_NOT_EXTRACTED,
     ValidationIssue,
@@ -198,6 +204,9 @@ from besser.spec_driven_agent.validation.issues import (
     is_not_confirmed,
     RUNTIME_CHECK_UNVERIFIED,
     RUNTIME_NOT_CHECKABLE,
+    RUNTIME_NOT_RUNNABLE,
+    RUNTIME_DEPENDENCIES_NOT_INSTALLED,
+    RUNTIME_DEPENDENCIES_NO_SANDBOX,
     required_check_unverified,
     DEPENDENCIES_NOT_INSTALLED,
     dependencies_not_installed,
@@ -273,6 +282,7 @@ def _stopped_by(text: str) -> str:
 
 from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     EXCLUDED_OUTPUT_NAMES,
+    FINISH_NOW_DETAIL,
     WORKSPACE_SKIP_DIRS,
     TOOL_INPUTS_FILENAME,
     _LOG_VALUE_BUDGET,
@@ -317,9 +327,16 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 
 
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
-from besser.spec_driven_agent.pipeline.modify_run import ModifyRunMixin
+from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import Regeneration
+from besser.spec_driven_agent.pipeline.run_progress import (
+    PLANNING_STEP,
+    STARTING_STEP,
+    StepThrottle,
+    batch_step,
+    checklist_items,
+)
 from besser.spec_driven_agent.settings import AgentSettings
 
 # History eviction (see history_eviction.py): stale file bodies are stubbed in
@@ -359,6 +376,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # hands off, and with no source change before it is reminded to implement.
     _PHASE2_STAGNANT_CALLS = 20
     _PHASE2_INSPECTION_CALLS = 40
+    # Calls without a change to the app after which a modify run is reminded to close its checklist.
+    _MODIFY_QUIET_REMINDER_CALLS = 12
+    # ...and hands off: Phase 3 builds, boots and checks the app, so verifying is left to it.
+    _MODIFY_QUIET_HANDOFF_CALLS = 24
 
     def __init__(
         self,
@@ -375,6 +396,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         on_text: Callable[[str], None] | None = None,
         on_phase_details: Callable[[str, str], None] | None = None,
         on_findings: Callable[..., None] | None = None,
+        on_checklist: Callable[[list[dict]], None] | None = None,
         use_streaming: bool = True,
         object_model=None,
         state_machines=None,
@@ -383,6 +405,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         nn_model=None,
         auto_fix_issues: bool = False,
         should_continue: Callable[[], bool] | None = None,
+        should_finish: Callable[[], bool] | None = None,
         primary_kind: str | None = None,
         run_id: str = "",
         enable_tracing: bool = True,
@@ -405,6 +428,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         stated_requirements: list[dict] | None = None,
         followup_states_nothing_new: bool = False,
         assembly_issues: list[dict] | None = None,
+        gui_left_out: bool = False,
     ):
         self.client = llm_client
         self.domain_model = domain_model
@@ -415,6 +439,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         except Exception:
             self._user_model = None
         self.gui_model = gui_model
+        # The project's GUI was left out as another class diagram's.
+        self._gui_left_out = gui_left_out
         self._assembly_issues = [
             {key: str(issue.get(key, ""))[:limit] for key, limit in (
                 ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160),
@@ -454,6 +480,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.on_phase_details = on_phase_details
         # Phase 3 reports each validation round: (attempt, issues, restored=False).
         self.on_findings = on_findings
+        # The checklist each time it changes: ``run_progress.checklist_items`` rows.
+        self.on_checklist = on_checklist
+        self._checklist_shown: list[dict] | None = None
         self.use_streaming = use_streaming
         self.executor = ToolExecutor(
             workspace=self.output_dir,
@@ -538,7 +567,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._stated_requirements = stated_requirements
         # The assistant's verdict that the request's newest message states nothing new.
         self._followup_states_nothing_new = followup_states_nothing_new
-        # Where the ledger came from, for the recipe: "editor", "extracted" or None.
+        # Where the ledger came from, for the recipe: "editor", "extracted",
+        # EXTRACTION_RETURNED_NOTHING or None.
         self._requirements_source: str | None = None
         self._requirement_verdicts: list[dict] = []
         self._requirement_verdicts_scope = ""  # the requirements and request they answered
@@ -576,6 +606,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # to exit cleanly — used by the SSE runner to honour
         # ``POST /cancel-smart-gen/{run_id}`` without killing the thread.
         self._should_continue = should_continue
+        # True once the user asked to finish now: Phase 2 hands off to Phase 3 at its next
+        # turn boundary. Not read after Phase 2.
+        self._should_finish = should_finish
         self.tool_calls_log: list[dict] = []
         # ``tool_calls_log`` length at the last snapshot (None: none taken by this process).
         self._snapshot_calls: int | None = None
@@ -598,6 +631,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # tool is observed.
         self._last_modify_warning_path: str | None = None
         self._phase2_inspection_handoff = ""
+        # What the run card says Phase 2 is doing (run_progress.py).
+        self._work_steps = StepThrottle(
+            lambda step: self._emit_progress(self.total_turns, "__work_step__", step))
         # Escalation for an edit the executor has already rejected and the
         # model sends again (see _escalate_repeat_rejection): per path the
         # repeat count already acted on.
@@ -651,6 +687,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Phase 3 replaces ``_validation_issues`` wholesale from
         # ``_collect_validation_issues``, which never re-derives these.
         self._model_contract_issues: list[ValidationIssue] = []
+        # The paths a fresh run's generator wrote and their revision right after Phase 1.
+        self._scaffold_output: tuple[frozenset[str], str] | None = None
         # True when Phase 3's repair was discarded because it ended
         # worse than it began; the recipe must not read as a clean fix.
         self._phase3_rolled_back = False
@@ -723,6 +761,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # "Re-check after fix attempt 2"); see _report_round_step.
         self._validation_round: str = "Validation"
         self._phase3_sweep_running = False
+        # True while a Phase 3 fix attempt runs: validate_app then answers with its blockers only.
+        self._fixing_blockers = False
         self._repair_progress: dict = {}
         # ``True`` once Phase 2 exits via end_turn (LLM said it's done).
         # Anything else — API error, cost cap, timeout, cancellation —
@@ -753,6 +793,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # model back to its open task_list items (bounded by
         # ``_MAX_TASK_NUDGES`` so a stubborn model can't loop the budget).
         self._end_turn_task_nudges: int = 0
+        # An edit run's install of the backend's declared requirements did not complete.
+        # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
+        self._requirements_not_installed: str | None = None
+        # Why the frontend's dependencies could not be installed, or None.
+        self._frontend_not_installed: str | None = None
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -771,6 +816,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # recipe) so the inventory / new recipe frame the run correctly.
         self._modify_mode: bool = False
         self._seed_generator_used: str | None = None
+        # The app name the seed run recorded: the README heading BESSER wrote then.
+        self._seed_app_name: str = ""
         # Unresolved blockers carried over from the seed run's recipe
         # (modify() only). A modify run must pay down the seed's known
         # debt, not just layer new edits on top of it — otherwise every
@@ -785,6 +832,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The previous version's API workflows, and those of them this run keeps for the next.
         self._seed_workflows: list[dict] = []
         self._carried_seed_workflows: list[dict] = []
+        # Those replayed on the delivered tree and passing, as ``_api_scenarios`` records: evidence too.
+        self._replayed_seed_workflows: list[dict] = []
+        # The harness's checklist items an earlier run verified that this edit does not seed again.
+        self._settled_seed_items: list[str] = []
         # Model-sync during modify (class-diagram only). When a
         # ``modify()`` instruction implies new domain entities (e.g. "add
         # authentication" → a ``User`` class), ``_derive_and_apply_model_deltas``
@@ -794,11 +845,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the delta step is invoked ONLY from ``modify()`` — so from-scratch
         # generation is byte-identical. ``_source_project_export`` is the run's
         # original export (passed by the web runner); ``_updated_project_export``
-        # is ``None`` unless at least one new class was actually added.
+        # is ``None`` unless model sync actually added an element.
         self._source_project_export: dict | None = source_project_export
         self._updated_project_export: dict | None = None
-        # The classes model sync added (its LLM answer), so a resume replays them.
-        self._model_sync_classes: list[dict] = []
+        # The elements model sync added (its LLM answer, ``_request_model_deltas``), so a resume
+        # replays them; empty unless it added one.
+        self._model_sync_deltas: dict = {}
         # The modify run's regeneration of the generated files (#659).
         self._regeneration: Regeneration | None = None
         # The files the regeneration wrote, merged, moved (new path) or removed; kept across a resume.
@@ -812,6 +864,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._seed_llm_modified: set[str] = set()
         # Why the model-sync call failed, for the trace and the recipe.
         self._model_sync_error: str | None = None
+        # How model sync went (``ModifyRunMixin._derive_and_apply_model_deltas``), for the recipe.
+        self._model_sync: dict = model_sync_record("not_applicable", "from_scratch")
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
@@ -927,6 +981,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The scaffold's generator is known now: add the model findings that
         # only break what that generator emits.
         self._collect_model_contract_issues()
+        self._record_scaffold_output()
 
         # -- Phase 0.5: Stack-metadata floor (only when no Phase 1 ran) ---
         # When Phase 1 picked a Python generator (Django / FastAPI /
@@ -1942,7 +1997,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ".venv/\nvenv/\nenv/\n"
         "node_modules/\ndist/\nbuild/\n.next/\n"
         "*.db\n*.sqlite\n*.sqlite3\n*.db-journal\n"
-        ".env\n.env.*\n"
+        ".env\n.env.*\n!.env.example\n"
         "*.log\n.pytest_cache/\n.DS_Store\n"
     )
 
@@ -2093,7 +2148,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     domain_model=self.domain_model,
                     inventory=self._inventory,
                     llm_client=self.client,
-                    on_progress=self.on_progress,
+                    on_progress=self._planning_progress if self.on_progress else None,
                     on_phase_details=self.on_phase_details,
                     generator_failure=self._phase1_failure_reason,
                     modify_mode=self._modify_mode,
@@ -2179,6 +2234,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
             if gap_tasks:
                 self.executor.set_tasks(gap_tasks)
+        self._report_checklist()
 
         system = self._build_system_prompt(
             instructions=instructions,
@@ -2212,6 +2268,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         observed_results: set[str] = set()
         shown_blocker_report: tuple | None = None
         inspection_nudged = False
+        # Modify runs: calls since the last change to the app (None before the first).
+        quiet_calls: int | None = None
+        quiet_reminded = False
+        quiet_read: set[str] = set()  # files read since the last change to the app
         self._phase2_inspection_handoff = ""
         call_limit = self._phase2_call_limit()
         phase2_seconds = self.deadline.work_remaining()
@@ -2230,6 +2290,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if self._should_continue is not None and not self._should_continue():
                 logger.warning("Cancellation requested — stopping Phase 2 loop")
                 self._phase2_stop_reason = "cancelled"
+                break
+            if self._finish_requested():
+                self._hand_off_at_users_request()
                 break
 
             # -- Phase 2's share of the time and spend ----------------------
@@ -2250,6 +2313,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         turn + 1, self._tool_calls_executed(), call_limit)
 
             messages = self._maybe_compact(messages)
+            if turn == start_turn:
+                self._work_steps.say(STARTING_STEP)
+            else:
+                self._work_steps.flush()
 
             try:
                 response = self._chat_turn(system, messages)
@@ -2310,6 +2377,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                             if _classify_issue(issue).severity == "blocker"]
                 report_state = (self._workspace_revision(), tuple(blockers))
                 open_items = self.executor.open_tasks()
+                # A blocked item is work not done: it holds the gate as an open one does.
+                blocked_items = self.executor.blocked_tasks()
                 _has_verified_open = any(t.get("verify") for t in open_items)
                 _nudge_cap = (self._MAX_TASK_NUDGES + 2 if _has_verified_open
                               else self._MAX_TASK_NUDGES)
@@ -2323,14 +2392,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self._phase2_stop_detail = "end_turn blocker gate"
                     self._phase2_exited_cleanly = False
                     break
-                if report_blockers or (open_items and self._end_turn_task_nudges < _nudge_cap):
+                if report_blockers or ((open_items or blocked_items) and self._end_turn_task_nudges < _nudge_cap):
                     if report_blockers:
                         shown_blocker_report = report_state
                     if not report_blockers or repeated_blockers:
                         self._end_turn_task_nudges += 1
                     logger.info(
                         "end_turn with %d open checklist item(s), %d blocker(s) — nudge %d/%d",
-                        len(open_items), execution_report["blocker_count"],
+                        len(open_items) + len(blocked_items), execution_report["blocker_count"],
                         self._end_turn_task_nudges, _nudge_cap,
                     )
                     # An empty end_turn reply (no text, no tool calls) is not
@@ -2369,11 +2438,27 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                             "task_list(drop=[{id, reason}]) - never mark undone work done. End "
                             "the turn only when every item is closed."
                         )
+                    if blocked_items:
+                        listing = "\n".join(
+                            f"  {t['id']}. {t['text']}" for t in blocked_items
+                        )
+                        parts.append(
+                            "These checklist items are recorded as blocked, so they are "
+                            f"reported as not done:\n{listing}\n"
+                            "If what blocked one is now possible, do the work and mark it "
+                            "done with task_list(done=[...])."
+                        )
                     messages.append({
                         "role": "user",
                         "content": [{"type": "text", "text": "\n\n".join(parts)}],
                     })
                     continue
+                if open_items or blocked_items:
+                    # Released past its nudges with work unfinished: validation takes over, not "completed".
+                    self._phase2_stop_reason = "validation_required"
+                    self._phase2_stop_detail = "end_turn with unfinished checklist items"
+                    self._phase2_exited_cleanly = False
+                    break
                 logger.info("LLM completed after %d turns", turn + 1)
                 self._phase2_exited_cleanly = True
                 self._phase2_stop_reason = "completed"
@@ -2383,8 +2468,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 messages.append({"role": "assistant", "content": response["content"]})
 
                 tool_blocks = _tool_use_blocks(response["content"])
+                self._work_steps.say(batch_step(
+                    [(getattr(block, "name", ""), getattr(block, "input", None)) for block in tool_blocks],
+                    self.executor.open_tasks()))
+                calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
                 tool_results = self._execute_tool_blocks(tool_blocks, turn)
                 messages.append({"role": "user", "content": tool_results})
+                self._report_checklist()
                 revision = self._workspace_revision()
                 source_changed = revision != last_progress_revision
                 if source_changed:
@@ -2402,9 +2492,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 no_information_progress = (0 if source_changed or novel_inspection or novel_result or novel_plan
                                            else no_information_progress + len(tool_blocks))
                 last_progress_revision = revision
+                if self._modify_mode:
+                    turn_calls = self.tool_calls_log[calls_before:]
+                    if self._changed_app(turn_calls, shell_changes):
+                        quiet_calls, quiet_reminded = 0, False
+                        quiet_read.clear()
+                    elif quiet_calls is not None:
+                        # A file's first read since the last change prepares the next edit; a repeat does not.
+                        read = {posixpath.normpath(call["input"]["path"].replace("\\", "/")) for call in turn_calls
+                                if call["tool"] == "read_file" and call["success"]
+                                and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+                        quiet_calls += len(tool_blocks) - len(read - quiet_read)
+                        quiet_read |= read
                 stagnant = no_information_progress >= self._PHASE2_STAGNANT_CALLS
                 # The reminder is always delivered before a handoff: one turn after it, at the earliest.
                 handoff = stagnant and inspection_nudged
+                quiet_handoff = quiet_reminded and quiet_calls >= self._MODIFY_QUIET_HANDOFF_CALLS
+                if quiet_calls is not None and quiet_calls >= self._MODIFY_QUIET_REMINDER_CALLS and not quiet_reminded:
+                    quiet_reminded = True
+                    messages.append(self._quiet_reminder(quiet_calls))
                 if not inspection_nudged and (stagnant or no_source_progress >= self._PHASE2_INSPECTION_CALLS):
                     inspection_nudged = True
                     open_items = self.executor.open_tasks()
@@ -2423,7 +2529,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                            + "\n".join(f"  {t['id']}. {t['text']}" for t in open_items) if open_items else "")
                         + "</system-reminder>"
                     )}]})
-                if handoff:
+                if self._finish_requested():
+                    handoff = True
+                    self._hand_off_at_users_request()
+                elif handoff:
                     self._phase2_stop_reason = "validation_required"
                     self._phase2_stop_detail = (
                         f"inspection handoff (no source change for {no_source_progress} "
@@ -2439,6 +2548,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         "concrete diagnostics to implement or verify the next unresolved behavior; avoid restarting a full-file tour."
                     )
                     logger.warning("Phase 2: bounded inspection/no-progress limit; switching to diagnostic-led repair")
+                elif quiet_handoff:
+                    handoff = True
+                    self._phase2_stop_reason = "validation_required"
+                    self._phase2_stop_detail = f"edit handoff (no change to the app for {quiet_calls} tool calls)"
+                    logger.warning("Phase 2: %s", self._phase2_stop_detail)
                 if not handoff:
                     budget_announced, reminder = self._budget_reminder(call_limit, phase2_seconds, budget_announced)
                     if reminder:
@@ -2527,6 +2641,35 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # No break: the runaway guard on turns ended Phase 2.
             self._phase2_stop_reason = "max_turns"
             self._phase2_stop_detail = f"turn guard reached ({self._turn_guard()} turns)"
+
+    def _finish_requested(self) -> bool:
+        return self._should_finish is not None and bool(self._should_finish())
+
+    def _hand_off_at_users_request(self) -> None:
+        """The user asked to finish now: Phase 2 hands off to Phase 3 as the edit handoff does."""
+        self._phase2_stop_reason = "validation_required"
+        self._phase2_stop_detail = FINISH_NOW_DETAIL
+        self._phase2_exited_cleanly = False
+        logger.warning("Phase 2: %s", self._phase2_stop_detail)
+
+    def _report_checklist(self) -> None:
+        """Hand the checklist to ``on_checklist`` when it differs from the last one handed over."""
+        if not self.on_checklist:
+            return
+        items = checklist_items(self.executor.task_snapshot())
+        if items == self._checklist_shown:
+            return
+        self._checklist_shown = items
+        try:
+            self.on_checklist(items)
+        except Exception:
+            logger.debug("on_checklist callback raised; continuing", exc_info=True)
+
+    def _planning_progress(self, turn: int, tool: str, status: str, *rest) -> None:
+        """``on_progress`` for the planning call: the run card then says what planning does."""
+        self._emit_progress(turn, tool, status, *rest)
+        if tool == "gap_analysis":
+            self._emit_progress(turn, "__planning_step__", PLANNING_STEP)
 
     def _end_phase2_work_share(self, call_limit: int) -> None:
         """Phase 2 made the tool calls it may make: its share, or, with no share
@@ -2619,6 +2762,45 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "off — re-state only what you still need to write."
             ),
         }]}
+
+    def _changed_app(self, calls: list[dict], shell_changes: int) -> bool:
+        """Whether ``calls`` landed a write tool on, or a shell command edited (after the first
+        ``shell_changes`` command changes), a file of the app: one there at the start or a
+        generator's, one a task names, or a new file the app names by path. A new file nothing
+        names by path, such as a check script the run wrote for itself, is not one."""
+        paths = {posixpath.normpath(call["input"]["path"].replace("\\", "/")) for call in calls
+                 if call["tool"] in _WRITE_TOOLS_ON_RECORD and call["success"]
+                 and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+        paths.update(self.executor.shell_edits.edited(since=shell_changes))
+        earlier, named = self._files_at_start | self.executor._generator_files, self._task_named_paths()
+        new = paths - earlier - named
+        if paths - new:
+            return True
+        reached = reached_new_files(self.output_dir, earlier, named) if new else set()
+        return any(os.path.isfile(os.path.join(self.output_dir, path)) and (reached is None or path in reached)
+                   for path in new)
+
+    def _task_named_paths(self) -> set[str]:
+        return {path for task in self.executor.task_snapshot() for path in task_paths(task["text"])}
+
+    def _scratch_files(self) -> list[str]:
+        """New files no task and no other delivered file names."""
+        return unreferenced_new_files(self.output_dir, self._files_at_start | self.executor._generator_files,
+                                      self._task_named_paths())
+
+    def _quiet_reminder(self, calls: int) -> dict:
+        """Sent once a modify run has gone ``calls`` tool calls without changing the app."""
+        open_items = self.executor.open_tasks()
+        return {"role": "user", "content": [{"type": "text", "text": (
+            f"<system-reminder>The last {calls} tool calls changed no file of the app."
+            + ("\nThese checklist items are still OPEN:\n"
+               + "\n".join(f"  {t['id']}. {t['text']}" for t in open_items)
+               + "\nClose each one that is finished with task_list(done=[...]), record one you cannot "
+               "finish as blocked with its reason, and drop one the user did not ask for."
+               if open_items else "")
+            + "\nvalidate_app is the check for this change. If you make no further change to the app, "
+            "the run moves on to its final checks.</system-reminder>"
+        )}]}
 
     @staticmethod
     def _record_novel_results(tool_blocks, tool_results, seen) -> bool:
@@ -2971,6 +3153,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
         if execution.succeeded and tool_name in _WRITE_TOOLS_ON_RECORD:
+            if isinstance(block.input, dict) and isinstance(block.input.get("path"), str):
+                self.executor.shell_edits.note_write(posixpath.normpath(block.input["path"].replace("\\", "/")))
             closed = self.executor.autoclose_verified_tasks()
             if closed:
                 execution.payload["checklist_closed"] = closed
@@ -3257,6 +3441,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         except Exception as exc:
             logger.warning("API call shape validation failed", exc_info=True)
             raw.append(_check_did_not_run("the API call shape check", f"it crashed: {type(exc).__name__}"))
+        try:
+            from besser.spec_driven_agent.validation.method_parameters import collect_method_parameter_issues
+
+            raw.extend(collect_method_parameter_issues(self.output_dir))
+        except Exception as exc:
+            logger.warning("Method parameter validation failed", exc_info=True)
+            raw.append(_check_did_not_run("the method parameter check", f"it crashed: {type(exc).__name__}"))
         # Only a finding that PROVES the app cannot boot may skip the probe.
         # Skipping on any static finding (a frontend field, a schema mismatch)
         # means a weak model, which always leaves something static behind,
@@ -3323,7 +3514,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         cached = getattr(self, "_runtime_probe_cache", None)
         if cached and cached[0] == revision:
             return list(cached[1])
-        if self._phase3_sweep_running:
+        if self._phase3_sweep_running and self._backends_to_start():
             self._report_round_step("starting the app's backend and creating test records")
         issues: list[str] = []
         mapper_issues = _import_smoke_issues(self.output_dir)
@@ -3350,6 +3541,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._runtime_probe_cache = (revision, list(issues))
         return issues
 
+    def _exercised_calls(self) -> set[tuple]:
+        """``(backend, method, path)`` of each call a passing scenario made on the current source
+        that acted: a 2xx whose body says the call did not act, or was cut, is not such a call."""
+        from besser.spec_driven_agent.validation.api_probe import declares_failure
+
+        revision = self._workspace_revision()
+        return {
+            (record["report"].get("backend"), response.get("method"), str(response.get("path", "")))
+            for record in self._api_scenarios.values()
+            if record["revision"] == revision and record["report"].get("status") == "passed"
+            for response in record["report"].get("responses", [])
+            if isinstance(response.get("status"), int)
+            and 200 <= response["status"] < 300
+            and not response.get("truncated")
+            and not declares_failure(response.get("json"))
+        }
+
+    def _action_route_tested(self, contract) -> bool:
+        """A passing ``test_api`` scenario on the current source called this action task's route."""
+        from besser.spec_driven_agent.planning.mutation_inventory import route_serves
+
+        method, route = contract[2], contract[3]
+        prefix = next((item.router_prefix or "" for item in self._expected_action_endpoints()
+                       if (item.path, item.function, item.http_method, item.route) == tuple(contract)), "")
+        return any(called == method and route_serves(prefix + route, called_path)
+                   for _backend, called, called_path in self._exercised_calls())
+
     def _apply_scenario_evidence(self, raw: list[str]) -> list[str]:
         """Retire probe unknowns a retained ``test_api`` workflow actually proved.
 
@@ -3361,7 +3579,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         never a blocker.
         """
         from besser.spec_driven_agent.planning.mutation_inventory import route_serves
-        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths, declares_failure
+        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 
         revision = self._workspace_revision()
         current = [record for record in self._api_scenarios.values()
@@ -3369,18 +3587,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         confirmed = {(record["report"].get("backend"), path)
                      for record in current
                      for path in confirmed_create_paths(record["report"])}
-        # An action route a passing current scenario exercised end-to-end: a
-        # 2xx whose body says the call did not act, or was cut, is not such a call.
-        exercised = {
-            (record["report"].get("backend"), str(response.get("path", "")))
-            for record in current if record["report"].get("status") == "passed"
-            for response in record["report"].get("responses", [])
-            if response.get("method") == "POST"
-            and isinstance(response.get("status"), int)
-            and 200 <= response["status"] < 300
-            and not response.get("truncated")
-            and not declares_failure(response.get("json"))
-        }
+        exercised = {(backend, path) for backend, method, path in self._exercised_calls() if method == "POST"}
 
         def settled(match, evidence) -> bool:
             # The probe prints the route template; a scenario records the path it called.
@@ -3450,10 +3657,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # never answered with "verified". Empty until the judge has run.
         ledger = [issue for issue in _requirements_ledger.ledger_issues(self._requirement_verdicts)
                   if _classify_issue(issue).severity == "blocker" or is_not_confirmed(issue)]
+        fixing = self._fixing_blockers
+        if fixing:
+            ledger = [issue for issue in ledger if _classify_issue(issue).severity == "blocker"]
 
         # An install changes findings without changing the revision.
         def cache_key() -> tuple:
-            return self._workspace_revision(), tuple(ledger), self._install_state()
+            return self._workspace_revision(), tuple(ledger), self._install_state(), fixing
 
         if self._app_validation_cache and self._app_validation_cache[0] == cache_key():
             return self._app_validation_cache[1]
@@ -3476,6 +3686,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         blockers = [issue for issue in issues if issue.severity == "blocker"]
         # A check that reached no conclusion or did not run is a warning, not a pass.
         unverified = any(skipped(issue) for issue in issues)
+        if fixing:
+            # A fix attempt acts on blockers only; a re-judged ledger blocker stays listed.
+            issues = [issue for issue in issues if issue.severity == "blocker"
+                      or issue.message.startswith(f"{_ADVISORY_PREFIX}judged before your latest edits")]
         not_confirmed_step = (
             "Findings marked unverified are not confirmed, not defects: do not edit working code for them. "
             "A check that did not run cannot be settled by a source edit. "
@@ -3495,7 +3709,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                       "build and screen check only where they can run, else listed as not run; not the "
                       "requirements judgment, whose last verdicts are listed; not complete business acceptance"),
             "next_step": ("Repair concrete failures and call validate_app again. "
-                          + (not_confirmed_step if unverified else "")).rstrip() if blockers else
+                          + (not_confirmed_step if unverified and not fixing else "")).rstrip() if blockers else
+                         "No blocker remains: end this attempt. The harness checks everything again when "
+                         "it ends." if fixing else
                          (not_confirmed_step + "Verify the remaining user requirements and business workflows "
                           "before completion.") if unverified else
                          "These checks pass. Verify the remaining user requirements and business workflows before completion.",
@@ -3679,7 +3895,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Write the frontend build configuration and run instructions; their lines are the harness's."""
         project_name = (self._source_project_export or {}).get("name") or ""
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
-            repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name)
+            repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
+                                               previous_app_name=self._seed_app_name)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 
@@ -3955,6 +4172,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "generate_django": "django",
     }
 
+    #: Scaffolds whose database.py checks the OCL rules the schemas cannot (ocl_invariants.py).
+    _COMMIT_CHECKING_GENERATORS = ("generate_fastapi_backend", "generate_web_app")
+
     def _scaffold_family(self) -> str | None:
         return self._SCAFFOLD_FAMILIES.get(self._generator_used or "")
 
@@ -3992,7 +4212,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                         os.path.relpath(path, self.output_dir))
         return restored
 
-    def _install_scaffold_frontend_dependencies(self) -> None:
+    def _install_scaffold_frontend_dependencies(self, *, require_sandbox: bool = False) -> None:
         """Install the deterministic frontend's declared packages, once.
 
         The scaffold ships a package.json and no node_modules, so the first
@@ -4002,9 +4222,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         the workspace, not change it -- see ``test_validation_honesty``), so
         this belongs here, at scaffold time, where writing files is the point.
 
-        Best-effort and silent on failure: the model can still install
-        through ``run_command``, and ``collect_frontend_build_issues``
-        still reports an uninstalled frontend.
+        Best-effort on failure: the model can still install through
+        ``run_command``, and ``collect_frontend_build_issues`` still reports an
+        uninstalled frontend, with the install's failure as its reason
+        (``_frontend_not_installed``). An edit run, whose sandbox home starts
+        empty, installs with ``require_sandbox`` as for its backend.
         """
         import subprocess
 
@@ -4018,23 +4240,67 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if "package.json" not in files or os.path.isdir(
                     os.path.join(folder, "node_modules")):
                 continue
+            reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             try:
                 # Sandboxed like run_command: npm runs the packages' install
                 # scripts, and a continued repo supplies its own package.json.
-                run_confined(
+                result = run_confined(
                     [npm, "install", "--no-audit", "--no-fund"], cwd=folder,
                     workspace=self.output_dir, network=True,
                     env=_safe_subprocess_env(),
-                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS,
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=require_sandbox,
                 )
-                logger.info("Phase 1: installed frontend dependencies in %s",
-                            os.path.relpath(folder, self.output_dir))
+                failure = f"npm exited with status {result.returncode}" if result.returncode else ""
             except SandboxUnavailable as exc:
-                logger.warning("Phase 1: dependency install skipped for %s, "
-                               "sandbox unavailable: %s", folder, exc)
+                failure, reason = f"sandbox unavailable: {exc}", RUNTIME_DEPENDENCIES_NO_SANDBOX
             except (subprocess.TimeoutExpired, OSError) as exc:
-                logger.info("Phase 1: dependency install skipped for %s (%s)",
-                            folder, exc)
+                failure = str(exc)
+            if failure:
+                logger.warning("Frontend dependency install skipped for %s: %s", folder, failure)
+                self._frontend_not_installed = reason
+            else:
+                logger.info("Installed frontend dependencies in %s", os.path.relpath(folder, self.output_dir))
+
+    def _install_backend_requirements(self) -> None:
+        """Install what each backend the probe starts declares in its ``requirements.txt``.
+
+        An edit run starts in a fresh sandbox home, without the packages its base run
+        installed there. Same command the runbook gives the agent, under the sandbox and time
+        limit of the scaffold install, and only where a sandbox confines it: never into the
+        server's own Python. A backend not installed sets ``_requirements_not_installed``; the
+        run goes on.
+        """
+        try:
+            backends = self._probeable_backends()
+        except Exception:
+            logger.warning("Backend discovery failed; its requirements were not installed", exc_info=True)
+            backends = []
+        for folder in backends:
+            if not os.path.isfile(os.path.join(folder, "requirements.txt")):
+                continue
+            rel = os.path.relpath(folder, self.output_dir)
+            if not self.allow_shell_tools:
+                logger.warning("Requirements of %s not installed: shell tools are off on this server", rel)
+                self._requirements_not_installed = RUNTIME_DEPENDENCIES_NOT_INSTALLED
+                continue
+            reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
+            try:
+                result = run_confined(
+                    [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=folder,
+                    workspace=self.output_dir, network=True, env=_safe_subprocess_env(),
+                    timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=True,
+                )
+                failure = (((result.stderr or result.stdout or "").strip()[-300:]
+                            or f"pip exited with status {result.returncode}") if result.returncode else "")
+            except SandboxUnavailable as exc:
+                failure, reason = str(exc), RUNTIME_DEPENDENCIES_NO_SANDBOX
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                failure = str(exc)
+            if failure:
+                logger.warning("Requirements of %s not installed: %s", rel, failure)
+                self._requirements_not_installed = self._requirements_not_installed or reason
+            else:
+                logger.info("Installed the requirements of %s", rel)
 
     def _collect_framework_switch_issues(self) -> list[str]:
         """BLOCKER when generated code imports a rival framework.
@@ -4093,6 +4359,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     return True
         return False
 
+    def _has_script_frontend_files(self) -> bool:
+        """A ``package.json`` or a script or component source: what a single-page app is made of."""
+        for root, files in walk_app_tree(self.output_dir):
+            if os.path.relpath(root, self.output_dir).replace("\\", "/").startswith(".besser_"):
+                continue
+            if any(name == "package.json" or name.endswith(_SCRIPT_FRONTEND_EXTS) for name in files):
+                return True
+        return False
+
     _FRONTEND_CHECKLIST_TASK = (
         "Create the React frontend (none exists yet) — write these files "
         "with write_file: frontend/package.json (react, react-dom, "
@@ -4125,15 +4400,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "the backend routes), and per entity a list page with a table plus working "
             f"Create/Edit/Delete wired to the API. {self._FRONTEND_TASK_FILES_CLAUSE}")
 
-    def _routed_entity_pages(self) -> dict[str, bool]:
-        """{class: has a frontend page} for each model class with a backend route
-        (acceptance matrix), association classes left out: they are edited inline."""
+    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool]:
+        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``) holds} for each model class
+        with a backend route, association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
         from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
-        matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
-        return {cls: bool(cells.get("page")) for cls, cells in sorted(matrix.items())
+        matrix = build_acceptance_matrix(self.output_dir, self.domain_model, screens=cell == "screen") or {}
+        return {cls: cells.get(cell) is True for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -4144,7 +4419,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            return {"text": self._frontend_task_text(), "verify": self._has_frontend_files}
+            # Only a routed stack naming a script framework rules out server templates as its pages.
+            return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
+                    if routed_frontend_framework(self._unsupported_stack) else self._has_frontend_files}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))
@@ -4168,16 +4445,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 task["verify"] = verify
 
     def _frontend_has_entity_screen(self) -> bool:
-        """Frontend files exist, at least one routed class has a page, and the app
-        renders a route that can serve home (files alone, if no class is routed).
+        """Frontend files exist, at least one routed class has a screen (a component named
+        for it, or a generic one its metadata drives: a file that only links to or names
+        the class is none), and the app renders a route that can serve home (files alone,
+        if no class is routed).
 
         The route check: an ``entities.js`` naming every class marks each one as a
         page in the matrix, before any screen exists (r10-p81, r11-p81).
         """
         if not self._has_frontend_files():
             return False
-        pages = self._routed_entity_pages()
-        return not pages or (any(pages.values()) and self._frontend_route_serves_home())
+        screens = self._routed_entity_pages("screen")
+        return not screens or (any(screens.values()) and self._frontend_route_serves_home())
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
@@ -4212,11 +4491,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _app_agent(self):
         """The agent model when it is part of the app: without a GUI, when a screen
         uses it, or when the run targets the agent (as its primary kind or through
-        the BAF generator); else None."""
+        the BAF generator); else None. A GUI left out as another class diagram's
+        still counts as a GUI that does not use the agent."""
         targets_agent = (self.primary_kind == "agent"
                          or "generate_baf" in (self._generator_used, self.target_generator))
-        if self.agent_model is None or self.gui_model is None or targets_agent:
+        if self.agent_model is None or targets_agent:
             return self.agent_model
+        if self.gui_model is None:
+            return None if self._gui_left_out else self.agent_model
         return self.agent_model if gui_uses_agent(self.gui_model) else None
 
     def _deterministic_gap_tasks(self) -> list[str]:
@@ -4236,11 +4518,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The requirements judge checks it in Phase 3 (agent_data); a modify
             # run's app already has an agent, so only the judge applies there.
             tasks.append(AGENT_DOMAIN_TASK.format(agent=self.agent_model.name))
-        tasks.extend(action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
-        # No other check covers these two kinds of item (see _collect_task_issues).
-        tasks.extend({"text": text, "unchecked": True} for text in self._unenforced_rule_tasks())
+        # Its check only shows the handler is no longer a stub; the item asks for a test of it.
+        tasks.extend({**task, "evidence": lambda key=task["_action_contract"]: self._action_route_tested(key)}
+                     for task in action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
+        # Only a passing workflow's checked result verifies these two kinds of item (see
+        # _collect_task_issues). An edit does not seed again one the previous run verified.
+        settled = self._seed_verified_tasks() if self._modify_mode else frozenset()
+        rules = self._unenforced_rule_tasks()
+        self._settled_seed_items = [text for text in rules if text in settled]
+        tasks.extend({"text": text, "unchecked": True, "evidence": lambda text=text: self._rule_refusal_seen(text)}
+                     for text in rules if text not in settled)
         if not self._modify_mode and self._scaffold_family() == "fastapi":
-            tasks.extend({"text": text, "unchecked": True} for text in derived_attribute_tasks(self.domain_model))
+            tasks.extend({"text": text, "unchecked": True, "evidence": self._derived_attributes_read}
+                         for text in derived_attribute_tasks(self.domain_model))
             # A path the user wrote must exist verbatim, whatever the planner judged.
             tasks.extend(requested_route_tasks(
                 self.output_dir, _requirements_ledger.original_request(self._instructions)))
@@ -4294,13 +4584,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
-        # every item from the current tree first, never from a claim.
+        # every item from the current tree first, never from a claim. An item
+        # with a check is judged on the tree the run ends with, not where it closed.
+        self.executor.reopen_unverifiable_tasks()
         self.executor.autoclose_verified_tasks()
+        self.executor.close_finished_blocked_tasks()
         issues = []
         stubs: list[str] | None = None  # the ``action contract:`` findings, read once if needed
         for task in self.executor.open_tasks() + self.executor.blocked_tasks():
             if task["text"] in verified_conversion_texts:
                 task.update(done=True, blocked=False, verification="evidence_checked")
+                task.pop("blocked_reason", None)
+                continue
+            if task.get("unchecked") and task.get("evidence") is not None and _evidence_holds(task["evidence"]):
+                # A passing workflow showed what it asks, whether or not the agent closed it.
+                task.update(done=True, blocked=False, verification="verified")
                 task.pop("blocked_reason", None)
                 continue
             text = task["text"]  # Verbatim: the fix prompt cites a requirement's exact text by id.
@@ -4325,14 +4623,72 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 f"task unverified: task {task['id']} was not confirmed: {text}.{blocked} "
                 f"{_named_file_edits(task, self.output_dir)}Nothing closed it; the other checks still cover the app."
             )
-        # An item seeded unchecked has no other check: a close on the model's word alone is said.
+        # A closed item whose check needs a test as well: verified only by a passing one.
+        for task in self.executor.settle_evidence():
+            if task.get("unchecked"):
+                continue  # said below
+            called = " ".join(task.get("_action_contract", ())[2:4]) or "its route"
+            issues.append(
+                f"task unverified: task {task['id']} was implemented, not tested: {task['text']}. "
+                f"No passing test_api scenario called {called} on the current source."
+            )
+        # An item seeded unchecked that no passing workflow showed: a close on the model's word alone is said.
         for task in self.executor.unverified_tasks():
             if task.get("unchecked"):
                 issues.append(
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
-                    f"{task['text']}. No other check covers this item."
+                    f"{task['text']}. No passing workflow showed it."
                 )
+        # Any other item closed on the model's word, with no check and no evidence: said once.
+        word_only = []
+        for task in self.executor.unverified_tasks():
+            if (task.get("unchecked") or task.get("verify") is not None or task.get("evidence") is not None
+                    or task.get("verification", "unverified") != "unverified"):
+                continue
+            if task.get("blocked_reason"):  # closed by close_finished_blocked_tasks: its own line, with its reason
+                issues.append(
+                    f"task unverified: task {task['id']} was not confirmed: {task['text']}. A file it names was "
+                    f"deleted after the agent recorded the item as blocked ({task['blocked_reason']}). "
+                    "No check confirmed the rest."
+                )
+            else:
+                word_only.append(task["id"])
+        if word_only:
+            issues.append(
+                f"task unverified: {len(word_only)} checklist item{'s were' if len(word_only) > 1 else ' was'} "
+                f"closed with no check: {', '.join(map(str, word_only))}. No check showed their work."
+            )
         return issues
+
+    def _passing_workflows(self) -> list[dict]:
+        """The ``test_api`` records, a modify run's replayed ones included, that passed on the current source."""
+        revision = self._workspace_revision()
+        return [record for record in [*self._api_scenarios.values(), *self._replayed_seed_workflows]
+                if record["revision"] == revision and record["report"].get("status") == "passed"]
+
+    def _rule_refusal_seen(self, text: str) -> bool:
+        """A passing workflow step expected a refusal and got one whose body names a modeled rule
+        ``text`` quotes: the refusal that rule's checklist item asks for."""
+        names = [constraint.name for constraint in getattr(self.domain_model, "constraints", None) or []
+                 if f"'{constraint.name}'" in text]
+        for record in self._passing_workflows() if names else ():
+            for response in record["report"].get("responses") or []:
+                status = response.get("status") if isinstance(response, dict) else None
+                if (isinstance(status, int) and 400 <= status < 500 and _asserted(record["scenario"], response)
+                        and any(name in json.dumps(response.get("json", response.get("text")), default=str)
+                                for name in names)):
+                    return True
+        return False
+
+    def _derived_attributes_read(self) -> bool:
+        """A passing workflow read each derived attribute of the model with a value its default
+        cannot give, in a response of its class's routes, and never sent it: it was computed."""
+        records = self._passing_workflows()
+        for cls, attr in derived_attributes(self.domain_model):
+            default = attr.default_value if attr.default_value is not None else _TYPE_ZERO.get(attr.type.name)
+            if not any(_computed_value_read(record, cls.name, attr.name, default) for record in records):
+                return False
+        return bool(records)
 
     def _unenforced_rule_tasks(self) -> list[str]:
         """One task per modeled OCL rule the generators could not enforce.
@@ -4345,12 +4701,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         if self._scaffold_family() != "fastapi" or self.domain_model is None:
             return []
+        from besser.generators.backend.ocl_invariants import collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
         from besser.spec_driven_agent.planning.model_rules import deferred_collection_minimum
+        # The modular backend's database.py checks these before each commit.
+        checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
+                             if self._generator_used in self._COMMIT_CHECKING_GENERATORS else set())
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
             if context is None or getattr(constraint, "language", "OCL") != "OCL":
+                continue
+            if constraint.name in checked_at_commit:
                 continue
             try:
                 parsed = parse_ocl_constraint(constraint, self.domain_model)
@@ -4382,8 +4744,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # at removal, its related records could never be deleted or moved.
                 tasks.append(
                     f"Report the modeled rule '{constraint.name}' of {cls} - OCL: "
-                    f"{constraint.expression}. Each {end.type.name} belongs to one {cls} and needs it "
-                    f"first, so a {cls} exists before any of its {end.name}: never refuse creating or "
+                    f"{constraint.expression}. Each {end.type.name} needs a {cls} first, so a {cls} "
+                    f"can exist before any of its {end.name}: never refuse creating or "
                     f"editing a {cls}, or deleting or moving one of its {end.name}, because of this "
                     f"minimum, and show a {cls} below it as incomplete wherever it is listed. A later "
                     f"step that needs a complete {cls} (submitting, confirming or starting it) may "
@@ -4741,7 +5103,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         Only a verified "implemented" replaces a verdict as it is: the focused digest omits
         most of the app, so a missing/partial from it proves no absence, except about a
-        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole. Otherwise the
+        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial or
+        missing about a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
+        outlive an answer that is unverified or an uncited implemented. Otherwise the
         CHECKED first verdict keeps its status and takes the re-judge's citation (when it
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
@@ -4750,12 +5114,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         files = _requirements_ledger._source_files(self.output_dir)
         checked = {item["id"]: item for item in self._requirement_verdicts}
         first = dict(checked)
+        # The files named first, then those the requirement is about by the app's structure.
+        structure = _requirements_ledger.structural_files(self.output_dir)
         focus = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
-                       *_requirements_ledger.cited_paths(checked[rid].get("evidence"))] for rid in sorted(unknown_ids)}
+                       *_requirements_ledger.cited_paths(checked[rid].get("evidence")),
+                       *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in sorted(unknown_ids)}
         replacements: dict[int, dict] = {}
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
             focus_paths = _requirements_ledger.focus_paths_in_turn(list(focus.values()))
-            shown_files = _requirements_ledger.resolved_focus_paths(files, focus_paths)
+            shown_files = _requirements_ledger.resolved_focus_paths(
+                _requirements_ledger._source_files(self.output_dir, structural=True), focus_paths)
             focused_digest, gaps, shown = _requirements_ledger.build_app_digest_details(
                 self.output_dir, focus_paths=focus_paths)
             to_rejudge = [item for item in requirements if item["id"] in focus]
@@ -4777,16 +5145,29 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 if rid in valid_ids:
                     replacements[rid] = item
                     continue
+                gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
                 base = {key: value for key, value in first[rid].items()
                         if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS, _requirements_ledger.EVIDENCE_UNLOCATED,
-                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED)}
+                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
+                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE)}
                 cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
                 # Its own "implemented" is kept and re-checked, so the reason is about its citation.
-                # Its missing or partial settles a refuted citation, whose file it was shown whole.
+                # Its missing or partial settles a refuted citation, whose file it was shown whole;
+                # its partial or missing settles a first partial that showed no gap, as a partial whose
+                # counterexample is checked again below. An uncited "implemented"
+                # or an "unverified" replaces a first partial: the later round does not confirm it.
                 status = ("implemented" if item.get("status") == "implemented" and cited
                           else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
                           and item.get("status") in ("missing", "partial")
+                          else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
+                          else "unverified" if (base["status"] == "partial" or gap_not_shown)
+                          and item.get("status") in ("unverified", "implemented")
                           else base["status"])
+                from_answer = status in ("missing", "partial") and (
+                    gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
+                counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
+                if counterexample and status in ("missing", "partial"):
+                    base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
                 # Without a citation of its own the first one stays, and so does why it failed.
                 reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
                 replacements[rid] = {**base, "status": status,
@@ -4933,8 +5314,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
+        # A request that says something and extracted to nothing is asked once more.
+        found_nothing = (self._requirements == [] and follow_up is None
+                         and bool(_requirements_ledger.original_request(instructions).strip()))
+        if found_nothing and self._requirement_extraction_attempts < 2 and self._verification_call_allowed():
+            logger.warning("Requirements ledger: the extraction found no requirement in the request; asking once more")
+            self._requirements = None
+            return self._extract_requirements(instructions)
         if self._requirements is not None:
-            self._requirements_source = "extracted"
+            if found_nothing:
+                logger.warning("Requirements ledger: the extraction found no requirement in the request twice")
+            self._requirements_source = (_requirements_ledger.EXTRACTION_RETURNED_NOTHING if found_nothing
+                                         else "extracted")
             after = self._safe_usage_counters()
             # The extraction's own tokens, so the run trace can give the
             # RequirementExtraction its LLM call (and not count them twice).
@@ -5052,7 +5443,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Hash every authored file's path and content.
 
         Runtime outputs (``_REVISION_IGNORED_SUFFIXES`` / ``_DIRS`` /
-        ``_PROJECT_OUTPUT_DIRS``) are skipped entirely, and data the app writes
+        ``_PROJECT_OUTPUT_DIRS``) and the files packaging removes as the app's
+        own writes (``app_runtime_files``) are skipped entirely, and data the app writes
         counts by path only; ``_workspace_file_list`` has already dropped
         dependency dirs and ``.besser_*``. A file is hashed up to
         ``_REVISION_HASH_CAP`` bytes plus its size, so a large asset cannot
@@ -5086,6 +5478,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         fingerprint = hashlib.sha256()
         workspace = os.path.realpath(self.output_dir)
         rels = sorted(self._workspace_file_list())
+        # What packaging deletes as the app's own writes (a generated key) is no source.
+        runtime = set(app_runtime_files(workspace, self._written_paths() | self._files_at_start,
+                                        self.executor.command_app_files)[0])
         names_by_dir: dict[str, set[str]] = {}
         for rel in rels:
             folder, _, name = rel.rpartition("/")
@@ -5093,7 +5488,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         for rel in rels:
             if keep is not None and not keep(rel):
                 continue
-            if (rel.lower().endswith(_REVISION_IGNORED_SUFFIXES)
+            if (rel in runtime or rel.lower().endswith(_REVISION_IGNORED_SUFFIXES)
                     or _REVISION_IGNORED_DIRS.intersection(rel.split("/")[:-1])
                     or self._is_project_tool_output(rel, names_by_dir)):
                 continue
@@ -5565,6 +5960,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Without both, the runtime-verification runbook never renders.
             allow_shell=self.allow_shell_tools,
             output_dir=self.output_dir,
+            runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
         )
 
     def _maybe_compact(self, messages: list[dict]) -> list[dict]:
@@ -5979,12 +6375,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _checks_that_ran(self) -> dict:
         """What ran on the delivered tree: a passing frontend build, and the calls of the
-        API workflows that passed on it that reached their handler (a request-validation
-        422 did not)."""
+        API workflows that passed on it (a modify run's replayed ones included) that reached their handler (a request-validation
+        422 did not) and whose result the workflow checked (an expected status or value)."""
         from besser.spec_driven_agent.validation.api_probe import request_validation_refusal
 
         revision = self._workspace_revision()
-        passed = [record["report"] for record in self._api_scenarios.values()
+        passed = [record for record in [*self._api_scenarios.values(), *self._replayed_seed_workflows]
                   if record["revision"] == revision and record["report"].get("status") == "passed"]
         # A build verdict is keyed (folder, frontend revision, install markers, script); None is a pass.
         frontend = self._frontend_revision()
@@ -5993,8 +6389,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "frontend_build": ("passed" if any(verdict is None for verdict in builds) else "failed" if builds
                                else "not_run" if self._has_frontend_files() else "none"),
             "exercised": {(str(response.get("method", "")).upper(), str(response.get("path", "")))
-                          for report in passed for response in report.get("responses") or []
+                          for record in passed for response in record["report"].get("responses") or []
                           if isinstance(response, dict) and response.get("path")
+                          and _asserted(record["scenario"], response)
                           and not request_validation_refusal(response)},
             "workflows_passed": len(passed),
         }
@@ -6024,11 +6421,44 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _settle_open_setup(self) -> None:
         """At Phase 3 exit, a ``verification setup:`` the agent left undone becomes what it now is:
         checks that did not run (``validation unverified:``). Rewritten once here, so the trace,
-        the recipe, the counts, telemetry and the report all read it the same way."""
+        the recipe, the counts, telemetry and the report all read it the same way. The scaffold's
+        model findings are re-read against the delivered tree here too."""
         self._validation_issues = [
             _classify_issue(dependencies_not_installed(issue.message))
             if issue.message.startswith("verification setup:") else issue
             for issue in self._validation_issues]
+        self._settle_scaffold_contract()
+
+    def _record_scaffold_output(self) -> None:
+        paths = frozenset(self.executor._generator_files)
+        self._scaffold_output = (paths, self._files_revision(paths.__contains__))
+
+    def _settle_scaffold_contract(self) -> None:
+        """Re-read each scaffold-family ``model contract:`` finding against the delivered tree.
+
+        Each predicts that the generator's output does not load. It stays a blocker while that
+        output is unchanged, is gone once the delivered app started, and is otherwise not
+        confirmed: the code was changed and no check started it.
+        """
+        prefixes = self._SCAFFOLD_CONTRACT_WARNING_PREFIXES.get(self._scaffold_family() or "", ())
+        stale = [issue for issue in self._model_contract_issues
+                 if issue.message.removeprefix("model contract:").strip().lower().startswith(prefixes)]
+        if not stale:
+            return
+        if self._scaffold_output is not None:
+            paths, revision = self._scaffold_output
+            if self._files_revision(paths.__contains__) == revision:
+                return
+        started = self._started_on_delivered_tree()
+        replaced = {issue.message: None if started else _classify_issue(
+                        MODEL_CONTRACT_UNCONFIRMED + " " + issue.message.removeprefix("model contract:").strip())
+                    for issue in stale}
+        logger.warning("Phase 3 exit: %d scaffold model finding(s) %s", len(stale),
+                       "dropped: the delivered app started" if started
+                       else "not confirmed: the code changed and nothing started it")
+        self._model_contract_issues = [i for i in self._model_contract_issues if i.message not in replaced]
+        settled = [replaced.get(issue.message, issue) for issue in self._validation_issues]
+        self._validation_issues = [issue for issue in settled if issue is not None]
 
     def _runtime_evidence(self) -> tuple[list[dict], list[dict]]:
         """The backends the probe started on the delivered tree, and the reports of the
@@ -6049,9 +6479,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 return False
         except Exception:
             logger.warning("Backend discovery failed; the app counts as never started", exc_info=True)
+        return not self._started_on_delivered_tree()
+
+    def _started_on_delivered_tree(self) -> bool:
+        """A probe boot or a ``test_api`` workflow that booted the app or passed, on the delivered tree."""
         booted, reports = self._runtime_evidence()
-        return not booted and not any(report.get("boot") == "ok" or report.get("status") == "passed"
-                                      for report in reports)
+        return bool(booted) or any(report.get("boot") == "ok" or report.get("status") == "passed"
+                                   for report in reports)
 
     def verification_gaps(self) -> list[tuple[str, str, bool]]:
         """Each class of checks that left no evidence at all on the delivered tree, with why.
@@ -6065,8 +6499,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         check, the build check or shell tools): a property of the server, not of this run.
         Individual findings that are not confirmed are not gaps. Only the FastAPI backends the
         probe drives count for ``runtime``: a server the run built that no check can start is
-        ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, marked ``configured_off``, since no edit
-        can give it evidence.
+        ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, another program (an ``other`` target) with
+        ``RUNTIME_NOT_RUNNABLE``, both marked ``configured_off``, since no edit can give it evidence.
         """
         from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 
@@ -6090,8 +6524,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             gaps.append(("runtime", "the startup check is off on this server", True)
                         if not self.enable_import_smoke_check and not skipped else
                         ("runtime", _stopped_by(skipped) if skipped else self._never_started_reason(messages), False))
-        elif self._unprobeable_server():
-            gaps.append(("runtime", RUNTIME_NOT_CHECKABLE, True))
+        elif unprobeable := self._unprobeable_reason():
+            gaps.append(("runtime", unprobeable, True))
         else:
             booted, reports = self._runtime_evidence()
             entities = [entry for backend in booted for entry in (backend.get("entities") or {}).values()]
@@ -6103,22 +6537,35 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
                 gaps.append(("build", "the build check is off on this server", True))
             else:
-                gaps.append(("build", "its dependencies were not installed"
+                gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
                              if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
                                     for m in messages)
                              else _stopped_by(skipped) if skipped else "the build did not run", False))
         return gaps
 
-    def _unprobeable_server(self) -> bool:
-        """The run built a server (a whole-application generator, or a backend target) and no
-        runtime check can start it: the workspace holds no backend the probe drives."""
-        if self._generator_used not in _APPLICATION_OUTPUT_DIRS and getattr(self.target, "kind", None) != BACKEND:
-            return False
+    def _unprobeable_reason(self) -> str | None:
+        """Why no runtime check can start what the run built, or None. It built a server (a
+        whole-application generator, a web app or backend target) or another program (an
+        ``other`` target), and the workspace holds no backend the probe drives."""
+        kind = getattr(self.target, "kind", None)
+        if self._generator_used in _APPLICATION_OUTPUT_DIRS or kind in (BACKEND, WEB_APP):
+            reason = RUNTIME_NOT_CHECKABLE
+        elif kind == OTHER:
+            reason = RUNTIME_NOT_RUNNABLE
+        else:
+            return None
         try:
-            return not self._probeable_backends()
+            return None if self._probeable_backends() else reason
         except Exception:
             logger.warning("Backend discovery failed; the runtime class is left to _never_started", exc_info=True)
-            return False
+            return None
+
+    def _backends_to_start(self) -> bool:
+        """Whether the runtime probe has a backend to start; True when discovery fails."""
+        try:
+            return bool(self._probeable_backends())
+        except Exception:
+            return True
 
     def _never_started_reason(self, messages: list[str]) -> str:
         """Why the backend was never started, as a fixed phrase."""
@@ -6127,7 +6574,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         notes = [m for m in messages if m.startswith(RUNTIME_CHECK_UNVERIFIED) and "(api scenario " not in m]
         text = " ".join(boots + notes).lower()
         if "missing_dependency" in text or "no module named" in text or "missing dependency" in text:
-            return "a dependency it needs is missing"
+            return self._requirements_not_installed or "a dependency it needs is missing"
         if "timed out" in text or "timeout" in text:
             return "its startup timed out"
         if "sandbox" in text:
@@ -6138,11 +6585,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _business_rules_stated(self) -> bool | None:
         """False only when the ledger ran and found nothing to check: no requirement in the
-        request and no rule in the model. None when the ledger did not run. Kind labels
-        are not read: they differ between runs of one request."""
+        request and no rule in the model. None when the ledger did not run, or when nothing
+        could be extracted from a request that says something. Kind labels are not read:
+        they differ between runs of one request."""
         if not self.enable_requirements_ledger or self._requirements is None:
             return None
-        return bool(getattr(self.domain_model, "constraints", None) or self._requirements_for_validation())
+        stated = bool(getattr(self.domain_model, "constraints", None) or self._requirements_for_validation())
+        return None if not stated and self._requirements_source == _requirements_ledger.EXTRACTION_RETURNED_NOTHING \
+            else stated
 
     # Paths of runtime files the recipe names; it travels in the done event.
     _MAX_RECIPE_RUNTIME_FILES = 50
@@ -6203,7 +6653,38 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Kept: part of the app or used by it, but they name that temporary folder.
             "temporary_path_files": list(temporary_paths),
             "temporary_path_files_count": len(bound),
+            # Advisory: changed by a shell command, not by a write tool.
+            "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
+            # Created, renamed or deleted by a shell command.
+            "shell_added_or_removed_files": (
+                self.executor.shell_edits.added_or_removed()[:self._MAX_RECIPE_RUNTIME_FILES]),
+            # Advisory: new in a modify run, used by no other file and named by no task.
+            "unreferenced_new_files": (
+                self._scratch_files()[:self._MAX_RECIPE_RUNTIME_FILES] if self._modify_mode else []),
         }
+
+    def _model_drift(self) -> dict:
+        """The recipe's ``model_drift``: what the delivered ORM code has that the run's class model
+        (after model sync) lacks, by element, and under ``not_in_code`` what the model has that the
+        code no longer has. ``status``: ``found``, ``none``, ``not_checked`` or ``not_applicable``."""
+        if self.domain_model is None:
+            return {"status": "not_applicable", "reason": "no_class_diagram"}
+        try:
+            drift = model_drift(self.output_dir, self.domain_model)
+            not_in_code = model_elements_not_in_code(self.output_dir, self.domain_model)
+        except Exception:
+            logger.warning("Model drift not compared: the comparison failed", exc_info=True)
+            return {"status": "not_checked", "reason": "failed"}
+        if drift is None or not_in_code is None:
+            return {"status": "not_checked", "reason": "no_sqlalchemy_models"}
+        if any(drift.values()):
+            logger.warning("Model drift: the code has %s, which the class model lacks",
+                           ", ".join(name for names in drift.values() for name in names))
+        if any(not_in_code.values()):
+            logger.warning("Model drift: the class model has %s, which the code no longer has",
+                           ", ".join(name for names in not_in_code.values() for name in names))
+        found = any(drift.values()) or any(not_in_code.values())
+        return {"status": "found" if found else "none", **drift, "not_in_code": not_in_code}
 
     def _save_recipe(self, instructions: str, elapsed: float) -> None:
         runtime_files = self.remove_app_runtime_files()
@@ -6220,6 +6701,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # generator files. That is the number that says which work
         # regeneration would overwrite, so record it separately.
         llm_edited = self._llm_edited_paths()
+        # In the workspace at the start (seed, imported repo) and not written by this run.
+        seeded = self._files_at_start - self._written_paths()
         try:
             for root, dirs, fnames in walk_plain(self.output_dir):
                 dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
@@ -6235,6 +6718,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     }
                     if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
                         entry["llm_modified"] = True
+                    if rel in seeded:
+                        entry["seeded"] = True
                     output_files.append(entry)
         except Exception:
             pass
@@ -6293,7 +6778,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             for tc in self.tool_calls_log
             if tc.get("tool") in ("write_file", "modify_file", "replace_file_lines")
             and isinstance((tc.get("input") or {}).get("path"), str)
-        })
+        } | set(self.executor.shell_edits.edited()) | set(self.executor.shell_edits.added_or_removed()))
         entry = {
             "instructions": request_text(instructions)[:_MAX_HISTORY_REQUEST_CHARS],  # bounded: one history line
             "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -6314,6 +6799,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         recipe = {
             "instructions": instructions,
             "history": history,
+            # The run that wrote these fields; a run that fails before writing its own ships this file.
+            "record_run_id": self.run_id,
             "model": recipe_model,
             "llm_model": self.client.model,
             "generator_used": self._generator_used,
@@ -6331,6 +6818,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "adaptive_budget_applied": self._adaptive_budget_applied,
             # Items the model declined as not requested (task_list drop) with
             # its stated reasons: the reviewer sees what was NOT built and why.
+            # Kept for the next edit, which does not seed them either.
+            "settled_checklist_items": self._settled_seed_items,
             "dropped_tasks": [
                 {"id": t["id"], "text": t["text"], "reason": t["dropped"]}
                 for t in getattr(self.executor, "_tasks", []) if t.get("dropped")
@@ -6339,9 +6828,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The user's requirements with the last Phase 3 verdict on each:
             # what was NOT built is read here, not inferred from the code.
             # The file hashes stay out: only this run's kept-verdict check reads them.
-            "requirements": _requirements_ledger.with_verification_levels(
+            "requirements": _requirements_ledger.with_life_cycle(_requirements_ledger.with_verification_levels(
                 _requirements_ledger.without_fingerprints(self._recorded_verdicts()), self.output_dir,
-                **self._checks_that_ran()),
+                **self._checks_that_ran()), self._previous_verdicts, self.run_id or None, self._replaced_ids),
             # False: the request and the model state no business rule, so none was checked.
             "business_rules_stated": self._business_rules_stated(),
             # "editor" when the ledger is the modeling assistant's extraction
@@ -6384,8 +6873,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # recipe's flattened summaries.
             "trace_file": TRACE_FILENAME if self._trace.path else None,
         }
+        recipe["model_sync"] = self._model_sync
+        recipe["model_drift"] = self._model_drift()
         if self._model_sync_error:
-            recipe["model_sync_error"] = self._model_sync_error
+            code = self._model_sync_error if self._model_sync_error in MODEL_SYNC_ERRORS else "failed"
+            recipe["model_sync_error"] = MODEL_SYNC_ERRORS[code]
+            recipe["model_sync_error_code"] = code
         # Modify runs only: how the model differs from the one the base app was
         # built from, so the run card can say what changed in the model.
         model_change = getattr(self, "_model_change", None) if self._modify_mode else None
@@ -6452,6 +6945,8 @@ def _bounded_history_entry(entry: dict) -> dict:
 
 # Frontend source larger than this is a bundle, not a screen (frontend_contract's cap).
 _FRONTEND_SOURCE_MAX_BYTES = 1_000_000
+# Sources of a single-page app; a server's page templates are not among them.
+_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 
 # validate_app's marker for a static frontend warning: reported, never refused.
 _ADVISORY_PREFIX = "advisory, not a blocker: "
@@ -6516,6 +7011,56 @@ def _citation_outcome(verdicts: list[dict], checked: list[dict]) -> dict:
             reason = _check_reason(str(item.get("note") or ""))[1:-1]
             failures[str(item.get("id"))] = item.get(_requirements_ledger.EVIDENCE_UNLOCATED) or reason[:120]
     return {"citations": {"claimed": len(claimed), "verified": len(claimed) - len(failures)}, "failures": failures}
+
+
+# The value a generated column of a derived attribute without a model default starts with
+# (sql_alchemy helpers.py.j2); other types start as null.
+_TYPE_ZERO = {"int": 0, "float": 0, "str": "", "string": "", "bool": False}
+
+
+def _evidence_holds(evidence) -> bool:
+    try:
+        return bool(evidence())
+    except Exception:
+        return False  # The evidence could not be read: not shown.
+
+
+def _computed_value_read(record: dict, class_name: str, attribute: str, default) -> bool:
+    """A 2xx response of ``record`` on ``class_name``'s routes holds ``attribute`` with a value
+    other than null and ``default``, and no request of the workflow sent that attribute."""
+    def values(node):
+        if isinstance(node, dict):
+            if attribute in node:
+                yield node[attribute]
+            for value in node.values():
+                yield from values(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from values(value)
+
+    requests = (record.get("scenario") or {}).get("requests") or []
+    if any(attribute in json.dumps(request.get("json") or request.get("form") or {}, default=str)
+           for request in requests if isinstance(request, dict)):
+        return False
+    owner = class_name.lower()
+    for response in record["report"].get("responses") or []:
+        status = response.get("status") if isinstance(response, dict) else None
+        segments = [part.replace("-", "").replace("_", "").lower()
+                    for part in str(response.get("path", "") if isinstance(response, dict) else "").split("?")[0].split("/")
+                    if part]
+        if (isinstance(status, int) and 200 <= status < 300 and owner in segments[:2]
+                and not response.get("truncated")
+                and any(value is not None and value != default for value in values(response.get("json")))):
+            return True
+    return False
+
+
+def _asserted(scenario: dict, response: dict) -> bool:
+    """The workflow step behind ``response`` checked its result: an expected status or value."""
+    requests = scenario.get("requests") if isinstance(scenario, dict) else None
+    index = response.get("index")
+    request = requests[index] if isinstance(requests, list) and type(index) is int and 0 <= index < len(requests) else None
+    return isinstance(request, dict) and ("expected_status" in request or bool(request.get("expected_fields")))
 
 
 def _judge_outcome(requirements: list[dict], verdicts: list[dict] | None) -> dict:

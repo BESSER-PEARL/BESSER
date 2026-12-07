@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+import types
 from typing import Callable, Optional
 
 import pytest
@@ -478,6 +479,115 @@ class TestMultiFileZip:
             assert token not in archive.read("main.py").decode("utf-8")
         assert done.recipe["secret_findings"] == 4
         assert token not in json.dumps(done.recipe)
+
+    def test_the_written_recipe_is_redacted_after_the_in_memory_copy_replaces_the_scrubbed_file(self, tmp_path):
+        """Packaging scrubbed the recipe on disk, then wrote the orchestrator's unscrubbed in-memory copy over
+        it (BESSER@5741caad5 runner.py:2791-2837): a key no pattern matches came back into the pushed recipe."""
+        key = "zq7NOPATTERNkey0123456789abcdef"
+        result_path = tmp_path / "result"
+        result_path.mkdir()
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        (result_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+        (result_path / ".besser_recipe.json").write_text(json.dumps({"instructions": key}), encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(api_key=key), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+        runner._t_orchestrator = types.SimpleNamespace(saved_recipe={
+            "instructions": f"use the key {key}",
+            "history": [{"run_id": "a" * 32, "instructions": f"use the key {key}"}],
+        })
+
+        done, _entry = runner._package_result(str(result_path))
+
+        written = (result_path / ".besser_recipe.json").read_text(encoding="utf-8")
+        assert key not in written
+        assert key not in json.dumps(done.recipe)
+        assert json.loads(written)["secret_findings_detail"]["recipe_redactions"] == 2
+
+    def test_secret_findings_name_the_files_and_kinds_never_the_values(self, tmp_path):
+        """quizapplication@989fde5 and @09cbcaa recipes say ``secret_findings: 1`` and nothing else, so a
+        reader cannot check what was redacted where."""
+        token = "sk-ant-REALSECRET0123456789abcdef"
+        result_path = tmp_path / "result"
+        result_path.mkdir()
+        (result_path / ".env").write_text(f"ANTHROPIC_API_KEY={token}\n", encoding="utf-8")
+        (result_path / "main.py").write_text(f'BROKEN_EXAMPLE = "{token}"\n', encoding="utf-8")
+        (result_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        done, _entry = runner._package_result(str(result_path))
+
+        detail = done.recipe["secret_findings_detail"]
+        assert detail["count"] == done.recipe["secret_findings"] == 2
+        assert detail["removed_files"] == [".env"]
+        assert detail["redacted_files"] == ["main.py"]
+        assert "env_file" in detail["kinds"] and "provider_token" in detail["kinds"]
+        assert token not in json.dumps(detail)
+
+    def test_the_run_section_lists_what_the_download_and_push_leave_out(self, tmp_path):
+        """pockindle@e9264fd shipped .ruff_cache/ and nothing in the repo said what a delivery leaves out."""
+        result_path = tmp_path / "result"
+        (result_path / "backend" / ".ruff_cache").mkdir(parents=True)
+        (result_path / "backend" / ".ruff_cache" / "CACHEDIR.TAG").write_text("x", encoding="utf-8")
+        (result_path / "backend" / "main.py").write_text("print(1)\n", encoding="utf-8")
+        (result_path / "backend" / "app.db").write_text("x", encoding="utf-8")
+        (result_path / "README.md").write_text("# app\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        done, entry = runner._package_result(str(result_path))
+
+        assert done.recipe["run"]["excluded_from_delivery"] == {
+            "paths": ["backend/.ruff_cache/", "backend/app.db"], "count": 2}
+        import zipfile
+        with zipfile.ZipFile(entry.file_path) as archive:
+            assert not any(".ruff_cache" in name for name in archive.namelist())
+
+    def test_the_download_carries_the_runs_model_and_what_a_hand_push_needs(self, tmp_path):
+        """quizapplication@989fde5 (a hand push "after downloading") holds a buml/diagrams.json unchanged since
+        57f1cea, and @8a840f4 lost the run trailers: the zip had no model, marker or commit message."""
+        result_path = tmp_path / "result"
+        (result_path / "buml").mkdir(parents=True)
+        (result_path / "buml" / "diagrams.json").write_text('{"stale": true}', encoding="utf-8")
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        _done, entry = runner._package_result(str(result_path))
+
+        import zipfile
+        with zipfile.ZipFile(entry.file_path) as archive:
+            names = archive.namelist()
+            model = json.loads(archive.read("buml/diagrams.json"))
+            delivery = json.loads(archive.read(".besser/delivery.json"))
+            message = archive.read(".besser/COMMIT_MSG").decode("utf-8")
+            link = json.loads(archive.read(".besser/project.json"))
+        assert names.count("buml/diagrams.json") == 1
+        assert model["project"]["diagrams"]["ClassDiagram"][0]["id"] == "cd1"
+        assert "buml/domain_model.py" in names
+        assert link["diagrams"][0]["buml_source"] == "buml/domain_model.py"
+        assert delivery["run_id"] == runner.run_id and delivery["delivered_as"] == "zip"
+        assert f"BESSER-Run: {runner.run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
+
+    def test_the_recipe_names_files_relative_to_the_workspace_not_by_the_servers_path(self, tmp_path):
+        """The quiz recipe (quizapplication@b72825e) carried absolute server paths; a recipe names the run's
+        files relative to its workspace."""
+        result_path = tmp_path / "result"
+        result_path.mkdir()
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        (result_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+        (result_path / ".besser_recipe.json").write_text("{}", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+        runner._t_orchestrator = types.SimpleNamespace(saved_recipe={
+            "tool_calls": [{"tool": "run_command", "input": {"command": f"cd {result_path}/backend && pytest"}}],
+        })
+
+        done, _entry = runner._package_result(str(result_path))
+
+        written = (result_path / ".besser_recipe.json").read_text(encoding="utf-8")
+        assert str(tmp_path) not in written and os.path.realpath(tmp_path) not in written
+        assert done.recipe["tool_calls"][0]["input"]["command"] == "cd backend && pytest"
 
 
 class TestEmptyOutput:

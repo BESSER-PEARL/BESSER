@@ -81,6 +81,7 @@ forbidden_modules = ["besser.utilities.web_modeling_editor.backend.routers"]
 name = "Utilities do not import the generators, the agent or the editor backend"
 type = "forbidden"
 source_modules = [
+    "besser.utilities.app_name",
     "besser.utilities.buml_code_builder",
     "besser.utilities.generation_trace",
     "besser.utilities.identifiers",

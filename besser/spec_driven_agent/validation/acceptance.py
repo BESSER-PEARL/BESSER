@@ -44,10 +44,18 @@ from besser.BUML.metamodel.gui import Button, ButtonActionType, Form
 from besser.spec_driven_agent.validation.constructibility import abstract_entities
 from besser.spec_driven_agent.validation.endpoint_coherence import _GENERATED_CLIENT_RE
 from besser.spec_driven_agent.validation.frontend_forms import _attr, _jsx_tags
+from besser.spec_driven_agent.validation.issues import _check_did_not_run
 from besser.utilities.workspace_fs import walk_plain
 
 _FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx")
 _SKIP_DIRS = ("node_modules", "dist", "build", "__pycache__")
+# Page templates a server renders; a form in one that posts goes back to the server,
+# whose handler this check does not read.
+_TEMPLATE_EXTS = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".ejs", ".hbs")
+_POST_FORM_RE = re.compile(r"<form\b[^>]*\bmethod\s*=\s*[\"']?post\b", re.IGNORECASE)
+# Cell values: what the check could not read, and a create it saw but could not attribute.
+NOT_READ = "not read"
+UNRESOLVED = "unresolved"
 
 # A POST issued from frontend code — axios/api `.post(`, the method as an
 # argument (`request('POST', path)`), or fetch with method POST; `url` is the
@@ -218,11 +226,20 @@ def _post_path(source: str, blanked: str, post: re.Match) -> str | None:
     return None if start is None else _argument_path(source, blanked, start)
 
 
-def _direct_create_calls(source: str) -> list:
-    """Creates ``source`` issues itself, shaped like ``_client_create_calls``."""
+def _direct_create_calls(source: str, unnamed: list[str] | None = None) -> list:
+    """Creates ``source`` issues itself, shaped like ``_client_create_calls``; the text of
+    each call whose path is built at run time is added to ``unnamed``."""
     code = _blank_comments(source)
     blanked = _blank_literals(code)
-    return [[path] if (path := _post_path(code, blanked, m)) else None for m in _POST_RE.finditer(code)]
+    calls = []
+    for m in _POST_RE.finditer(code):
+        path = _post_path(code, blanked, m)
+        calls.append([path] if path else None)
+        if path is None and unnamed is not None:
+            start = (m.end() if m.group().endswith("(") else m.start() + 1 if m.group().startswith("(")
+                     else _options_call_start(blanked, m.start()))
+            unnamed.append(code[start - 1:_group_end(blanked, start - 1)] if start else "")
+    return calls
 
 
 _BracketTable = tuple[list[int], list[int], list[int], dict[int, int]]
@@ -710,7 +727,7 @@ def _client_create_calls(rel: str, source: str, files: dict[str, str],
                          helper_cache: dict[str, dict], used_clients: set[str],
                          traced: list[str] | None = None,
                          prop_reads: list[tuple[str, str]] | None = None,
-                         handed: list[str] | None = None) -> list:
+                         handed: list[str] | None = None, unnamed: list[str] | None = None) -> list:
     """Creates ``rel`` issues through an imported api-client module.
 
     One entry per call site: the helper's own literal path, else the call's
@@ -731,6 +748,7 @@ def _client_create_calls(rel: str, source: str, files: dict[str, str],
     ``prop_reads``, for the files that render the component to resolve. Text
     after such a read (`?owner=`, `bulk/`) keeps the path the entry's. One whose
     path is a whole prop that keys nothing (`api.post(endpoint, body)`) adds it to ``handed``.
+    The text of each call that names no resource is added to ``unnamed``.
     """
     calls = []
     bindings = _import_targets(rel, source, files)
@@ -782,6 +800,9 @@ def _client_create_calls(rel: str, source: str, files: dict[str, str],
                     calls.append(_STRING_ARG_RE.findall(args) or re.findall(r"[\w$]+", call.group("chain"))
                                  or ([path] if path else None))
                 used_clients.add(target)
+                if calls[-1] is None and unnamed is not None:
+                    opened = call.start("args") - 1 if call.group("args") is not None else None
+                    unnamed.append(uses[call.start():call.end() if opened is None else _group_end(code, opened)])
                 if calls[-1] is None and traced is not None:
                     traced += entries
                     if read and prop_reads is not None:
@@ -925,13 +946,19 @@ def build_acceptance_matrix(
     endpoint_manifest: str = "",
     snapshot_dir: str = ".besser_snapshot",
     gui_model=None,
-) -> dict[str, dict[str, bool | None]] | None:
+    screens: bool = False,
+) -> dict[str, dict[str, bool | str | None]] | None:
     """Compute {class name: {route, page, create}} for the workspace.
+
+    ``page``: a frontend file mentions the class. With ``screens``, each class also has
+    ``screen``: a component named for it, or a generic one whose metadata names it, renders it.
 
     A ``None`` cell is not a finding: the signal was not measured (``route`` on
     an unparsed stack) or does not apply (``create`` of an abstract class, or,
     with a ``gui_model`` whose screens bind a class, of a class they offer no
-    way to create).
+    way to create). ``NOT_READ``: with no script source, a template with a form that
+    posts to its server holds the pages, which this check does not read. ``UNRESOLVED``: a page about
+    the class renders a component whose create target is a variable it could not trace.
 
     ``endpoint_manifest`` is the statically parsed route listing (from
     ``prompt_builder.build_endpoint_manifest``); pass it in when the
@@ -961,10 +988,12 @@ def build_acceptance_matrix(
 
     # Collect frontend files once: (rel path, content).
     frontend_files: list[tuple[str, str]] = []
+    server_forms = False
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
         for fname in files:
-            if not fname.endswith(_FRONTEND_EXTS):
+            template = fname.lower().endswith(_TEMPLATE_EXTS)
+            if not (fname.endswith(_FRONTEND_EXTS) or template and not server_forms):
                 continue
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, output_dir).replace("\\", "/")
@@ -974,7 +1003,10 @@ def build_acceptance_matrix(
                 if os.path.getsize(fpath) > 1_000_000:
                     continue
                 with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                    frontend_files.append((rel, f.read()))
+                    if template:
+                        server_forms = _POST_FORM_RE.search(f.read()) is not None
+                    else:
+                        frontend_files.append((rel, f.read()))
             except Exception:
                 continue
 
@@ -984,8 +1016,9 @@ def build_acceptance_matrix(
     traced: dict[str, list[str]] = {rel: [] for rel, _ in frontend_files}
     prop_reads: dict[str, list[tuple[str, str]]] = {rel: [] for rel, _ in frontend_files}
     handed: dict[str, list[str]] = {rel: [] for rel, _ in frontend_files}
+    unnamed: dict[str, list[str]] = {rel: [] for rel, _ in frontend_files}
     client_calls = {rel: _client_create_calls(rel, content, by_path, helper_cache, used_clients,
-                                              traced[rel], prop_reads[rel], handed[rel])
+                                              traced[rel], prop_reads[rel], handed[rel], unnamed[rel])
                     for rel, content in frontend_files}
     imports = {rel: _import_targets(rel, content, by_path) for rel, content in frontend_files}
     # A component handing its own prop on to one that reads the create path off
@@ -1019,7 +1052,7 @@ def build_acceptance_matrix(
         and re.search(r"(?<![\w$.])" + re.escape(binding) + r"\s*[.(]", code[rel])
         and not re.search(r"<\s*" + re.escape(binding) + r"\b", code[rel])
     } | {rel for rel in by_path if _GENERATED_CLIENT_RE.search(rel)}
-    create_calls = {rel: client_calls[rel] + ([] if rel in clients else _direct_create_calls(content))
+    create_calls = {rel: client_calls[rel] + ([] if rel in clients else _direct_create_calls(content, unnamed[rel]))
                     for rel, content in frontend_files}
     # Generic pages (``EntityList entity={key}``): the create names its resource
     # through a variable and the component's code names no class of the model
@@ -1066,8 +1099,27 @@ def build_acceptance_matrix(
                  for binding, spec in _import_bindings(content))
         for rel, content in frontend_files
     }
+    # Files that create through a target held in a variable no rule above traces (no generic
+    # creator, no metadata entry, no path handed in) and whose call names no class, themselves or
+    # through a component they render: a page about a class among them creates something
+    # unresolved. A call naming a class (`endpoints.booking`) is that class's create, and so is
+    # one in a file named for a class (`OrderList`). It spreads only to a file that hands the
+    # component something (`entity={k}`): one rendering `<OrderList />` among all its routes does not.
+    unresolved = {rel for rel in create_calls
+                  if any(not _mentions(text, all_forms) for text in unnamed[rel]) and rel not in generic_creators
+                  and not traced[rel] and not handed[rel] and not _mentions(rel.rsplit("/", 1)[-1], all_forms)}
+    grew = True
+    while grew:
+        grew = False
+        for rel, content in frontend_files:
+            if rel not in unresolved and any(
+                    target in unresolved and any(attrs.strip(" \t\r\n/")
+                                                 for _, attrs, _ in _jsx_tags(content, re.escape(binding)))
+                    for binding, target in imports[rel].items()):
+                unresolved.add(rel)
+                grew = True
 
-    matrix: dict[str, dict[str, bool | None]] = {}
+    matrix: dict[str, dict[str, bool | str | None]] = {}
     for cls in sorted(classes):
         forms = _entity_forms(cls)
         # None, not False, when the manifest is empty: build_endpoint_manifest
@@ -1076,17 +1128,20 @@ def build_acceptance_matrix(
         # "no backend REST route" for a route the app genuinely serves. An
         # unparsed stack is unmeasured, not empty.
         route = any(f in manifest_low for f in forms) if manifest_low else None
-        page = False
-        create = False
+        page = screen = False
+        create: bool | str = False
         for rel, content in frontend_files:
             # A create whose path is read off this entity's metadata entry.
             traced_create = any(_creates([value], forms) for value in traced[rel])
+            named = _mentions(rel.rsplit("/", 1)[-1], forms)
+            configured = _mentions(config_text.get(rel, ""), forms, whole_word=True) or traced_create
             # An import line names a module, not the entity (`../api/generated/client` is no Client).
-            about = (_mentions(rel.rsplit("/", 1)[-1], forms) or _mentions(_IMPORT_RE.sub("", content), forms)
-                     or _mentions(config_text.get(rel, ""), forms, whole_word=True) or traced_create)
+            about = named or _mentions(_IMPORT_RE.sub("", content), forms) or configured
             if not about:
                 continue
             page = True
+            # A screen: a component named for the class, or a generic one its metadata drives.
+            screen = screen or configured or (named and re.search(r"</|/>", code[rel]) is not None)
             # A create that names another resource literally is that resource's
             # create, not this entity's: `api.create('order', ...)` on a page
             # that merely lists clerks in a dropdown proves nothing about Clerk.
@@ -1095,14 +1150,20 @@ def build_acceptance_matrix(
                     or _table_block_create_wired(content, cls)):
                 create = True
                 break
+            if rel in unresolved:
+                create = UNRESOLVED
+        # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
+        if server_forms and not frontend_files:
+            page = page or NOT_READ
+            create = create if create is True else NOT_READ
         # An abstract class is created through its subclasses, and the GUI model
         # scopes which classes the screens create: no create form is expected.
-        matrix[cls] = {"route": route, "page": page,
+        matrix[cls] = {"route": route, "page": page, **({"screen": screen} if screens else {}),
                        "create": None if cls in abstract or cls in not_created else create}
     return matrix
 
 
-def matrix_issues(matrix: dict[str, dict[str, bool | None]] | None) -> list[str]:
+def matrix_issues(matrix: dict[str, dict[str, bool | str | None]] | None) -> list[str]:
     """Render missing matrix cells as advisory issue strings."""
     if not matrix:
         return []
@@ -1111,12 +1172,16 @@ def matrix_issues(matrix: dict[str, dict[str, bool | None]] | None) -> list[str]
         # `is False` and not falsiness: None means the signal was never
         # collected or does not apply, and neither is a finding.
         missing = [k for k in ("route", "page", "create") if cells.get(k) is False]
+        if cells.get("create") == UNRESOLVED:
+            missing.append(UNRESOLVED)
         if not missing:
             continue
         detail = {
             "route": "no backend REST route",
             "page": "no frontend page/component references it",
             "create": "no frontend create path found (no POST call, no api-client create resolved to it, and no TableBlock bound to it with editable form fields)",
+            UNRESOLVED: "create path not resolved: a page about it renders a component that posts to a path "
+                        "held in a variable this check could not trace",
         }
         issues.append(
             "acceptance: entity "
@@ -1124,4 +1189,8 @@ def matrix_issues(matrix: dict[str, dict[str, bool | None]] | None) -> list[str]
             + " — "
             + "; ".join(detail[m] for m in missing)
         )
+    if any(NOT_READ in cells.values() for cells in matrix.values()):
+        issues.append(_check_did_not_run(
+            "the acceptance matrix", "the app's pages are templates its server renders, with forms that post "
+            "back to it, and this check reads only script source"))
     return issues

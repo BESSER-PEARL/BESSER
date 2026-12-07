@@ -99,7 +99,9 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   planning calls (a new run's generator selection, gap analysis, requirement
   extraction and judging, a modify run's model sync), on every provider, the free tier included. Set it to ``primary`` (any
   case) to plan on the main model instead — necessary behind a gateway that
-  does not serve the cheap sibling. Read at each call.
+  does not serve the cheap sibling. Read at each call. Without it, the model
+  catalog's ``"planning": true`` model of the provider is used, else the
+  built-in one (see :doc:`models`).
 - ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL`` (**off**) -- Permit a request to carry
   its own OpenAI-compatible ``base_url``. Having the server open a
   user-supplied URL is an SSRF surface, so this is meant for local or
@@ -270,7 +272,7 @@ Context and token budgets
   threshold for models with a known window, so a million-token model does
   not send prompts of that size every turn. A blank value is 200000. Models
   measured to serve a smaller window than they advertise (self-hosted
-  ``qwen3``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
+  ``qwen3``, ``qwen4``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
   clamped to that window minus the reserve, below both values regardless.
 - ``TIKTOKEN_CACHE_DIR`` -- Where ``tiktoken`` keeps the ``cl100k_base`` file
   the compaction threshold counts tokens with. The Docker images fetch it at
@@ -314,8 +316,55 @@ Both ceilings apply to the main model's turns. A planning-model call keeps to
 the planning model's own output ceiling (16384 by default), since a cheaper
 sibling such as ``gpt-4o-mini`` rejects a larger request. If a modify run's
 model-sync call still fails, the run goes on without it, and the reason is
-logged as a warning and recorded as ``model_sync_error`` in the trace's
-``run_start`` event and in the recipe.
+logged as a warning and recorded as a code in the trace's ``run_start`` event
+(``model_sync_error``) and in the recipe (``model_sync_error_code``, with a fixed
+sentence in ``model_sync_error``): ``quota_exhausted``, ``rate_limited``,
+``key_refused``, ``model_not_found``, ``request_rejected``, ``provider_error`` or
+``failed``. The provider's own error text goes only to the server log. An
+endpoint that refuses a forced tool (a 400 on ``tool_choice``, such as one that
+allows only ``"auto"``) is asked once more with ``tool_choice`` ``auto``.
+
+Model sync adds to the class diagram the new classes, the new attributes of
+existing classes and the new literals of existing enumerations the newest message
+implies, before Phase 2, so the regenerated files and the pushed ``buml/`` folder
+carry them. A new attribute whose type is neither a primitive nor an existing
+enumeration (a class, ``list[str]``) is left out, with a warning in the server
+log, and so is a new class whose name an existing class or enumeration already has,
+ignoring case (the generated app names tables, routes and files by the lower-cased
+name). The prompt lists each class with its typed attributes and each enumeration
+with its literals, and tells the model that a concept the class diagram already
+holds, as a class, an attribute or an enumeration, is not new. Every recipe says how it went, in ``model_sync``: ``status``
+(``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
+``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
+``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed``;
+``null`` when synced), ``added_classes``, ``added_attributes`` (``Class.attribute``)
+and ``added_literals`` (``Enumeration.LITERAL``), ``not_covered`` (what model sync
+never changes: ``associations``, ``new_enumerations``,
+``changes_to_existing_elements``, ``gui`` and ``other_diagrams``) and, on
+``llm_error``, the ``error_code`` above. A failure and the elements added are also
+a line of the *This run* section of ``BESSER_GENERATION.md``, and the elements a
+synced run added are listed in the ``done`` event's ``modelChanges`` (see
+:doc:`api`). The synced model itself is kept with the run's download: the
+``done`` event's ``updatedModel`` says where to fetch it, so the editor can
+offer it to a project that is not pushed to GitHub.
+
+Every recipe also says, in ``model_drift``, what the delivered code has that the
+run's class model (after model sync) lacks, so a regeneration from the model would
+drop it. It compares the app's SQLAlchemy models (``sql_alchemy.py``: mapped
+classes, their columns other than relationships, foreign keys, the surrogate ``id``
+and the polymorphic discriminator, and enumerations) with the class model:
+``status`` (``found``, ``none``, ``not_checked`` or ``not_applicable``), on
+``found`` and ``none`` the lists ``classes``, ``attributes``
+(``Class.attribute``), ``enumerations`` and ``literals``
+(``Enumeration.LITERAL``), and on the other two a ``reason``
+(``no_sqlalchemy_models`` for another stack, ``failed``, ``no_class_diagram``).
+Drift that was found is a warning in the server log and a line of the *This run*
+section of ``BESSER_GENERATION.md``. The other direction is ``not_in_code`` (on
+``found`` and ``none``): the ``classes``, ``attributes`` (``Class.attribute``) and
+``associations`` (by name) the class model still has and the code no longer has,
+since model sync never removes or renames an element. Found, it is a server-log
+warning and a *seen, not blocking* item of the verification report, in the
+``done`` event and in ``BESSER_GENERATION.md``.
 
 Storage and lifecycle
 ---------------------

@@ -39,7 +39,8 @@ optional — unspecified fields fall back to the defaults defined in
     agent_config = {
         "presentation": {
             "agentLanguage": "english",       # see allowed values below
-            "agentStyle": "formal",
+            "conversationalTone": "formal",
+            "explanationStyle": "direct",
             "languageComplexity": "simple",
             "sentenceLength": "concise",
             "interfaceStyle": {
@@ -75,8 +76,13 @@ The full list of allowed values is defined in
 ``RECOMMENDATION_ALLOWED_VALUES`` and includes:
 
 - ``agentLanguage``: ``original``, ``english``, ``french``, ``german``,
-  ``spanish``, ``luxembourgish``, ``portuguese``
-- ``agentStyle``: ``original``, ``formal``, ``informal``, ``friendly``, ``technical``
+  ``spanish``, ``luxembourgish``, ``portuguese``, ``italian``
+- ``conversationalTone``: ``original``, ``formal``, ``informal``, ``friendly``, ``technical``
+  — how the agent *addresses* the user.
+- ``explanationStyle``: ``original``, ``direct``, ``step-by-step``, ``narrative``
+  — how information is *explained*; independent of the tone. Facts, names,
+  numbers, opening hours, links and the core message are preserved, and
+  practical answers (opening hours, prices, navigation) stay direct.
 - ``languageComplexity``: ``original``, ``simple``, ``medium``, ``complex``
 - ``sentenceLength``: ``original``, ``concise``, ``verbose``
 - ``font``: ``sans``, ``serif``, ``monospace``, ``neutral``, ``grotesque``, ``condensed``
@@ -116,6 +122,13 @@ embedding ``model`` (e.g. ``nomic-embed-text``).
    ``flatten_agent_config_structure`` normalises any sectioned input into the
    flat shape before templates are rendered, so both are equivalent.
 
+.. note::
+
+   ``agentStyle`` is the former name of ``conversationalTone``. Saved
+   configurations that still use it are accepted — it is read as
+   ``conversationalTone`` when that key is absent — but it is never written back.
+   Use ``conversationalTone`` in new configurations.
+
 
 Personalized Code Generation
 ----------------------------
@@ -123,9 +136,10 @@ Personalized Code Generation
 Pass the configuration to the :doc:`BAF Generator <baf>` via the ``config``
 parameter. Provide an OpenAI key either via ``openai_api_key`` or the
 ``OPENAI_API_KEY`` environment variable when ``agentLanguage``,
-``agentStyle``, ``languageComplexity``, ``sentenceLength`` or
-``useAbbreviations`` differ from ``original`` — those fields are applied by
-re-writing message content through an LLM call.
+``conversationalTone``, ``explanationStyle``, ``languageComplexity`` or
+``sentenceLength`` differ from ``original`` (or a ``userProfileModel`` is
+present) — those fields are applied by re-writing message content through an
+LLM call.
 
 .. code-block:: python
 
@@ -151,9 +165,27 @@ In ``FULL`` mode the generator produces, in addition to the usual
 personalization artefacts. ``CODE_ONLY`` skips personalization entirely. See
 :doc:`baf` for the full mode reference.
 
-When the personalization asks the LLM (``agentLanguage``, ``agentStyle``, ``languageComplexity``, ``sentenceLength`` or
-``userProfileModel``; ``personalization_uses_llm(config)`` tells), the generator's ``ai_files`` lists the files that
-now hold LLM-written text, so a generation trace records them as AI output rather than deterministic template output.
+When the personalization asks the LLM (``agentLanguage``, ``conversationalTone``, ``explanationStyle``,
+``languageComplexity``, ``sentenceLength`` or ``userProfileModel``; ``personalization_uses_llm(config)`` tells), the
+generator's ``ai_files`` lists the files that now hold LLM-written text, so a generation trace records them as AI output
+rather than deterministic template output.
+
+Order of the steps
+~~~~~~~~~~~~~~~~~~
+
+The LLM steps run on every personalizable reply in a **fixed order** (``replace_reply_batch``), each one working on
+the output of the previous one; a step is skipped when its field is ``original`` or absent:
+
+1. ``agentLanguage`` — translation (intent training sentences and option labels are translated in the same pass).
+2. ``conversationalTone`` — how the agent addresses the user.
+3. ``sentenceLength``
+4. ``userProfileModel`` — content adaptation to the user profile.
+5. ``explanationStyle`` — direct / step-by-step / narrative; it receives the tone, language, complexity and
+   sentence-length settings as constraints so it does not undo them.
+6. ``languageComplexity`` — always last, so no later rewrite can undo the requested reading level.
+
+An invalid ``explanationStyle`` value raises ``ValueError`` before any call is made. After every step, a Markdown line
+whose inline formatting was changed is restored to its previous text.
 
 What Gets Personalized
 ~~~~~~~~~~~~~~~~~~~~~~

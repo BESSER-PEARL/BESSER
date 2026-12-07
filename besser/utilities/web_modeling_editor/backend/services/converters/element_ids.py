@@ -152,3 +152,14 @@ def _all_elements(model: DomainModel):
             yield from getattr(model_type, members, ())
     yield from model.associations
     yield from model.generalizations
+
+
+def type_layout_key(type_) -> str:
+    """The key of a class or enumeration in a model's saved diagram layout: its name, or its id when it is
+    a placeholder (``"..."``), since several placeholders share that name."""
+    return type_.id if getattr(type_, "is_placeholder", False) else type_.name
+
+
+def generalization_layout_key(specific, general) -> str:
+    """The key of a generalization in a model's saved diagram layout."""
+    return f"gen_{type_layout_key(specific)}_{type_layout_key(general)}"

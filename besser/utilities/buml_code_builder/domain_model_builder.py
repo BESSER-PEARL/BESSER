@@ -8,7 +8,7 @@ import datetime
 import keyword
 import logging
 import os
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 from besser.BUML.metamodel.structural.structural import (
     Class,
     DomainModel,
@@ -94,9 +94,23 @@ def _attribute_kwargs(attr) -> str:
 _SCRIPT_NAMES = frozenset(RESERVED_NAMES) | {"set", "NameError", "sm", "qc", "nn_model"}
 
 
-def _generalization_var_name(gen) -> str:
+def _class_labels(model: DomainModel) -> Callable:
+    """Return ``label(type)``: the name its variable is derived from.
+
+    That is the type's name, except for placeholder classes (named ``"..."``): they share one name, so
+    the second and later ones get a numeric suffix to have variables of their own.
+    """
+    suffixed = {
+        cls: f"{cls.name}_{index}"
+        for index, cls in enumerate(sort(c for c in model.get_classes() if c.is_placeholder))
+        if index
+    }
+    return lambda type_: suffixed.get(type_, type_.name)
+
+
+def _generalization_var_name(gen, label: Callable = lambda type_: type_.name) -> str:
     """Variable for a generalization: ``gen_<specific>_<general>``."""
-    return f"gen_{identifier_part(gen.specific.name)}_{identifier_part(gen.general.name)}"
+    return f"gen_{identifier_part(label(gen.specific))}_{identifier_part(label(gen.general))}"
 
 
 def _object_var_name(obj) -> str:
@@ -226,6 +240,7 @@ def domain_model_to_code(
 
     metadata_var_name = metadata_var_name or f"{model_var_name}_metadata"
     object_model_var_name = object_model_var_name or "object_model"
+    label = _class_labels(model)
 
     with open(file_path, 'w', encoding='utf-8') as f:
         f.write(buml_header())
@@ -255,7 +270,7 @@ def domain_model_to_code(
         if enumerations:
             f.write("# Enumerations\n")
             for enum in enumerations:
-                enum_var_name = safe_class_name(enum.name)
+                enum_var_name = safe_class_name(label(enum))
                 f.write(f"{enum_var_name}: Enumeration = Enumeration(\n")
                 f.write(f"    name=\"{_escape_python_string(enum.name)}\",\n")
                 literals_str = ",\n\t\t\t".join([
@@ -282,7 +297,7 @@ def domain_model_to_code(
         # Write regular classes
         f.write("# Classes\n")
         for cls in regular_classes:
-            cls_var_name = safe_class_name(cls.name)
+            cls_var_name = safe_class_name(label(cls))
 
             # Build class creation parameters
             class_params = [f'name="{_escape_python_string(cls.name)}"']
@@ -309,20 +324,20 @@ def domain_model_to_code(
 
         # Write class members for regular classes
         for cls in regular_classes:
-            cls_var_name = safe_class_name(cls.name)
+            cls_var_name = safe_class_name(label(cls))
             f.write(f"# {_comment_safe(cls.name)} class attributes and methods\n")
 
             # Write attributes
             for attr in sort(cls.attributes):
-                attr_type = PRIMITIVE_TYPE_MAPPING.get(attr.type.name, safe_class_name(attr.type.name))
-                f.write(f"{attribute_var_name(cls.name, attr.name)}: Property = Property(name=\"{_escape_python_string(attr.name)}\", "
+                attr_type = PRIMITIVE_TYPE_MAPPING.get(attr.type.name, safe_class_name(label(attr.type)))
+                f.write(f"{attribute_var_name(label(cls), attr.name)}: Property = Property(name=\"{_escape_python_string(attr.name)}\", "
                        f"type={attr_type}{_attribute_kwargs(attr)}{timestamp_kwarg(attr)}{id_kwarg(attr, emit_ids)})\n")
 
             # Write methods
             for method in sort(cls.methods):
-                method_var = method_var_name(cls.name, method.name)
+                method_var = method_var_name(label(cls), method.name)
 
-                method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(method.type.name)) if method.type else None
+                method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(label(method.type))) if method.type else None
                 visibility_str = f', visibility="{method.visibility}"' if method.visibility != "public" else ""
 
                 method_code = method.code if hasattr(method, "code") and method.code else ""
@@ -337,7 +352,7 @@ def domain_model_to_code(
                 params = {}
                 if sort(method.parameters):
                     for param in method.parameters:
-                        param_type = PRIMITIVE_TYPE_MAPPING.get(param.type.name, safe_class_name(param.type.name))
+                        param_type = PRIMITIVE_TYPE_MAPPING.get(param.type.name, safe_class_name(label(param.type)))
                         default_str = f", default_value='{_escape_python_string(str(param.default_value))}'" if hasattr(param, 'default_value') and param.default_value is not None else ""
                         params[param.name] = f"Parameter(name='{_escape_python_string(param.name)}', type={param_type}{default_str}{timestamp_kwarg(param)}{id_kwarg(param, emit_ids)})"
 
@@ -371,11 +386,11 @@ def domain_model_to_code(
 
             # Write assignments
             if sort(cls.attributes):
-                attrs_str = ", ".join(sorted([attribute_var_name(cls.name, attr.name) for attr in cls.attributes]))
+                attrs_str = ", ".join(sorted([attribute_var_name(label(cls), attr.name) for attr in cls.attributes]))
                 f.write(f"{cls_var_name}.attributes={{{attrs_str}}}\n")
             if sort(cls.methods):
                 methods_str = ", ".join(sorted(
-                    method_var_name(cls.name, method.name)
+                    method_var_name(label(cls), method.name)
                     for method in cls.methods
                 ))
                 f.write(f"{cls_var_name}.methods={{{methods_str}}}\n")
@@ -386,12 +401,12 @@ def domain_model_to_code(
         taken = set(_SCRIPT_NAMES) | {model_var_name, metadata_var_name, object_model_var_name}
         for type_ in model.types:
             if isinstance(type_, Enumeration):
-                taken.add(safe_class_name(type_.name))
+                taken.add(safe_class_name(label(type_)))
             elif isinstance(type_, Class):
-                taken.add(safe_class_name(type_.name))
-                taken.update(attribute_var_name(type_.name, attr.name) for attr in type_.attributes)
-                taken.update(method_var_name(type_.name, method.name) for method in type_.methods)
-        taken.update(_generalization_var_name(gen) for gen in model.generalizations)
+                taken.add(safe_class_name(label(type_)))
+                taken.update(attribute_var_name(label(type_), attr.name) for attr in type_.attributes)
+                taken.update(method_var_name(label(type_), method.name) for method in type_.methods)
+        taken.update(_generalization_var_name(gen, label) for gen in model.generalizations)
         element_vars = NameDispenser(taken, type_prefix=False, lowercase=False)
 
         # Get the associations that are not part of association classes
@@ -407,7 +422,7 @@ def domain_model_to_code(
                     # Determine max value for multiplicity
                     max_value = '"*"' if end.multiplicity.max == "*" else end.multiplicity.max
                     # Use safe class name for the type reference
-                    type_var_name = safe_class_name(end.type.name)
+                    type_var_name = safe_class_name(label(end.type))
                     # Build each property string with all attributes on the same line
                     end_str = (f"Property(name=\"{_escape_python_string(end.name)}\", type={type_var_name}, "
                              f"multiplicity=Multiplicity({end.multiplicity.min}, {max_value})"
@@ -432,7 +447,7 @@ def domain_model_to_code(
             f.write("# Association Classes\n")
             for ac in association_classes:
                 assoc = ac.association
-                ac_var_name = safe_class_name(ac.name)
+                ac_var_name = safe_class_name(label(ac))
 
                 # First write the BinaryAssociation
                 ends_str = []
@@ -440,7 +455,7 @@ def domain_model_to_code(
                     # Determine max value for multiplicity
                     max_value = '"*"' if end.multiplicity.max == "*" else end.multiplicity.max
                     # Use safe class name for the type reference
-                    type_var_name = safe_class_name(end.type.name)
+                    type_var_name = safe_class_name(label(end.type))
                     # Build each property string with all attributes on the same line
                     end_str = (f"Property(name=\"{_escape_python_string(end.name)}\", type={type_var_name}, "
                              f"multiplicity=Multiplicity({end.multiplicity.min}, {max_value})"
@@ -462,15 +477,15 @@ def domain_model_to_code(
 
                 # Now write the attributes for the association class
                 for attr in sort(ac.attributes):
-                    attr_type = PRIMITIVE_TYPE_MAPPING.get(attr.type.name, safe_class_name(attr.type.name))
-                    f.write(f"{attribute_var_name(ac.name, attr.name)}: Property = Property(name=\"{_escape_python_string(attr.name)}\", "
+                    attr_type = PRIMITIVE_TYPE_MAPPING.get(attr.type.name, safe_class_name(label(attr.type)))
+                    f.write(f"{attribute_var_name(label(ac), attr.name)}: Property = Property(name=\"{_escape_python_string(attr.name)}\", "
                            f"type={attr_type}{_attribute_kwargs(attr)}{timestamp_kwarg(attr)}{id_kwarg(attr, emit_ids)})\n")
 
                 # Write methods for the association class
                 for method in sort(ac.methods):
-                    method_var = method_var_name(ac.name, method.name)
+                    method_var = method_var_name(label(ac), method.name)
 
-                    method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(method.type.name)) if method.type else None
+                    method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(label(method.type))) if method.type else None
                     visibility_str = f', visibility="{method.visibility}"' if method.visibility != "public" else ""
 
                     method_code = method.code if hasattr(method, "code") and method.code else ""
@@ -485,7 +500,7 @@ def domain_model_to_code(
                     params = {}
                     if sort(method.parameters):
                         for param in method.parameters:
-                            param_type = PRIMITIVE_TYPE_MAPPING.get(param.type.name, safe_class_name(param.type.name))
+                            param_type = PRIMITIVE_TYPE_MAPPING.get(param.type.name, safe_class_name(label(param.type)))
                             default_str = f", default_value='{_escape_python_string(str(param.default_value))}'" if hasattr(param, 'default_value') and param.default_value is not None else ""
                             params[param.name] = f"Parameter(name='{_escape_python_string(param.name)}', type={param_type}{default_str}{timestamp_kwarg(param)}{id_kwarg(param, emit_ids)})"
 
@@ -521,14 +536,14 @@ def domain_model_to_code(
                 # association class without attributes gets an empty set.
                 attributes_str = "attributes=set(), "
                 if sort(ac.attributes):
-                    attrs_str = ", ".join(sorted([attribute_var_name(ac.name, attr.name) for attr in ac.attributes]))
+                    attrs_str = ", ".join(sorted([attribute_var_name(label(ac), attr.name) for attr in ac.attributes]))
                     attributes_str = f"attributes={{{attrs_str}}}, "
 
                 # Create methods set string if methods exist
                 methods_str = ""
                 if sort(ac.methods):
                     methods_list = ", ".join(sorted(
-                        method_var_name(ac.name, method.name)
+                        method_var_name(label(ac), method.name)
                         for method in ac.methods
                     ))
                     methods_str = f", methods={{{methods_list}}}"
@@ -544,9 +559,9 @@ def domain_model_to_code(
         if model.generalizations:
             f.write("# Generalizations\n")
             for gen in sort(model.generalizations):
-                specific_var_name = safe_class_name(gen.specific.name)
-                general_var_name = safe_class_name(gen.general.name)
-                f.write(f"{_generalization_var_name(gen)} = Generalization"
+                specific_var_name = safe_class_name(label(gen.specific))
+                general_var_name = safe_class_name(label(gen.general))
+                f.write(f"{_generalization_var_name(gen, label)} = Generalization"
                         f"(general={general_var_name}, specific={specific_var_name}{timestamp_kwarg(gen)}{id_kwarg(gen, emit_ids)})\n")
             f.write("\n")
 
@@ -554,7 +569,7 @@ def domain_model_to_code(
         # invariants (top-level) and for method ``pre`` / ``post`` contracts
         # (which are then attached via ``Method.add_pre`` / ``add_post``).
         def _emit_constraint_decl(constraint, var_name: str) -> None:
-            context_var_name = safe_class_name(constraint.context.name)
+            context_var_name = safe_class_name(label(constraint.context))
             f.write(f"{var_name}: Constraint = Constraint(\n")
             f.write(f"    name=\"{_escape_python_string(constraint.name)}\",\n")
             f.write(f"    context={context_var_name},\n")
@@ -598,7 +613,7 @@ def domain_model_to_code(
                 # escape into executable code at ``exec()`` time.
                 _emit_constraint_decl(constraint, element_vars.name_for(constraint))
             for constraint, method, kind, cls in method_contracts:
-                method_var = method_var_name(cls.name, method.name)
+                method_var = method_var_name(label(cls), method.name)
                 contract_var = element_vars.name_for(constraint)
                 _emit_constraint_decl(constraint, contract_var)
                 f.write(f"{method_var}.add_{kind}({contract_var})\n")
@@ -624,8 +639,8 @@ def domain_model_to_code(
         f.write(f"    name=\"{_escape_python_string(model.name)}\",\n")
 
         # Include all classes (regular and association) and enumerations in types
-        class_names = ', '.join(safe_class_name(cls.name) for cls in sort(model.get_classes()))
-        enum_names = ', '.join(safe_class_name(enum.name) for enum in sort(model.get_enumerations()))
+        class_names = ', '.join(safe_class_name(label(cls)) for cls in sort(model.get_classes()))
+        enum_names = ', '.join(safe_class_name(label(enum)) for enum in sort(model.get_enumerations()))
         types_str = (f"{class_names}, {enum_names}" if class_names and enum_names else
                     class_names or enum_names)
         f.write(f"    types={_set_literal(types_str)},\n")
@@ -642,7 +657,7 @@ def domain_model_to_code(
         if hasattr(model, 'constraints') and model.constraints:
             constraints_str = ', '.join(element_vars.name_for(c) for c in sort(model.constraints))
             f.write(f"    constraints={{{constraints_str}}},\n")
-        gen_names = ', '.join(_generalization_var_name(gen) for gen in sort(model.generalizations))
+        gen_names = ', '.join(_generalization_var_name(gen, label) for gen in sort(model.generalizations))
         f.write(f"    generalizations={_set_literal(gen_names)},\n")
         model_timestamp = timestamp_expr(model)
         if model_timestamp:

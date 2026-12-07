@@ -638,7 +638,7 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
         logger.info("Detected UML Component diagram, parsing...")
         diagram_data = {
             "title": diagram_title,
-            "model": component_buml_to_json(buml_content),
+            "model": component_buml_to_json(buml_content, repairs),
         }
         diagram_type = "ComponentDiagram"
 

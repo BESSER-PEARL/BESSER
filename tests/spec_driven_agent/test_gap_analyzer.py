@@ -1105,6 +1105,73 @@ async def execute_order_approve(order_id):
     assert merged[0]["planning_notes"] == handler_work
 
 
+def test_only_a_stub_action_handler_gets_the_placement_note(tmp_path):
+    """The note points at a handler still to implement. On an implemented one it
+    named the backend router in a frontend task, so the run looked like backend work."""
+    from besser.spec_driven_agent.planning.action_inventory import collect_action_endpoints
+
+    (tmp_path / "order_methods.py").write_text('''\
+@router.post("/order/{order_id}/methods/approve/")
+async def execute_order_approve(order_id):
+    raise HTTPException(status_code=501)
+
+
+@router.post("/order/{order_id}/methods/archive/")
+async def execute_order_archive(order_id):
+    order = load(order_id)
+    order.archived = True
+    return order
+''', encoding="utf-8")
+    endpoints = collect_action_endpoints(tmp_path)
+
+    class Planner(_CapturingClient):
+        def chat(self, system, messages, tools):
+            return {"content": [{"type": "text", "text": json.dumps([
+                "Style the Archive button on the order page.",
+                "Style the Approve button on the order page.",
+            ])}]}
+
+    archive, approve = analyze_gaps_via_llm(
+        instructions="Make the order page nicer.", generator_used="generate_web_app",
+        domain_model=None, inventory="order_methods.py", llm_client=Planner(),
+        workspace_files=["order_methods.py"], action_endpoints=endpoints,
+    )
+    assert archive == "Style the Archive button on the order page."
+    assert "ACTION HANDOFF" in approve and "execute_order_approve" in approve
+
+
+def test_a_planner_task_restating_several_action_tasks_folds_into_each(tmp_path):
+    """Live run (new_year_resolution_tracker, 8.10.1): planner tasks 11-14 restated
+    the harness's action tasks 1-10 two or three handlers at a time. The harness
+    tasks closed done and verified; the copies stayed open, and 4 of the 9
+    reported blockers were these copies."""
+    from besser.spec_driven_agent.planning.action_inventory import (
+        action_gap_tasks, collect_action_endpoints, merge_action_tasks,
+    )
+
+    (tmp_path / "routers").mkdir()
+    (tmp_path / "routers" / "resolution_methods.py").write_text("".join(f'''
+@router.post("/resolution/{{resolution_id}}/methods/{action}/")
+async def execute_resolution_{action}(resolution_id):
+    raise HTTPException(status_code=501)
+''' for action in ("activate", "pause")), encoding="utf-8")
+    endpoints = collect_action_endpoints(tmp_path)
+    canonical = action_gap_tasks(tmp_path, endpoints)
+    restated, docstrings = gap_analyzer._note_action_placement([
+        "Implement execute_resolution_activate and execute_resolution_pause in "
+        "routers/resolution_methods.py: set Resolution.status, persist, and return the "
+        "updated resolution instead of HTTP 501.",
+        "Add docstring descriptions to every method handler in routers/resolution_methods.py "
+        "(activate, pause).",
+    ], endpoints)
+    assert "ACTION HANDOFF" in restated and "ACTION HANDOFF" in docstrings
+
+    merged = merge_action_tasks(canonical + [restated, docstrings], endpoints)
+    assert [task["text"] for task in merged[:2]] == [task["text"] for task in canonical]
+    assert all(task["planning_notes"] == [restated] for task in merged[:2])  # Its detail is kept.
+    assert merged[2:] == [docstrings]  # Other work on those handlers stays its own item.
+
+
 def test_action_task_names_the_instrument_rather_than_only_saying_verify(tmp_path):
     """Measured over 211 completed runs: 1,189 of 2,985 checklist
     items say "verif*" and NOT ONE names a tool (``write_file`` is the only

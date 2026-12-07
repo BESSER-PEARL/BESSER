@@ -30,7 +30,8 @@ these long types; foreign keys that reference it get the same type. To index or 
 
 Pass ``ocl_check_constraints=True`` to ``generate`` to turn the simple OCL invariants of the model
 into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by default). Which invariants
-are translated is described in :ref:`sql-ocl-check-constraints`.
+are translated is described in :ref:`sql-ocl-check-constraints`. The value range of an ``int`` or ``float``
+attribute (``min_value`` / ``max_value``) becomes an inclusive ``CheckConstraint`` as well, under the same flag.
 
 Both can also be given to the generator when you create it, which is how
 :doc:`regenerating` gets them, as it calls ``generate`` with no arguments.

@@ -57,6 +57,8 @@ the linked diagram from the project (the NN option lists the project's NN diagra
 The :doc:`Backend <../../generators/backend>` and :doc:`Web App <../../generators/full_web_app>`
 generators turn NN-implemented methods into endpoints that run the network.
 
+.. _buml-property-value-range:
+
 Attribute Value Ranges
 ----------------------
 

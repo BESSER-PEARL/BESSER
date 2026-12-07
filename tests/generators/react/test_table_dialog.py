@@ -4,7 +4,9 @@ import re
 
 from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
 from besser.BUML.metamodel.gui.dashboard import Table
-from besser.BUML.metamodel.structural import Class, DomainModel, Multiplicity, Property, StringType
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, FloatType, IntegerType, Multiplicity, Property, StringType,
+)
 from besser.generators.react import ReactGenerator
 
 CLASSES = {"Order": [
@@ -97,3 +99,59 @@ def test_the_dialog_names_the_class_as_a_reader_would(build_app, run_ts):
     humanize = app.file("components", "runtime", "humanize.ts")
     shown = run_ts(humanize + '\nconsole.log(JSON.stringify(humanize("ProgressEntry")));\n')
     assert shown == "Progress entry"
+
+
+RANGE_CLASSES = {"Person": [
+    ("name", "str"),
+    ("age", "int", {"minValue": 0, "maxValue": 130}),
+    ("score", "float", {"minValue": -1.5}),
+    ("level", "int", {"maxValue": 9}),
+    ("shoe", "int"),
+]}
+RANGE_PAGES = {"People": [
+    {"type": "table", "attributes": {"id": "people", "data-source": "cls-Person", "action-buttons": "true"}},
+]}
+
+
+def test_a_value_range_is_a_form_column_bound_only_when_set():
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    score = Property(name="score", type=FloatType, min_value=-1.5)
+    shoe = Property(name="shoe", type=IntegerType)
+    person = Class(name="Person", attributes={age, score, shoe})
+    table = Table(name="PersonTable", title="People", action_buttons=True,
+                  data_binding=DataBinding(name="person_binding", domain_concept=person))
+    gui_model = GUIModel(name="PeopleApp", package="", versionCode="1", versionName="1.0", description="People",
+                         modules={Module(name="M", screens={Screen(name="People", description="People",
+                                                                   view_elements={table}, is_main_page=True)})})
+    columns = _form_columns(ReactGenerator(model=DomainModel(name="People", types={person}), gui_model=gui_model))
+
+    assert (columns["age"]["minValue"], columns["age"]["maxValue"]) == (0, 130)
+    assert columns["score"]["minValue"] == -1.5 and "maxValue" not in columns["score"]
+    assert "minValue" not in columns["shoe"] and "maxValue" not in columns["shoe"]
+
+
+def test_the_dialog_sets_min_and_max_and_rejects_an_out_of_range_value(build_app):
+    table = _flat(build_app(RANGE_CLASSES, RANGE_PAGES).file("components", "table", "TableComponent.tsx"))
+
+    assert "minValue: toBound((col as any).minValue ?? (col as any).min_value)," in table
+    assert "maxValue: toBound((col as any).maxValue ?? (col as any).max_value)," in table
+    assert "min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}" in table
+    assert "max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}" in table
+    assert "valueRangeError(col.label, formValues[col.field], col.minValue, col.maxValue)" in table
+    assert "setValidationError(rangeErrors.join('. '));" in table
+
+
+def test_the_range_check_accepts_the_bounds_and_names_the_field(build_app, run_ts):
+    table = build_app(RANGE_CLASSES, RANGE_PAGES).file("components", "table", "TableComponent.tsx")
+    start = table.index("// A bound of a value range as a number")
+    helpers = table[start:table.index("const formatCellValue", start)]
+    shown = run_ts(helpers + """
+console.log(JSON.stringify([
+  valueRangeError("Age", "0", 0, 130), valueRangeError("Age", "130", 0, 130), valueRangeError("Age", "", 0, 130),
+  valueRangeError("Age", "-1", 0, 130), valueRangeError("Age", "131", 0, 130),
+  valueRangeError("Score", "-2", -1.5, undefined), valueRangeError("Level", "10", undefined, 9),
+  valueRangeError("Shoe", "5000", undefined, undefined), toBound(0), toBound(""), toBound("x"),
+]));
+""")
+    assert shown == ["", "", "", "Age must be between 0 and 130", "Age must be between 0 and 130",
+                     "Score must be at least -1.5", "Level must be at most 9", "", 0, None, None]

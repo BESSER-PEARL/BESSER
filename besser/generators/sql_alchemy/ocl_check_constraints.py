@@ -80,7 +80,8 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
     """Collect the CHECK constraints derivable from the model's OCL invariants.
 
     Args:
-        model: The domain model whose ``constraints`` are inspected.
+        model: The domain model whose ``constraints`` and attribute value ranges
+            (``min_value`` / ``max_value``) are inspected.
         types: Attribute type name -> SQLAlchemy type expression, as used by the
             generated module (e.g. ``"int" -> "Integer_"``).
         table_classes: Classes that are mapped to their own table.
@@ -94,13 +95,24 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
     table_class_names = {cls.name for cls in table_classes}
     result: Dict[str, List[Dict[str, str]]] = {}
     used_names = set()
-    for constraint in sorted(model.constraints, key=lambda c: (c.context.name, c.name)):
+    # The value ranges of int and float attributes are derived invariants. They are translated
+    # from the attribute, not from their OCL text: the OCL parser does not read negative literals.
+    range_attributes = {}
+    for cls in model.get_classes():
+        for attribute in cls.attributes:
+            range_constraint = attribute.value_range_constraint()
+            if range_constraint is not None:
+                range_attributes[range_constraint] = attribute
+    for constraint in sorted([*model.constraints, *range_attributes], key=lambda c: (c.context.name, c.name)):
         context = constraint.context
         if context.name not in table_class_names:
             logger.debug("OCL constraint %r skipped: class %r has no table of its own",
                          constraint.name, context.name)
             continue
-        expression = translate_constraint(constraint, model, types)
+        if constraint in range_attributes:
+            expression = translate_value_range(range_attributes[constraint], types)
+        else:
+            expression = translate_constraint(constraint, model, types)
         if expression is None:
             continue
         name = _constraint_name(context.name, constraint.name, used_names)
@@ -130,6 +142,25 @@ def translate_constraint(constraint, model: DomainModel, types: Dict[str, str]) 
         logger.debug("OCL constraint %r skipped: produced invalid Python", constraint.name)
         return None
     return expression
+
+
+def translate_value_range(attribute: Property, types: Dict[str, str]) -> Optional[str]:
+    """Translate the value range (``min_value`` / ``max_value``) of an attribute into a column expression.
+
+    Returns ``None`` when the attribute is derived, multi-valued or of a type without a column type.
+    """
+    type_name = attribute.type.name
+    if attribute.is_derived or attribute.multiplicity.max > 1 or type_name not in _NUMERIC_TYPES \
+            or type_name not in types:
+        logger.debug("Value range of %r skipped: not a stored single-valued numeric column", attribute.name)
+        return None
+    column = f"_sa_column({attribute.name!r}, {types[type_name]})"
+    parts = []
+    if attribute.min_value is not None:
+        parts.append(f"{column} >= {attribute.min_value!r}")
+    if attribute.max_value is not None:
+        parts.append(f"{column} <= {attribute.max_value!r}")
+    return parts[0] if len(parts) == 1 else f"_sa_and({', '.join(parts)})"
 
 
 def _parse(constraint, model: DomainModel):

@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from besser.BUML.metamodel.structural import (
     Class, Constraint, DomainModel, Property,
     BinaryAssociation, Multiplicity,
-    DateType, IntegerType,
+    DateType, FloatType, IntegerType,
 )
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.pydantic_classes.ocl_utils import (
@@ -523,3 +523,58 @@ class TestGeneratedFileAlwaysCompiles:
         }
         path, _ = generate(player_team_domain_model, tmpdir.mkdir("output"))
         py_compile.compile(path, doraise=True)
+
+
+# ============================================================================
+# Value ranges of int and float attributes (min_value / max_value)
+# ============================================================================
+
+@pytest.fixture
+def ranged_model():
+    person = Class(name="Person", attributes={
+        Property(name="age", type=IntegerType, min_value=0, max_value=130),
+        Property(name="level", type=IntegerType, min_value=-5),
+        Property(name="ratio", type=FloatType, max_value=1.5),
+        Property(name="shoe", type=IntegerType),
+    })
+    return DomainModel(name="People", types={person})
+
+
+class TestValueRanges:
+    def test_ranges_are_in_the_constraints_map(self, ranged_model):
+        constraints = build_constraints_map(ranged_model)["Person"]
+        expressions = {c["property"]: c.get("python_expression") or f"v {c['python_operator']} {c['value_repr']}"
+                       for c in constraints}
+        assert expressions == {
+            "age": "v >= 0 and v <= 130",
+            "level": "v >= -5",
+            "ratio": "v <= 1.5",
+        }
+
+    def test_model_without_ranges_or_constraints_has_an_empty_map(self):
+        model = DomainModel(name="M", types={Class(name="C", attributes={Property(name="n", type=IntegerType)})})
+        assert build_constraints_map(model) == {}
+
+    def test_ranges_are_validated_by_the_generated_schemas(self, ranged_model, tmpdir):
+        path, source = generate(ranged_model, tmpdir.mkdir("output"))
+        py_compile.compile(path, doraise=True)
+        module = load_generated(path)
+        ok = {"age": 30, "level": -5, "ratio": 1.5, "shoe": 40}
+        module.PersonCreate(**ok)
+        module.PersonCreate(**{**ok, "age": 0})
+        module.PersonCreate(**{**ok, "age": 130})
+        for bad in ({"age": -1}, {"age": 131}, {"level": -6}, {"ratio": 1.6}):
+            with pytest.raises(ValidationError):
+                module.PersonCreate(**{**ok, **bad})
+
+    def test_ranges_and_written_invariants_both_apply(self, ranged_model, tmpdir):
+        person = ranged_model.get_class_by_name("Person")
+        ranged_model.constraints = {make_constraint(person, "context Person inv: self.shoe > 10", name="shoe")}
+        path, _ = generate(ranged_model, tmpdir.mkdir("output"))
+        module = load_generated(path)
+        ok = {"age": 30, "level": 0, "ratio": 1.0, "shoe": 40}
+        module.PersonCreate(**ok)
+        with pytest.raises(ValidationError):
+            module.PersonCreate(**{**ok, "shoe": 5})
+        with pytest.raises(ValidationError):
+            module.PersonCreate(**{**ok, "age": 200})

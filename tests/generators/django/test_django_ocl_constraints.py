@@ -200,3 +200,28 @@ class TestConstraintOnlyAffectsTargetClass:
 
         assert "def clean(self):" in player_block
         assert "def clean(self):" not in team_block
+
+
+class TestValueRange:
+    """The value range of an int or float attribute is enforced like a hand-written invariant."""
+
+    def _model(self):
+        player = Class(name="Player", attributes={
+            Property(name="age", type=IntegerType, min_value=0, max_value=130),
+            Property(name="score", type=IntegerType, min_value=-5),
+        })
+        return DomainModel(name="M", types={player})
+
+    def test_clean_checks_the_range(self):
+        output = _render_models(self._model())
+        assert "def clean(self):" in output
+        assert "if not (v >= 0 and v <= 130):" in output
+        assert "age must be >= 0 and <= 130" in output
+        assert "if not (self.score >= -5):" in output
+
+    def test_compiles_as_valid_python(self):
+        compile(_render_models(self._model()), "<models.py>", "exec")
+
+    def test_model_without_range_or_constraint_has_no_clean(self):
+        model = DomainModel(name="M", types={Class(name="C", attributes={Property(name="n", type=IntegerType)})})
+        assert "def clean(self):" not in _render_models(model)

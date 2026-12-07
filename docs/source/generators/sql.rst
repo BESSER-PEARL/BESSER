@@ -97,6 +97,14 @@ generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased a
 30 characters. Column quoting and literal rendering follow the dialect (for example
 ``[inPrint] = 1`` on SQL Server). Pass ``ocl_check_constraints=False`` to leave them out.
 
+The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
+:ref:`buml-property-value-range`) is emitted the same way, as an inclusive check named
+``ck_<class>_<class>_<attribute>_range`` (shortened with a hash when it exceeds 30 characters). An attribute
+with ``min_value=0`` and ``max_value=130`` gives ``CHECK (age >= 0 AND age <= 130)``; with one bound only,
+one comparison. Negative bounds are supported. The same rules apply as above: the attribute must be declared
+on the class itself, stored and single-valued, and the class must have its own table; the check follows
+the ``ocl_check_constraints`` flag.
+
 Output
 ------
 The generated SQL script, ``tables_sqlite.sql``, will be saved in the ``output/`` folder inside your current working directory.

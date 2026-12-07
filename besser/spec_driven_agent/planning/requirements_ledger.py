@@ -1970,6 +1970,11 @@ def judge_prompt(requirements: list[dict], digest: str, *, original_spec: str | 
     return authority + f"## Generated code\n\n{digest}\n\n" + repair_context + f"## Requirements\n\n{listing}"
 
 
+last_judge_calls: int = 0
+last_rejudge_calls: int = 0
+last_judge_seconds: float = 0.0
+
+
 def judge_coverage(requirements: list[dict], digest: str | None, llm_client, *,
                    original_spec: str | None = None,
                    previous_verdicts: list[dict] | None = None,
@@ -1983,80 +1988,106 @@ def judge_coverage(requirements: list[dict], digest: str | None, llm_client, *,
     A None ``digest`` (:func:`judge_digest_details`: the window holds no source file)
     is not sent, and counts as a call that returned nothing.
     """
+    global last_judge_calls, last_rejudge_calls, last_judge_seconds
     if not requirements or not _is_real_provider(llm_client):
+        last_judge_calls = 0
+        last_rejudge_calls = 0
+        last_judge_seconds = 0.0
         return None
-    application_requirements = [r for r in requirements if r.get("kind") not in ("verification", INSTRUCTION_KIND)]
-    by_id = {r["id"]: r for r in requirements}
-    verdicts: dict[int, dict] = {}
-    if application_requirements and digest is None:
-        logger.warning("Requirements ledger: the judge is not asked about %d requirements: no source file "
-                       "fits its request", len(application_requirements))
-        return None
-    if application_requirements:
-        prompt = judge_prompt(requirements, digest, original_spec=original_spec, previous_verdicts=previous_verdicts)
-        # The first attempt uses the planning model first; a
-        # retry forces the primary model straight away (see _call_with_tool)
-        # instead of repeating the exact call that just failed or came back
-        # empty. Bounded to _JUDGE_MAX_ATTEMPTS: every attempt is a full,
-        # paid call carrying the whole digest.
-        # A judgment that cites none of its implemented answers is malformed and gets the same retry;
-        # it stands, and is checked like any other, when the retry returns nothing usable.
-        uncited: dict[int, dict] = {}
-        for attempt in range(_JUDGE_MAX_ATTEMPTS):
-            if can_call is not None and not can_call():
-                logger.warning("Requirements ledger: judge attempt %d/%d not sent (stopped or "
-                               "budget exhausted)", attempt + 1, _JUDGE_MAX_ATTEMPTS)
-                break
-            verdicts = _judge_once(llm_client, prompt, by_id,
-                                   use_planning_model=attempt == 0, can_call=can_call,
-                                   element_names=element_names) or uncited
-            if attempt + 1 >= _JUDGE_MAX_ATTEMPTS or (verdicts and not _uncited_judgment(verdicts)):
-                break
-            if verdicts:
-                uncited = verdicts
-                logger.warning(
-                    "Requirements ledger: the judge answered implemented for %d requirements and cited none "
-                    "on attempt %d/%d (model %s); retrying",
-                    sum(item["status"] == "implemented" for item in verdicts.values()),
-                    attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
-                )
-            else:
-                logger.warning(
-                    "Requirements ledger: the judge returned no usable verdict on "
-                    "attempt %d/%d (model %s); retrying",
-                    attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
-                )
-            time.sleep(_JUDGE_RETRY_BACKOFF_SECONDS)
-    # Nothing usable came back at all, even after the retry above. That is a
-    # failed check, not one unverified verdict per requirement, which would
-    # bury the real blockers under one per requirement. The caller has a single
-    # finding for this, and it must still fire once retries are exhausted.
-    if not verdicts and application_requirements:
-        logger.warning(
-            "Requirements ledger: the judge returned no usable verdict for any "
-            "of %d requirements after %d attempt(s) (model %s)",
-            len(by_id), _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
+    started = time.monotonic()
+    is_rejudge = bool(previous_verdicts)
+    calls = 0
+
+    def _record_telemetry() -> None:
+        global last_judge_calls, last_rejudge_calls, last_judge_seconds
+        elapsed = max(0.0, time.monotonic() - started)
+        judge_calls = 0 if is_rejudge else calls
+        rejudge_calls = calls if is_rejudge else 0
+        last_judge_calls = judge_calls
+        last_rejudge_calls = rejudge_calls
+        last_judge_seconds = elapsed
+        logger.info(
+            "Requirements ledger: judge sweep completed "
+            "(judge_calls=%d, rejudge_calls=%d, judge_seconds=%.3f)",
+            judge_calls, rejudge_calls, elapsed,
         )
-        return None
-    # A requirement the judge skipped is not implemented until shown otherwise.
-    for rid, req in by_id.items():
-        if req.get("kind") == "verification":
-            # No code citation (or model claim) can discharge incomplete
-            # extraction. Only completing the extraction can remove this gate.
-            verdicts[rid] = {
+
+    try:
+        application_requirements = [r for r in requirements if r.get("kind") not in ("verification", INSTRUCTION_KIND)]
+        by_id = {r["id"]: r for r in requirements}
+        verdicts: dict[int, dict] = {}
+        if application_requirements and digest is None:
+            logger.warning("Requirements ledger: the judge is not asked about %d requirements: no source file "
+                           "fits its request", len(application_requirements))
+            return None
+        if application_requirements:
+            prompt = judge_prompt(requirements, digest, original_spec=original_spec, previous_verdicts=previous_verdicts)
+            # The first attempt uses the planning model first; a
+            # retry forces the primary model straight away (see _call_with_tool)
+            # instead of repeating the exact call that just failed or came back
+            # empty. Bounded to _JUDGE_MAX_ATTEMPTS: every attempt is a full,
+            # paid call carrying the whole digest.
+            # A judgment that cites none of its implemented answers is malformed and gets the same retry;
+            # it stands, and is checked like any other, when the retry returns nothing usable.
+            uncited: dict[int, dict] = {}
+            for attempt in range(_JUDGE_MAX_ATTEMPTS):
+                if can_call is not None and not can_call():
+                    logger.warning("Requirements ledger: judge attempt %d/%d not sent (stopped or "
+                                   "budget exhausted)", attempt + 1, _JUDGE_MAX_ATTEMPTS)
+                    break
+                calls += 1
+                verdicts = _judge_once(llm_client, prompt, by_id,
+                                       use_planning_model=attempt == 0, can_call=can_call,
+                                       element_names=element_names) or uncited
+                if attempt + 1 >= _JUDGE_MAX_ATTEMPTS or (verdicts and not _uncited_judgment(verdicts)):
+                    break
+                if verdicts:
+                    uncited = verdicts
+                    logger.warning(
+                        "Requirements ledger: the judge answered implemented for %d requirements and cited none "
+                        "on attempt %d/%d (model %s); retrying",
+                        sum(item["status"] == "implemented" for item in verdicts.values()),
+                        attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
+                    )
+                else:
+                    logger.warning(
+                        "Requirements ledger: the judge returned no usable verdict on "
+                        "attempt %d/%d (model %s); retrying",
+                        attempt + 1, _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
+                    )
+                time.sleep(_JUDGE_RETRY_BACKOFF_SECONDS)
+        # Nothing usable came back at all, even after the retry above. That is a
+        # failed check, not one unverified verdict per requirement, which would
+        # bury the real blockers under one per requirement. The caller has a single
+        # finding for this, and it must still fire once retries are exhausted.
+        if not verdicts and application_requirements:
+            logger.warning(
+                "Requirements ledger: the judge returned no usable verdict for any "
+                "of %d requirements after %d attempt(s) (model %s)",
+                len(by_id), _JUDGE_MAX_ATTEMPTS, getattr(llm_client, "model", "?"),
+            )
+            return None
+        # A requirement the judge skipped is not implemented until shown otherwise.
+        for rid, req in by_id.items():
+            if req.get("kind") == "verification":
+                # No code citation (or model claim) can discharge incomplete
+                # extraction. Only completing the extraction can remove this gate.
+                verdicts[rid] = {
+                    **_verdict_identity(rid, req),
+                    "status": "unverified", "evidence": "",
+                    "note": "requirement extraction completeness has not been established",
+                }
+                continue
+            if req.get("kind") == INSTRUCTION_KIND:
+                verdicts[rid] = _instruction_verdict(rid, req)
+                continue
+            verdicts.setdefault(rid, {
                 **_verdict_identity(rid, req),
-                "status": "unverified", "evidence": "",
-                "note": "requirement extraction completeness has not been established",
-            }
-            continue
-        if req.get("kind") == INSTRUCTION_KIND:
-            verdicts[rid] = _instruction_verdict(rid, req)
-            continue
-        verdicts.setdefault(rid, {
-            **_verdict_identity(rid, req),
-            "status": "unverified", "evidence": "", "note": NO_VERDICT_NOTE, NO_VERDICT: True,
-        })
-    return [verdicts[rid] for rid in sorted(verdicts)]
+                "status": "unverified", "evidence": "", "note": NO_VERDICT_NOTE, NO_VERDICT: True,
+            })
+        return [verdicts[rid] for rid in sorted(verdicts)]
+    finally:
+        _record_telemetry()
 
 
 def _collapse(text: str) -> str:

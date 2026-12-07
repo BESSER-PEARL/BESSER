@@ -323,7 +323,8 @@ def _request_fingerprint(request: SmartGenerateRequest, secret: bytes) -> str:
     body = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     digest = hmac.new(secret, body.encode("utf-8"), hashlib.sha256)
     for credential in (request.resolved_api_key(), request.resolved_demo_token()):
-        digest.update(b"\0" + hashlib.sha256(credential.encode("utf-8")).digest())
+        raw = credential.encode("utf-8")
+        digest.update(b"\0" + str(len(raw)).encode("ascii") + b":" + raw)
     return digest.hexdigest()
 
 

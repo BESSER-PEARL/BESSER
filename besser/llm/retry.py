@@ -79,7 +79,7 @@ def is_quota_exhausted(error: Exception) -> bool:
     # An exhausted prepaid balance (Command Code: 400 "insufficient credits").
     if "insufficient credits" in s or "purchase more credits" in s:
         return True
-    if "429" not in s and "quota" not in s and "limit" not in s:
+    if status_code(error) != 429 and "429" not in s and "quota" not in s and "limit" not in s:
         return False
     return any(marker in s for marker in (
         "used all", "requests for today", "quota resets", "daily limit",

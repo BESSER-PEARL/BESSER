@@ -256,7 +256,7 @@ def test_with_the_suites_in_ci_only_the_tests_the_change_wrote_run_and_a_result_
     assert _pytest_files(in_ci["besser:tests"]) == ["tests/spec_driven_agent/test_other.py"]
     assert in_ci["besser:tests"].title == "Tests the change added or modified"
     note = in_ci["besser:tests-ci"]
-    assert note.argv == () and "pull request's CI" in note.title and "BESSER_LAB_TEST_SUITES=ci" in note.title
+    assert note.argv == () and note.title == "The other tests run on the pull request's CI, not in the lab"
     # Lint, import layers and the schema check are the same in both.
     assert {"besser:ruff", "besser:imports", "besser:openapi"} <= set(in_ci) and "besser:tests-ci" not in in_lab
 

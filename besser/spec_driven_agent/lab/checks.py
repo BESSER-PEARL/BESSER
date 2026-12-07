@@ -817,7 +817,7 @@ def _suites_in_ci(repo: str) -> CheckSpec:
     """The skipped result that says where the rest of the tests run, so neither the user nor the model takes
     the lab's short test run for the whole suite."""
     return CheckSpec(id=f"{repo}:tests-ci", repo=repo, argv=(),
-                     title="The other tests run on the pull request's CI, not in the lab (BESSER_LAB_TEST_SUITES=ci)")
+                     title="The other tests run on the pull request's CI, not in the lab")
 
 
 def _no_tests(repo: str, paths: list[str]) -> CheckSpec:

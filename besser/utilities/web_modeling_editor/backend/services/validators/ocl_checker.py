@@ -6,10 +6,10 @@ from typing import Optional, Tuple
 from antlr4 import InputStream, CommonTokenStream
 from bocl import evaluator as bocl_evaluator
 from bocl.OCLWrapper import OCLWrapper
-from besser.BUML.metamodel.ocl.ocl import LoopExp, PropertyCallExpression, VariableExp
+from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
-from besser.BUML.metamodel.structural import Class, PrimitiveDataType, Property
+from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
@@ -110,11 +110,16 @@ def _comparison_operand_limitation(operand) -> Optional[str]:
     """Why the evaluator cannot compare ``operand``, or ``None`` if it can."""
     if isinstance(operand, VariableExp):
         return "comparing objects"
+    if isinstance(operand, EnumLiteralExpression):
+        return "comparing enumeration values"
     prop = operand.property if isinstance(operand, PropertyCallExpression) else operand
     if not isinstance(prop, Property):
         return None
     if isinstance(prop.type, Class):
         return "comparing objects"
+    if isinstance(prop.type, Enumeration):
+        # bocl 1.0.4 splices the slot's EnumerationLiteral object into the Python text.
+        return "comparing enumeration values"
     if isinstance(prop.type, PrimitiveDataType) and prop.type.name in _UNEVALUABLE_TEMPORAL_TYPES:
         return f"comparing {prop.type.name} values"
     return None

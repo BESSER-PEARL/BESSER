@@ -151,6 +151,8 @@ primaryExpression
     | BOOLEAN_LITERAL                                           #booleanLiteral
     | NULL                                                      #nullLiteral
     | ID DOUBLECOLON ALLINSTANCES LPAREN RPAREN                 #allInstancesExpr
+    // An enumeration literal, `Enumeration::LITERAL` (OCL 2.4 EnumLiteralExp).
+    | ID DOUBLECOLON ID                                         #enumLiteralExpr
     | DATE DOUBLECOLON ID LPAREN RPAREN                         #dateFuncExpr
     | ID LPAREN argList? RPAREN                                 #functionCallExpr
     | LPAREN expression RPAREN                                  #parenExpr

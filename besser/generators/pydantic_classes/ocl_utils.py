@@ -113,6 +113,13 @@ SKIP_COMMENT_TEMPLATE = (
     "related rows via the database session. Do not add this check here."
 )
 
+#: Emitted instead of :data:`SKIP_COMMENT_TEMPLATE` for a constraint the generated backend
+#: checks before each commit (``besser/generators/backend/ocl_invariants.py``).
+ENFORCED_AT_COMMIT_TEMPLATE = (
+    "OCL constraint '{name}' is enforced when a change is committed (database.py).\n"
+    "OCL: {expression}"
+)
+
 #: Reason text for a constraint that reached this module but could not be
 #: translated (as opposed to one rejected upstream by the OCL converter,
 #: which carries its own reason -- see ``get_rejected_constraints_for_class``).
@@ -128,6 +135,12 @@ def _format_unenforced_comment(name: Optional[str], expression: str, reason: str
     context into executable code.
     """
     text = SKIP_COMMENT_TEMPLATE.format(name=name or "unnamed", expression=expression, reason=reason)
+    return [f"# {line}".rstrip() for line in text.splitlines()]
+
+
+def format_enforced_at_commit_comment(name: Optional[str], expression: str) -> List[str]:
+    """:data:`ENFORCED_AT_COMMIT_TEMPLATE` as ``#``-prefixed lines, one prefix per line."""
+    text = ENFORCED_AT_COMMIT_TEMPLATE.format(name=name or "unnamed", expression=expression)
     return [f"# {line}".rstrip() for line in text.splitlines()]
 
 

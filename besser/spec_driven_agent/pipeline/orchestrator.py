@@ -4434,6 +4434,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "generate_django": "django",
     }
 
+    #: Scaffolds whose database.py checks the OCL rules the schemas cannot (ocl_invariants.py).
+    _COMMIT_CHECKING_GENERATORS = ("generate_fastapi_backend", "generate_web_app")
+
     def _scaffold_family(self) -> str | None:
         return self._SCAFFOLD_FAMILIES.get(self._generator_used or "")
 
@@ -4968,12 +4971,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         if self._scaffold_family() != "fastapi" or self.domain_model is None:
             return []
+        from besser.generators.backend.ocl_invariants import collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
         from besser.spec_driven_agent.planning.model_rules import deferred_collection_minimum
+        # The modular backend's database.py checks these before each commit.
+        checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
+                             if self._generator_used in self._COMMIT_CHECKING_GENERATORS else set())
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
             if context is None or getattr(constraint, "language", "OCL") != "OCL":
+                continue
+            if constraint.name in checked_at_commit:
                 continue
             try:
                 parsed = parse_ocl_constraint(constraint, self.domain_model)
@@ -5005,8 +5014,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # at removal, its related records could never be deleted or moved.
                 tasks.append(
                     f"Report the modeled rule '{constraint.name}' of {cls} - OCL: "
-                    f"{constraint.expression}. Each {end.type.name} belongs to one {cls} and needs it "
-                    f"first, so a {cls} exists before any of its {end.name}: never refuse creating or "
+                    f"{constraint.expression}. Each {end.type.name} needs a {cls} first, so a {cls} "
+                    f"can exist before any of its {end.name}: never refuse creating or "
                     f"editing a {cls}, or deleting or moving one of its {end.name}, because of this "
                     f"minimum, and show a {cls} below it as incomplete wherever it is listed. A later "
                     f"step that needs a complete {cls} (submitting, confirming or starting it) may "

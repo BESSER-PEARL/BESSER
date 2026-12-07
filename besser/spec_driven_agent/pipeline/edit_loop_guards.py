@@ -19,6 +19,7 @@ from besser.spec_driven_agent.agent.history_eviction import (
     without_rejected_edit_drafts,
 )
 from besser.spec_driven_agent.pipeline.constants import _EDIT_TOOLS
+from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ class EditLoopGuardsMixin:
     def _chat_turn(self, system: str, messages: list[dict]) -> dict:
         """One chat call of the agent loop. No tool is forced: a recovery step
         rides in the refused call's result, and the model chooses its next call."""
-        messages = without_rejected_edit_drafts(messages)
+        if not isinstance(self.client, ClaudeLLMClient):
+            messages = without_rejected_edit_drafts(messages)
         if self.use_streaming and self.on_text and hasattr(self.client, "chat_stream"):
             return self._call_streaming(system, messages)
         return self.client.chat(system=system, messages=messages, tools=self.tools)

@@ -867,7 +867,8 @@ def latest_user_message(instructions: str) -> str:
 
 def _call_with_tool(llm_client, system: str, prompt: str, tool: dict, *,
                     use_planning_model: bool = True,
-                    can_call: Callable[[], bool] | None = None) -> dict | None:
+                    can_call: Callable[[], bool] | None = None,
+                    cache_messages: bool = False) -> dict | None:
     """One forced tool call (planning model first, primary on error); the
     tool's input dict, or None when the call failed or returned nothing.
 
@@ -885,13 +886,19 @@ def _call_with_tool(llm_client, system: str, prompt: str, tool: dict, *,
 
     def _chat(model_override):
         # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
+        extra_kwargs = (
+            {"cache_messages": True}
+            if cache_messages and _chat_supports_kwargs(llm_client, "cache_messages")
+            else {}
+        )
         with fitted_output(llm_client, system, [tool], messages, model_override):
             if structured:
                 return llm_client.chat(
                     system=system, messages=messages, tools=[tool],
                     force_tool=tool["name"], model_override=model_override,
+                    **extra_kwargs,
                 )
-            return llm_client.chat(system=system, messages=messages, tools=[tool])
+            return llm_client.chat(system=system, messages=messages, tools=[tool], **extra_kwargs)
 
     try:
         response = _chat(planning_model)
@@ -1791,6 +1798,7 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
     payload = _call_with_tool(
         llm_client, _JUDGE_SYSTEM_PROMPT, judge_prompt, _SUBMIT_VERDICTS_TOOL,
         use_planning_model=use_planning_model, can_call=can_call,
+        cache_messages=True,
     )
     verdicts: dict[int, dict] = {}
     unread: set[str] = set()

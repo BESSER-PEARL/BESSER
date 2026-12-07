@@ -49,6 +49,7 @@ from besser.spec_driven_agent.agent.tools import with_scope_widening
 from besser.spec_driven_agent.planning.model_rules import DROPPED
 from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest, route_serves
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
+from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient, SYSTEM_CACHE_SPLIT
 from besser.spec_driven_agent.pipeline.constants import (
     FINISH_NOW_DETAIL,
     PROVIDER_WINDOW_REFUSAL,
@@ -86,6 +87,7 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 from besser.spec_driven_agent.validation.issues import (
+    OPEN_SINCE_PREVIOUS,
     PHASE3_SKIPPED,
     RUNTIME_CHECK_UNVERIFIED,
     ValidationIssue,
@@ -696,9 +698,11 @@ class Phase3RepairMixin:
                 booted_before, self._booted(blockers_after, self._workspace_revision()),
                 current_score, score_after,
                 before_facts=probe_before[1][1] if probe_before[1] and probe_before[1][0] == revision_before else None,
-                after_facts=facts_after[1] if facts_after and facts_after[0] == self._workspace_revision() else None)
+                after_facts=facts_after[1] if facts_after and facts_after[0] == self._workspace_revision() else None,
+                after_issues=issues_after)
             if not_kept and source_changed:
-                progressed = (self._retired(current_blockers, blockers_after, judge_ran(issues_after))
+                progressed = (self._retired(current_blockers, blockers_after, judge_ran(issues_after),
+                                            after_issues=issues_after)
                               or self._still_failing(current_blockers, blockers_after))
                 restored = self._revert_attempt(attempts_run, not_kept, issues_after, probe_before)
                 if restored and progressed and not retried_revert:
@@ -740,7 +744,8 @@ class Phase3RepairMixin:
                     f"; its requirements were judged again with what attempt {attempts_run} observed"
                     if rejudged else "")
                 break
-            retired = self._retired(current_blockers, blockers_after, judge_ran(issues_after))
+            retired = self._retired(current_blockers, blockers_after, judge_ran(issues_after),
+                                    after_issues=issues_after)
             # Kept (or evidence that retired a blocker): the next attempt starts
             # from, and can only be rolled back to, this tree.
             if source_changed and not self._create_snapshot():
@@ -821,11 +826,58 @@ class Phase3RepairMixin:
                 for name, entry in (backend.get("entities") or {}).items()
                 if name not in after[backend.get("backend")]]
 
+    @staticmethod
+    def _unrun_on_after(issues: list[ValidationIssue]) -> tuple[set, set[str], bool]:
+        """Return ``(hidden_families, unrun_api_scenarios, ruff_unrun)`` from ``issues``."""
+        hidden = hidden_families(issues)
+        unrun_scenarios: set[str] = set()
+        ruff_unrun = False
+        scenario_prefix = f"{RUNTIME_CHECK_UNVERIFIED} (api scenario "
+        for issue in issues:
+            msg = str(getattr(issue, "message", issue)).removeprefix(OPEN_SINCE_PREVIOUS)
+            if msg.startswith(scenario_prefix):
+                scenario_id = msg[len(scenario_prefix):].partition(") did not run (")[0]
+                if scenario_id:
+                    unrun_scenarios.add(scenario_id)
+            elif msg.startswith(RUNTIME_CHECK_UNVERIFIED):
+                hidden.add(("runtime", ""))
+            elif msg.startswith("validation: ruff did not run ("):
+                ruff_unrun = True
+        return hidden, unrun_scenarios, ruff_unrun
+
+    @staticmethod
+    def _blocker_check_did_not_run(
+        message: str,
+        hidden: set,
+        unrun_scenarios: set[str],
+        ruff_unrun: bool,
+    ) -> bool:
+        """True when the check behind ``message`` did not run on the after tree."""
+        if could_not_run(message, hidden):
+            return True
+        if ruff_unrun and message.startswith("ruff:"):
+            return True
+        if unrun_scenarios:
+            if message.startswith("api scenario: "):
+                scenario_id = message[len("api scenario: "):].partition(" failed:")[0]
+                if scenario_id in unrun_scenarios:
+                    return True
+            elif message.startswith("regression: api scenario "):
+                rest = message[len("regression: api scenario "):]
+                scenario_id = rest.partition(" passed on the previous version")[0]
+                if scenario_id in unrun_scenarios:
+                    return True
+        return False
+
     def _retired(self, before: list[ValidationIssue], after: list[ValidationIssue],
-                 judged_after: bool = True) -> list[str]:
+                 judged_after: bool = True,
+                 after_issues: list[ValidationIssue] | None = None) -> list[str]:
         """The blockers of ``before`` an attempt retired: gone from ``after``, or a requirement
         whose status rose (missing -> partial is progress, though it still blocks). A
-        requirement that left the blockers counts only if the judge ran on ``after``."""
+        blocker whose check did not run on ``after`` (or whose family is in
+        ``hidden_families(after)``) is never counted as retired."""
+        all_after = after if after_issues is None else after_issues
+        hidden, unrun_scenarios, ruff_unrun = self._unrun_on_after(all_after)
         remaining = Counter(self._blocker_key(issue) for issue in after)
         statuses = {r[0]: r[1] for r in map(requirement_status, (i.message for i in after)) if r}
         retired = []
@@ -836,6 +888,8 @@ class Phase3RepairMixin:
                 continue
             if requirement and not judged_after and requirement[0] not in statuses:
                 continue  # left only because no judge looked
+            if self._blocker_check_did_not_run(issue.message, hidden, unrun_scenarios, ruff_unrun):
+                continue  # check did not run on the after tree (S22b)
             retired.append(issue.message)
         return retired
 
@@ -892,7 +946,8 @@ class Phase3RepairMixin:
     def _attempt_not_kept(self, before: list[ValidationIssue], after: list[ValidationIssue],
                           hidden: set, judged_after: bool, booted_before: bool, booted_after: bool,
                           score_before: tuple, score_after: tuple, *, before_facts: list | None = None,
-                          after_facts: list | None = None) -> str | None:
+                          after_facts: list | None = None,
+                          after_issues: list[ValidationIssue] | None = None) -> str | None:
         """Why an attempt is not kept (or, with no edit, does not continue the loop), or None.
 
         Never kept when the probe no longer finds an entity it measured before
@@ -917,7 +972,7 @@ class Phase3RepairMixin:
         removed = self._removed_entities(before_facts, after_facts)
         if removed:
             return f"the probe no longer finds what it tested before: {', '.join(removed)[:300]}"
-        if not self._retired(before, after, judged_after) and not self._still_failing(before, after):
+        if not self._retired(before, after, judged_after, after_issues=after_issues) and not self._still_failing(before, after):
             return f"it retired none of the {counted(len(before), 'blocker')} it faced"
         # A requirement verdict is a judgment, never an observed failure.
         observed_before = Counter(_finding_key(i.message) for i in unresolved_defects(before)
@@ -1549,7 +1604,9 @@ class Phase3RepairMixin:
                 response, messages = self._infer_with_recovery(
                     messages,
                     lambda history: self._send_fitted(system, tools, prefix_tokens, history, lambda: self.client.chat(
-                        system=system, messages=without_rejected_edit_drafts(history), tools=tools)),
+                        system=system,
+                        messages=history if isinstance(self.client, ClaudeLLMClient) else without_rejected_edit_drafts(history),
+                        tools=tools)),
                     lambda history: self._shrink_fix_history(history, opening, brief, prefix_tokens, list(seeded)))
             except InvalidApiKeyError:
                 # Same rule as Phase 2: an auth failure must PROPAGATE so the
@@ -1726,7 +1783,8 @@ class Phase3RepairMixin:
             "the checks that decide whether this attempt is kept, except the requirements "
             "judgment."
             + (" Use test_api for specification-based workflow assertions and invalid inputs."
-               if self._test_api_offered else ""), "",
+               if self._test_api_offered else ""),
+            f"{SYSTEM_CACHE_SPLIT} (per run)",
         ]
         if self._instructions:
             parts.extend([

@@ -765,30 +765,10 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 {crud_rule}
 """
 
-    # What the scaffold holds is listed above; naming parts here claimed some a generator never makes.
-    request_intro = (
-        "The generator output above is your starting point. Your job is to\n"
-        "implement what the user asked for, on top of it:"
-        if has_scaffold else
-        "No generator ran. Build what the user asked for, from the specification and the models:"
-    )
-    idiom_block = f"\n{idiom_section}" if idiom_section else ""
-    models_part = f"\n{models_block}\n" if models_block else ""
-    variable_tail = f"""{SYSTEM_CACHE_SPLIT} (per run)
-{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
-## User request
-
-{request_intro}
-
-> {instructions.strip()}
-{_render_gap_section(gap_tasks)}{issues_section}{runbook_block}
-When done, briefly summarize what you changed.
-"""
-
-    # Incremental-modify directive. Prepended (not woven into the
-    # cached header) so the from-scratch prompt is byte-identical when
-    # ``modify_mode`` is False — the whole point of the hard separation
-    # between the from-scratch path and the modify path.
+    # Incremental-modify directive. Placed after ``SYSTEM_CACHE_SPLIT`` so
+    # ``generate`` and ``modify`` runs share the identical cached
+    # ``stable_header`` prefix, while keeping the from-scratch prompt
+    # byte-identical when ``modify_mode`` is False.
     modify_directive = ""
     if modify_mode:
         modify_directive = (
@@ -799,7 +779,27 @@ When done, briefly summarize what you changed.
             "is refused when the rewrite drops code the file has.\n\n"
         )
 
-    return f"{modify_directive}{stable_header}{variable_tail}"
+    # What the scaffold holds is listed above; naming parts here claimed some a generator never makes.
+    request_intro = (
+        "The generator output above is your starting point. Your job is to\n"
+        "implement what the user asked for, on top of it:"
+        if has_scaffold else
+        "No generator ran. Build what the user asked for, from the specification and the models:"
+    )
+    idiom_block = f"\n{idiom_section}" if idiom_section else ""
+    models_part = f"\n{models_block}\n" if models_block else ""
+    variable_tail = f"""{SYSTEM_CACHE_SPLIT} (per run)
+{modify_directive}{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
+## User request
+
+{request_intro}
+
+> {instructions.strip()}
+{_render_gap_section(gap_tasks)}{issues_section}{runbook_block}
+When done, briefly summarize what you changed.
+"""
+
+    return f"{stable_header}{variable_tail}"
 
 
 # Wire-type mapping for the contract table: model type -> TypeScript type.

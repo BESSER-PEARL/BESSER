@@ -478,6 +478,7 @@ class LLMProvider(ABC):
         *,
         force_tool: str | None = None,
         model_override: str | None = None,
+        cache_messages: bool = False,
     ) -> dict:
         """
         Send a message with tools.
@@ -1100,13 +1101,15 @@ class ClaudeLLMClient(LLMProvider):
         *,
         force_tool: str | None = None,
         model_override: str | None = None,
+        cache_messages: bool = False,
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         effective_model = model_override or self._model
         # A forced call on a single message is a one-shot planning call
-        # (routing, gap analysis, the requirements judge): its prompt is
-        # unique, so a cache write is a 25% surcharge nothing reads back.
-        cache_prefix = not (force_tool and len(messages) == 1)
+        # (routing, gap analysis): its prompt is unique, so a cache write
+        # is a 25% surcharge nothing reads back unless the caller opts in
+        # (``cache_messages=True`` for the judge's code digest across retries/batches).
+        cache_prefix = cache_messages or not (force_tool and len(messages) == 1)
         if force_tool and not forced_tool_choice_supported(effective_model):
             return self._chat_forced_via_auto(
                 system, messages, tools, force_tool, model_override, cache_prefix)
@@ -1117,11 +1120,11 @@ class ClaudeLLMClient(LLMProvider):
             # where the model allows turning it off at all.
             if thinking_can_be_disabled(effective_model):
                 extra["thinking"] = {"type": "disabled"}
-        # A forced tool_choice does not read the conversation cache, and what
-        # it would write only an identical forced call could read: the tools
-        # and system entries are the ones that survive it.
+        # A forced tool_choice does not read the conversation cache unless the
+        # caller opted in (``cache_messages=True``).
         return self._create(system, messages, tools, tools, model_override, extra,
-                            cache_prefix=cache_prefix, cache_messages=not force_tool)
+                            cache_prefix=cache_prefix,
+                            cache_messages=cache_messages or not force_tool)
 
     def _chat_forced_via_auto(
         self,
@@ -2163,6 +2166,7 @@ class OpenAIProvider(LLMProvider):
         *,
         force_tool: str | None = None,
         model_override: str | None = None,
+        cache_messages: bool = False,
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         last_error = None
@@ -2466,7 +2470,7 @@ class OpenAIProvider(LLMProvider):
                         return
                     raise InvalidApiKeyError(f"OpenAI API rejected the key: {last_error}") from None
                 if _is_tools_unsupported_error(e):
-                    raise UpstreamLLMError(_tools_unsupported_message(self._model)) from None
+                    raise RequestRejectedError(_tools_unsupported_message(self._model)) from None
                 if ((_is_retryable(e) or _is_model_unavailable(e) or _is_quota_exhausted(e))
                         and self._activate_fallback(e)):
                     # Re-stream from the top on the fallback endpoint, without

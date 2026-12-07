@@ -188,6 +188,7 @@ from besser.spec_driven_agent.validation.toolchain import (
     _collapse_repeated_names,
     PYTHON_CONTRACT_REPEATED_NAME_RE,
     _collect_cargo_issues,
+    _collect_go_issues,
     _collect_javac_issues,
     _collect_kotlinc_issues,
     _collect_ruff_issues,
@@ -1304,6 +1305,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Phase 1 or modify() told the executor; its per-write lint needs it.
         self.executor.set_scaffold_family(self._scaffold_family(), self._instructions)
         if checkpoint.phase == "phase2":
+            if self._generator_used is None and self._routed and not self._modify_mode:
+                self._drop_unused_generator_tools()
             # The scoped issues are in the system prompt, which is rebuilt:
             # recompute them against the workspace as it is now.
             phase1_issues = self._validate_phase1_output()
@@ -1487,6 +1490,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.info("Phase 1: No matching generator -- LLM will write from scratch")
             if self.on_progress:
                 self.on_progress(0, "__skipped__", "no_generator")
+            self._drop_unused_generator_tools()
             if self.target is not None and not self.target.is_web_app and self.on_phase_details:
                 self.on_phase_details(
                     "generate",
@@ -1784,8 +1788,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             },
         }
         if self._client_supports_structured_chat():
-            # A modify run's answer can rebuild the whole app: the primary model decides it.
-            planning_model = None if modify else getattr(self.client, "planning_model", None)
+            # Both create and modify routing try the cheap planning model first,
+            # falling back to the primary model on failure.
+            planning_model = getattr(self.client, "planning_model", None)
             for model_override in dict.fromkeys([planning_model, None]):
                 try:
                     response = self.client.chat(
@@ -2092,6 +2097,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ".env\n.env.*\n!.env.example\n"
         "*.log\n.pytest_cache/\n.DS_Store\n"
     )
+
+    def _drop_unused_generator_tools(self) -> None:
+        """Drop ``generate_*`` tools when Phase 1 selects no BESSER generator (NONE)."""
+        if self._generator_used is not None:
+            return
+        before = len(self.tools)
+        self.tools = [
+            t for t in self.tools
+            if (t.get("name") if isinstance(t, dict) else None) not in self._GENERATOR_NAMES
+        ]
+        if len(self.tools) != before:
+            logger.info(
+                "Phase 1: dropped %d unused generator tool(s) (no BESSER generator selected)",
+                before - len(self.tools),
+            )
 
     def _drop_redundant_generator_tools(self) -> None:
         """Remove sub-generator tools the chosen primary already bundles.
@@ -4373,11 +4393,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(self._agent_left_out_issues())
         raw_issues.extend(_collect_uncompiled_source_issues(
             self.output_dir,
-            frozenset({".rs", ".kt", ".java"}) if self.enable_toolchain_validation else frozenset()))
+            frozenset({".rs", ".kt", ".java", ".go"}) if self.enable_toolchain_validation else frozenset()))
         if self.enable_toolchain_validation:
             raw_issues.extend(self._collect_cargo_issues())
             raw_issues.extend(self._collect_kotlinc_issues())
             raw_issues.extend(self._collect_javac_issues())
+            raw_issues.extend(self._collect_go_issues())
         else:
             logger.info(
                 "Phase 3: toolchain validation (tsc/cargo/kotlinc/javac) disabled "
@@ -6028,6 +6049,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _collect_javac_issues(self) -> list[str]:
         """Delegate to the toolchain module, once per tree."""
         return self._revision_cached("javac", (), lambda: _collect_javac_issues(self.output_dir))
+
+    def _collect_go_issues(self) -> list[str]:
+        """Delegate to the toolchain module, once per tree."""
+        return self._revision_cached("go", (), lambda: _collect_go_issues(self.output_dir))
 
     # ==================================================================
     # Snapshot / Rollback

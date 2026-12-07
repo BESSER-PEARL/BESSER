@@ -138,9 +138,11 @@ def test_build_system_prompt_default_is_byte_identical():
     assert _MODIFY_DIRECTIVE not in default
 
 
-def test_modify_mode_prepends_directive_only():
-    """modify_mode=True prepends the directive; the rest of the prompt is
-    the same body that from-scratch would emit (directive is additive)."""
+def test_modify_mode_places_directive_after_cache_split():
+    """modify_mode=True shares the exact cached prefix before SYSTEM_CACHE_SPLIT
+    and places the directive in the dynamic tail right after the split."""
+    from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
+
     domain = _make_domain()
     common = dict(
         domain_model=domain,
@@ -153,11 +155,12 @@ def test_modify_mode_prepends_directive_only():
     base = build_system_prompt(**common)
     modified = build_system_prompt(**common, modify_mode=True)
     assert modified != base
-    assert modified.startswith(_MODIFY_DIRECTIVE)
-    assert "prefer `modify_file` over `write_file`" in modified
-    # Additive: the from-scratch body is still present verbatim after the
-    # prepended directive.
-    assert base in modified
+    base_stable, base_tail = base.split(SYSTEM_CACHE_SPLIT, 1)
+    mod_stable, mod_tail = modified.split(SYSTEM_CACHE_SPLIT, 1)
+    assert mod_stable == base_stable
+    assert _MODIFY_DIRECTIVE in mod_tail
+    assert "prefer `modify_file` over `write_file`" in mod_tail
+    assert base_tail.removeprefix(" (per run)\n") in mod_tail
 
 
 def test_run_calls_phase1_but_modify_skips_it(tmp_path, monkeypatch):

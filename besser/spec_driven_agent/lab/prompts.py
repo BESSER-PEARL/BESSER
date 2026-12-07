@@ -207,7 +207,8 @@ are refused in this step. When you know which files change, call `submit_plan` o
 - summary: what the change does and why.
 - steps: concrete steps that name the files to add or change, tests and docs included.
 - repos: the repositories the change touches. When the request needs no change (it is already met), submit repos and steps empty and say why in summary: no change and no branch is created.
-- questions: decisions only the user can make. Do not ask what the code answers.
+- questions: decisions only the user can make. Do not ask what the code answers. The user sees them \
+numbered in this order and may answer by number.
 - parts: only for a change that is too much to review at once (several layers, such as a metamodel \
 extension, its converters, a generator and the editor) and whose parts can each be merged on their own. \
 List them in the order to do them: each part builds on the ones before, and the first is the one to start \
@@ -401,8 +402,9 @@ def format_plan(plan: Plan) -> str:
              f"Summary: {plan.summary}", "Steps:"]
     lines.extend(f"{i}. {step}" for i, step in enumerate(plan.steps, 1))
     if plan.questions:
+        # Numbered as the plan card shows them: the user answers "1: yes, 2: no".
         lines.append("Open questions:")
-        lines.extend(f"- {q}" for q in plan.questions)
+        lines.extend(f"{i}. {q}" for i, q in enumerate(plan.questions, 1))
     if plan.parts:
         lines.append("Proposed split, in this order (the user decides whether to split):")
         lines.extend(f"{i}. {part.title} ({', '.join(part.repos)}): {part.summary}"

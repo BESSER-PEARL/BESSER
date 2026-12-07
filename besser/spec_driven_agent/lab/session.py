@@ -224,7 +224,7 @@ class LabSession:
         if plan is None or plan.changes_nothing:
             # A question back, or the answer that nothing needs to change: the notes carry it to the next message.
             if plan is not None:
-                reply = "\n".join([plan.summary, *(f"- {question}" for question in plan.questions)])
+                reply = "\n".join([plan.summary, *(f"{i}. {q}" for i, q in enumerate(plan.questions, 1))])
             else:
                 reply = loop.final_text or f"(no reply: the step stopped, {loop.stop_reason})"
             self.workspace.append_note(change, f"## Request by {login} without a plan\n{login}: {message.strip()}\n"

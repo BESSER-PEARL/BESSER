@@ -472,7 +472,7 @@ def _plan(**overrides):
 def test_format_plan():
     assert format_plan(_plan()) == "\n".join([
         "Title: Add a note generator", "Kind: generator", "Repositories: besser", "Summary: Writes notes.",
-        "Steps:", "1. Add the package", "2. Register it", "Open questions:", "- Which suffix?",
+        "Steps:", "1. Add the package", "2. Register it", "Open questions:", "1. Which suffix?",
     ])
 
 

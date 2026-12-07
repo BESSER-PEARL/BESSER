@@ -213,9 +213,10 @@ numbered in this order and may answer by number.
 extension, its converters, a generator and the editor) and whose parts can each be merged on their own. \
 List them in the order to do them: each part builds on the ones before, and the first is the one to start \
 with. The user may accept the split (each part becomes a GitHub issue, and this change continues with the \
-first) or build the plan as one change. You cannot make the split yourself: when the user asks for it in a \
-message, keep `parts` and say in summary that the plan card's "Split into issues" button does it, and that \
-"Build this plan" builds everything as one change. Do not split a change that is one piece of work, and do \
+first) or build the plan as one change. You cannot make the split yourself, and it is not an open question: \
+when the user asks for it in a message, keep `parts`, keep every step in the plan, and say in summary that \
+the plan card's "Split into issues" button does it and that "Build this plan" builds everything as one \
+change. The user sees the parts as "Part 1", "Part 2"; the numbers alone name the open questions. Do not split a change that is one piece of work, and do \
 not split again a request that already is one part of a split.
 - model_spec: required for a metamodel or diagram_type change: the class diagram of the extension, with \
 the new classes, their attributes, associations and generalizations, and the existing metaclasses they \
@@ -407,7 +408,8 @@ def format_plan(plan: Plan) -> str:
         lines.extend(f"{i}. {q}" for i, q in enumerate(plan.questions, 1))
     if plan.parts:
         lines.append("Proposed split, in this order (the user decides whether to split):")
-        lines.extend(f"{i}. {part.title} ({', '.join(part.repos)}): {part.summary}"
+        # "Part 1", as the plan card labels them: the open questions are the numbered ones.
+        lines.extend(f"Part {i}: {part.title} ({', '.join(part.repos)}): {part.summary}"
                      for i, part in enumerate(plan.parts, 1))
     if plan.model_spec:
         lines.append("Model of the extension:")

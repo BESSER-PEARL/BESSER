@@ -283,7 +283,7 @@ def test_a_plan_may_propose_a_split_in_the_order_to_do_it():
         ("Teach the modeling agent about notes", [REPO_BESSER, REPO_MODELING_AGENT])]
     text = format_plan(plan)
     assert "Proposed split, in this order (the user decides whether to split):" in text
-    assert "1. Add Note to the metamodel (besser): The metaclass and its tests." in text
+    assert "Part 1: Add Note to the metamodel (besser): The metaclass and its tests." in text
     # One change by default: no split, and none said in the plan's text.
     _, [whole] = _submit(_plan_arguments())
     assert whole.parts == [] and "Proposed split" not in format_plan(whole)

@@ -2590,6 +2590,8 @@ class ToolExecutor:
         sub_path = (args.get("path") or "").strip()
         glob_pattern = (args.get("glob") or "").strip()
         if sub_path and sub_path != ".":
+            if self._is_run_record(sub_path):
+                return {"error": f"Cannot access internal run record: {sub_path}"}
             try:
                 target_dir = self._safe_path(sub_path)
             except ValueError as exc:
@@ -3754,8 +3756,8 @@ class ToolExecutor:
         if "old_text" not in args or "new_text" not in args:
             return {
                 "error": (
-                    "modify_file requires either 'edits' (non-empty list of "
-                    "{old_text, new_text}) or both 'old_text' and 'new_text'."
+                    "missing required argument: modify_file requires either 'edits' "
+                    "(non-empty list of {old_text, new_text}) or both 'old_text' and 'new_text'."
                 ),
             }
 
@@ -3982,6 +3984,8 @@ class ToolExecutor:
         single_file: str | None = None
         walk_root = self.workspace
         if scope_path and scope_path != ".":
+            if self._is_run_record(scope_path):
+                return {"error": f"Cannot access internal run record: {scope_path}"}
             try:
                 target = self._safe_path(scope_path)
             except ValueError as exc:

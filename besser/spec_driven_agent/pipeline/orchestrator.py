@@ -2099,8 +2099,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     )
 
     def _drop_unused_generator_tools(self) -> None:
-        """Drop ``generate_*`` tools when Phase 1 selects no BESSER generator (NONE)."""
-        if self._generator_used is not None:
+        """Drop ``generate_*`` tools when Phase 1 routes to no BESSER generator (NONE)."""
+        if self._generator_used is not None or self.target_generator_bound:
             return
         before = len(self.tools)
         self.tools = [

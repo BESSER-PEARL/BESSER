@@ -339,10 +339,10 @@ def test_the_total_cap_stops_a_chain_before_a_run_it_might_not_cover(tmp_path_fa
 
 
 def test_the_total_cap_is_hard_a_request_that_could_pass_it_is_not_sent(tmp_path_factory):
-    """Under a $0.30 per-run cap every run's last request still reserves about $0.50 (32,768 reply tokens the
-    harness does not size to its dollars left), so the start check alone would let the session pass $0.535. The
-    guard refuses that request once about $0.045 is committed (in step 2), and the session ends there."""
-    session = _session(tmp_path_factory, "--max-usd-per-run", "0.30", "--max-usd-total", "0.535")
+    """Under a $0.30 per-run cap the start check admits step 2 ($0.020 + $0.30 <= $0.322), while the
+    Phase 3 repair request inside step 2 reserves ~$0.295 beside the ~$0.030 already committed (~$0.326),
+    which would pass $0.322. The guard refuses that request before it is sent and the session ends there."""
+    session = _session(tmp_path_factory, "--max-usd-per-run", "0.30", "--max-usd-total", "0.322")
     records, factory = session["records"], session["factory"]
     refusals = [r["session_cap_refusals"] for r in records]
     assert len(records) < len(bench.INTENTS) and refusals[-1] >= 1 and not any(refusals[:-1])
@@ -351,7 +351,7 @@ def test_the_total_cap_is_hard_a_request_that_could_pass_it_is_not_sent(tmp_path
     spent = 0.0
     for record in records:
         spent += record["cost_usd"]
-        assert spent - 1e-9 <= record["session_committed_usd"] <= 0.535
+        assert spent - 1e-9 <= record["session_committed_usd"] <= 0.322
     # Every request was counted before it was sent; the refused ones never reached the provider.
     sent = sum(len(agent.transport.requests) for agent in factory.agents)
     assert sent == len(factory.counted) - sum(refusals)

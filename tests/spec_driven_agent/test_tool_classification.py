@@ -103,7 +103,10 @@ def _takes_path(tool: dict) -> bool:
 
 
 def _path_writers() -> set[str]:
-    return {name for name, tool in _offered().items() if _takes_path(tool) and name not in PATH_READERS}
+    return {
+        name for name, tool in _offered().items()
+        if _takes_path(tool) and name not in PATH_READERS and name not in WORKSPACE_READERS
+    }
 
 
 def _classification_problems(orch) -> list[str]:

@@ -103,7 +103,7 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
         expression = translate_constraint(constraint, model, types)
         if expression is None:
             continue
-        name = _constraint_name(context.name, constraint.name, used_names)
+        name = constraint_name(context.name, constraint.name, used_names)
         result.setdefault(context.name, []).append({"name": name, "expression": expression, "constraint": constraint})
     return result
 
@@ -247,9 +247,9 @@ def _literal_value(literal, type_name: str):
     return value
 
 
-def _constraint_name(class_name: str, constraint_name: str, used: set) -> str:
+def constraint_name(class_name: str, name: str, used: set, prefix: str = "ck") -> str:
     """Deterministic, dialect-safe constraint name, unique within the model."""
-    base = re.sub(r"[^0-9a-zA-Z_]", "_", f"ck_{class_name}_{constraint_name}").lower()
+    base = re.sub(r"[^0-9a-zA-Z_]", "_", f"{prefix}_{class_name}_{name}").lower()
     if len(base) > _MAX_NAME_LENGTH:
         digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:6]
         base = f"{base[:_MAX_NAME_LENGTH - 7]}_{digest}"

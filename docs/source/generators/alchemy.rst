@@ -23,10 +23,19 @@ In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``m
 A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
 PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on
 SQL Server 2012 and later, and ``VARCHAR2(4000)`` on Oracle, where ``TEXT`` would be a ``CLOB`` that CHECK constraints,
-equality filters and sorting cannot compare. A ``str`` attribute that is the primary key or an external
-id (a unique column) becomes ``String(255)`` instead, because MySQL, SQL Server and Oracle cannot index
+equality filters and sorting cannot compare. A ``str`` attribute that is the primary key or part of an
+external-id key (below) becomes ``String(255)`` instead, because MySQL, SQL Server and Oracle cannot index
 these long types; foreign keys that reference it get the same type. To index or constrain another
 ``str`` column as unique, give it ``String(255)`` first.
+
+The external ids (``is_external_id``) a class declares together form its key; an external id that is
+also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique
+together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` (capped at 30 characters) in the
+table's ``__table_args__``: two records may share some of the values, not all of them. Inherited
+external ids are the parent's key, enforced on the parent's table, or on each child's table for an
+abstract parent that has none. An external id named like a to-one association end of the class is its
+foreign-key column in the key; when there is no such column, the key gets no constraint rather than a
+stricter one over its other members.
 
 Pass ``ocl_check_constraints=True`` to ``generate`` to turn the simple OCL invariants of the model
 into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by default). Which invariants

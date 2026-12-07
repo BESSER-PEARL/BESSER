@@ -479,7 +479,10 @@ def _unclassified_finding(text: str) -> ValidationIssue:
         raise UnclassifiedFinding(
             f"unclassified finding {text[:200]!r}: add its prefix to KNOWN_FINDING_PREFIXES and a row "
             "to _classify_issue in besser/spec_driven_agent/validation/issues.py")
-    logger.warning("unclassified finding, counted not confirmed: %s", text[:200])
+    logger.warning(
+        "unclassified finding, counted not confirmed (content suppressed; length=%d)",
+        len(text),
+    )
     return ValidationIssue("warning", text)
 
 

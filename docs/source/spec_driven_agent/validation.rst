@@ -328,6 +328,13 @@ a ``/orders/:id`` screen is reached. A page that is still empty once the network
 is quiet is looked at again for up to 3 seconds, so a late first render is not
 called empty. At most 25 screens, 15 seconds each and 150 seconds in all for
 every frontend of the run together (less when the run has less time left).
+The browser's start is inside that total: it is waited for 30 seconds, or
+longer for as long as one screen would still have its 15 seconds afterwards,
+so a browser that is slow to start on a loaded server is used, and one that
+never opens its DevTools endpoint ends the check as ``screens: not run`` no
+later than the total. That note gives the seconds the start was waited for:
+fewer than 30 means the earlier steps (creating records, booting the backend)
+had left the check less.
 Nothing is clicked or typed, so forms and buttons are not exercised.
 
 Every finding is a ``screen warning:``; nothing from this check blocks, counts

@@ -27,6 +27,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -500,6 +501,115 @@ def test_the_process_limit_is_set_in_a_sandbox_whose_command_already_runs(tmp_pa
         proc.kill()
         proc.wait()
     assert out.strip() == str(sandbox_mod.SANDBOX_PID_MAX), err
+
+
+@pytest.fixture
+def pid_without_uid_map():
+    """The pid of a process in a new user and PID namespace whose uid_map nobody has
+    written: a sandbox as it is when bwrap reports its pid."""
+    holder = subprocess.Popen(["unshare", "-U", "-p", "-f", "--kill-child", "sleep", "60"])
+    try:
+        children = f"/proc/{holder.pid}/task/{holder.pid}/children"
+        deadline = time.monotonic() + 10
+        while not (kids := open(children).read().split()):
+            assert holder.poll() is None and time.monotonic() < deadline, "unshare did not start its child"
+            time.sleep(0.01)
+        pid = int(kids[0])
+        assert open(f"/proc/{pid}/uid_map").read() == ""
+        yield pid
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+@requires_sandbox
+@pytest.mark.skipif(not sandbox_mod._kernel_has_namespace_pid_max(), reason="pid_max is per namespace from Linux 6.14")
+def test_the_process_limit_waits_for_the_sandbox_uid_map(sandbox_on, pid_without_uid_map):
+    """bwrap reports the sandbox's pid before the sandbox has written its uid_map
+    (bubblewrap.c: the parent dumps ``child-pid``, then wakes the child, which writes
+    the map). A helper that joins the user namespace in that window has an unmapped
+    uid, loses its capabilities at exec (user_namespaces(7)) and failed with ``unshare:
+    unshare failed: Operation not permitted``. Here the window is held open for 0.3 s."""
+    pid = pid_without_uid_map
+    mapped_at = []
+
+    def _write_uid_map():
+        time.sleep(0.3)
+        mapped_at.append(time.monotonic())
+        with open(f"/proc/{pid}/uid_map", "w") as handle:
+            handle.write(f"0 {os.getuid()} 1")
+
+    writer = threading.Thread(target=_write_uid_map)
+    writer.start()
+    try:
+        sandbox_mod.limit_sandbox_processes(pid)
+        limited_at = time.monotonic()
+    finally:
+        writer.join()
+    assert limited_at >= mapped_at[0]
+
+
+@requires_sandbox
+@pytest.mark.skipif(not sandbox_mod._kernel_has_namespace_pid_max(), reason="pid_max is per namespace from Linux 6.14")
+def test_a_sandbox_that_never_writes_its_uid_map_is_refused_in_bounded_time(sandbox_on, pid_without_uid_map,
+                                                                             monkeypatch):
+    """The wait for the uid_map ends at its deadline with a refusal: it neither hangs
+    nor goes on to set the limit without capabilities."""
+    monkeypatch.setattr(sandbox_mod, "_SANDBOX_TIMEOUT", 0.2)
+    started = time.monotonic()
+    with pytest.raises(SandboxUnavailable) as exc:
+        sandbox_mod.limit_sandbox_processes(pid_without_uid_map)
+    assert "did not write its uid_map in time" in exc.value.detail
+    assert 0.2 <= time.monotonic() - started < 5
+
+
+# One worker process: ROUNDS times, THREADS sandboxes started at once; prints each
+# sandbox whose pid_max is not the limit, or that was refused.
+_CONCURRENT_SANDBOXES = r"""
+import os, sys, threading
+from besser.spec_driven_agent.execution import sandbox
+root, threads, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+def one(workspace):
+    os.makedirs(workspace)
+    try:
+        seen = sandbox.run_confined(["/bin/cat", "/proc/sys/kernel/pid_max"], workspace=workspace,
+                                    cwd=workspace, timeout=60, require_sandbox=True).stdout.strip()
+    except sandbox.SandboxUnavailable as exc:
+        seen = exc.detail
+    if seen != str(sandbox.SANDBOX_PID_MAX):
+        print(seen, flush=True)
+for r in range(rounds):
+    batch = [threading.Thread(target=one, args=(os.path.join(root, f"r{r}_{i}"),)) for i in range(threads)]
+    for t in batch: t.start()
+    for t in batch: t.join()
+"""
+
+
+@requires_sandbox
+@pytest.mark.skipif(not sandbox_mod._kernel_has_namespace_pid_max(), reason="pid_max is per namespace from Linux 6.14")
+def test_concurrent_sandboxes_all_get_their_process_limit(tmp_path):
+    """Several runs start sandboxes at once in production. On a busy CPU the sandbox's
+    uid_map was sometimes not written yet when its limit was set, and the run's check was
+    refused: before the fix this shape (4 processes x 8 sandboxes x 8 rounds beside 4
+    busy loops, on 4 CPUs) failed 10 times of 10 in each Linux image."""
+    workers, threads, rounds, busy_loops = 4, 8, 8, 4
+    env = {**os.environ, SANDBOX_POLICY_ENV: "auto"}
+    # Each busy loop ends with this test's process, however that one ends.
+    busy = [subprocess.Popen([sys.executable, "-c", "import os\nparent = os.getppid()\n"
+                              "while os.getppid() == parent: pass"])
+            for _ in range(busy_loops)]
+    procs = []
+    try:
+        procs = [subprocess.Popen([sys.executable, "-c", _CONCURRENT_SANDBOXES, str(tmp_path / f"w{n}"),
+                                   str(threads), str(rounds)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
+                 for n in range(workers)]
+        results = [(proc.communicate(timeout=300)[0], proc.returncode) for proc in procs]
+    finally:
+        for proc in busy + procs:
+            proc.kill()
+            proc.wait()
+    assert results == [("", 0)] * workers, results
 
 
 @linux_only

@@ -35,6 +35,7 @@ shares the worker's namespace. The installs the harness runs itself
 (:func:`run_confined` with ``network=True``) follow the same setting.
 """
 
+import errno
 import ipaddress
 import json
 import logging
@@ -101,6 +102,9 @@ _NAMESPACE_PID_MAX_KERNEL = (6, 14)
 _SET_PID_MAX = f"mount -t proc proc /proc && echo {SANDBOX_PID_MAX} > /proc/sys/kernel/pid_max"
 # NS_GET_USERNS (<linux/nsfs.h>): an fd of the user namespace that owns a namespace.
 _NS_GET_USERNS = 0xB701
+# How often a sandbox's uid_map is read while bwrap has not written it yet (a write
+# that follows the pid report within a scheduling slice).
+_UID_MAP_POLL_SECONDS = 0.001
 
 # auto (default): private when the network selftest passes, else shared with
 # one warning. private: unavailable -> commands refused. shared: the worker's
@@ -472,13 +476,36 @@ def _kernel_has_namespace_pid_max() -> bool:
         return False
 
 
+def _wait_for_uid_map(pid: int) -> None:
+    """Return once sandbox ``pid``'s user namespace has its uid_map.
+
+    bwrap reports the pid on ``--info-fd`` before the sandbox writes its own uid_map.
+    A helper that joins the user namespace in between has an unmapped uid, so the
+    kernel drops its capabilities at exec (user_namespaces(7)) and ``unshare -m``
+    fails with EPERM. A written map of ``pid``'s namespace means the owner of its PID
+    namespace is mapped too: a nested user namespace needs a mapped creator. This
+    waits for bwrap's one write, bounded like the wait for the pid itself; it retries
+    nothing.
+    """
+    deadline = time.monotonic() + _SANDBOX_TIMEOUT
+    while True:
+        with open(f"/proc/{pid}/uid_map", encoding="ascii") as handle:
+            if handle.read().strip():
+                return
+        if time.monotonic() >= deadline:
+            raise OSError(errno.ETIMEDOUT, "the sandbox did not write its uid_map in time")
+        time.sleep(_UID_MAP_POLL_SECONDS)
+
+
 def _pid_namespace_fds(pid: int) -> tuple[int, int]:
     """Fds of the user namespace that owns sandbox ``pid``'s PID namespace, and of
-    that PID namespace. The caller closes both."""
+    that PID namespace, once that user namespace can be joined with its capabilities
+    kept (:func:`_wait_for_uid_map`). The caller closes both."""
     import fcntl  # POSIX only; this runs on Linux alone
 
     pid_ns = os.open(f"/proc/{pid}/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
     try:
+        _wait_for_uid_map(pid)
         return fcntl.ioctl(pid_ns, _NS_GET_USERNS), pid_ns
     except OSError:
         os.close(pid_ns)

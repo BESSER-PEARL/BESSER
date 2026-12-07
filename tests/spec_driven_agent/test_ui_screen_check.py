@@ -130,7 +130,9 @@ def test_an_empty_page_is_looked_at_again_for_a_few_seconds_not_the_screens_limi
 
 @needs_browser
 def test_late_renders_portals_and_webgl_pages_are_healthy(lab):
+    opened = {screen["route"] for screen in lab["screens"]}
     for route in ("/", "/orders/7", "/delayed", "/portal", "/webgl"):
+        assert route in opened  # no finding because it was looked at, not because the check did not run
         assert _by_route(lab["issues"], route) == [], route
 
 
@@ -303,6 +305,51 @@ def test_one_deadline_bounds_the_whole_check(tmp_path, monkeypatch):
     assert [issue for issue in report["issues"] if "stopped the check" in issue] == [
         "screen warning: [frontend] not checked: the time limit stopped the check after 2 screen(s); "
         "not opened: /throws"]
+
+
+def _browser_that_waits(root, monkeypatch, seconds: int | None) -> None:
+    """The check's browser becomes the real one started ``seconds`` late (``None``: it never starts)."""
+    from besser.spec_driven_agent.execution.sandbox import sandbox_home
+
+    home = sandbox_home(str(root))  # of the run's folders, the one the sandbox shows the check
+    os.makedirs(home, exist_ok=True)
+    script = os.path.join(home, "late-browser.sh")
+    with open(script, "w", encoding="utf-8") as handle:
+        # ``exec`` so the check's kill reaches the process that waits, and nothing is left behind.
+        handle.write("#!/bin/sh\nexec sleep 600\n" if seconds is None else
+                     f'#!/bin/sh\nsleep {seconds}\nexec "{ui_probe.find_browser()}" "$@"\n')
+    os.chmod(script, 0o755)
+    monkeypatch.setattr(ui_probe, "find_browser", lambda: script)
+
+
+@needs_browser
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in browser is a shell script")
+def test_a_browser_that_is_slow_to_start_still_gets_the_checks_time(tmp_path, monkeypatch):
+    # CI run 47827261771: on a loaded runner the browser had not opened its DevTools endpoint after
+    # 30 s and the whole check read "not run" with about 100 of its 150 seconds unused.
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    _browser_that_waits(root, monkeypatch, 33)
+    report = _run(root, monkeypatch)
+    assert [issue for issue in report["issues"] if issue.startswith("screens: not run")] == []
+    assert [screen["route"] for screen in report["screens"]] == ["/"]
+
+
+@needs_browser
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in browser is a shell script")
+def test_a_browser_that_never_starts_ends_with_the_checks_deadline(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    _browser_that_waits(root, monkeypatch, None)
+    report = _run(root, monkeypatch, timeout=21)
+    assert len(report["issues"]) == 1
+    waited = re.fullmatch(r"screens: not run \(\[frontend\] the browser did not open its DevTools endpoint "
+                          r"in (\d+) s\)", report["issues"][0])
+    assert waited, report["issues"]
+    assert int(waited.group(1)) <= 21 - ui_probe._PROCESS_SLACK_SECONDS  # the check's time, not the start's 30 s
+    assert report["seconds"] < 21
 
 
 def test_every_frontend_shares_one_deadline(tmp_path, monkeypatch):

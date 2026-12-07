@@ -417,7 +417,7 @@ Also in the working tree and not in either ticket's result, all test-only, no as
 
 ### Batch 10 (from the live CRM chains)
 
-Uncommitted on top of `f8daa54e1`. Tickets from the three live CRM chains (s34: one create, then four modify runs each), diagnosed offline on copies of the kept workspaces.
+Committed locally as `400831794` (K1, K2) and `a26ca0afe` (K3), on top of the CRM chain driver `f8daa54e1`. Tickets from the three live CRM chains (s34: one create, then four modify runs each), diagnosed offline on copies of the kept workspaces.
 
 | Ticket | What changed | Where | Proof and what is left |
 | --- | --- | --- | --- |
@@ -694,6 +694,23 @@ Plan ticket S12, run after the maintainer approved $15 more for it. `harness-out
 
 12 of 12 accepted by the scorer, 12 of 12 with no blocker, 0 repair attempts, $3.1401 in all. Warnings in the 12 runs: one `task unverified` and one `requirement not provable`, both in one Clinic run on Opus. Opus on Clinic takes about 2.3 times the wall time and 4 times the cost of Sonnet for the same result. Cumulative live spend $17.76 ($14.62 under the first $15 cap, $3.14 of the second $15). Three runs per cell show no failure in this sample; they do not give a rate. Not covered: modify runs, other generators, OpenAI and the free tier, the Linux sandbox under a live model.
 
+### Live CRM chains: create, then four modify runs (7 December 2026)
+
+Plan tickets S35 (go/no-go data), S22 (regression blocker live) and the modify half of S34, run after the maintainer assigned the unspent $11.86 to them. Driver `tests/spec_driven_agent/scripts/benchmark_crm.py`: one create run (i00) and four modify runs (i01 add an enum attribute, i02 add two classes, i03 a server-computed attribute, i04 a conditional rule) of an internal CRM benchmark, each seeded from the run before through `base_run_id`, scored black box against that benchmark's backend acceptance tests. claude-sonnet-5-5, macOS (no namespace sandbox, shell tools off, frontend build and tsc checks off), clean tree, a session spend guard that refuses any request whose worst case would pass the cap. Rows and workspaces: `harness-baselines/s34/` (`crm-chain.jsonl`, `crm-chain-b10.jsonl`, `crm-chain-b11.jsonl`, `kept-crm*/`). The request carries the original class diagram at every step (a user who does not load the offered model).
+
+| Commit | Chains | Runs completed, no blocker | Backend acceptance at i04 | Warnings at i03 / i04 | Repair at i03 | Own regeneration conflict files | Replays by merge | Cost per chain $ |
+|---|---|---|---|---|---|---|---|---|
+| `f8daa54e1` (before) | 3 | 15/15 | 8/8, 8/8, 8/8 | 44, 48, 18 / 53, 55, 55 | 2 of 3 | 0-6 | 54/54 (stale base, see K1) | 1.30, 1.70, 1.31 |
+| `400831794` (K1, K2) | 2 | 10/10 | 8/8, 8/8 | 3, 2 / 2, 2 | 0 of 2 | 0 | 20/44 (K3) | 1.39, 1.35 |
+| `a26ca0afe` (K3) | 1 | 5/5 | 8/8 | 5 / 4 | 0 | 0 | 22/22 | 1.48 |
+
+* **Outcome.** 30 of 30 runs completed with no blocker; no acceptance test failed at any step (4, 5, 6, 7, 8 passed as the chain grows). The 4 browser tests of these intents did not run (only the backend is served), so the frontend half is unmeasured.
+* **S22 live.** 0 `regression:` findings in 24 modify runs, and no earlier acceptance test broke in any of them: no false positive, and no real regression to catch. In two chains before K1 a first Phase 3 pass at i03 did raise the blocker for the product routes the stale regeneration had dropped, and the repair restored them: the one true positive seen.
+* **Defects the chains found, all fixed in Batch 10:** K1 (regeneration read an earlier sync's classes as deleted), K2 (judge refused carried requirements on a bare follow-up; `.sh` never judged), K3 (the stored model did not regenerate the stored files after a sync).
+* **S35 result: no go, with the reason now measured.** Demand half passes: the agent hand-wrote structural changes into generator-owned files in 17 of 18 structural requests (threshold 20%). Safety half fails: adding one attribute by regeneration on those workspaces conflicts in up to 4 files after the fixes (histogram at `a26ca0afe`: 0 files 13 replays, 3 files 8, 4 files 1; limit 1). The conflicts are the agent's own hand-edits of the lines regeneration rewrites. Model sync cannot express what three of the four intents need (a new enumeration, associations, an optional or derived attribute, a change to an existing attribute), so the agent writes them by hand; of 121 hand-written backend lines in chain 1, 68 would come from regenerating an updated model, 42 are database migrations and 11 are behaviour. `change_model` (S41/S42) is therefore worth building only together with wider model operations, and it does not remove migrations.
+* **Left open.** At i02 one post-fix chain still showed 12 `requirement unverified` warnings with empty evidence (the judge skipped requirements whose cited files regeneration had rewritten); they cleared by i04. The generated routers put every constructor argument on one line (`router.py.j2`, `trim_blocks`), which turns any two edits of a create call into a conflict: 6 of the 9 hand-edit conflicts in chain 1. Not changed, because it alters generated output for every user.
+* **Spend.** $8.54 of the $11.86 ($4.32 + $2.74 + $1.48); cumulative live spend $26.30.
+
 ### Reference side of the comparison (one attempt each, 4 December 2026)
 
 The two tasks were given to Claude Code subagents as a reference harness. Each got a fresh `--prepare` starter and its `TASK.md`, was confined to that directory, and was scored afterwards with `--score` (Shelf with `--unsandboxed` on macOS).
@@ -709,7 +726,7 @@ This shows both tasks are solvable as written and that the scorers accept indepe
 
 ## Resume here
 
-The worktree is `BESSER-harness` on `arm/agent-harness`, `HEAD` = `8425e9c9d` (step-up batch 8; editor pointer `ef8b049f`, the regenerated OpenAPI files; its modeling-agent half is `e9ba046` on `feat/ma-harness-stepup` in the worktree `modeling-agent-stepup`), on top of `2b472c02b` (the record of the live re-measure at `9360fda02`), `9360fda02` (step-up batch 7, J8; no editor change), `a334e38eb` (step-up batch 6; no editor change), `b10a8ffd7` (step-up batch 5; no editor change), `a51ba2684` (step-up batch 4; no editor change), `91a53844d` (step-up batch 3, editor `067337c3`) and `1cc9eca49` (the merge of `origin/development` through `30d57272e`, on top of step-up batch 2 `d23a6f338` (editor `9c044f1c`), the merge `2e817c4c6`, the hardening pass `7ae04e1d6` / `271e7e66e` and step-up batch 1 `99691719f`; all committed locally, not pushed). The ninth batch is uncommitted on top of `HEAD` (see "Ninth batch"): in core and in the editor submodule's working tree (S37e), which must be committed in the submodule before its pointer; the modeling-agent worktree is clean. The table below lists the earlier pass's new files, now committed. Before touching code:
+The worktree is `BESSER-harness` on `arm/agent-harness`, `HEAD` = `a26ca0afe` (batch 10 from the live CRM chains; batch 8 was `8425e9c9d`; editor pointer `ef8b049f`, the regenerated OpenAPI files; its modeling-agent half is `e9ba046` on `feat/ma-harness-stepup` in the worktree `modeling-agent-stepup`), on top of `2b472c02b` (the record of the live re-measure at `9360fda02`), `9360fda02` (step-up batch 7, J8; no editor change), `a334e38eb` (step-up batch 6; no editor change), `b10a8ffd7` (step-up batch 5; no editor change), `a51ba2684` (step-up batch 4; no editor change), `91a53844d` (step-up batch 3, editor `067337c3`) and `1cc9eca49` (the merge of `origin/development` through `30d57272e`, on top of step-up batch 2 `d23a6f338` (editor `9c044f1c`), the merge `2e817c4c6`, the hardening pass `7ae04e1d6` / `271e7e66e` and step-up batch 1 `99691719f`; all committed locally, not pushed). The ninth batch is uncommitted on top of `HEAD` (see "Ninth batch"): in core and in the editor submodule's working tree (S37e), which must be committed in the submodule before its pointer; the modeling-agent worktree is clean. The table below lists the earlier pass's new files, now committed. Before touching code:
 
 ```sh
 . venv/bin/activate

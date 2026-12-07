@@ -205,17 +205,22 @@ def harness_revision() -> dict:
 
 
 def trace_counts(workspace: Path) -> dict:
-    """Context-window recoveries (a compaction after the provider rejected a request) and repair attempts."""
+    """Context-window recoveries (a compaction after the provider rejected a request) and repair attempts of the
+    log's last run (a modify run's workspace carries the log of the runs it was seeded from)."""
     counts = {"context_window_recoveries": 0, "repair_attempts": 0}
     try:
         lines = (workspace / TRACE_FILENAME).read_text(encoding="utf-8").splitlines()
     except OSError:
         return counts
+    entries = []
     for line in lines:
         try:
-            entry = json.loads(line)
+            entries.append(json.loads(line))
         except ValueError:
             continue
+        if entries[-1].get("event") == "run_start":
+            entries = entries[-1:]
+    for entry in entries:
         event, payload = entry.get("event"), entry.get("payload") or {}
         counts["context_window_recoveries"] += event == "compaction" and bool(payload.get("provider_overflow"))
         counts["repair_attempts"] += event == "phase_enter" and payload.get("phase") == "phase3_fix_attempt"
@@ -246,9 +251,9 @@ def run_outcome(outcome: RunOutcome, *, wall_seconds: float, max_usd: float, max
 
 
 def edit_metrics(workspace: Path) -> dict:
-    """The repo's trace metrics of the run, flattened; logged and skipped when the trace cannot be read."""
+    """The repo's trace metrics of the log's last run, flattened; logged and skipped when the trace cannot be read."""
     try:
-        [run] = _runs(workspace)[:1]
+        [run] = _runs(workspace)[-1:]
         found = trace_metrics(run)
         return {"metric_refused": sum(found["refused"].values()),
                 "metric_verification_share": found["verification_share"],
@@ -260,11 +265,12 @@ def edit_metrics(workspace: Path) -> dict:
 
 
 def phase2_cache_read_ratio(workspace: Path) -> float | None:
-    """Phase 2's cache reads over all its input tokens; None when the run reports no cache or had no Phase 2 turn."""
+    """Phase 2's cache reads over all its input tokens in the log's last run; None when the run reports no cache or
+    had no Phase 2 turn."""
     runs = _runs(workspace)
     if not runs:
         return None
-    found = trace_usage(runs[0])
+    found = trace_usage(runs[-1])
     phase2 = found["phases"].get("P2")
     if found["misses"] is None or not phase2:
         return None

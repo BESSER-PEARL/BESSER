@@ -372,3 +372,113 @@ def test_composite_constraint_names_are_capped_and_never_collide(tmpdir):
              for c in table.constraints if type(c).__name__ == "UniqueConstraint"]
     assert len(names) == 3 and len(set(names)) == 3
     assert all(len(name) <= 30 for name in names)
+
+
+# ---------------------------------------------------------------------------
+# An attribute unique on its own besides the key: <Class>.allInstances()->isUnique(<attribute>)
+# ---------------------------------------------------------------------------
+
+def _unique_rule(cls: Class, body: str, name: str = "uniqueRule"):
+    from besser.BUML.metamodel.structural import Constraint
+    return Constraint(name=name, context=cls, expression=f"context {cls.name} inv {name}: {body}", language="OCL")
+
+
+def _customer_model(*rules: str) -> DomainModel:
+    """Customer keyed by region and number together, with a login and a nickname of its own."""
+    customer = Class(name="Customer", attributes={
+        Property(name="region", type=StringType, is_external_id=True),
+        Property(name="number", type=IntegerType, is_external_id=True),
+        Property(name="login", type=StringType),
+        Property(name="nickname", type=StringType),
+    })
+    model = DomainModel(name="Shop", types={customer})
+    model.constraints = {_unique_rule(customer, body, f"rule{index}") for index, body in enumerate(rules)}
+    return model
+
+
+def test_unique_invariant_makes_its_attribute_a_unique_column(tmpdir):
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    model = _customer_model("Customer.allInstances()->isUnique(login)")
+    code = _generate_code(model, tmpdir, "unique_rule_code")
+    assert "login: Mapped_[str] = mapped_column(String_(255), unique=True)" in code
+    assert "nickname: Mapped_[str] = mapped_column(Text_()" in code
+    assert '_UniqueConstraint("number", "region", name="uq_customer_number_region"),' in code
+
+    module = _import_generated(model, tmpdir, "unique_rule_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    assert _unique_sets(engine, "customer") == {("login",), ("number", "region")}
+    with Session(engine) as session:
+        session.add_all([module.Customer(region="N", number=1, login="ann", nickname="x"),
+                         module.Customer(region="N", number=2, login="bob", nickname="x")])
+        session.commit()
+        session.add(module.Customer(region="S", number=9, login="ann", nickname="y"))
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_unique_invariant_on_an_attribute_already_unique_adds_nothing(tmpdir):
+    book = Class(name="Book", attributes={
+        Property(name="code", type=StringType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True),
+    })
+    model = DomainModel(name="Shop", types={book})
+    model.constraints = {_unique_rule(book, "Book.allInstances()->isUnique(isbn)", "byIsbn"),
+                         _unique_rule(book, "Book.allInstances()->isUnique(code)", "byCode")}
+    module = _import_generated(model, tmpdir, "unique_rule_already_unique_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    assert _unique_sets(engine, "book") == {("isbn",)}
+    assert inspect(engine).get_pk_constraint("book")["constrained_columns"] == ["code"]
+
+
+@pytest.mark.parametrize("body", [
+    "Customer.allInstances()->isUnique(login) and Customer.allInstances()->isUnique(nickname)",
+    "self.allInstances()->isUnique(login)",
+    "Customer.allInstances()->size() < 100",
+])
+def test_other_rules_add_no_unique_column(tmpdir, body):
+    code = _generate_code(_customer_model(body), tmpdir, "other_rule")
+    assert "unique=True" not in code
+
+
+def test_unique_invariant_lives_on_the_table_that_holds_the_column(tmpdir):
+    """Joined inheritance: the parent's rule constrains the parent table; a child's rule on an
+    inherited attribute would constrain only some rows of that table, so it is not enforced."""
+    from besser.BUML.metamodel.structural import Generalization
+
+    vehicle = Class(name="Vehicle", attributes={Property(name="plate", type=StringType),
+                                                Property(name="color", type=StringType)})
+    car = Class(name="Car", attributes={Property(name="vin", type=StringType)})
+    model = DomainModel(name="Fleet", types={vehicle, car},
+                        generalizations={Generalization(general=vehicle, specific=car)})
+    model.constraints = {_unique_rule(vehicle, "Vehicle.allInstances()->isUnique(plate)", "byPlate"),
+                         _unique_rule(car, "Car.allInstances()->isUnique(vin)", "byVin"),
+                         _unique_rule(car, "Car.allInstances()->isUnique(color)", "byColor")}
+    module = _import_generated(model, tmpdir, "unique_rule_joined_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    assert _unique_sets(engine, "vehicle") == {("plate",)}
+    assert _unique_sets(engine, "car") == {("vin",)}
+
+
+def test_unique_invariant_of_a_tableless_parent_is_not_enforced(tmpdir):
+    """Its instances are spread over its children's tables: a unique column in each would
+    still allow the same value in two of them."""
+    from besser.BUML.metamodel.structural import Generalization
+
+    item = Class(name="Item", is_abstract=True, attributes={Property(name="code", type=StringType)})
+    book = Class(name="Book", attributes={Property(name="pages", type=IntegerType)})
+    model = DomainModel(name="Shop", types={item, book},
+                        generalizations={Generalization(general=item, specific=book)})
+    model.constraints = {_unique_rule(item, "Item.allInstances()->isUnique(code)")}
+    assert "unique=True" not in _generate_code(model, tmpdir, "unique_rule_tableless")
+
+
+def test_models_without_unique_invariants_generate_the_same_code(tmpdir):
+    """The unique invariants are read whatever ``ocl_check_constraints`` says; other rules change nothing."""
+    plain = _generate_code(_customer_model(), tmpdir, "no_rule")
+    other = _generate_code(_customer_model("Customer.allInstances()->size() < 100"), tmpdir, "size_rule")
+    assert plain == other

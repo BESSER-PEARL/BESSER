@@ -61,12 +61,17 @@ async def _run_dir(run_id: str, runtime: SpecDrivenRuntime) -> str:
     return entry.temp_dir
 
 
-async def _deploy(upload: Callable[[], Awaitable[dict]], name: str, request: Request,
+async def _deploy(upload: Callable[[Callable[[], None]], Awaitable[dict]], name: str, request: Request,
                   limiter: SlidingWindowRateLimiter, settings: BackendSettings) -> AppHostDeployResponse:
-    """Run ``upload`` (which uploads the app as ``name``) once the client's deploy limit allows it."""
-    limiter.check(request.client.host if request.client and request.client.host else "anonymous")
+    """Run ``upload`` (which uploads the app as ``name``) when the client's deploy limit allows it.
+
+    A client over the limit is refused before its app is packed; a deploy counts against the
+    limit only once ``upload`` calls the hook it is given, just before sending the app.
+    """
+    client = request.client.host if request.client and request.client.host else "anonymous"
+    limiter.check(client, record=False)
     try:
-        accepted = await upload()
+        accepted = await upload(lambda: limiter.check(client))
     except app_host.RunFilesGone as gone:
         raise HTTPException(status_code=404, detail=RUN_FILES_GONE) from gone
     return AppHostDeployResponse(
@@ -83,7 +88,8 @@ async def deploy_test_app(project: ProjectInput, request: Request, limiter: AppH
     """Deploy the project's web app under a new name; the answer carries its ``key``."""
     _require_configured(settings)
     name = app_host.new_app_name()
-    return await _deploy(lambda: app_host.deploy_web_app(project, name, settings), name, request, limiter, settings)
+    return await _deploy(lambda count: app_host.deploy_web_app(project, name, settings, count),
+                         name, request, limiter, settings)
 
 
 @router.put("/apps/{name}", response_model=AppHostDeployResponse)
@@ -95,7 +101,8 @@ async def redeploy_test_app(name: str, project: ProjectInput, request: Request, 
     The app host keeps its data only when ``backend/`` is unchanged.
     """
     _require_key(name, key, settings)
-    return await _deploy(lambda: app_host.deploy_web_app(project, name, settings), name, request, limiter, settings)
+    return await _deploy(lambda count: app_host.deploy_web_app(project, name, settings, count),
+                         name, request, limiter, settings)
 
 
 @router.post("/apps/from-run/{run_id}", response_model=AppHostDeployResponse)
@@ -110,7 +117,8 @@ async def deploy_test_app_from_run(run_id: RunId, request: Request, limiter: App
     _require_configured(settings)
     run_dir = await _run_dir(run_id, runtime)
     name = app_host.new_app_name()
-    return await _deploy(lambda: app_host.deploy_run(run_dir, name, settings), name, request, limiter, settings)
+    return await _deploy(lambda count: app_host.deploy_run(run_dir, name, settings, count),
+                         name, request, limiter, settings)
 
 
 @router.put("/apps/{name}/from-run/{run_id}", response_model=AppHostDeployResponse)
@@ -124,7 +132,8 @@ async def redeploy_test_app_from_run(name: str, run_id: RunId, request: Request,
     """
     _require_key(name, key, settings)
     run_dir = await _run_dir(run_id, runtime)
-    return await _deploy(lambda: app_host.deploy_run(run_dir, name, settings), name, request, limiter, settings)
+    return await _deploy(lambda count: app_host.deploy_run(run_dir, name, settings, count),
+                         name, request, limiter, settings)
 
 
 @router.get("/apps/{name}", response_model=AppHostStatusResponse)

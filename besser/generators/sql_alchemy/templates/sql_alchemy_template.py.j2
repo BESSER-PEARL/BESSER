@@ -145,7 +145,7 @@ class {{ class.name }}(
     id: Mapped_[int] = mapped_column(primary_key=True)
     {%- endif %}
     {#- Class attributes #}
-        {{- helper.render_attributes(class, enumerations, types, ids, sort, external_id_keys.get(class.name, []))}}
+        {{- helper.render_attributes(class, enumerations, types, ids, sort, external_id_keys.get(class.name, []), unique_attributes.get(class.name, []))}}
     
     {#- Foreign keys #}
     {%- set ns = namespace(has_association_class = false, has_relationships = false) %}
@@ -265,7 +265,7 @@ class {{ asso_class.name }}(Base):
     {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ pk_types.get(end.type.name, 'int') }}]{% else %}{{ pk_types.get(end.type.name, 'int') }}{% endif %}] = mapped_column(ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %})
         {%- endif %}
     {%- endfor %}
-    {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []))}}
+    {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}
 {% endtrace %}{% endfor %}
 
 {#- Relationships #}

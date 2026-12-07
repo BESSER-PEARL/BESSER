@@ -4176,7 +4176,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "generate_django": "django",
     }
 
-    #: Scaffolds whose database.py checks the OCL rules the schemas cannot (ocl_invariants.py).
+    #: Scaffolds whose database.py checks the OCL rules the schemas cannot (ocl_invariants.py),
+    #: and whose tables enforce the ``allInstances()->isUnique`` ones as unique columns.
     _COMMIT_CHECKING_GENERATORS = ("generate_fastapi_backend", "generate_web_app")
 
     def _scaffold_family(self) -> str | None:
@@ -4710,10 +4711,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
         from besser.generators.backend.ocl_invariants import collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
         from besser.spec_driven_agent.planning.model_rules import deferred_collection_minimum
-        # The modular backend's database.py checks these before each commit.
-        checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
-                             if self._generator_used in self._COMMIT_CHECKING_GENERATORS else set())
+        # The modular backend's database.py checks these, and its unique columns refuse a
+        # duplicate, before each commit.
+        checked_at_commit = set()
+        if self._generator_used in self._COMMIT_CHECKING_GENERATORS:
+            checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
+                                 | {constraint.name for constraint, _ in
+                                    SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)

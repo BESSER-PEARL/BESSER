@@ -828,9 +828,8 @@ def test_rescore_needs_out_and_a_folder(tmp_path):
 
 def _unreadable_frontend(root):
     workspace = generated_app(root)
-    locked = workspace / "frontend" / "src" / "locked.ts"
-    locked.write_text("export {}\n", encoding="utf-8")
-    locked.chmod(0)
+    # A link to nothing: the copy cannot read it, for root too (a mode of 0 does not stop root).
+    (workspace / "frontend" / "src" / "locked.ts").symlink_to(workspace / "frontend" / "src" / "absent.ts")
     return workspace
 
 

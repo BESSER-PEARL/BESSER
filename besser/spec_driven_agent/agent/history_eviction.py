@@ -79,6 +79,38 @@ def _block_type(block: Any) -> Any:
     return getattr(block, "type", None)
 
 
+def _stub_edits_summary(placeholder: str, edits: list) -> str:
+    """Return a compact placeholder string preserving the hunk count for ``edits``."""
+    count = len(edits)
+    return f"{placeholder} ({count} {'hunk' if count == 1 else 'hunks'})"
+
+
+def _rejected_draft_input(args: dict) -> dict[str, Any]:
+    """Return a copy of ``args`` with body keys and ``edits[]`` stubbed."""
+    stubbed: dict[str, Any] = {}
+    for key, value in args.items():
+        if key in _BODY_INPUT_KEYS:
+            stubbed[key] = REJECTED_DRAFT_PLACEHOLDER
+        elif key == "edits" and isinstance(value, list):
+            stubbed[key] = _stub_edits_summary(REJECTED_DRAFT_PLACEHOLDER, value)
+        else:
+            stubbed[key] = value
+    return stubbed
+
+
+def _tool_use_body_chars(args: dict, min_body_chars: int) -> int:
+    """Total character size of elidable body fields in a file-edit ``tool_use`` input."""
+    total = 0
+    for key, value in args.items():
+        if key in _BODY_INPUT_KEYS and isinstance(value, str) and len(value) >= min_body_chars:
+            total += len(value)
+        elif key == "edits" and isinstance(value, list):
+            serialized_len = len(_stringify(value))
+            if serialized_len >= min_body_chars:
+                total += serialized_len
+    return total
+
+
 def without_rejected_edit_drafts(messages: list[dict]) -> list[dict]:
     """A request-only projection: keep errors/current code, omit refused drafts.
 
@@ -118,9 +150,7 @@ def without_rejected_edit_drafts(messages: list[dict]) -> list[dict]:
                     blocks.append(block)
                     continue
                 blocks.append({"type": "tool_use", "id": _block_get(block, "id"),
-                    "name": _block_get(block, "name"), "input": {
-                        key: REJECTED_DRAFT_PLACEHOLDER
-                        if key in _BODY_INPUT_KEYS else value for key, value in args.items()}})
+                    "name": _block_get(block, "name"), "input": _rejected_draft_input(args)})
             elif (_block_type(block) == "tool_result"
                   and (index - 1, _block_get(block, "tool_use_id")) in rejected):
                 result = json.loads(_block_get(block, "content"))
@@ -236,6 +266,13 @@ def _elide_tool_use(block: Any, min_body_chars: int) -> tuple[Any, bool]:
             and len(val) >= min_body_chars
         ):
             new_input[key] = EVICTED_EDIT_BODY
+            elided = True
+        elif (
+            key == "edits"
+            and isinstance(val, list)
+            and len(_stringify(val)) >= min_body_chars
+        ):
+            new_input[key] = _stub_edits_summary(EVICTED_EDIT_BODY, val)
             elided = True
         else:
             new_input[key] = val
@@ -378,8 +415,7 @@ def evict_superseded_file_bodies(
                     stale_chars += body
                 events.append(("read", path, span))
             elif name in _EDIT_RESULT_TOOLS:
-                body = sum(len(value) for key, value in args.items()
-                           if key in _BODY_INPUT_KEYS and isinstance(value, str) and len(value) >= min_body_chars)
+                body = _tool_use_body_chars(args, min_body_chars)
                 if index < cutoff and body and (
                         any(s <= 1 and e == float("inf") for s, e in later_reads.get(path, ()))
                         or path in replaced or turns_after >= stale_after_turns):

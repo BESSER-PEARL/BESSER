@@ -441,6 +441,8 @@ _UNDEFINED_FIELD_SCHEMA_RE = re.compile(r"\bbut (\w+) does not define\b")
 # list_files shows at most this many files. A scaffold has ~150; an uncapped
 # listing of a stray dependency tree was 232k chars in one result.
 _LIST_FILES_MAX = 300
+# search_in_files caps files_with_matches and count outputs at the same ceiling.
+_SEARCH_FILES_MAX = _LIST_FILES_MAX
 # Directories named in a capped listing's "more files" line; the rest are counted.
 _LIST_FILES_MAX_DIRS = 20
 
@@ -2114,11 +2116,14 @@ class ToolExecutor:
                         for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY))), None)
                     if not placeholder and tool_name == "modify_file" and isinstance(arguments.get("edits"), list):
                         for item in arguments["edits"]:
-                            if isinstance(item, dict) and any(
+                            if (isinstance(item, dict) and any(
                                 marker in str(item.get(field) or "")
                                 for field in ("old_text", "new_text")
                                 for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY)
-                            ):
+                            )) or (isinstance(item, str) and any(
+                                marker in item
+                                for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY)
+                            )):
                                 placeholder = "edits"
                                 break
                     if placeholder:
@@ -2590,7 +2595,7 @@ class ToolExecutor:
         sub_path = (args.get("path") or "").strip()
         glob_pattern = (args.get("glob") or "").strip()
         if sub_path and sub_path != ".":
-            if self._is_run_record(sub_path):
+            if _is_run_record(sub_path):
                 return {"error": f"Cannot access internal run record: {sub_path}"}
             try:
                 target_dir = self._safe_path(sub_path)
@@ -3748,7 +3753,17 @@ class ToolExecutor:
         self._repeat_reports.pop(rel_path.strip(), None)
         replace_all = args.get("replace_all") is True
 
-        if "edits" in args and args["edits"] is not None:
+        has_edits = args.get("edits") is not None
+        has_single = args.get("old_text") is not None or args.get("new_text") is not None
+        if has_edits and has_single:
+            return {
+                "error": (
+                    "modify_file was not run: ambiguous arguments. "
+                    "Pass either 'edits' or 'old_text'/'new_text', not both."
+                ),
+            }
+
+        if has_edits:
             return self._modify_file_batch(
                 args, path=path, rel_path=rel_path, replace_all=replace_all,
             )
@@ -3984,7 +3999,7 @@ class ToolExecutor:
         single_file: str | None = None
         walk_root = self.workspace
         if scope_path and scope_path != ".":
-            if self._is_run_record(scope_path):
+            if _is_run_record(scope_path):
                 return {"error": f"Cannot access internal run record: {scope_path}"}
             try:
                 target = self._safe_path(scope_path)
@@ -4053,12 +4068,15 @@ class ToolExecutor:
                     with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
                         if any(regex.search(line) for line in f):
                             matched_files.append(rel_path)
-                            if len(matched_files) >= _LIST_FILES_MAX:
+                            if len(matched_files) >= _SEARCH_FILES_MAX:
                                 res: dict[str, Any] = {
                                     "files": matched_files,
                                     "total": len(matched_files),
                                     "truncated": True,
-                                    "hint": "More than 300 matching files; narrow path, pattern, or file_glob.",
+                                    "hint": (
+                                        f"More than {_SEARCH_FILES_MAX} matching files; "
+                                        "narrow path, pattern, or file_glob."
+                                    ),
                                 }
                                 if skipped_bulk:
                                     res["not_searched"] = bulk_note
@@ -4073,16 +4091,28 @@ class ToolExecutor:
         if output_mode == "count":
             counts: dict[str, int] = {}
             total_hits = 0
+            matched_file_count = 0
+            truncated = False
             for abs_path, rel_path in _candidate_files():
                 try:
                     with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
                         hits = sum(1 for line in f if regex.search(line))
                     if hits > 0:
-                        counts[rel_path] = hits
+                        matched_file_count += 1
                         total_hits += hits
+                        if len(counts) < _SEARCH_FILES_MAX:
+                            counts[rel_path] = hits
+                        else:
+                            truncated = True
                 except (OSError, UnicodeDecodeError):
                     continue
             res = {"counts": counts, "total": total_hits}
+            if truncated:
+                res["truncated"] = True
+                res["hint"] = (
+                    f"Showing counts for the first {_SEARCH_FILES_MAX} of {matched_file_count} "
+                    "matching files; narrow path, pattern, or file_glob."
+                )
             if skipped_bulk:
                 res["not_searched"] = bulk_note
             return res

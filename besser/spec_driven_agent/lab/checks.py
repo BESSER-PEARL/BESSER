@@ -14,7 +14,9 @@ nearest ancestor that has some, but never to a top-level area such as
 ``tests/spec_driven_agent``: the routers' tests sit flat in
 ``tests/utilities/web_modeling_editor/backend``. A module with neither maps to
 the test files of its top-level area that import it (``tests/spec_driven_agent``
-is flat). A module the change adds maps only to ``test_<name>.py`` in its
+is flat). A module whose package has more than :data:`_WHOLE_PACKAGE_MAX_TESTS`
+test files (``besser/spec_driven_agent/model_serializer.py``) maps to those
+that import it, and to all of them only when none does. A module the change adds maps only to ``test_<name>.py`` in its
 package's mirror and to the tests of its area that import it. A file that maps
 to nothing is reported in a skipped "No tests found" result. The editor package
 (``packages/editor``) has no test runner, so its files get a skipped result
@@ -37,6 +39,7 @@ import sys
 import sysconfig
 import tempfile
 import time
+from dataclasses import replace
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 from besser.spec_driven_agent.execution.process import (
@@ -103,6 +106,9 @@ _FAILURE_TAIL_CHARS = 4_000
 _FORMAT_BUDGET_CHARS = 20_000
 
 _TESTS_TIMEOUT = 1_800.0
+#: A changed module runs its package's tests while they are at most this many files; a bigger (flat) test
+#: folder takes longer than a build can wait, so only its tests that import the module run.
+_WHOLE_PACKAGE_MAX_TESTS = 60
 _FULL_SUITE_TIMEOUT = 3_600.0
 
 #: Source package (relative to ``besser/``) -> its test directories (relative to ``tests/``).
@@ -533,7 +539,12 @@ def _besser_tests(change: RepoChange, root: str) -> tuple[list[str], list[str]]:
             if file.status == _ADDED and parts[-1].endswith(".py") and parts[-1] != "__init__.py":
                 found = _new_module_tests(root, package, file.path)
             else:
-                found = _nearest_tests(root, package, renames=True) or _importing_tests(root, file.path)
+                found = _nearest_tests(root, package, renames=True)
+                if len(found) > _WHOLE_PACKAGE_MAX_TESTS:
+                    # A flat area (tests/spec_driven_agent: 300+ files, over half an hour in one process):
+                    # the tests that import the module, and the whole area only when none does.
+                    found = _importing_tests(root, file.path) or found
+                found = found or _importing_tests(root, file.path)
             if file.path == "besser/generators/registry.py":
                 found += [path for path in _REGISTRY_TESTS if os.path.isfile(os.path.join(root, path))]
         else:
@@ -836,6 +847,21 @@ def _python(root: str) -> str:
         if os.path.isfile(path):
             return path
     return sys.executable
+
+
+def in_checkout_environment(spec: CheckSpec, root: str) -> CheckSpec:
+    """``spec`` with its executable taken from the venv of checkout ``root`` when that has it now.
+
+    A spec is made before a new change's environment is: its executable is then this Python (which has the
+    lab app's BESSER and no docs tools) or a bare tool name, and the check would be skipped as not installed.
+    """
+    if not spec.argv:
+        return spec
+    head = spec.argv[0]
+    resolved = _python(root) if head == sys.executable else _python_tool(os.path.basename(head), root)
+    if resolved == head or not os.path.isabs(resolved) or not resolved.startswith(os.path.join(root, "")):
+        return spec
+    return replace(spec, argv=(resolved, *spec.argv[1:]))
 
 
 def _python_tool(name: str, root: str) -> str:

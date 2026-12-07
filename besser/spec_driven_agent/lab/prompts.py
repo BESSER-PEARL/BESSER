@@ -212,8 +212,10 @@ are refused in this step. When you know which files change, call `submit_plan` o
 extension, its converters, a generator and the editor) and whose parts can each be merged on their own. \
 List them in the order to do them: each part builds on the ones before, and the first is the one to start \
 with. The user may accept the split (each part becomes a GitHub issue, and this change continues with the \
-first) or build the plan as one change. Do not split a change that is one piece of work, and do not split \
-again a request that already is one part of a split.
+first) or build the plan as one change. You cannot make the split yourself: when the user asks for it in a \
+message, keep `parts` and say in summary that the plan card's "Split into issues" button does it, and that \
+"Build this plan" builds everything as one change. Do not split a change that is one piece of work, and do \
+not split again a request that already is one part of a split.
 - model_spec: required for a metamodel or diagram_type change: the class diagram of the extension, with \
 the new classes, their attributes, associations and generalizations, and the existing metaclasses they \
 extend. The user reviews and edits it in the editor before the build.

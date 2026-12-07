@@ -445,6 +445,8 @@ class _CheckRunner:
         if error:
             return 1, error
         self._ensured[spec.repo] = ("", "")  # the note goes with the first check only
+        # The spec was made before the environment: its tools are the environment's from here on.
+        spec = lab_checks.in_checkout_environment(spec, self._repos[spec.repo].path)
         code, output = self._check(replace(spec, timeout_seconds=min(spec.timeout_seconds, left)), cwd)
         return code, note + output
 

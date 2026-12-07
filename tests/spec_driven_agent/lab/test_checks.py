@@ -12,9 +12,11 @@ from besser.spec_driven_agent.execution.sandbox import SandboxMounts
 from besser.spec_driven_agent.lab.checks import (
     MISSING_TOOL,
     TIMED_OUT,
+    _WHOLE_PACKAGE_MAX_TESTS,
     checks_for,
     confined_runner,
     format_results,
+    in_checkout_environment,
     run_checks,
     run_checks_tool,
 )
@@ -193,6 +195,50 @@ def test_an_agent_module_without_a_mirror_maps_to_the_flat_tests_that_import_it(
 
     assert tests_for("besser/spec_driven_agent/agent/tools.py") == ["tests/spec_driven_agent/test_tools.py"]
     assert tests_for("besser/spec_driven_agent/agent/tool_executor.py") == ["tests/spec_driven_agent/test_executor.py"]
+
+
+def test_a_module_of_a_package_with_too_many_tests_maps_to_the_tests_that_import_it(tmp_path):
+    # A real build (change f3f460510377): one edit of spec_driven_agent/model_serializer.py selected all 335
+    # test files of the flat tests/spec_driven_agent, and the check did not finish in 22 minutes.
+    root = _besser_tree(tmp_path)
+    (root / "besser/spec_driven_agent/model_serializer.py").write_text("", encoding="utf-8")
+    (root / "besser/spec_driven_agent/quiet.py").write_text("", encoding="utf-8")
+    for number in range(_WHOLE_PACKAGE_MAX_TESTS):  # a flat area, too many files to run for one module
+        (root / f"tests/spec_driven_agent/test_flat_{number}.py").write_text("", encoding="utf-8")
+    (root / "tests/spec_driven_agent/test_model_serializer.py").write_text(
+        "from besser.spec_driven_agent.model_serializer import serialize\n", encoding="utf-8")
+    (root / "tests/spec_driven_agent/test_uses_it.py").write_text(
+        "from besser.spec_driven_agent import model_serializer\n", encoding="utf-8")
+
+    def tests_for(path):
+        return _pytest_files(_by_id(checks_for([_change("besser", path)], _repos(besser=root)))["besser:tests"])
+
+    assert tests_for("besser/spec_driven_agent/model_serializer.py") == [
+        "tests/spec_driven_agent/test_model_serializer.py", "tests/spec_driven_agent/test_uses_it.py"]
+    # No test imports it: the area's own files, as before.
+    assert "tests/spec_driven_agent/test_other.py" in tests_for("besser/spec_driven_agent/quiet.py")
+
+
+def test_a_check_planned_before_its_environment_uses_the_environments_tools_once_made(tmp_path):
+    # A real build (change f3f460510377): the first checks of a new change were planned before its venv existed,
+    # so "lint-imports is not installed" and "sphinx is not installed" skipped two checks the next run passed.
+    root = _besser_tree(tmp_path)
+    change = [_change("besser", "besser/generators/django/gen.py")]
+    planned = _by_id(checks_for(change, _repos(besser=root)))
+    assert planned["besser:imports"].argv[0] == "lint-imports" or os.path.isabs(planned["besser:imports"].argv[0])
+    assert planned["besser:tests"].argv[0] == sys.executable
+
+    scripts = root / "venv" / ("Scripts" if os.name == "nt" else "bin")
+    scripts.mkdir(parents=True)
+    for name in ("python", "lint-imports", "ruff"):
+        (scripts / name).write_text("", encoding="utf-8")
+
+    for spec_id, tool in (("besser:imports", "lint-imports"), ("besser:tests", "python"), ("besser:ruff", "ruff")):
+        spec = in_checkout_environment(planned[spec_id], str(root))
+        assert spec.argv[0] == str(scripts / tool) and spec.argv[1:] == planned[spec_id].argv[1:]
+    # A tool the environment does not have (npm) and a check with no command stay as planned.
+    npm = CheckSpec(id="frontend:lint", repo="frontend", title="Lint", argv=("npm", "run", "lint"))
+    assert in_checkout_environment(npm, str(root)) is npm
 
 
 def test_a_file_without_tests_is_reported_not_dropped(tmp_path):

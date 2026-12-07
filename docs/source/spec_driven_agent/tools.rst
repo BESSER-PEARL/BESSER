@@ -169,7 +169,9 @@ item. The earlier ``action=...`` shape (``list``, ``done``, ``add``, ``drop``,
 ``blocked``, ``mixed``) is still accepted. ``done`` runs an attached verifier
 and refuses the item while it fails; a verifier exception is a failed check,
 not success. An item without a verifier closes on the model's word, with no
-code to quote.
+code to quote. ``add`` is for work no listed item covers: when the list already
+held items, its result says so and asks the model to drop an added item that
+repeats one.
 
 After every successful edit the harness re-runs the verifiers and closes the
 items whose check now passes. Nothing else closes an item: an edit to a file

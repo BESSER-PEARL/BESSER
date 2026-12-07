@@ -1209,12 +1209,14 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
 
 The same verdicts scope what a modify run plans. A carried requirement the previous run
 delivered (its verdict "implemented", its cited files and the files they rest on unchanged
-when planning starts, and no new message changing it) is shown to the planner and to the
-Phase 2 prompt after the others, as delivered work to keep, with no task planned for it. The
-new messages' requirements, and the carried ones left partial, missing or unverified, changed
-by a new message, whose citation no longer matches the tree, or whose files changed (by the
-regeneration, for one), are planned as work.
-A base without recorded verdicts plans the whole ledger. All of them are still judged as
+when planning starts, and no message, of this run or an earlier one, changing it) is shown
+to the planner and to the Phase 2 prompt after the others, as delivered work to keep, with
+no task planned for it. The new messages' requirements, and the carried ones left partial,
+missing or unverified, changed or retired by a message, whose citation no longer matches the
+tree, or whose files changed (by the regeneration, for one), are planned as work. The whole
+ledger is planned when the base recorded no verdicts, when its verdicts were not given on the
+tree the run starts from (a cancelled edit's ledger, a repository with commits since its
+run), and when the model changed since the previous run. All of them are still judged as
 above. The ``gap_analysis`` call of the run log records the ids handed over as delivered
 (``delivered_requirements``).
 

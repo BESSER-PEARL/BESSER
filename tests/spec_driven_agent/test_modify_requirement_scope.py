@@ -580,14 +580,127 @@ def test_the_planning_call_records_what_it_handed_over_as_delivered(run, monkeyp
     assert DELIVERED_LINE in seen["instructions"]
 
 
-def test_a_delivered_requirement_the_new_message_changes_is_planned(run):
+@pytest.mark.parametrize("continues", [False, True])
+def test_a_delivered_requirement_the_new_message_changes_is_planned(run, continues):
     run.orch._instructions = _instructions("Remove the customer list, nobody uses it.")
     run.client.reply = {"requirements": [{"text": "The app has no customer list", "kind": "absence"}],
-                        "replaces": [2], "continues_earlier_work": False}
+                        "replaces": [2], "continues_earlier_work": continues}
 
     work, delivered = _planner_ids(run.orch)
 
     assert work == [2, 3, 4] and delivered == [1]
+    rendered = run.orch._rendered_requirements(run.orch._requirements_for_validation())
+    assert re.findall(r"^R(\d+)\. ", rendered.partition(DELIVERED_LINE)[2], re.M) == ["1"]
+
+
+def test_a_requirement_an_earlier_message_retired_is_planned_not_delivered(tmp_path):
+    """An earlier edit asked to remove the customer list and did not get to it: its R2 is still
+    implemented but retired, and the removal (R4) is open. Neither is work done."""
+    previous = json.loads(json.dumps(PREVIOUS))
+    previous[1][ledger.RETIRED_IN_RUN] = "e" * 32
+    previous.append({"id": 4, "text": "The app has no customer list", "kind": "absence", "status": "missing",
+                     "evidence": "", "note": "", "inspection_paths": ["backend/routers/customers.py"]})
+    removal = _instructions("Remove the customer list.")
+    _seed(tmp_path, previous=previous, instructions=removal)
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}),
+                         instructions=removal + f"\n\n{ledger.LATER_REQUEST_MARKER}\n\n{LATEST}")
+
+    work, delivered = _planner_ids(orch)
+
+    assert work == [2, 3, 4, 5] and delivered == [1]
+
+
+def _with_recipe_key(root, key, value):
+    recipe_path = root / ".besser_recipe.json"
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    recipe[key] = value
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+
+
+def test_a_cancelled_edits_carried_ledger_plans_everything(tmp_path):
+    """The carried verdicts were given on the tree before the cancelled edit changed it."""
+    from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS
+    _seed(tmp_path, previous=[], instructions=EXPORT)
+    _with_recipe_key(tmp_path, CARRIED_REQUIREMENTS, {"instructions": ORIGINAL, "requirements": PREVIOUS})
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}),
+                         instructions=EXPORT)
+
+    work, delivered = _planner_ids(orch)
+
+    assert work == [1, 2, 3, 4] and delivered == []
+
+
+def test_a_repository_with_commits_since_its_run_plans_everything(tmp_path):
+    from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN
+    _seed(tmp_path)
+    _with_recipe_key(tmp_path, COMMITS_SINCE_RUN, [{"sha": "a" * 40, "message": "Edit the list", "author": "x"}])
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}))
+
+    work, delivered = _planner_ids(orch)
+
+    assert work == [1, 2, 3, 4] and delivered == []
+
+
+@pytest.mark.parametrize("change", [
+    {"removed": ("Order.quantity",)}, {"renamed": (("Order.quantity", "Order.amount"),)},
+    {"added": ("Order.note",), "changes": ("Order.note added",)}, "model sync"])
+def test_a_model_change_plans_everything(run, change):
+    """A requirement cited only in a frontend file keeps its fingerprint when the backend it calls
+    is regenerated from the changed model."""
+    from besser.spec_driven_agent.planning.model_change import ModelChange
+    if change == "model sync":
+        run.orch._model_sync_deltas = {"classes": [{"name": "Invoice"}]}
+    else:
+        run.orch._model_change = ModelChange(**{"verdict": "small", "basis": "full", "gone": 0.0,
+                                               "removed": (), "added": (), **change})
+
+    work, delivered = _planner_ids(run.orch)
+
+    assert work == [1, 2, 3, 4] and delivered == []
+
+
+def test_an_unchanged_model_keeps_the_split(run):
+    from besser.spec_driven_agent.planning.model_change import ModelChange
+    run.orch._model_change = ModelChange("small", "full", 0.0, (), ())
+
+    assert _planner_ids(run.orch) == ([3, 4], [1, 2])
+
+
+def test_a_resumed_edit_keeps_whether_the_verdicts_were_given_on_its_tree(run):
+    from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN
+    _with_recipe_key(run.root, COMMITS_SINCE_RUN, [{"sha": "a" * 40, "message": "Edit", "author": "x"}])
+    run.orch._previous_verdicts = run.orch._load_previous_verdicts()
+    run.orch._extract_requirements(run.orch._instructions)
+    resumed = LLMOrchestrator(llm_client=_Client(), domain_model=_model(), output_dir=str(run.root),
+                              enable_tracing=False, enable_checkpointing=False)
+    resumed._restore_modify_state(json.loads(json.dumps(run.orch._modify_checkpoint_state())))
+    resumed._requirements = run.orch._requirements
+
+    assert resumed._split_delivered(resumed._requirements_for_validation())[1] == []
+    resumed._previous_verdicts_on_seed = True
+    resumed._restore_modify_state(json.loads(json.dumps(run.orch._modify_checkpoint_state())))
+    assert resumed._previous_verdicts_on_seed is False
+
+
+def test_a_rejected_model_rule_judged_implemented_before_is_planned(tmp_path):
+    """Only the carried ledger items are delivered: a requirement derived from the model is re-derived
+    each run and seeded as its own checklist item."""
+    _seed(tmp_path)
+    client = _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False})
+    orch = _orchestrator(tmp_path, client)
+    orch.domain_model.conversion_issues = [{"id": "c1", "name": "positive_quantity", "context": "Order",
+                                            "kind": "constraint", "expression": "self.quantity > 0",
+                                            "reason": "unsupported", "source": {}}]
+    [rule] = orch._requirements_for_validation()
+    _seed(tmp_path, previous=[*PREVIOUS, {"id": 4, "text": rule["text"], "kind": "rule", "status": "implemented",
+                                          "evidence": [{"path": "backend/routers/orders.py",
+                                                        "line": "if order.quantity < 1:"}], "note": ""}])
+    orch._previous_verdicts = orch._load_previous_verdicts()
+
+    work, delivered = _planner_ids(orch)
+
+    assert [item["id"] for item in orch._previous_verdicts if item["status"] == "implemented"] == [1, 2, 5]
+    assert work == [3, 4, 5] and delivered == [1, 2]
 
 
 def test_a_delivered_requirement_whose_files_changed_since_is_planned(run):

@@ -285,8 +285,11 @@ def test_model_sync_regenerates_and_a_broken_saved_workflow_is_a_regression_bloc
     assert "add-company" in regression and records[2]["outcome"] == "completed_with_blockers"
     # Counted in the step's own run, although the log it carries holds the earlier steps too.
     assert [r["repair_attempts"] for r in records] == [0, 0, 1, 0, 0]
-    # The editor does not apply step 1's model sync, so from step 2 the code holds an attribute the model lacks.
-    assert [r["model_drift"] for r in records] == ["none", "none", "found", "found", "found"]
+    # The editor does not apply step 1's model sync, so from step 2 the request's model lacks Deal.priority; the
+    # run keeps it from the stored model (K1), so the code holds nothing the run's model lacks.
+    assert [(r["model_sync"] or {}).get("kept_from_earlier_runs") for r in records] == [
+        None, None, ["Deal.priority"], ["Deal.priority"], ["Deal.priority"]]
+    assert [r["model_drift"] for r in records] == ["none"] * 5
 
 
 def test_acceptance_per_test_of_the_intents_done_so_far(chain):

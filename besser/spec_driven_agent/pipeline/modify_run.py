@@ -32,6 +32,7 @@ from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, reg
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
+    UNRELATED,
     compare_with_base,
     model_change_from_dict,
 )
@@ -45,6 +46,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     ledger_issues,
     original_request,
     previous_run_verdicts,
+    SCOPE_AUTHORITY,
     source_hashes,
 )
 from besser.spec_driven_agent.planning.user_request import user_request
@@ -121,18 +123,116 @@ MODEL_SYNC_NOT_COVERED = ("associations", "new_enumerations", "changes_to_existi
 # The model-sync answer's lists, by the recipe key of the names each adds.
 _MODEL_SYNC_DELTAS = {"new_classes": "added_classes", "new_attributes": "added_attributes",
                       "new_literals": "added_literals"}
+# What ``model_sync.left_out`` keeps of an element's name (the LLM's text, unbounded) and of its type.
+_LEFT_OUT_CHARS = 120
+_LEFT_OUT_TYPE_CHARS = 80
+_METAMODEL_REFUSED = "the metamodel refused it"
+
+
+def _type_not_held(type_name) -> str:
+    """Why model sync leaves out an attribute typed ``type_name`` (``_sync_attribute_type`` gave None)."""
+    return f"its type {str(type_name)[:_LEFT_OUT_TYPE_CHARS]!r} is no primitive or enumeration"
 
 
 def model_sync_record(status: str, reason: str | None, added: dict[str, list[str]] | None = None,
                       **extra) -> dict:
     """The recipe's ``model_sync``. ``status``: ``synced``, ``skipped``, ``empty``, ``failed`` or
     ``not_applicable``; ``reason``: ``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
-    ``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced).
+    ``no_new_elements`` (the answer proposed nothing), ``all_left_out`` (it proposed only elements the
+    run left out), ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced).
     ``added`` holds the names added, by recipe key (``added_classes``: ``Class``,
-    ``added_attributes``: ``Class.attribute``, ``added_literals``: ``Enumeration.LITERAL``)."""
+    ``added_attributes``: ``Class.attribute``, ``added_literals``: ``Enumeration.LITERAL``).
+    Only when not empty, ``extra`` adds ``left_out`` (``{"element", "reason"}`` of each proposed
+    element the run did not add) and ``kept_from_earlier_runs`` (the names of the stored model the
+    request's model lacked and the run kept, see ``earlier_sync_elements``)."""
     return {"status": status, "reason": reason,
             **{key: list((added or {}).get(key) or []) for key in _MODEL_SYNC_DELTAS.values()},
             "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
+
+
+def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
+    """What ``stored`` has, ``model`` lacks and ``user_model`` lacks too, as a model-sync answer
+    (``new_classes``, ``new_attributes``, ``new_literals``) that adds it to ``model``.
+
+    ``stored`` is the model the stored generator output came from (the user's model plus what earlier
+    runs' model sync added); ``user_model`` is the seed recipe's ``model_summary`` of the model the user
+    sent, against which ``compare_with_base`` reads the user's change. An element of ``user_model`` that
+    ``model`` lacks was removed or renamed by the user, so it is never brought back. A class the user
+    renamed (``renames``: the change's ``(old, new)`` class renames) is matched by its new name.
+    A whole enumeration is never kept (model sync adds none), and no literal is when ``user_model`` (an
+    older recipe) lists no enumerations. Nothing is kept when ``model`` carries the editor id of an
+    element only an earlier sync added: the user loaded the synced model, so what of it ``model`` lacks
+    the user removed or renamed.
+    """
+    renames = dict(renames)
+    user_classes = {name.lower(): entry for name, entry in (user_model.get("classes") or {}).items()}
+    classes = {cls.name.lower(): cls for cls in model.get_classes()}
+    kept: dict[str, list] = {"new_classes": [], "new_attributes": [], "new_literals": []}
+    if _earlier_sync_ids(stored, user_model) & _element_ids(model):
+        logger.info("modify: the request's model holds elements of an earlier run's synced model; "
+                    "what of that model it lacks is the user's change, nothing is kept")
+        return kept
+
+    def spec(attribute) -> dict:
+        return {"name": attribute.name, "type": attribute.type.name}
+
+    for cls in sorted(stored.get_classes(), key=lambda c: c.name):
+        user = user_classes.get(cls.name.lower())
+        target = classes.get(renames.get(cls.name, cls.name).lower())
+        if target is None:
+            if user is None:
+                kept["new_classes"].append({"name": cls.name, "attributes": [
+                    spec(a) for a in sorted(cls.attributes, key=lambda a: a.name)]})
+            continue
+        had = {name.lower() for name in ((user or {}).get("attributes") or {})}
+        has = {a.name.lower() for a in target.attributes}
+        kept["new_attributes"] += [{"class": target.name, **spec(a)}
+                                   for a in sorted(cls.attributes, key=lambda a: a.name)
+                                   if a.name.lower() not in has | had]
+    if isinstance(user_model.get("enumerations"), dict):
+        user_enumerations = {name.lower(): entry for name, entry in user_model["enumerations"].items()}
+        enumerations = {e.name.lower(): e for e in model.get_enumerations()}
+        for enumeration in sorted(stored.get_enumerations(), key=lambda e: e.name):
+            target = enumerations.get(enumeration.name.lower())
+            if target is None:
+                continue
+            had = {str(name).lower() for name in
+                   (user_enumerations.get(enumeration.name.lower()) or {}).get("literals") or ()}
+            has = {lit.name.lower() for lit in target.literals}
+            literals = sorted(lit.name for lit in enumeration.literals if lit.name.lower() not in has | had)
+            if literals:
+                kept["new_literals"].append({"enumeration": target.name, "literals": literals})
+    return kept
+
+
+def _element_ids(model) -> set[str]:
+    """The editor ids of ``model``'s classes, attributes, enumerations and literals."""
+    elements = [*model.get_classes(), *model.get_enumerations()]
+    elements += [a for cls in model.get_classes() for a in cls.attributes]
+    elements += [lit for enumeration in model.get_enumerations() for lit in enumeration.literals]
+    return {element.id for element in elements if getattr(element, "id", None)}
+
+
+def _earlier_sync_ids(stored, user_model: dict) -> set[str]:
+    """The editor ids of the classes, attributes and literals of ``stored`` that ``user_model`` lacks
+    (what earlier runs' model sync added, see ``earlier_sync_elements``)."""
+    user_classes = {name.lower(): entry for name, entry in (user_model.get("classes") or {}).items()}
+    enumerations = user_model.get("enumerations")
+    user_enumerations = {name.lower(): entry for name, entry in
+                         (enumerations if isinstance(enumerations, dict) else {}).items()}
+    added = []
+    for cls in stored.get_classes():
+        user = user_classes.get(cls.name.lower())
+        if user is None:
+            added.append(cls)
+        had = {name.lower() for name in ((user or {}).get("attributes") or {})}
+        added += [a for a in cls.attributes if a.name.lower() not in had]
+    for enumeration in stored.get_enumerations():
+        user = user_enumerations.get(enumeration.name.lower())
+        if user is not None:
+            had = {str(name).lower() for name in user.get("literals") or ()}
+            added += [lit for lit in enumeration.literals if lit.name.lower() not in had]
+    return {element.id for element in added if getattr(element, "id", None)}
 
 
 def _rejects_forced_tool(error: Exception) -> bool:
@@ -265,6 +365,8 @@ class ModifyRunMixin:
                 "The base run's recipe records only class names (it predates "
                 "user_model): verdict %s, no model change list for this run",
                 self._model_change.verdict)
+        # Before the model sync, which may extend a class an earlier sync added.
+        self._keep_elements_of_earlier_runs()
 
         # -- Model-sync: derive + apply class-diagram deltas implied by the
         # instruction BEFORE building the inventory, so a genuinely new
@@ -275,6 +377,8 @@ class ModifyRunMixin:
         # change, no crash. Scoped to modify() only; run()/_run_phase1
         # never invoke it, so from-scratch output is byte-identical.
         self._derive_and_apply_model_deltas(instructions)
+        if self._kept_from_earlier_runs:
+            self._model_sync["kept_from_earlier_runs"] = self._kept_from_earlier_runs
         self._mark_rules_broken_by_model_change()
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
@@ -849,6 +953,10 @@ class ModifyRunMixin:
             return None
         instructions = recipe.get("instructions")
         self._previous_instructions = instructions if isinstance(instructions, str) else None
+        # A recipe written before the authority was recorded: its request is the authority.
+        authority = recipe.get(SCOPE_AUTHORITY)
+        self._previous_scope_authority = (authority if isinstance(authority, str) and authority.strip()
+                                          else self._previous_instructions)
         return verdicts or None
 
     def _seed_generator_files_from_recipe(self) -> None:
@@ -1043,6 +1151,8 @@ class ModifyRunMixin:
                 {**change.to_dict(), "base": change.base, "new": change.new} if change else None),
             # Model sync is an LLM call: its result is replayed, not asked again.
             "model_sync_deltas": self._model_sync_deltas,
+            # A resume has no stored model to read them from: regeneration replaced the store.
+            "kept_deltas": getattr(self, "_kept_deltas", None),
             "updated_project_export": self._updated_project_export,
             "model_sync_error": self._model_sync_error,
             "model_sync": self._model_sync,
@@ -1050,6 +1160,7 @@ class ModifyRunMixin:
             "regenerated_files": self._regenerated_files,
             "previous_verdicts": self._previous_verdicts,
             "previous_instructions": self._previous_instructions,
+            "previous_scope_authority": self._previous_scope_authority,
             "previous_ids": sorted(self._previous_ids),
             "follow_up_continues": self._follow_up_continues,
             "replaced_ids": sorted(self._replaced_ids),
@@ -1082,6 +1193,10 @@ class ModifyRunMixin:
         self._seed_dropped_rules = [
             i for i in state.get("seed_dropped_rules") or [] if isinstance(i, dict)]
         self._mark_rules_broken_by_model_change()
+        kept = state.get("kept_deltas")
+        if isinstance(kept, dict) and any(kept.values()) and self.domain_model is not None:
+            self._kept_deltas = kept  # before the sync's, which may extend a kept class
+            self._apply_model_deltas(kept)
         deltas = state.get("model_sync_deltas")
         if isinstance(state.get("model_sync_classes"), list):  # an older checkpoint: classes only
             deltas = {"new_classes": state["model_sync_classes"]}
@@ -1102,6 +1217,8 @@ class ModifyRunMixin:
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         previous = state.get("previous_instructions")
         self._previous_instructions = previous if isinstance(previous, str) else None
+        authority = state.get("previous_scope_authority")  # absent from an older checkpoint
+        self._previous_scope_authority = authority if isinstance(authority, str) else self._previous_instructions
         self._previous_ids = {rid for rid in state.get("previous_ids") or [] if type(rid) is int}
         self._follow_up_continues = state.get("follow_up_continues") is True
         self._replaced_ids = {rid for rid in state.get("replaced_ids") or [] if type(rid) is int}
@@ -1288,21 +1405,87 @@ class ModifyRunMixin:
                                 "on the delivered tree")
         return None
 
-    @staticmethod
-    def _refuses_model_name(name, element: str) -> bool:
-        """Whether model sync leaves out ``name``, the LLM's name for a new ``element`` (see
-        ``model_names``); a refusal is a warning in the server log."""
+    def _leave_out(self, element, reason: str) -> None:
+        """Leave a proposed element out of model sync: a warning in the server log and an entry of
+        ``model_sync.left_out`` (``_apply_model_deltas`` starts the list)."""
+        element = str(element)[:_LEFT_OUT_CHARS]
+        logger.warning("modify: model sync left out %s: %s", element, reason)
+        left_out = getattr(self, "_model_sync_left_out", None)
+        if left_out is not None:
+            left_out.append({"element": element, "reason": reason})
+
+    def _refuses_model_name(self, name, owner: str = "") -> bool:
+        """Whether model sync leaves out ``name``, the LLM's name for a new class (no ``owner``) or a new
+        attribute or literal of ``owner`` (see ``model_names``)."""
         reason = model_name_refusal(name)
         if reason:
-            logger.warning("modify: model sync left out the %s %.80r: %s", element, name, reason)
+            self._leave_out(f"{owner}.{name}" if owner else name, reason)
         return reason is not None
 
-    def _resolve_primitive_type(self, type_str):
-        """Map an LLM-supplied type string to a ``PrimitiveDataType``."""
-        from besser.BUML.metamodel.structural import PrimitiveDataType
+    def _sync_attribute_type(self, type_name):
+        """The type of an attribute model sync adds, typed ``type_name``: a primitive or an enumeration of
+        the model. None for any other type (a class, ``list[str]``, ``Optional[str]``), never a ``str``."""
+        from besser.BUML.metamodel.structural import Enumeration, PrimitiveDataType
 
-        key = type_str.strip().lower() if isinstance(type_str, str) else ""
-        return PrimitiveDataType(self._PRIMITIVE_TYPE_ALIASES.get(key, "str"))
+        type_name = type_name if isinstance(type_name, str) else ""
+        named = self.domain_model.get_type_by_name(type_name)
+        if isinstance(named, Enumeration):
+            return named
+        primitive = self._PRIMITIVE_TYPE_ALIASES.get(type_name.strip().lower())
+        return PrimitiveDataType(primitive) if primitive else None
+
+    def _keep_elements_of_earlier_runs(self) -> None:
+        """Keep in this run's model what earlier runs' model sync added and the request's model lacks.
+
+        An editor user who did not load a run's synced model sends their own diagram again, while the
+        stored generator output came from the synced one: regeneration read the synced classes,
+        attributes and literals as deleted, stripped their routers from main_api.py, API.md and
+        api_contract.json and reported the files edited for them as conflicts (CRM chain s34, i03). An
+        element of the seed recipe's ``user_model`` that the request lacks is the user's deletion and
+        stays deleted (``earlier_sync_elements``). Needs the stored model and a full ``user_model``: an
+        older recipe does not tell the user's elements from model sync's. A model unrelated to the
+        stored one (another app) keeps nothing. The kept elements reach the
+        regeneration, the drift check, the push export and the model stored with the new output.
+        """
+        self._kept_from_earlier_runs: list[str] = []
+        change = getattr(self, "_model_change", None)
+        stored = self._previous_domain_model
+        if (stored is None or self.domain_model is None or change is None or change.basis != FULL_MODEL
+                or change.verdict == UNRELATED):  # another app's model starts over
+            return
+        kept = earlier_sync_elements(stored, self.domain_model, change.base, change.class_renames)
+        if not any(kept.values()):
+            return
+        added = self._apply_model_deltas(kept)
+        self._kept_from_earlier_runs = [name for names in added.values() for name in names]
+        if not self._kept_from_earlier_runs:
+            return
+        self._kept_deltas = kept
+        logger.info("modify: kept what earlier runs' model sync added and the request's model lacks: %s",
+                    ", ".join(self._kept_from_earlier_runs))
+        self._export_updated_model()
+
+    def _export_updated_model(self) -> bool:
+        """Re-serialise the (mutated) model into ``_updated_project_export``, from which the push writes
+        ``buml/`` and the runner stores the model of the generator output; False when that fails (both
+        fall back to the request's export)."""
+        try:
+            from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
+                class_buml_to_json,
+            )
+
+            updated_class_json = class_buml_to_json(self.domain_model)
+            self._updated_project_export = self._build_updated_project_export(
+                updated_class_json
+            )
+        except Exception:
+            logger.warning(
+                "modify: failed to serialise updated model; the push will "
+                "fall back to the request's projectExport", exc_info=True,
+            )
+            self._updated_project_export = None
+            return False
+        return True
 
     def _derive_and_apply_model_deltas(self, instructions: str) -> None:
         """MODIFY-only: sync the domain model with the modification intent.
@@ -1359,11 +1542,13 @@ class ModifyRunMixin:
             self._model_sync = model_sync_record("failed", "no_answer")
             return
         added_names = self._apply_model_deltas(deltas)
+        left_out = {"left_out": self._model_sync_left_out} if self._model_sync_left_out else {}
         if not any(added_names.values()):
-            self._model_sync = model_sync_record("empty", "no_new_elements")
+            self._model_sync = model_sync_record(
+                "empty", "all_left_out" if left_out else "no_new_elements", **left_out)
             return
         self._model_sync_deltas = deltas
-        self._model_sync = model_sync_record("synced", None, added_names)
+        self._model_sync = model_sync_record("synced", None, added_names, **left_out)
 
         logger.info("modify: model-sync added %s", "; ".join(
             f"{key}: {', '.join(names)}" for key, names in added_names.items() if names))
@@ -1372,22 +1557,8 @@ class ModifyRunMixin:
         # original project export for the push path. A failure here still
         # leaves the domain-model mutation in place (it already improved
         # Phase 2's inventory) — only the push export falls back.
-        try:
-            from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
-                class_buml_to_json,
-            )
-
-            updated_class_json = class_buml_to_json(self.domain_model)
-            self._updated_project_export = self._build_updated_project_export(
-                updated_class_json
-            )
-        except Exception:
-            logger.warning(
-                "modify: failed to serialise updated model; the push will "
-                "fall back to the request's projectExport", exc_info=True,
-            )
-            self._updated_project_export = None
-            self._model_sync = model_sync_record("failed", "serialise_failed", added_names)
+        if not self._export_updated_model():
+            self._model_sync = model_sync_record("failed", "serialise_failed", added_names, **left_out)
 
     def _request_model_deltas(self, instructions: str) -> dict | None:
         """Structured LLM call returning the model elements the edit adds.
@@ -1530,8 +1701,9 @@ class ModifyRunMixin:
         Returns the number of classes actually added. Duplicates (name
         collides with an existing type, ignoring case: the generated app
         names tables, routes and files by the lower-cased name) and names
-        ``model_names`` refuses are skipped with a warning; the model set setter also raises on
-        duplicates, which the per-class try/except absorbs.
+        ``model_names`` refuses are left out (``_leave_out``), as is an attribute whose type is no
+        primitive or enumeration of the model (``_sync_attribute_type``); the model set setter also
+        raises on duplicates, which the per-class try/except absorbs.
         """
         from besser.BUML.metamodel.structural import Class, Property
 
@@ -1542,11 +1714,10 @@ class ModifyRunMixin:
             if not isinstance(spec, dict):
                 continue
             name = spec.get("name")
-            if self._refuses_model_name(name, "class"):
+            if self._refuses_model_name(name):
                 continue
             if name.lower() in existing_type_names:
-                logger.warning("modify: model sync left out the class %s: the model already has a type of "
-                               "that name", name)
+                self._leave_out(name, "the model already has a type of that name")
                 continue
             try:
                 new_cls = Class(name=name)
@@ -1554,21 +1725,26 @@ class ModifyRunMixin:
                     if not isinstance(attr, dict):
                         continue
                     attr_name = attr.get("name")
-                    if self._refuses_model_name(attr_name, f"attribute of {name}"):
+                    if self._refuses_model_name(attr_name, name):
                         continue
-                    prop_type = self._resolve_primitive_type(attr.get("type"))
+                    prop_type = self._sync_attribute_type(attr.get("type"))
+                    if prop_type is None:
+                        self._leave_out(f"{name}.{attr_name}", _type_not_held(attr.get("type")))
+                        continue
                     try:
                         new_cls.add_attribute(
                             Property(name=attr_name, type=prop_type)
                         )
                     except Exception:
                         # Duplicate attribute name, etc. — skip that attr.
+                        self._leave_out(f"{name}.{attr_name}", _METAMODEL_REFUSED)
                         continue
                 self.domain_model.add_type(new_cls)
             except Exception:
                 logger.debug(
                     "modify: skipped invalid model delta %r", name, exc_info=True,
                 )
+                self._leave_out(name, _METAMODEL_REFUSED)
                 continue
             existing_type_names.add(name.lower())
             added += 1
@@ -1576,7 +1752,9 @@ class ModifyRunMixin:
 
     def _apply_model_deltas(self, deltas: dict) -> dict[str, list[str]]:
         """Apply a model-sync answer to ``self.domain_model`` in place; the names added, by the
-        recipe key of ``model_sync``. Classes go first, so an attribute may name a new class."""
+        recipe key of ``model_sync``. Classes go first, so an attribute may name a new class. What it
+        leaves out is in ``self._model_sync_left_out``."""
+        self._model_sync_left_out: list[dict] = []
         before = {c.name for c in self.domain_model.get_classes()}
         self._apply_new_classes(deltas.get("new_classes") or [])
         return {
@@ -1590,8 +1768,9 @@ class ModifyRunMixin:
         added. One naming no class, a name ``model_names`` refuses, ``id`` (the generated primary key) or a
         name that the class, a parent or a child already holds as an attribute or an association end,
         ignoring case (one table, one column), is skipped. ``type`` names a primitive or an enumeration;
-        any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``."""
-        from besser.BUML.metamodel.structural import Enumeration, PrimitiveDataType, Property
+        any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``.
+        Each skipped one is left out (``_leave_out``)."""
+        from besser.BUML.metamodel.structural import Property
 
         added = []
         for spec in specs:
@@ -1599,34 +1778,34 @@ class ModifyRunMixin:
                 continue
             cls = self.domain_model.get_class_by_name(spec.get("class"))
             name = spec.get("name")
-            if cls is None or self._refuses_model_name(name, f"attribute of {cls.name}"):
+            if cls is None:
+                self._leave_out(f"{spec.get('class')}.{name}", "the model has no such class")
+                continue
+            if self._refuses_model_name(name, cls.name):
                 continue
             related = {cls} | cls.all_parents() | cls.all_specializations()
             taken = {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
             if name.lower() in taken:
-                logger.warning("modify: model sync left out %s.%s: the generated id, the class, a parent or "
-                               "a child already holds that name", cls.name, name)
+                self._leave_out(f"{cls.name}.{name}",
+                                "the generated id, the class, a parent or a child already holds that name")
                 continue
-            type_name = spec.get("type") if isinstance(spec.get("type"), str) else ""
-            named = self.domain_model.get_type_by_name(type_name)
-            primitive = self._PRIMITIVE_TYPE_ALIASES.get(type_name.strip().lower())
-            if not isinstance(named, Enumeration) and primitive is None:
-                logger.warning("modify: model sync left out %s.%s: its type %r is no primitive or enumeration",
-                               cls.name, name, type_name)
+            prop_type = self._sync_attribute_type(spec.get("type"))
+            if prop_type is None:
+                self._leave_out(f"{cls.name}.{name}", _type_not_held(spec.get("type")))
                 continue
-            prop_type = named if isinstance(named, Enumeration) else PrimitiveDataType(primitive)
             try:
                 cls.add_attribute(Property(name=name, type=prop_type))
             except Exception:
                 logger.debug("modify: skipped invalid model delta %s.%r", cls.name, name, exc_info=True)
+                self._leave_out(f"{cls.name}.{name}", _METAMODEL_REFUSED)
                 continue
             added.append(f"{cls.name}.{name}")
         return added
 
     def _apply_new_literals(self, specs: list) -> list[str]:
         """Add each ``{"enumeration", "literals"}`` to its existing enumeration;
-        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case) or a name
-        ``model_names`` refuses is skipped."""
+        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case), one of no
+        enumeration of the model or a name ``model_names`` refuses is left out (``_leave_out``)."""
         from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
 
         added = []
@@ -1635,15 +1814,20 @@ class ModifyRunMixin:
                 continue
             enumeration = self.domain_model.get_type_by_name(spec.get("enumeration"))
             if not isinstance(enumeration, Enumeration):
+                for name in spec["literals"]:
+                    self._leave_out(f"{spec.get('enumeration')}.{name}", "the model has no such enumeration")
                 continue
             for name in spec["literals"]:
-                if (self._refuses_model_name(name, f"literal of {enumeration.name}")
-                        or name.lower() in {lit.name.lower() for lit in enumeration.literals}):
+                if self._refuses_model_name(name, enumeration.name):
+                    continue
+                if name.lower() in {lit.name.lower() for lit in enumeration.literals}:
+                    self._leave_out(f"{enumeration.name}.{name}", "the enumeration already has that literal")
                     continue
                 try:
                     enumeration.add_literal(EnumerationLiteral(name=name))
                 except Exception:
                     logger.debug("modify: skipped invalid literal %s.%r", enumeration.name, name, exc_info=True)
+                    self._leave_out(f"{enumeration.name}.{name}", _METAMODEL_REFUSED)
                     continue
                 added.append(f"{enumeration.name}.{name}")
         return added

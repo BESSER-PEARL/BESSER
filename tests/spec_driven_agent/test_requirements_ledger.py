@@ -1052,6 +1052,47 @@ class TestTheDigestIsNotPythonOnly:
         assert "truncated" in digest or "omitted" in digest
 
 
+class TestLaunchScriptsAreJudgedSource:
+    """s34 CRM chain 1, R1/R4 ("Backend started by ./run_backend.sh ... on port 8000"): the script
+    was on disk in every run, but ``.sh`` was no judged source, so the digest never showed it, a
+    focus path to it resolved to nothing and its line could not be cited. Unverified from the
+    create run on, then still open in every later run."""
+
+    PORT_LINE = "exec python -m uvicorn main_api:app --host 0.0.0.0 --port 8000"
+
+    def _app(self, root):
+        (root / "run_backend.sh").write_text(
+            f"#!/usr/bin/env bash\n# exec python -m uvicorn main_api:app --port 9000\ncd backend\n{self.PORT_LINE}\n",
+            encoding="utf-8")
+        (root / "backend").mkdir()
+        (root / "backend" / "main_api.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n",
+                                                      encoding="utf-8")
+
+    def _verdict(self, line):
+        return {"id": 1, "text": "Backend started by ./run_backend.sh at the workspace root, listening on port 8000",
+                "kind": "configuration", "status": "implemented", "note": "",
+                "evidence": [{"path": "run_backend.sh", "line": line}]}
+
+    def test_a_launch_script_line_verifies_a_launch_requirement(self, tmp_path):
+        self._app(tmp_path)
+
+        assert "run_backend.sh" in ledger.build_app_digest(str(tmp_path))
+        assert ledger.resolved_focus_paths(ledger._source_files(str(tmp_path)), ["run_backend.sh"]) == [
+            "run_backend.sh"]
+        [checked] = ledger.verify_evidence([self._verdict(self.PORT_LINE)], str(tmp_path))
+        assert checked["status"] == "implemented", checked["note"]
+
+    def test_a_shell_comment_is_not_an_implementation(self, tmp_path):
+        self._app(tmp_path)
+
+        [checked] = ledger.verify_evidence(
+            [self._verdict("# exec python -m uvicorn main_api:app --port 9000")], str(tmp_path))
+
+        assert checked["status"] != "implemented"
+        # Read as a shell comment, not by the ``//`` rule of the C-like languages.
+        assert "is a comment" in checked["note"], checked["note"]
+
+
 # ------------------------------------------------------ stringified arrays
 
 # Sonnet 5: 16 of 30 fresh forced calls sent the array as

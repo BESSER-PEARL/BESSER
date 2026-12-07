@@ -84,6 +84,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     INSTRUCTION_KIND,
     NOT_PROVABLE,
     RETIRED_IN_RUN,
+    SCOPE_AUTHORITY,
     render_counterexample,
     render_evidence,
 )
@@ -1060,8 +1061,10 @@ def _recipe_ledgers(workspace: str) -> tuple[Any, Optional[dict]]:
     if not isinstance(recipe, dict):
         return None, None
     carried = recipe.get(CARRIED_REQUIREMENTS)
+    authority = recipe.get(SCOPE_AUTHORITY)  # absent from a recipe written before it was recorded
     return recipe.get("open_items"), carried if isinstance(carried, dict) else {
-        "instructions": recipe.get("instructions"), "requirements": recipe.get("requirements")}
+        "instructions": recipe.get("instructions"), "requirements": recipe.get("requirements"),
+        **({SCOPE_AUTHORITY: authority} if isinstance(authority, str) else {})}
 
 
 def _unlisted_blockers(recipe: dict) -> list[VerificationItem]:

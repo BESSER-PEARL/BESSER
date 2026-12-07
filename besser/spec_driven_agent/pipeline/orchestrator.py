@@ -629,6 +629,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # (requirements_ledger.previous_run_verdicts); None in a create run.
         self._previous_verdicts: list[dict] | None = None
         self._previous_instructions: str | None = None  # the previous run's request, from its recipe
+        # The previous run's judge scope authority (its recipe's, else its request): _judge_scope_authority.
+        self._previous_scope_authority: str | None = None
         # Ids of the previous run's requirements this run still holds, and whether the
         # newest messages only ask to retry or finish earlier work (then those are in scope).
         self._previous_ids: set[int] = set()
@@ -5206,7 +5208,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if not requirements:
             return []
         digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
-            self.output_dir, requirements, self.client, original_spec=self._instructions,
+            self.output_dir, requirements, self.client, original_spec=self._judge_scope_authority(),
             stylesheets=_requirements_ledger.shows_stylesheets(requirements))
         cache_key = self._requirement_cache_key(requirements)
         imports = self._import_index(cache_key)
@@ -5247,7 +5249,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"checking {counted(len(to_judge), 'requirement')} against the code")
             with self._traced_llm_call("requirements_judge") as call:
                 verdicts = _requirements_ledger.judge_coverage(
-                    to_judge, digest, self.client, original_spec=self._instructions,
+                    to_judge, digest, self.client, original_spec=self._judge_scope_authority(),
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
@@ -5307,10 +5309,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                                   self._seed_source_hashes),
             self._ui_in_scope())
         if self._previous_verdicts:
+            previous = [item for item in self._previous_verdicts if item["id"] in self._previous_ids]
+            # A requirement the judge skipped is not a new warning while the files it cited are unchanged
+            # (unless a new message changed it).
             self._requirement_verdicts = _requirements_ledger.mark_inherited(
-                self._requirement_verdicts,
-                [item for item in self._previous_verdicts if item["id"] in self._previous_ids],
-                inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
+                _requirements_ledger.keep_unanswered_implemented(
+                    self._requirement_verdicts, [item for item in previous if item["id"] not in self._replaced_ids],
+                    self.output_dir),
+                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)
@@ -5396,13 +5402,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             previous = [{**checked[rid], **({_requirements_ledger.ATTEMPT_OBSERVED: observed} if observed else {})}
                         for rid in focus]
             focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
-                self.output_dir, to_rejudge, self.client, original_spec=self._instructions,
+                self.output_dir, to_rejudge, self.client, original_spec=self._judge_scope_authority(),
                 previous_verdicts=previous, focus_paths=focus_paths)
             self._report_round_step(
                 f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
             with self._traced_llm_call("requirements_rejudge") as call:
                 repair = _requirements_ledger.judge_coverage(
-                    to_rejudge, focused_digest, self.client, original_spec=self._instructions,
+                    to_rejudge, focused_digest, self.client, original_spec=self._judge_scope_authority(),
                     previous_verdicts=previous, can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
                 )
@@ -5422,7 +5428,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 base = {key: value for key, value in first[rid].items()
                         if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS, _requirements_ledger.EVIDENCE_UNLOCATED,
                                        _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
-                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE)}
+                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE,
+                                       _requirements_ledger.NO_VERDICT)}
+                if checked[rid].get(_requirements_ledger.NO_VERDICT) and item.get(_requirements_ledger.NO_VERDICT):
+                    base[_requirements_ledger.NO_VERDICT] = True  # no judge has answered it this run
                 cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
                 # Its own "implemented" is kept and re-checked, so the reason is about its citation.
                 # Its missing or partial settles a refuted citation, whose file it was shown whole;
@@ -5698,6 +5707,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._requirement_verdicts = [item for item in self._previous_verdicts or []
                                       if item["status"] == "implemented"]
         self._requirement_verdicts_scope = self._requirement_scope(requirements)
+
+    def _judge_scope_authority(self) -> str:
+        """The request the judge treats as its scope authority. In a modify run that carries the
+        previous ledger, a follow-up message sent alone extends the previous run's authority
+        (``judge_scope_authority``); the editor's composed request, and every other run, is its own."""
+        if not self._previous_verdicts:
+            return self._instructions
+        return _requirements_ledger.judge_scope_authority(self._instructions, self._previous_scope_authority)
 
     def _requirement_scope(self, requirements: list[dict]) -> str:
         """What a set of verdicts answered: the requirements and the request."""
@@ -7314,6 +7331,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         from besser.spec_driven_agent.state.checkpoint import api_scenario_snapshot
         recipe = {
             "instructions": instructions,
+            # What this run's ledger answers, whole: the next run's judge extends it when sent a message alone.
+            _requirements_ledger.SCOPE_AUTHORITY: _requirements_ledger.original_request(self._judge_scope_authority()),
             "history": history,
             # The run that wrote these fields; a run that fails before writing its own ships this file.
             "record_run_id": self.run_id,

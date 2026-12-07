@@ -376,12 +376,25 @@ with its literals, and tells the model that a concept the class diagram already
 holds, as a class, an attribute or an enumeration, is not new. Every recipe says how it went, in ``model_sync``: ``status``
 (``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
 ``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
-``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed``;
+``no_new_elements`` (the answer proposed nothing), ``all_left_out`` (it proposed only
+elements the run left out), ``no_answer``, ``llm_error`` or ``serialise_failed``;
 ``null`` when synced), ``added_classes``, ``added_attributes`` (``Class.attribute``)
 and ``added_literals`` (``Enumeration.LITERAL``), ``not_covered`` (what model sync
 never changes: ``associations``, ``new_enumerations``,
 ``changes_to_existing_elements``, ``gui`` and ``other_diagrams``) and, on
-``llm_error``, the ``error_code`` above. A failure and the elements added are also
+``llm_error``, the ``error_code`` above. When the answer proposed elements the run
+left out, ``left_out`` lists each as ``{"element", "reason"}``.
+
+A user who did not load an earlier run's synced model sends a diagram without what
+that sync added, while the generator output stored with the app came from the synced
+model. A modify run keeps in its model every class, attribute and literal of that
+stored model which the request's diagram lacks and which the user never had (the base
+run's ``user_model``), so regeneration does not delete their generated code; the
+recipe lists them in ``model_sync.kept_from_earlier_runs``, and the pushed ``buml/``
+folder and the offered ``updatedModel`` carry them. An element of ``user_model`` that
+the request lacks is the user's deletion and stays deleted, and nothing is kept when the
+request's diagram holds an element of the synced model (the user loaded it, so what it
+lacks the user removed or renamed). A failure and the elements added are also
 a line of the *This run* section of ``BESSER_GENERATION.md``, and the elements a
 synced run added are listed in the ``done`` event's ``modelChanges`` (see
 :doc:`api`). The synced model itself is kept with the run's download: the

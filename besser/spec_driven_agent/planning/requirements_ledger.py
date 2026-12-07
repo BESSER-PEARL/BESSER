@@ -48,7 +48,11 @@ from besser.spec_driven_agent.planning.requested_routes import _VERBS as _ROUTE_
 from besser.spec_driven_agent.planning.requested_routes import _WITH_METHOD_RE as _METHOD_AND_PATH_RE
 from besser.spec_driven_agent.planning.requested_routes import _literal as _route_literal
 from besser.spec_driven_agent.planning.requested_routes import _methods as _route_methods
-from besser.spec_driven_agent.planning.specification import MAX_REQUIREMENTS, validate_specification
+from besser.spec_driven_agent.planning.specification import (
+    MAX_REQUIREMENTS,
+    MAX_SPECIFICATION_CHARS,
+    validate_specification,
+)
 from besser.spec_driven_agent.planning.target import ENTITY_CRUD_KIND
 from besser.spec_driven_agent.providers.tool_input import coerce_to_schema
 from besser.spec_driven_agent.state.agent_trace import matching_lines
@@ -524,6 +528,8 @@ _SOURCE_SUFFIXES = frozenset({
     ".razor", ".cshtml", ".erb", ".blade.php",
     # native UI markup that holds a desktop app's controls: WPF/WinUI, Avalonia, Qt
     ".xaml", ".axaml", ".qml",
+    # launch scripts (run_backend.sh): a request names how the app starts and on which port
+    ".sh",
 })
 # Judged and citable, but in the whole-app digest only for an appearance requirement
 # (``shows_stylesheets``); otherwise listed as omitted, so a verdict naming one gets them shown.
@@ -1059,6 +1065,51 @@ def later_messages(instructions: str) -> list[str]:
         head, sep, rest = part.strip().partition("\n\n")
         messages.append((rest if sep and head.startswith("This later request takes precedence") else part).strip())
     return messages
+
+
+# The recipe key of the judge's scope authority: the conversation a run's ledger answers, recorded
+# whole because the recipe's history keeps only the head of each request.
+SCOPE_AUTHORITY = "scope_authority"
+_LATER_REQUEST_PRECEDENCE = "This later request takes precedence where it changes earlier requirements."
+# A composed authority is held to one request's size; the oldest later messages leave it first.
+_MAX_SCOPE_AUTHORITY_CHARS = MAX_SPECIFICATION_CHARS
+
+
+def judge_scope_authority(instructions: str, previous_authority: str | None) -> str:
+    """The judge's scope authority for a run that carries the previous run's ledger.
+
+    A request whose first message is the previous authority's (the editor sends the
+    conversation, original request then later ones) is its own authority, as before.
+    Any other request (a follow-up message sent alone) answers only for its own text,
+    while the carried requirements came from the previous authority: it is that
+    authority with this request's messages appended as later requests, in the
+    editor's shape, a message equal to the one before it not added again.
+
+    Bounded by ``_MAX_SCOPE_AUTHORITY_CHARS``: the oldest later messages are left out
+    first (logged); the first message and the newest one are always kept.
+    """
+    if not previous_authority or not _first_message(previous_authority):
+        return instructions
+    first = _first_message(previous_authority)
+    if _first_message(instructions) == first:
+        return instructions
+    later = later_messages(previous_authority)
+    for message in (_first_message(instructions), *later_messages(instructions)):
+        if message and message != (later[-1] if later else first):
+            later.append(message)
+
+    def composed(messages: list[str]) -> str:
+        return "\n\n".join([first, *(f"{LATER_REQUEST_MARKER}\n\n{_LATER_REQUEST_PRECEDENCE}\n\n{message}"
+                                     for message in messages)])
+
+    kept = list(later)
+    while len(kept) > 1 and len(composed(kept)) > _MAX_SCOPE_AUTHORITY_CHARS:
+        kept.pop(0)
+    if len(kept) < len(later):
+        logger.warning("Requirements ledger: the judge's scope authority leaves out the %d oldest later "
+                       "request(s) to stay within %d characters", len(later) - len(kept),
+                       _MAX_SCOPE_AUTHORITY_CHARS)
+    return composed(kept)
 
 
 def extract_follow_up(previous: list[dict], instructions: str, previous_instructions: str | None,
@@ -1971,7 +2022,7 @@ def judge_coverage(requirements: list[dict], digest: str | None, llm_client, *,
             continue
         verdicts.setdefault(rid, {
             **_verdict_identity(rid, req),
-            "status": "unverified", "evidence": "", "note": "no verdict returned",
+            "status": "unverified", "evidence": "", "note": NO_VERDICT_NOTE, NO_VERDICT: True,
         })
     return [verdicts[rid] for rid in sorted(verdicts)]
 
@@ -2093,7 +2144,7 @@ def _comment_only_lines(source: str, suffix: str) -> set[int]:
     if suffix in (".js", ".jsx", ".tsx"):
         source = _blank_jsx_comment_braces(source)
     lines = source.splitlines()
-    if suffix == ".py":
+    if suffix in (".py", ".sh"):
         return {i for i, line in enumerate(lines, 1) if line.lstrip().startswith("#")}
     line_comment = "--" if suffix == ".sql" else "//"
     tokens = re.compile(
@@ -3353,6 +3404,12 @@ def source_hashes(output_dir: str) -> dict[str, str]:
     return {rel: cited_file_hash(full) for rel, full in _source_files(output_dir).items()}
 
 
+# judge_coverage's note on a requirement the judge skipped (the focused re-judge prefixes "<where>: ").
+NO_VERDICT_NOTE = "no verdict returned"
+# Set on judge_coverage's padding, and kept by the focused re-judge only when it skipped one the first
+# judge skipped too: no judge answered it this run (``keep_unanswered_implemented``). The note alone
+# cannot tell: a re-judge that skips a first partial or unverified writes the same note.
+NO_VERDICT = "no_verdict_returned"
 # Set on a modify run's verdict that is unmet now and was unmet when the previous run ended:
 # reported as still open, not a blocker of this run.
 INHERITED = "open_since_previous_run"
@@ -3473,6 +3530,37 @@ def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool 
             verdict = {**verdict, INHERITED: True}
         marked.append(verdict)
     return marked
+
+
+def _unanswered(verdict: dict) -> bool:
+    """judge_coverage's padding for a requirement no judge answered this run (:data:`NO_VERDICT`):
+    unverified, nothing cited, no counterexample and no refuted citation."""
+    return (verdict.get(NO_VERDICT) is True and verdict.get("status") == "unverified"
+            and not render_evidence(verdict.get("evidence")).strip(": ")
+            and not verdict.get(COUNTEREXAMPLE) and not verdict.get(EVIDENCE_REFUTED))
+
+
+def keep_unanswered_implemented(verdicts: list[dict], previous: list[dict], output_dir: str) -> list[dict]:
+    """``verdicts`` with each one the judge did not return (:func:`_unanswered`) replaced by the
+    ``previous`` verdict (by id) when that was implemented, with recorded citation hashes, and
+    every file it cited is byte-identical now: no answer is no evidence it stopped working, and
+    a warning for it would be carried into the next run. Any answer the judge gave stands."""
+    before = {item["id"]: item for item in previous
+              if item.get("status") == "implemented" and item.get("cited_file_hashes")}
+    kept = []
+    for verdict in verdicts:
+        earlier = before.get(verdict["id"])
+        if earlier and _unanswered(verdict) and all(
+                digest and cited_file_hash(os.path.join(output_dir, rel)) == digest
+                for rel, digest in earlier["cited_file_hashes"].items()):
+            verdict = {**{key: value for key, value in verdict.items() if key != NO_VERDICT},
+                       "status": "implemented", "evidence": earlier.get("evidence", ""),
+                       **{key: earlier[key] for key in VERDICT_FINGERPRINT_KEYS if key in earlier},
+                       "note": " ".join(f"{earlier.get('note') or ''} The judge returned no verdict this run; "
+                                        "the files it cites are unchanged, so the previous run's verdict "
+                                        "is kept.".split())}
+        kept.append(verdict)
+    return kept
 
 
 def settle_uncitable(verdicts: list[dict], output_dir: str, imports: ImportIndex | None,

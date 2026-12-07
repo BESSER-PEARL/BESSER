@@ -3376,8 +3376,7 @@ class ToolExecutor:
                     "succeed. Do not send it again. " + _ANCHOR_ADVICE
                 ),
             }
-        elif indent_shifted:
-            raw = content.find(old_text)
+        elif indent_shifted and (raw := content.find(old_text)) >= 0:
             quoted = len(old_text) - len(old_text.lstrip(" \t"))
             in_file = raw - (content.rfind("\n", 0, raw) + 1) + quoted
             err = {
@@ -3674,18 +3673,28 @@ class ToolExecutor:
                 misses = self._failed_modifies.get(rel_path, 0) + 1
                 self._failed_modifies[rel_path] = misses
                 self._note_rejection(rel_path, rej_old, "")
-                resent = self._last_missed_old_text.get(rel_path) == old_text
-                self._last_missed_old_text[rel_path] = old_text
+                resent = self._last_missed_old_text.get(rel_path) == outcome.matched_old_text
+                self._last_missed_old_text[rel_path] = outcome.matched_old_text
                 # Compute recovery hints against the untouched on-disk content so any
-                # issued read_id matches what is actually on disk.
+                # issued read_id matches what is actually on disk. When prior hunks
+                # mutated buf, recompute completed_spans/indent_shifted against content
+                # so offsets never misalign with the untouched file.
+                disk_completed = (
+                    outcome.completed_spans if buf == content
+                    else anchored_occurrences(content, new_text)
+                )
+                disk_indent_shifted = outcome.indent_shifted if buf == content else (
+                    outcome.matched_old_text in content
+                    and not anchored_occurrences(content, outcome.matched_old_text)
+                )
                 err = self._build_modify_miss_error(
                     args_path=args["path"],
                     rel_path=rel_path,
                     path=path,
                     content=content,
                     old_text=outcome.matched_old_text,
-                    completed=outcome.completed_spans,
-                    indent_shifted=outcome.indent_shifted,
+                    completed=disk_completed,
+                    indent_shifted=disk_indent_shifted,
                     misses=misses,
                     resent=resent,
                     hunk_prefix=hunk_prefix,

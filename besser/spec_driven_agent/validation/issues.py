@@ -189,6 +189,7 @@ HIDDEN_BY = (
     ("verification setup: tsc [", "toolchain"),
     ("verification setup: frontend build [", "toolchain"),
     ("validation unverified: tsc [", "toolchain"),
+    ("validation unverified: go [", "toolchain"),
     ("validation unverified: frontend build [", "toolchain"),
     ("tsc [", "build"),
     ("syntax error in ", "file"),

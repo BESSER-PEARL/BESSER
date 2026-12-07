@@ -89,7 +89,12 @@ def owner_record_path(run_id: str) -> Optional[str]:
     """``besser_llm_<run id>.owner`` in the run workspace root; None for anything but a run id."""
     if not isinstance(run_id, str) or _RUN_ID_RE.fullmatch(run_id) is None:
         return None
-    return os.path.join(_run_workspace_root(), f"{LLM_TEMP_DIR_PREFIX}{run_id}{_OWNER_SUFFIX}")
+    root = os.path.abspath(_run_workspace_root())
+    path = os.path.normpath(os.path.join(root, f"{LLM_TEMP_DIR_PREFIX}{run_id}{_OWNER_SUFFIX}"))
+    # A run id cannot leave the root; the check is in the form static analysis follows (CodeQL py/path-injection).
+    if not path.startswith(os.path.join(root, "")):
+        return None
+    return path
 
 
 def record_owner(run_id: str, principal: Optional[str]) -> None:

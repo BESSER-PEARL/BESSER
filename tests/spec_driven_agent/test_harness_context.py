@@ -115,6 +115,38 @@ def _served_window_run(workspace, monkeypatch, *, model_id: str, window: int, do
     return orch, agent, log
 
 
+_DEVSTRAL_120_RUN: list = []
+
+
+@pytest.fixture
+def devstral_120_run(tmp_path_factory, monkeypatch, _network_guard):
+    """The 120-class run on devstral (32,000 served) that three tests below read.
+
+    Validating a 120-class scaffold is most of this module's time and none of the three
+    changes the run, so it runs once per process. ``systems`` holds every system prompt
+    ``_send_fitted`` was given. The run is made inside the first test that asks for it,
+    under the directory's autouse guards like any test's own run (a module-scoped fixture
+    would run outside them), and a connection the network guard refused during it fails
+    every test that reads the run, not only the first.
+    """
+    if _DEVSTRAL_120_RUN:
+        _network_guard.extend(_DEVSTRAL_120_RUN[0].refused)
+        return _DEVSTRAL_120_RUN[0]
+    systems: list[str] = []
+    send_fitted = LLMOrchestrator._send_fitted
+
+    def spy(self, system, *args, **kwargs):
+        systems.append(system)
+        return send_fitted(self, system, *args, **kwargs)
+
+    monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
+    orch, _, log = _served_window_run(
+        tmp_path_factory.mktemp("devstral_120"), monkeypatch, model_id="devstral:24b", window=32_000,
+        domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
+    _DEVSTRAL_120_RUN.append(SimpleNamespace(orch=orch, log=log, systems=systems, refused=list(_network_guard)))
+    return _DEVSTRAL_120_RUN[0]
+
+
 # ----------------------------------------------------------------------
 # 1. The output reservation and the fixed prefix are never fitted to a known served window
 # ----------------------------------------------------------------------
@@ -136,15 +168,14 @@ def test_no_request_is_sent_that_the_known_served_window_cannot_hold(tmp_path, m
     assert orch._phase2_stop_reason != "api_error", orch._phase2_api_error
 
 
-def test_a_prefix_larger_than_the_known_window_stops_typed_without_sending_it(tmp_path, monkeypatch):
+def test_a_prefix_larger_than_the_known_window_stops_typed_without_sending_it(devstral_120_run):
     """120 classes: the customization prompt alone (~42k estimated tokens) exceeds devstral's 32k.
 
     No reservation can make that fit. The run must say so as a context-window outcome
     instead of sending the request, reporting a generic provider error and then
     sending Phase 3's equally impossible request.
     """
-    orch, agent, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
-                                          domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
+    orch, log = devstral_120_run.orch, devstral_120_run.log
     impossible = [(r.kind, r.phase, r.input) for r in log if r.kind == "phase2" and r.input > 32_000]
     assert not impossible, f"loop requests whose input alone exceeds the known window were sent: {impossible}"
     assert orch._phase2_stop_reason not in ("api_error", "completed", "validation_required")
@@ -380,14 +411,13 @@ def test_anthropic_input_plus_max_tokens_overflow_reaches_compaction():
 # The fixes' own contracts
 # ----------------------------------------------------------------------
 
-def test_an_impossible_prefix_stops_customization_as_a_context_window_outcome(tmp_path, monkeypatch):
+def test_an_impossible_prefix_stops_customization_as_a_context_window_outcome(devstral_120_run):
     """The stop names the window, the prefix and what the user can change, and the run
     card reads it as a context-window stop, not a provider error."""
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import (
         _STOP_MESSAGES, _STOP_REASONS)
 
-    orch, _, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
-                                      domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
+    orch, log = devstral_120_run.orch, devstral_120_run.log
     assert orch._phase2_stop_reason == "context_window"
     detail = orch._phase2_stop_detail
     assert "32,000-token context window" in detail and "larger context window" in detail, detail
@@ -423,19 +453,10 @@ def test_a_model_too_large_for_the_prefix_is_recapped_and_customization_goes_on(
     assert '"name":"Entity07"' not in system   # a class's attributes come from read_model
 
 
-def test_the_stop_still_fires_where_the_recapped_prefix_does_not_fit(tmp_path, monkeypatch):
+def test_the_stop_still_fires_where_the_recapped_prefix_does_not_fit(devstral_120_run):
     """120 classes on devstral: the recap is tried, the prefix still leaves no reply, so
     Phase 2 stops with 'context_window' as before and sends nothing the window cannot hold."""
-    systems: list[str] = []
-    send_fitted = LLMOrchestrator._send_fitted
-
-    def spy(self, system, *args, **kwargs):
-        systems.append(system)
-        return send_fitted(self, system, *args, **kwargs)
-
-    monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
-    orch, _, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
-                                      domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
+    orch, log, systems = devstral_120_run.orch, devstral_120_run.log, devstral_120_run.systems
     assert orch._phase2_stop_reason == "context_window"
     assert systems and _RECAP_LINE in systems[0]
     assert not [r for r in log if r.rejected]

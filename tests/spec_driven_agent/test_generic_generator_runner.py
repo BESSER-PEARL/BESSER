@@ -169,9 +169,16 @@ def test_application_folders_agree_with_the_registry():
 
 
 @pytest.mark.parametrize("tool, args", _CASES, ids=[f"{t}-{'options' if a else 'defaults'}" for t, a in _CASES])
-def test_a_generator_tool_writes_what_its_handler_wrote(tmp_path, models, tool, args):
+def test_a_generator_tool_writes_what_its_handler_wrote(tmp_path, monkeypatch, models, tool, args):
     if tool == "generate_django" and not importlib.util.find_spec("django"):
         pytest.skip("DjangoGenerator runs python -m django startproject")
+    if tool == "generate_supabase":
+        # The migration's file name carries datetime.now() to the second: both runs read one clock,
+        # or the comparison fails whenever they fall on either side of a second.
+        import besser.generators.supabase.supabase_generator as supabase
+        now = supabase.datetime.now()
+        monkeypatch.setattr(supabase, "datetime", type(
+            "_OneClock", (supabase.datetime,), {"now": classmethod(lambda cls, tz=None: now)}))
     folder, call = _HANDLER_CALLS[tool]
     workspace, direct = tmp_path / "run", tmp_path / "direct"
     workspace.mkdir()

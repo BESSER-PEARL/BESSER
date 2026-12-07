@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 
 import httpx
@@ -391,6 +392,34 @@ class TestRetention:
         with open(run_access.owner_record_path("e" * 32), encoding="utf-8") as handle:
             stored = handle.read()
         assert ALICE not in stored and run_access.principal_hash(ALICE) in stored
+
+
+class TestOwnerRecordPath:
+    """The record's path is built from a request's run id: it never leaves the run workspace root."""
+
+    def test_a_run_id_names_a_file_directly_in_the_root(self, workspace):
+        path = run_access.owner_record_path("e" * 32)
+        assert path == os.path.join(os.path.abspath(str(workspace)), "besser_llm_" + "e" * 32 + ".owner")
+
+    def test_a_root_that_is_not_normalised_gives_the_same_file(self, workspace, monkeypatch):
+        monkeypatch.setattr(get_settings(), "llm_run_workspace_root", os.path.join(str(workspace), "sub", os.pardir))
+        assert run_access.owner_record_path("e" * 32) == os.path.join(
+            os.path.abspath(str(workspace)), "besser_llm_" + "e" * 32 + ".owner")
+
+    @pytest.mark.parametrize("run_id", ["", "e" * 31, "E" * 32, "../" + "e" * 29, "e" * 32 + "\n", None, 7])
+    def test_anything_but_a_run_id_has_no_path(self, run_id):
+        assert run_access.owner_record_path(run_id) is None
+
+    @pytest.mark.parametrize("run_id", ["/../../outside", "/../../" + "e" * 32, "x" + os.sep + os.pardir + os.sep + os.pardir + os.sep + "y"])
+    def test_a_path_outside_the_root_is_refused_even_if_the_id_check_let_it_through(self, monkeypatch, run_id):
+        monkeypatch.setattr(run_access, "_RUN_ID_RE", re.compile(r"(?s).*"))
+        assert run_access.owner_record_path(run_id) is None
+        assert run_access.owner_record_path("e" * 32) is not None
+
+    def test_a_sibling_folder_whose_name_starts_with_the_roots_is_outside_it(self, workspace, monkeypatch):
+        monkeypatch.setattr(run_access, "_RUN_ID_RE", re.compile(r"(?s).*"))
+        sibling = os.path.basename(os.path.abspath(str(workspace))) + "x"
+        assert run_access.owner_record_path(f"/../../{sibling}/y") is None
 
 
 def test_a_cross_origin_client_may_send_the_principal_header():

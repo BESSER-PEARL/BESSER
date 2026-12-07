@@ -69,9 +69,11 @@ from besser.utilities.workspace_fs import (
 )
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.agent.edit_apply import (
-    AmbiguousEdit,
+    TYPOGRAPHIC_TRANSLATION,
     _OMISSION_PHRASES,
     _strip_line_numbers,
+    anchored_occurrences,
+    apply_edit,
     describe_escape_mismatch,
     elided_lines,
     find_elision,
@@ -79,8 +81,7 @@ from besser.spec_driven_agent.agent.edit_apply import (
     gutter_line,
     locate_anchored_span,
     locate_chunk,
-    replace_most_similar_chunk,
-    replacement_spans,
+    occurrence_locations,
     stray_gutter_line,
     strip_read_display,
 )
@@ -244,7 +245,9 @@ def _coerce_argument(value, declared: str):
     return value
 
 
-def _normalize_arguments(schema: dict, arguments: dict) -> tuple[dict, list[str]]:
+def _normalize_arguments(
+    schema: dict, arguments: dict, *, required_override: set[str] | None = None
+) -> tuple[dict, list[str]]:
     """Arguments checked against the top-level properties of ``schema``.
 
     Returns the coerced arguments and one problem per offending argument.
@@ -252,7 +255,7 @@ def _normalize_arguments(schema: dict, arguments: dict) -> tuple[dict, list[str]
     Nested items are left to the handlers.
     """
     properties = schema.get("properties") or {}
-    required = set(schema.get("required") or ())
+    required = set(schema.get("required") or ()) if required_override is None else required_override
     normalized, problems = {}, []
     for name, value in arguments.items():
         spec = properties.get(name)
@@ -369,12 +372,7 @@ HARNESS_CAUSE = "harness"
 # the typographic variant (’ etc.); the exact match then fails on
 # every retry. Every mapping is same-length so match
 # indices in the normalized text are valid in the original.
-_TYPOGRAPHIC_TRANSLATION = str.maketrans({
-    "‘": "'", "’": "'", "‚": "'", "‛": "'",
-    "“": '"', "”": '"', "„": '"',
-    "–": "-", "—": "-", "−": "-", "‐": "-", "‑": "-",
-    " ": " ",
-})
+_TYPOGRAPHIC_TRANSLATION = TYPOGRAPHIC_TRANSLATION
 
 # Obvious destructive / exfiltration patterns we refuse to run. This is
 # NOT a full sandbox — a committed attacker with prompt injection on the
@@ -614,35 +612,8 @@ def _missing_definition(old_text: str, content: str) -> str:
     return f"There is no `{keyword} {name}` in this file. "
 
 
-def _occurrence_locations(content: str, old_text: str, limit: int = 10) -> list[str]:
-    """``"line N (in <def>)"`` for each occurrence of ``old_text``."""
-    lines = content.split("\n")
-    starts = [i for i, ln in enumerate(lines) if re.match(r"\s*(?:async\s+def|def|class)\s+\w+", ln)]
-    out: list[str] = []
-    pos = content.find(old_text)
-    while pos != -1 and len(out) < limit:
-        line_no = content.count("\n", 0, pos)
-        owner = next((lines[i].strip() for i in reversed(starts) if i <= line_no), None)
-        out.append(f"line {line_no + 1}" + (f" (in {owner})" if owner else ""))
-        pos = content.find(old_text, pos + max(1, len(old_text)))
-    return out
-
-
-def _anchored_occurrences(content: str, old_text: str) -> list[int]:
-    """Start offsets of ``old_text`` that do not begin inside a line's
-    indentation. A quote whose first line is under-indented still matches as
-    a substring a few characters into the file's line; replacing that span
-    keeps the file's leading spaces and writes the rest at the quote's indent
-    (e.g. a second ``try:`` at the enclosing level). A hit at column 0, or
-    after real text (a partial-line edit), is fine."""
-    out: list[int] = []
-    pos = content.find(old_text)
-    while pos != -1:
-        line_start = content.rfind("\n", 0, pos) + 1
-        if pos == line_start or content[line_start:pos].strip():
-            out.append(pos)
-        pos = content.find(old_text, pos + max(1, len(old_text)))
-    return out
+_occurrence_locations = occurrence_locations
+_anchored_occurrences = anchored_occurrences
 
 
 # A column-0 TS/JS declaration and its name (none for `export default class extends X`).
@@ -2110,7 +2081,13 @@ class ToolExecutor:
         ignored = [name for name in arguments if name not in declared and name != "needed_for"
                    and not (tool_name == "task_list" and "action" in arguments
                             and name in _TASK_LIST_ACTION_ARGUMENTS)]
-        arguments, problems = _normalize_arguments(schema, arguments)
+        required_override = None
+        if tool_name == "modify_file" and arguments.get("edits") is None:
+            # Keep single-edit null-rejection behavior when edits[] is absent.
+            required_override = {"path", "old_text", "new_text"}
+        arguments, problems = _normalize_arguments(
+            schema, arguments, required_override=required_override,
+        )
         if problems:
             return ToolExecutionResult("error", {"error": (
                 f"{tool_name} was not run: {'; '.join(problems)}. "
@@ -2135,6 +2112,15 @@ class ToolExecutor:
                     placeholder = next((key for key in _EDIT_BODY_KEYS if any(
                         marker in str(arguments.get(key) or "")
                         for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY))), None)
+                    if not placeholder and tool_name == "modify_file" and isinstance(arguments.get("edits"), list):
+                        for item in arguments["edits"]:
+                            if isinstance(item, dict) and any(
+                                marker in str(item.get(field) or "")
+                                for field in ("old_text", "new_text")
+                                for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY)
+                            ):
+                                placeholder = "edits"
+                                break
                     if placeholder:
                         return ToolExecutionResult("error", {"error": (
                             f"{tool_name} refused: {placeholder} holds a placeholder the "
@@ -2595,14 +2581,45 @@ class ToolExecutor:
     def _list_files(self, args: dict) -> dict:
         """One ``path size`` line per file, at most ``_LIST_FILES_MAX`` of them.
 
-        Past the cap, source files are kept first and the rest are counted
-        per directory, so the model knows what exists without paying for it.
+        Supports optional ``path`` (relative subdirectory inside workspace) and
+        ``glob`` (fnmatch pattern). Past the cap, source files are kept first
+        and the rest are counted per directory.
         """
         from besser.spec_driven_agent.agent.prompt_builder import _SYMBOL_PATTERNS
 
+        sub_path = (args.get("path") or "").strip()
+        glob_pattern = (args.get("glob") or "").strip()
+        if sub_path and sub_path != ".":
+            try:
+                target_dir = self._safe_path(sub_path)
+            except ValueError as exc:
+                return {"error": str(exc)}
+            if not os.path.exists(target_dir):
+                return {"error": f"Directory not found: {sub_path}"}
+            if not os.path.isdir(target_dir):
+                return {"error": f"Not a directory: {sub_path}"}
+        else:
+            target_dir = self.workspace
+
         virtualenvs: list[str] = []
-        files = [f for f in self._list_dir(self.workspace, virtualenvs)
+        files = [f for f in self._list_dir(target_dir, virtualenvs)
                  if not f["path"].startswith(".besser_")]
+        if glob_pattern:
+            norm_glob = glob_pattern.replace("\\", "/")
+            has_sep = "/" in norm_glob
+            filtered = []
+            for f in files:
+                rel_to_scope = (
+                    os.path.relpath(os.path.join(self.workspace, f["path"]), target_dir).replace("\\", "/")
+                    if target_dir != self.workspace else f["path"]
+                )
+                target_name = rel_to_scope if has_sep else posixpath.basename(rel_to_scope)
+                matched = fnmatch.fnmatch(target_name, norm_glob) or (
+                    has_sep and norm_glob.startswith("**/") and fnmatch.fnmatch(rel_to_scope, norm_glob[3:])
+                )
+                if matched:
+                    filtered.append(f)
+            files = filtered
         shown = files
         if len(files) > _LIST_FILES_MAX:
             ranked = sorted(files, key=lambda f: (
@@ -3301,18 +3318,416 @@ class ToolExecutor:
             self._repeat_hits.pop(key_path, None)
             self._repeat_reports.pop(key_path, None)
 
+    def _build_modify_miss_error(
+        self,
+        *,
+        args_path: str,
+        rel_path: str,
+        path: str,
+        content: str,
+        old_text: str,
+        completed: tuple[tuple[int, int], ...],
+        indent_shifted: bool,
+        misses: int,
+        resent: bool,
+        hunk_prefix: str = "",
+    ) -> dict:
+        """Build structured miss recovery (located_range / did_you_mean / replay / elision)."""
+        hint = find_similar_lines(old_text, content)
+        span = locate_anchored_span(content, old_text)
+        unread = (
+            f"You have not read {args_path} this run, so old_text cannot be a "
+            "copy of it: call read_file (offset/limit for a region) and quote from "
+            "that. "
+            if rel_path.strip() not in self._known_paths else ""
+        )
+        elision = find_elision(old_text)
+        retained_anchor = any(
+            locate_chunk(content[lo:hi], old_text)
+            for lo, hi in completed
+        )
+        if elision:
+            line_no, line = elision
+            err: dict = {
+                "error": hunk_prefix + (
+                    f"old_text abbreviates the file at line {line_no}: "
+                    f"{line.strip()!r}. old_text must be the exact literal text, "
+                    "never a shortened quote - call read_file on that region and "
+                    "copy the full lines verbatim."
+                ),
+            }
+        elif retained_anchor:
+            err = {
+                "status": "possible_replay",
+                "replacements": 0,
+                "error": hunk_prefix + (
+                    f"Refused possible duplicate insertion in {args_path}: "
+                    "the matching anchor is already inside replacement-shaped content. "
+                    "No successful-edit receipt proves this request was applied. "
+                    "The file was not changed; do not mark the task done on this basis. "
+                    "Read the region and use a distinct surrounding anchor for a different change."
+                ),
+            }
+        elif resent:
+            err = {
+                "error": hunk_prefix + (
+                    f"This exact old_text was already rejected on {args_path} and "
+                    "the file still does not contain it, so resending it cannot "
+                    "succeed. Do not send it again. " + _ANCHOR_ADVICE
+                ),
+            }
+        elif indent_shifted:
+            raw = content.find(old_text)
+            quoted = len(old_text) - len(old_text.lstrip(" \t"))
+            in_file = raw - (content.rfind("\n", 0, raw) + 1) + quoted
+            err = {
+                "error": hunk_prefix + (
+                    f"old_text's first line is indented differently from "
+                    f"{args_path}: the file's line has {in_file} leading "
+                    f"spaces, the quote has {quoted}. Copy the line's "
+                    "indentation exactly from read_file output."
+                ),
+            }
+        elif not hint and not span:
+            err = {
+                "error": hunk_prefix + (
+                    unread + f"old_text not found in {args_path}, and no region "
+                    "of the current source closely resembles it. The file was not changed. "
+                    "Read the target region and quote existing lines verbatim, "
+                    "not a proposed edit that was refused. "
+                    + _missing_definition(old_text, content) + _ANCHOR_ADVICE
+                ),
+            }
+        else:
+            err = {
+                "error": hunk_prefix + (
+                    unread + f"old_text not found in {args_path}. "
+                    f"File has {content.count(chr(10))+1} lines, {len(content)} chars. "
+                    f"Make sure old_text matches exactly including whitespace/indentation."
+                ),
+            }
+
+        escaped = describe_escape_mismatch(content, old_text)
+        if escaped:
+            err["error"] = escaped + " " + err["error"]
+
+        if span and err.get("status") != "possible_replay":
+            located = self._located_range(
+                args_path, path, content, span[0], span[1],
+                "Your old_text brackets exactly these lines.",
+            )
+            if located:
+                err["located_range"] = located
+        if hint and "located_range" not in err:
+            err["did_you_mean"] = (
+                "Closest lines actually in the file - copy old_text verbatim "
+                "from here:" + chr(10) + hint
+            )
+        if misses > self._MAX_MODIFY_MISSES:
+            err["error"] = (
+                f"modify_file has missed {misses} times in a row on {args_path}. "
+                + err["error"]
+            )
+        return err
+
+    def _validate_and_commit_modify(
+        self,
+        *,
+        args_path: str,
+        rel_path: str,
+        path: str,
+        content: str,
+        new_content: str,
+        receipt_key: Any,
+        rej_old: str,
+        rej_new: str,
+        matched_by: str,
+        replacements: int,
+        rewrites_whole: bool,
+        hunks_applied: int | None = None,
+    ) -> dict:
+        """Run final guards (no-op, rewrite-loss, syntax, import probe), repair imports, and commit once."""
+        if new_content == content:
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, rej_new)
+            return {
+                "status": "no_change", "replacements": 0,
+                "error": "This edit makes no change after normalization. Do not resend it; "
+                         "this is not evidence of completion. Read the current region for a different change.",
+            }
+
+        if rewrites_whole:
+            refusal = self._rewrite_refusal(rel_path, path, content, new_content)
+            if refusal:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, rej_new)
+                return refusal
+
+        broke = _new_syntax_error(rel_path, content, new_content)
+        if broke:
+            msg, line_no = broke
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, rej_new)
+            return {
+                "error": (
+                    f"Refused: this edit would make {args_path} unparseable "
+                    f"({msg} at line {line_no}) and the file was left unchanged. "
+                    "Check the indentation of new_text against the surrounding code "
+                    "and that every block you open is closed."
+                ),
+                "rejection_kind": "syntax_error",
+                "syntax_line": line_no,
+                "would_write": "PROPOSED ONLY - NOT APPLIED; these are not current file contents:\n"
+                + _changed_region(content, new_content),
+                "current_source": "CURRENT ON-DISK CONTENT - unchanged by this refused edit:\n"
+                + _changed_region(new_content, content),
+            }
+
+        unimportable = _breaks_module_import(path, content, new_content, self.workspace)
+        if unimportable:
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, rej_new)
+            return {
+                "error": (
+                    f"Refused: this edit leaves {args_path} parseable but no longer "
+                    f"importable ({unimportable}). Every router star-imports it, so this "
+                    "would take the whole application down. The file was left unchanged. "
+                    + _IMPORT_BREAK_ADVICE
+                ),
+                "rejection_kind": "breaks_import",
+                "would_write": "PROPOSED ONLY - NOT APPLIED:\n"
+                + _changed_region(content, new_content),
+            }
+
+        new_content, auto_imports = self._repair_imports(rel_path, new_content)
+        _commit_source(path, new_content, self.workspace)
+        digest = self._content_digest(new_content)
+        self._edit_receipts[receipt_key] = digest
+        self._note_task_write(args_path)
+        self._failed_modifies.pop(rel_path, None)
+        self._last_missed_old_text.pop(rel_path, None)
+        self._clear_rejections(rel_path)
+        self._known_paths.add(rel_path.strip())
+        result: dict[str, Any] = {
+            "status": "modified",
+            "path": args_path,
+            "replacements": replacements,
+        }
+        if hunks_applied is not None:
+            result["hunks_applied"] = hunks_applied
+        result["snippet"] = _changed_region(content, new_content)
+        if matched_by != "exact":
+            result["matched_by"] = matched_by
+        if auto_imports:
+            result["auto_imports"] = auto_imports
+        self._append_write_feedback(result, rel_path, new_content)
+        return result
+
+    def _modify_file_batch(
+        self,
+        args: dict,
+        *,
+        path: str,
+        rel_path: str,
+        replace_all: bool,
+    ) -> dict:
+        """Apply an ordered list of ``{old_text, new_text}`` hunks atomically."""
+        raw_edits = args.get("edits")
+        if not isinstance(raw_edits, list) or not raw_edits:
+            return {
+                "error": "edits must be a non-empty list of {old_text, new_text} objects.",
+            }
+        normalized_hunks: list[tuple[str, str]] = []
+        for idx, item in enumerate(raw_edits, 1):
+            if not isinstance(item, dict):
+                return {
+                    "error": (
+                        f"modify_file was not run: edits hunk {idx} must be an object "
+                        f"with 'old_text' and 'new_text', got {_json_type(item)}."
+                    ),
+                    "failed_hunk": idx,
+                }
+            old_raw = item.get("old_text")
+            new_raw = item.get("new_text")
+            if not isinstance(old_raw, str) or not isinstance(new_raw, str):
+                return {
+                    "error": (
+                        f"modify_file was not run: edits hunk {idx} must have string "
+                        "'old_text' and 'new_text'."
+                    ),
+                    "failed_hunk": idx,
+                }
+            normalized_hunks.append((
+                old_raw.replace("\r\n", "\n"),
+                new_raw.replace("\r\n", "\n"),
+            ))
+
+        batch_sig = tuple(normalized_hunks)
+        rej_old = repr(batch_sig)
+        frozen = self._frozen(rel_path)
+        if frozen:
+            self._note_rejection(rel_path, rej_old, "")
+            return frozen
+
+        with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
+            content = f.read()
+
+        receipt_key = (os.path.normcase(path), batch_sig, replace_all)
+        if self._edit_receipts.get(receipt_key) == self._content_digest(content):
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, "")
+            return {
+                "status": "already_applied", "replacements": 0,
+                "error": (
+                    f"This exact edit batch was already applied to {args['path']} and "
+                    "the file still matches its recorded post-edit state. Do not resend it. "
+                    "This confirms the edit only, not completion of the requirement."
+                ),
+            }
+
+        if (
+            self.consecutive_modify_misses(rel_path) >= self._MAX_MODIFY_MISSES
+            and self._rejected_edits.get((rel_path.strip(), rej_old, ""), 0) > 0
+        ):
+            self._note_rejection(rel_path, rej_old, "")
+            return {
+                "error": (
+                    f"modify_file has missed {self._MAX_MODIFY_MISSES} times in a row on "
+                    f"{args['path']} and this exact call was already rejected, so it is "
+                    "refused. Do not send it again."
+                ),
+            }
+
+        buf = content
+        total_replacements = 0
+        matched_modes: list[str] = []
+        replaced_non_blank = 0
+        has_non_blank_new = False
+        total_hunks = len(normalized_hunks)
+
+        for hunk_idx, (old_text, new_text) in enumerate(normalized_hunks, 1):
+            hunk_prefix = f"Hunk {hunk_idx} of {total_hunks} failed in {args['path']} (no edits were applied): "
+            if not old_text.strip():
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + "old_text is empty or whitespace only.",
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            if old_text == new_text:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + "old_text and new_text are identical.",
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            new_elision = find_elision(new_text)
+            if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+                line_no, line = new_elision
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + (
+                        f"new_text abbreviates the code at line {line_no}: {line.strip()!r}. "
+                        "Write out every line in full."
+                    ),
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            stray = stray_gutter_line(new_text, buf, old_text)
+            if stray:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                refusal = _gutter_refusal("new_text", stray)
+                refusal["error"] = hunk_prefix + refusal["error"]
+                refusal["failed_hunk"] = hunk_idx
+                refusal["total_hunks"] = total_hunks
+                return refusal
+
+            outcome = apply_edit(buf, old_text, new_text, replace_all=replace_all)
+            if outcome.ambiguous_exact_locations:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + (
+                        f"old_text occurs {len(outcome.ambiguous_exact_locations)} times and is "
+                        "ambiguous. Include surrounding lines so it matches one place."
+                    ),
+                    "occurrences": list(outcome.ambiguous_exact_locations),
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            if outcome.ambiguous_flexible:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + (
+                        "old_text is ambiguous after whitespace normalization. "
+                        "Include surrounding lines to identify one location."
+                    ),
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            if outcome.content is None:
+                misses = self._failed_modifies.get(rel_path, 0) + 1
+                self._failed_modifies[rel_path] = misses
+                self._note_rejection(rel_path, rej_old, "")
+                resent = self._last_missed_old_text.get(rel_path) == old_text
+                self._last_missed_old_text[rel_path] = old_text
+                # Compute recovery hints against the untouched on-disk content so any
+                # issued read_id matches what is actually on disk.
+                err = self._build_modify_miss_error(
+                    args_path=args["path"],
+                    rel_path=rel_path,
+                    path=path,
+                    content=content,
+                    old_text=outcome.matched_old_text,
+                    completed=outcome.completed_spans,
+                    indent_shifted=outcome.indent_shifted,
+                    misses=misses,
+                    resent=resent,
+                    hunk_prefix=hunk_prefix,
+                )
+                err["failed_hunk"] = hunk_idx
+                err["total_hunks"] = total_hunks
+                return err
+
+            buf = outcome.content
+            total_replacements += outcome.replacements
+            matched_modes.append(outcome.matched_by)
+            replaced_non_blank += _non_blank_lines(outcome.matched_old_text) * outcome.replacements
+            has_non_blank_new |= bool(new_text.strip())
+
+        batch_matched_by = (
+            "flexible" if "flexible" in matched_modes
+            else "typographic" if "typographic" in matched_modes
+            else "exact"
+        )
+        rewrites_whole = has_non_blank_new and (
+            replaced_non_blank >= _REWRITE_SPAN_SHARE * _non_blank_lines(content)
+        )
+        return self._validate_and_commit_modify(
+            args_path=args["path"],
+            rel_path=rel_path,
+            path=path,
+            content=content,
+            new_content=buf,
+            receipt_key=receipt_key,
+            rej_old=rej_old,
+            rej_new="",
+            matched_by=batch_matched_by,
+            replacements=total_replacements,
+            rewrites_whole=rewrites_whole,
+            hunks_applied=total_hunks,
+        )
+
     def _modify_file(self, args: dict) -> dict:
         """Targeted search-and-replace, with a flexible apply ladder.
 
-        Match tiers, most literal first (never similarity-scored): exact,
-        line-anchored -> typographic normalization -> ``edit_apply`` (uniform-
-        indent correction, spurious leading blank line, blank-run count,
-        line-number prefix). On a miss the error carries a "did you mean"
-        window of the closest real lines so the retry can copy them verbatim.
-        An edit that would turn a parseable Python file into an unparseable
-        one is refused and the file left untouched. Every rejection is
-        fingerprinted; a repeat of a rejected call after three misses is
-        refused outright and only a successful edit on the path clears that.
+        Supports either single-hunk ``(old_text, new_text)`` or atomic batched
+        ``edits=[{old_text, new_text}, ...]``.
         """
         path = self._safe_path(args["path"])
         if not os.path.isfile(path):
@@ -3320,6 +3735,21 @@ class ToolExecutor:
         rel_path = args["path"].replace("\\", "/")
         # This call is the path's latest; it reports again only if it repeats.
         self._repeat_reports.pop(rel_path.strip(), None)
+        replace_all = args.get("replace_all") is True
+
+        if "edits" in args and args["edits"] is not None:
+            return self._modify_file_batch(
+                args, path=path, rel_path=rel_path, replace_all=replace_all,
+            )
+
+        if "old_text" not in args or "new_text" not in args:
+            return {
+                "error": (
+                    "modify_file requires either 'edits' (non-empty list of "
+                    "{old_text, new_text}) or both 'old_text' and 'new_text'."
+                ),
+            }
+
         # read() normalizes file newlines; normalize quoted text identically.
         old_text = args["old_text"].replace("\r\n", "\n")
         new_text = args["new_text"].replace("\r\n", "\n")
@@ -3329,7 +3759,6 @@ class ToolExecutor:
             return frozen
         with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
             content = f.read()
-        replace_all = args.get("replace_all") is True
         receipt_key = (os.path.normcase(path), old_text, new_text, replace_all)
         if not old_text.strip():
             return {
@@ -3354,11 +3783,6 @@ class ToolExecutor:
             if hint:
                 result["did_you_mean"] = "Current file lines for a different edit:\n" + hint
             return result
-        # Sticky stop. After three misses a call the executor has ALREADY
-        # rejected is refused without running the ladder, and only a
-        # successful edit on this path clears it (a refusal must never reset
-        # its own counter).
-        # A NEW anchor still goes to the ladder below.
         if (
             self.consecutive_modify_misses(rel_path) >= self._MAX_MODIFY_MISSES
             and self._rejected_edits.get((rel_path.strip(), old_text, new_text), 0) > 0
@@ -3372,12 +3796,9 @@ class ToolExecutor:
                 ),
             }
         if old_text == new_text:
-            # A no-op is a rejection like any other and must reach the counters.
             self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
             seen = self._note_rejection(rel_path, old_text, new_text)
             where = ""
-            # locate_chunk, not `in`: the ladder re-indents new_text on a
-            # tier-2 apply, and a byte-exact check then misses its own output.
             line_no = locate_chunk(content, new_text) if new_text.strip() else None
             if line_no:
                 where = (
@@ -3400,12 +3821,6 @@ class ToolExecutor:
                     "new_text = the changed lines."
                 ),
             }
-        # Refuse to write an abbreviation (e.g. `contact_id:...`) into the
-        # file. Gemini CLI rejects this pre-flight for the same reason; the
-        # carve-out is theirs too -- a placeholder already present in old_text
-        # is being preserved, not introduced.
-        # Compare the lines rather than mere presence, so one ellipsis in
-        # old_text does not license new ones.
         new_elision = find_elision(new_text)
         if new_elision and new_elision[1].strip() not in elided_lines(old_text):
             line_no, line = new_elision
@@ -3424,266 +3839,61 @@ class ToolExecutor:
             self._note_rejection(rel_path, old_text, new_text)
             return _gutter_refusal("new_text", stray)
 
-        matched_by = "exact"
-        if old_text not in content:
-            # Typographic fallback: match with smart quotes/dashes/nbsp
-            # normalized on both sides, then substitute the original span
-            # so the file's own characters are what gets replaced.
-            norm_content = content.translate(_TYPOGRAPHIC_TRANSLATION)
-            norm_old = old_text.translate(_TYPOGRAPHIC_TRANSLATION)
-            idx = norm_content.find(norm_old)
-            if idx >= 0:
-                old_text = content[idx:idx + len(old_text)]
-                matched_by = "typographic"
-
-        # Only line-anchored hits (or hits after real text: a partial-line
-        # edit) count as exact. A hit inside a line's indentation is the quote
-        # under-indented - see _anchored_occurrences.
-        # Insertion edits retain their anchor inside new_text; reapplying them
-        # must not report success and grow the file forever.
-        # Exclude only anchors INSIDE completed replacement regions, not other
-        # sites that still need this edit. This guards against duplication after
-        # resume, but existing content alone must NEVER claim a successful edit.
-        completed = replacement_spans(content, new_text)
-        starts = [
-            i for i in _anchored_occurrences(content, old_text)
-            if not any(lo <= i and i + len(old_text) <= hi for lo, hi in completed)
-        ]
-        indent_shifted = not starts and old_text in content
-        occurrences = len(starts)
-        if occurrences:
-            # A short anchor appearing more than once is genuinely ambiguous:
-            # silently editing "the first one" can edit the wrong place. Refuse
-            # and ask for context instead.
-            if occurrences > 1 and not replace_all:
-                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-                self._note_rejection(rel_path, old_text, new_text)
-                return {
-                    "error": (
-                        f"old_text occurs {occurrences} times in {args['path']} and is "
-                        "ambiguous. Include surrounding lines so it matches exactly "
-                        "one place, or set replace_all=true only when every occurrence "
-                        "must change."
-                    ),
-                    # Generated routers are N identical stubs; naming the enclosing
-                    # def lets the retry pin one without guessing.
-                    "occurrences": _occurrence_locations(content, old_text),
-                }
-            new_content = content
-            for i in (reversed(starts) if replace_all else starts[:1]):
-                new_content = new_content[:i] + new_text + new_content[i + len(old_text):]
-        else:
-            try:
-                new_content = replace_most_similar_chunk(
-                    content, old_text, new_text, completed, require_unique=True,
-                )
-            except AmbiguousEdit:
-                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-                self._note_rejection(rel_path, old_text, new_text)
-                return {"error": "old_text is ambiguous after whitespace normalization. "
-                                 "Include surrounding lines to identify one location. "
-                                 "replace_all requires exact quoted occurrences."}
-            matched_by = "flexible"
-
-        if new_content is None:
+        outcome = apply_edit(content, old_text, new_text, replace_all=replace_all)
+        if outcome.ambiguous_exact_locations:
+            occurrences = len(outcome.ambiguous_exact_locations)
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, old_text, new_text)
+            return {
+                "error": (
+                    f"old_text occurs {occurrences} times in {args['path']} and is "
+                    "ambiguous. Include surrounding lines so it matches exactly "
+                    "one place, or set replace_all=true only when every occurrence "
+                    "must change."
+                ),
+                "occurrences": list(outcome.ambiguous_exact_locations),
+            }
+        if outcome.ambiguous_flexible:
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, old_text, new_text)
+            return {"error": "old_text is ambiguous after whitespace normalization. "
+                             "Include surrounding lines to identify one location. "
+                             "replace_all requires exact quoted occurrences."}
+        if outcome.content is None:
             misses = self._failed_modifies.get(rel_path, 0) + 1
             self._failed_modifies[rel_path] = misses
-            self._note_rejection(rel_path, old_text, new_text)
-            resent = self._last_missed_old_text.get(rel_path) == old_text
-            self._last_missed_old_text[rel_path] = old_text
-            hint = find_similar_lines(old_text, content)
-            # The lines old_text brackets, if it brackets exactly one region.
-            # A LOCATOR: nothing is applied, the model still authors new_text.
-            span = locate_anchored_span(content, old_text)
-            unread = (
-                f"You have not read {args['path']} this run, so old_text cannot be a "
-                "copy of it: call read_file (offset/limit for a region) and quote from "
-                "that. "
-                if rel_path.strip() not in self._known_paths else ""
+            self._note_rejection(rel_path, outcome.matched_old_text, new_text)
+            resent = self._last_missed_old_text.get(rel_path) == outcome.matched_old_text
+            self._last_missed_old_text[rel_path] = outcome.matched_old_text
+            return self._build_modify_miss_error(
+                args_path=args["path"],
+                rel_path=rel_path,
+                path=path,
+                content=content,
+                old_text=outcome.matched_old_text,
+                completed=outcome.completed_spans,
+                indent_shifted=outcome.indent_shifted,
+                misses=misses,
+                resent=resent,
             )
-            # An elided quote can never match, and "check your whitespace" sends
-            # the model to re-read and re-elide in a loop. Name the real cause
-            # first.
-            elision = find_elision(old_text)
-            # A retained anchor inside matching replacement content warrants a
-            # safe refusal, not a success claim. Multi-line incidental matches
-            # are no stronger evidence than a single `pass` or `return True`.
-            retained_anchor = any(
-                locate_chunk(content[lo:hi], old_text)
-                for lo, hi in completed
-            )
-            if elision:
-                line_no, line = elision
-                err: dict = {
-                    "error": (
-                        f"old_text abbreviates the file at line {line_no}: "
-                        f"{line.strip()!r}. old_text must be the exact literal text, "
-                        "never a shortened quote - call read_file on that region and "
-                        "copy the full lines verbatim."
-                    ),
-                }
-            elif retained_anchor:
-                err = {
-                    "status": "possible_replay",
-                    "replacements": 0,
-                    "error": (
-                        f"Refused possible duplicate insertion in {args['path']}: "
-                        "the matching anchor is already inside replacement-shaped content. "
-                        "No successful-edit receipt proves this request was applied. "
-                        "The file was not changed; do not mark the task done on this basis. "
-                        "Read the region and use a distinct surrounding anchor for a different change."
-                    ),
-                }
-            elif resent:
-                err = {
-                    "error": (
-                        f"This exact old_text was already rejected on {args['path']} and "
-                        "the file still does not contain it, so resending it cannot "
-                        "succeed. Do not send it again. " + _ANCHOR_ADVICE
-                    ),
-                }
-            elif indent_shifted:
-                raw = content.find(old_text)
-                quoted = len(old_text) - len(old_text.lstrip(" \t"))
-                in_file = raw - (content.rfind("\n", 0, raw) + 1) + quoted
-                err = {
-                    "error": (
-                        f"old_text's first line is indented differently from "
-                        f"{args['path']}: the file's line has {in_file} leading "
-                        f"spaces, the quote has {quoted}. Copy the line's "
-                        "indentation exactly from read_file output."
-                    ),
-                }
-            elif not hint and not span:
-                # No close match, including when the model quotes a rejected
-                # draft as though it was applied. Re-read CURRENT code rather
-                # than claiming that re-reading cannot help and then asking
-                # for exactly that in the recovery advice below.
-                err = {
-                    "error": (
-                        unread + f"old_text not found in {args['path']}, and no region "
-                        "of the current source closely resembles it. The file was not changed. "
-                        "Read the target region and quote existing lines verbatim, "
-                        "not a proposed edit that was refused. "
-                        + _missing_definition(old_text, content) + _ANCHOR_ADVICE
-                    ),
-                }
-            else:
-                err = {
-                    "error": unread + f"old_text not found in {args['path']}. "
-                             f"File has {content.count(chr(10))+1} lines, {len(content)} chars. "
-                             f"Make sure old_text matches exactly including whitespace/indentation.",
-                }
-            # "old_text not found" is true but useless when the quote IS the
-            # file's line with every backslash written twice: re-reading the
-            # region shows the model text it believes it already copied. Name
-            # the actual defect first. The ladder deliberately will not apply
-            # this one - see describe_escape_mismatch.
-            escaped = describe_escape_mismatch(content, old_text)
-            if escaped:
-                err["error"] = escaped + " " + err["error"]
 
-            # A bracketed span replaces the recovery detour (miss -> miss ->
-            # read_file -> guess a range) with one pre-filled replace_file_lines.
-            # Both documented range-edit failure modes are line-number selection
-            # errors, so the numbers come from here, not from the model.
-            if span and err.get("status") != "possible_replay":
-                located = self._located_range(
-                    args["path"], path, content, span[0], span[1],
-                    "Your old_text brackets exactly these lines.",
-                )
-                if located:
-                    err["located_range"] = located
-            if hint and "located_range" not in err:
-                err["did_you_mean"] = (
-                    "Closest lines actually in the file - copy old_text verbatim "
-                    "from here:" + chr(10) + hint
-                )
-            if misses > self._MAX_MODIFY_MISSES:
-                err["error"] = (
-                    f"modify_file has missed {misses} times in a row on {args['path']}. "
-                    + err["error"]
-                )
-            return err
-
-        if new_content == content:
-            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-            self._note_rejection(rel_path, old_text, new_text)
-            return {
-                "status": "no_change", "replacements": 0,
-                "error": "This edit makes no change after normalization. Do not resend it; "
-                         "this is not evidence of completion. Read the current region for a different change.",
-            }
-
-        if _rewrites_whole_file(content, old_text, new_text, occurrences if replace_all and occurrences else 1):
-            refusal = self._rewrite_refusal(rel_path, path, content, new_content)
-            if refusal:
-                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-                self._note_rejection(rel_path, old_text, new_text)
-                return refusal
-
-        # A valid file must never leave this tool unparseable.
-        broke = _new_syntax_error(rel_path, content, new_content)
-        if broke:
-            msg, line_no = broke
-            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-            self._note_rejection(rel_path, old_text, new_text)
-            return {
-                "error": (
-                    f"Refused: this edit would make {args['path']} unparseable "
-                    f"({msg} at line {line_no}) and the file was left unchanged. "
-                    "Check the indentation of new_text against the surrounding code "
-                    "and that every block you open is closed."
-                ),
-                "rejection_kind": "syntax_error",
-                "syntax_line": line_no,
-                "would_write": "PROPOSED ONLY - NOT APPLIED; these are not current file contents:\n"
-                + _changed_region(content, new_content),
-                "current_source": "CURRENT ON-DISK CONTENT - unchanged by this refused edit:\n"
-                + _changed_region(new_content, content),
-            }
-
-        unimportable = _breaks_module_import(path, content, new_content, self.workspace)
-        if unimportable:
-            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-            self._note_rejection(rel_path, old_text, new_text)
-            return {
-                "error": (
-                    f"Refused: this edit leaves {args['path']} parseable but no longer "
-                    f"importable ({unimportable}). Every router star-imports it, so this "
-                    "would take the whole application down. The file was left unchanged. "
-                    + _IMPORT_BREAK_ADVICE
-                ),
-                "rejection_kind": "breaks_import",
-                "would_write": "PROPOSED ONLY - NOT APPLIED:\n"
-                + _changed_region(content, new_content),
-            }
-
-        new_content, auto_imports = self._repair_imports(rel_path, new_content)
-        _commit_source(path, new_content, self.workspace)
-        digest = self._content_digest(new_content)
-        self._edit_receipts[receipt_key] = digest
-        self._note_task_write(args["path"])
-        self._failed_modifies.pop(rel_path, None)
-        self._last_missed_old_text.pop(rel_path, None)
-        self._clear_rejections(rel_path)
-        self._known_paths.add(rel_path.strip())
-        result = {
-            "status": "modified",
-            "path": args["path"],
-            "replacements": occurrences if replace_all and occurrences else 1,
-        }
-        # What is on disk now, numbered: the model quotes from this next time
-        # instead of from its memory of the file.
-        result["snippet"] = _changed_region(content, new_content)
-        if matched_by != "exact":
-            # Surfaced for telemetry and as a nudge: old_text did not match
-            # byte-for-byte, so the model's copy of the file is drifting.
-            result["matched_by"] = matched_by
-        if auto_imports:
-            result["auto_imports"] = auto_imports
-        self._append_write_feedback(result, rel_path, new_content)
-        return result
+        rewrites_whole = _rewrites_whole_file(
+            content, outcome.matched_old_text, new_text,
+            outcome.replacements if replace_all else 1,
+        )
+        return self._validate_and_commit_modify(
+            args_path=args["path"],
+            rel_path=rel_path,
+            path=path,
+            content=content,
+            new_content=outcome.content,
+            receipt_key=receipt_key,
+            rej_old=outcome.matched_old_text,
+            rej_new=new_text,
+            matched_by=outcome.matched_by,
+            replacements=outcome.replacements,
+            rewrites_whole=rewrites_whole,
+        )
 
     def _import_findings(self) -> list[str]:
         """The workspace's Python and frontend imports that resolve to no file."""
@@ -3735,7 +3945,7 @@ class ToolExecutor:
         return inspect_model(serialize_domain_model(self.domain_model), (name or "").strip() or None)
 
     def _search_in_files(self, args: dict) -> dict:
-        """Search for a pattern across workspace files."""
+        """Search for a pattern across workspace files (or a scoped path)."""
         from besser.spec_driven_agent.agent.prompt_builder import is_bulk_file
 
         pattern = args["pattern"]
@@ -3747,6 +3957,35 @@ class ToolExecutor:
                 "against file NAMES only, so it would match nothing. Use a name pattern "
                 "such as '*.tsx', or search everything and read the 'file' of each match."
             )}
+        context_lines = args.get("context_lines", 0)
+        if isinstance(context_lines, bool) or not isinstance(context_lines, int) or not (0 <= context_lines <= 5):
+            return {"error": "context_lines must be an integer between 0 and 5."}
+        output_mode = args.get("output_mode", "content")
+        if output_mode not in ("content", "files_with_matches", "count"):
+            return {
+                "error": (
+                    f"output_mode must be one of content, files_with_matches, count; "
+                    f"got {output_mode!r}"
+                ),
+            }
+
+        scope_path = (args.get("path") or "").strip()
+        single_file: str | None = None
+        walk_root = self.workspace
+        if scope_path and scope_path != ".":
+            try:
+                target = self._safe_path(scope_path)
+            except ValueError as exc:
+                return {"error": str(exc)}
+            if not os.path.exists(target):
+                return {"error": f"Path not found: {scope_path}"}
+            if os.path.isfile(target):
+                single_file = target
+            elif os.path.isdir(target):
+                walk_root = target
+            else:
+                return {"error": f"Not a regular file or directory: {scope_path}"}
+
         skipped_bulk = False
         try:
             regex = re.compile(pattern, re.IGNORECASE)
@@ -3754,39 +3993,92 @@ class ToolExecutor:
             # Fall back to literal search
             regex = re.compile(re.escape(pattern), re.IGNORECASE)
 
-        matches = []
-        for root, dirs, filenames in walk_plain(self.workspace):
-            # Vendored and generated trees are not the model's code, and the
-            # 50-match cap below is global: once the frontend's dependencies
-            # are installed, a search that walks node_modules fills its whole
-            # budget with third-party source and reports "truncated" without
-            # ever reaching the app. Prune before the ordering below, which
-            # must still run so the spill logs stay last.
-            dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
-            # Spilled command logs are searchable, but visited last: a build
-            # log must not eat the 50-match budget before the source files.
-            dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
-            for fname in filenames:
+        def _candidate_files():
+            nonlocal skipped_bulk
+            if single_file is not None:
+                fname = os.path.basename(single_file)
                 if not fnmatch.fnmatch(fname, file_glob):
-                    continue
-                # A lock file alone filled the 50-match budget for "react".
-                # Searched only when file_glob names it exactly.
-                if fname != file_glob and is_bulk_file(fname):
-                    skipped_bulk = True
-                    continue
-                abs_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(abs_path, self.workspace).replace("\\", "/")
-                # Skip binary files and internal files. Spilled command logs
-                # are the exception: run_command hands the model their path
-                # precisely so it can grep the errors truncation dropped.
+                    return
+                rel_path = os.path.relpath(single_file, self.workspace).replace("\\", "/")
                 if rel_path.startswith(".besser_") and not rel_path.startswith(
                     COMMAND_OUTPUT_DIR + "/"
                 ):
-                    continue
-                if not self._resolves_inside(abs_path):
-                    continue
+                    return
+                if not self._resolves_inside(single_file):
+                    return
+                yield single_file, rel_path
+                return
+
+            for root, dirs, filenames in walk_plain(walk_root):
+                dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
+                dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
+                for fname in filenames:
+                    if not fnmatch.fnmatch(fname, file_glob):
+                        continue
+                    if fname != file_glob and is_bulk_file(fname):
+                        skipped_bulk = True
+                        continue
+                    abs_path = os.path.join(root, fname)
+                    rel_path = os.path.relpath(abs_path, self.workspace).replace("\\", "/")
+                    if rel_path.startswith(".besser_") and not rel_path.startswith(
+                        COMMAND_OUTPUT_DIR + "/"
+                    ):
+                        continue
+                    if not self._resolves_inside(abs_path):
+                        continue
+                    yield abs_path, rel_path
+
+        bulk_note = (
+            "lock files, minified bundles, source maps and binaries; "
+            "name one exactly in file_glob to search it"
+        )
+
+        if output_mode == "files_with_matches":
+            matched_files: list[str] = []
+            for abs_path, rel_path in _candidate_files():
                 try:
                     with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
+                        if any(regex.search(line) for line in f):
+                            matched_files.append(rel_path)
+                            if len(matched_files) >= _LIST_FILES_MAX:
+                                res: dict[str, Any] = {
+                                    "files": matched_files,
+                                    "total": len(matched_files),
+                                    "truncated": True,
+                                    "hint": "More than 300 matching files; narrow path, pattern, or file_glob.",
+                                }
+                                if skipped_bulk:
+                                    res["not_searched"] = bulk_note
+                                return res
+                except (OSError, UnicodeDecodeError):
+                    continue
+            res = {"files": matched_files, "total": len(matched_files)}
+            if skipped_bulk:
+                res["not_searched"] = bulk_note
+            return res
+
+        if output_mode == "count":
+            counts: dict[str, int] = {}
+            total_hits = 0
+            for abs_path, rel_path in _candidate_files():
+                try:
+                    with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
+                        hits = sum(1 for line in f if regex.search(line))
+                    if hits > 0:
+                        counts[rel_path] = hits
+                        total_hits += hits
+                except (OSError, UnicodeDecodeError):
+                    continue
+            res = {"counts": counts, "total": total_hits}
+            if skipped_bulk:
+                res["not_searched"] = bulk_note
+            return res
+
+        matches: list[dict[str, Any]] = []
+        for abs_path, rel_path in _candidate_files():
+            try:
+                with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
+                    if context_lines == 0:
                         for i, line in enumerate(f, 1):
                             if regex.search(line):
                                 matches.append({
@@ -3799,15 +4091,47 @@ class ToolExecutor:
                                         f"Only the first 50 matches are shown, up to {rel_path} line {i}. "
                                         "For the rest, narrow the pattern or set file_glob to a file name "
                                         "pattern, or read_file the files listed.")}
-                except (OSError, UnicodeDecodeError):
-                    continue
+                    else:
+                        file_lines = f.read().splitlines()
+                        remaining = 50 - len(matches)
+                        hit_lines: list[int] = []
+                        for idx, line in enumerate(file_lines, 1):
+                            if regex.search(line):
+                                hit_lines.append(idx)
+                                if len(hit_lines) > remaining:
+                                    break
+                        emitted_up_to = 0
+                        for idx, line_no in enumerate(hit_lines[:remaining]):
+                            next_hit = hit_lines[idx + 1] if idx + 1 < len(hit_lines) else None
+                            before_start = max(1, line_no - context_lines, emitted_up_to + 1)
+                            before = [file_lines[n - 1].rstrip()[:200] for n in range(before_start, line_no)]
+                            after_end = min(len(file_lines), line_no + context_lines)
+                            if next_hit is not None:
+                                after_end = min(after_end, next_hit - 1)
+                            after_start = max(line_no + 1, emitted_up_to + 1)
+                            after = (
+                                [file_lines[n - 1].rstrip()[:200] for n in range(after_start, after_end + 1)]
+                                if after_end >= after_start else []
+                            )
+                            emitted_up_to = max(line_no, after_end)
+                            matches.append({
+                                "file": rel_path,
+                                "line": line_no,
+                                "text": file_lines[line_no - 1].rstrip()[:200],
+                                "before": before,
+                                "after": after,
+                            })
+                            if len(matches) >= 50:
+                                return {"matches": matches, "truncated": True, "hint": (
+                                    f"Only the first 50 matches are shown, up to {rel_path} line {line_no}. "
+                                    "For the rest, narrow the pattern or set file_glob to a file name "
+                                    "pattern, or read_file the files listed.")}
+            except (OSError, UnicodeDecodeError):
+                continue
 
-        result = {"matches": matches, "total": len(matches)}
+        result: dict[str, Any] = {"matches": matches, "total": len(matches)}
         if skipped_bulk:
-            result["not_searched"] = (
-                "lock files, minified bundles, source maps and binaries; "
-                "name one exactly in file_glob to search it"
-            )
+            result["not_searched"] = bulk_note
         return result
 
     # ------------------------------------------------------------------

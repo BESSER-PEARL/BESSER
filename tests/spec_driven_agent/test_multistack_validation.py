@@ -126,6 +126,58 @@ def test_noop_onsubmit_is_still_flagged_even_with_use_server(tmp_path):
     assert any("onSubmit does nothing" in i for i in issues), issues
 
 
+@pytest.mark.parametrize("files", [
+    {
+        "src/App.tsx": (
+            '/* \n "use server" \n */\n'
+            "export default function App() {\n"
+            "  return <form><input name='title' /><button type='submit'>Save</button></form>;\n"
+            "}\n"
+        ),
+    },
+    {
+        "src/App.tsx": (
+            "const doc = `\n"
+            '"use server";\n'
+            "`;\n"
+            "export default function App() {\n"
+            "  return <form><input name='title' /><button type='submit'>Save</button></form>;\n"
+            "}\n"
+        ),
+    },
+    {
+        "app/actions.ts": '/*\n"use server";\n*/\nexport async function noop() {}\n',
+        "app/page.tsx": (
+            "export default function Page() {\n"
+            "  return <form><input name='title' /></form>;\n"
+            "}\n"
+        ),
+    },
+])
+def test_use_server_in_comment_or_template_literal_does_not_suppress_form_blocker(tmp_path, files):
+    workspace = _write_files(tmp_path, files)
+    issues = collect_frontend_contract_issues(workspace)
+    assert any("renders forms but makes no HTTP" in i for i in issues), issues
+    assert all(_classify_issue(i).severity == "blocker" for i in issues)
+
+
+def test_real_use_server_with_leading_comment_still_passes(tmp_path):
+    workspace = _write_files(tmp_path, {
+        "app/actions.ts": (
+            "/* server actions */\n"
+            '/* doc */ "use server";\n'
+            "export async function createItem(formData: FormData) {}\n"
+        ),
+        "app/page.tsx": (
+            "import { createItem } from './actions';\n"
+            "export default function Page() {\n"
+            "  return <form action={createItem}><input name='title' /></form>;\n"
+            "}\n"
+        ),
+    })
+    assert collect_frontend_contract_issues(workspace) == []
+
+
 # ---------------------------------------------------------------------------
 # 2. Next.js .next/ handling in ui_probe.py
 # ---------------------------------------------------------------------------
@@ -311,6 +363,45 @@ def test_go_vet_no_go_mod_returns_empty(tmp_path, monkeypatch):
     _fake_go(monkeypatch, calls=calls)
     assert toolchain._collect_go_issues(str(tmp_path)) == []
     assert calls == []
+
+
+def test_go_files_without_go_mod_emit_uncompiled_note(tmp_path, monkeypatch):
+    (tmp_path / "cmd" / "server").mkdir(parents=True)
+    (tmp_path / "cmd" / "server" / "main.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+    calls = []
+    _fake_go(monkeypatch, calls=calls)
+    issues = toolchain._collect_go_issues(str(tmp_path))
+    assert calls == []
+    assert len(issues) == 1
+    assert issues[0].startswith("validation unverified:")
+    assert "no go.mod found to run go vet" in issues[0]
+    assert uncompiled_language(issues[0]) == "Go"
+    classified = _classify_issue(issues[0])
+    assert is_not_confirmed(classified) and not is_completion_issue(classified)
+
+
+def test_go_files_outside_go_mod_module_emit_uncompiled_note(tmp_path, monkeypatch):
+    workspace = _go_project(tmp_path, subdir="backend")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "tool.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+    calls = []
+    _fake_go(monkeypatch, returncode=0, calls=calls)
+    issues = toolchain._collect_go_issues(workspace)
+    assert len(calls) == 1
+    assert len(issues) == 1
+    assert "no go.mod found to run go vet" in issues[0]
+    assert uncompiled_language(issues[0]) == "Go"
+    assert not is_completion_issue(_classify_issue(issues[0]))
+
+
+def test_go_subpackage_inside_go_mod_does_not_emit_uncompiled_note(tmp_path, monkeypatch):
+    workspace = _go_project(tmp_path, subdir="backend")
+    (tmp_path / "backend" / "cmd" / "api").mkdir(parents=True)
+    (tmp_path / "backend" / "cmd" / "api" / "server.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+    calls = []
+    _fake_go(monkeypatch, returncode=0, calls=calls)
+    assert toolchain._collect_go_issues(workspace) == []
+    assert len(calls) == 1
 
 
 def test_go_vet_missing_binary_reports_unverified_and_uncompiled_fallback(tmp_path, monkeypatch):

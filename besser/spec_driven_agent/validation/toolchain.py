@@ -1209,6 +1209,7 @@ def _collect_go_issues(output_dir: str) -> list[str]:
     )
 
     go_modules: list[str] = []
+    go_file_dirs: list[str] = []
     for root, dirs, files in walk_plain(output_dir):
         rel_root = os.path.relpath(root, output_dir).replace("\\", "/")
         if rel_root.startswith(_SNAPSHOT_DIR):
@@ -1220,9 +1221,20 @@ def _collect_go_issues(output_dir: str) -> list[str]:
         ]
         if "go.mod" in files:
             go_modules.append(root)
+        if any(os.path.splitext(name)[1].lower() == ".go" for name in files):
+            go_file_dirs.append(root)
+
+    norm_modules = [os.path.normpath(m) for m in go_modules]
+    has_unmod_go = any(
+        not any(
+            (nd := os.path.normpath(d)) == nm or nd.startswith(nm.rstrip(os.sep) + os.sep)
+            for nm in norm_modules
+        )
+        for d in go_file_dirs
+    )
 
     if not go_modules:
-        return []
+        return [uncompiled_sources("Go", "no go.mod found to run go vet")] if has_unmod_go else []
 
     go_bin = _shutil.which("go") or _shutil.which("go.exe")
     if not go_bin:
@@ -1281,4 +1293,6 @@ def _collect_go_issues(output_dir: str) -> list[str]:
             issues.append(
                 f"go [{rel}]: (+{len(err_lines) - _GO_MAX_REPORTED} more errors truncated)"
             )
+    if has_unmod_go:
+        issues.append(uncompiled_sources("Go", "no go.mod found to run go vet"))
     return issues

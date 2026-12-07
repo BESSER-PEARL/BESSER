@@ -196,6 +196,25 @@ _USE_SERVER_DIRECTIVE = _re.compile(
 )
 
 
+def _has_use_server_directive(rel: str, text: str) -> bool:
+    """Whether ``text`` has a statement-level ``'use server'`` directive in code."""
+    if not _USE_SERVER_DIRECTIVE.search(text):
+        return False
+    lexer = _LEXERS.get(os.path.splitext(rel)[1].lower(), JsxLexer)(stripnl=False, ensurenl=False)
+    pieces: list[str] = []
+    for token, value in lexer.get_tokens(text):
+        is_non_directive_string = (
+            token in String
+            and token not in String.Interpol
+            and value not in ("'use server'", '"use server"')
+        )
+        if token in Comment or is_non_directive_string:
+            pieces.append(" " + "\n" * value.count("\n"))
+        else:
+            pieces.append(value)
+    return bool(_USE_SERVER_DIRECTIVE.search("".join(pieces)))
+
+
 def collect_frontend_contract_issues(output_dir: str) -> list[str]:
     """High-precision correctness checks on the (LLM-authored) frontend.
 
@@ -242,7 +261,7 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
                 or "/src/" in rel_low
                 or "react" in low
                 or "<" in content
-                or bool(_USE_SERVER_DIRECTIVE.search(content))
+                or _has_use_server_directive(rel, content)
             )
             if not is_frontend:
                 continue
@@ -316,7 +335,7 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
     )
     has_server_action = bool(
         _has_form_action_binding(code)
-        or any(_USE_SERVER_DIRECTIVE.search(c) for _, c in frontend_files)
+        or any(_has_use_server_directive(rel, c) for rel, c in frontend_files)
         or code.search(r"\b(?:useActionState|useFormState)\s*\(")
     )
     if has_form and not has_http_write and not has_server_action:

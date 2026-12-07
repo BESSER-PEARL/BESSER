@@ -238,97 +238,112 @@ class SqliteRunEventStore:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
             self._lock_fd = _lock_store(self.path)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(
-            self.path,
-            timeout=10.0,
-            check_same_thread=False,
-        )
-        self._conn.row_factory = sqlite3.Row
-        with self._lock, self._conn:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.execute("PRAGMA foreign_keys=ON")
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS spec_runs (
-                    run_id TEXT PRIMARY KEY,
-                    status TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    last_sequence INTEGER NOT NULL DEFAULT 0,
-                    terminal_event TEXT,
-                    error TEXT,
-                    subscriber_count INTEGER NOT NULL DEFAULT 0,
-                    last_subscriber_at REAL,
-                    disconnected_at REAL,
-                    abandonment_requested_at REAL,
-                    resume_available INTEGER NOT NULL DEFAULT 0,
-                    events_swept_at REAL
-                );
-
-                CREATE TABLE IF NOT EXISTS spec_run_events (
-                    run_id TEXT NOT NULL,
-                    sequence INTEGER NOT NULL,
-                    event_type TEXT NOT NULL,
-                    frame BLOB NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    PRIMARY KEY (run_id, sequence),
-                    FOREIGN KEY (run_id) REFERENCES spec_runs(run_id)
-                        ON DELETE CASCADE
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_spec_runs_updated_at
-                    ON spec_runs(updated_at);
-                """
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(
+                self.path,
+                timeout=10.0,
+                check_same_thread=False,
             )
-            # Older run databases predate subscriber lifecycle columns.
-            # SQLite has no ADD COLUMN IF NOT EXISTS, so inspect and migrate
-            # each additive field explicitly.
-            existing_columns = {
-                str(row["name"])
-                for row in self._conn.execute(
-                    "PRAGMA table_info(spec_runs)"
-                ).fetchall()
-            }
-            additive_columns = {
-                "subscriber_count": "INTEGER NOT NULL DEFAULT 0",
-                "last_subscriber_at": "REAL",
-                "disconnected_at": "REAL",
-                "abandonment_requested_at": "REAL",
-                "resume_available": "INTEGER NOT NULL DEFAULT 0",
-                # Set by sweep_expired when it deletes the run's events.
-                "events_swept_at": "REAL",
-            }
-            for column, declaration in additive_columns.items():
-                if column not in existing_columns:
-                    self._conn.execute(
-                        f"ALTER TABLE spec_runs ADD COLUMN {column} {declaration}"
-                    )
-            if "events_swept_at" not in existing_columns:
-                # Older stores did not record a sweep: a finished run that had
-                # events and holds none was swept.
-                self._conn.execute(
+            self._conn = conn
+            self._conn.row_factory = sqlite3.Row
+            with self._lock, self._conn:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._conn.execute("PRAGMA foreign_keys=ON")
+                self._conn.executescript(
                     """
-                    UPDATE spec_runs SET events_swept_at = updated_at
-                     WHERE status NOT IN ('queued', 'running') AND last_sequence > 0
-                       AND run_id NOT IN (SELECT run_id FROM spec_run_events)
+                    CREATE TABLE IF NOT EXISTS spec_runs (
+                        run_id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        last_sequence INTEGER NOT NULL DEFAULT 0,
+                        terminal_event TEXT,
+                        error TEXT,
+                        subscriber_count INTEGER NOT NULL DEFAULT 0,
+                        last_subscriber_at REAL,
+                        disconnected_at REAL,
+                        abandonment_requested_at REAL,
+                        resume_available INTEGER NOT NULL DEFAULT 0,
+                        events_swept_at REAL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS spec_run_events (
+                        run_id TEXT NOT NULL,
+                        sequence INTEGER NOT NULL,
+                        event_type TEXT NOT NULL,
+                        frame BLOB NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        PRIMARY KEY (run_id, sequence),
+                        FOREIGN KEY (run_id) REFERENCES spec_runs(run_id)
+                            ON DELETE CASCADE
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_spec_runs_updated_at
+                        ON spec_runs(updated_at);
                     """
                 )
-            # No producer can survive a Python process restart.  Preserve its
-            # events/checkpoint but tell reconnecting clients the truth.
-            now = time.time()
-            self._conn.execute(
-                """
-                UPDATE spec_runs
-                   SET status = 'interrupted', updated_at = ?,
-                       terminal_event = 'interrupted', subscriber_count = 0,
-                       disconnected_at = COALESCE(disconnected_at, ?)
-                 WHERE status IN ('queued', 'running')
-                """,
-                (now, now),
-            )
-        self._finish_interrupted_runs(has_checkpoint)
+                # Older run databases predate subscriber lifecycle columns.
+                # SQLite has no ADD COLUMN IF NOT EXISTS, so inspect and migrate
+                # each additive field explicitly.
+                existing_columns = {
+                    str(row["name"])
+                    for row in self._conn.execute(
+                        "PRAGMA table_info(spec_runs)"
+                    ).fetchall()
+                }
+                additive_columns = {
+                    "subscriber_count": "INTEGER NOT NULL DEFAULT 0",
+                    "last_subscriber_at": "REAL",
+                    "disconnected_at": "REAL",
+                    "abandonment_requested_at": "REAL",
+                    "resume_available": "INTEGER NOT NULL DEFAULT 0",
+                    # Set by sweep_expired when it deletes the run's events.
+                    "events_swept_at": "REAL",
+                }
+                for column, declaration in additive_columns.items():
+                    if column not in existing_columns:
+                        self._conn.execute(
+                            f"ALTER TABLE spec_runs ADD COLUMN {column} {declaration}"
+                        )
+                if "events_swept_at" not in existing_columns:
+                    # Older stores did not record a sweep: a finished run that had
+                    # events and holds none was swept.
+                    self._conn.execute(
+                        """
+                        UPDATE spec_runs SET events_swept_at = updated_at
+                         WHERE status NOT IN ('queued', 'running') AND last_sequence > 0
+                           AND run_id NOT IN (SELECT run_id FROM spec_run_events)
+                        """
+                    )
+                # No producer can survive a Python process restart.  Preserve its
+                # events/checkpoint but tell reconnecting clients the truth.
+                now = time.time()
+                self._conn.execute(
+                    """
+                    UPDATE spec_runs
+                       SET status = 'interrupted', updated_at = ?,
+                           terminal_event = 'interrupted', subscriber_count = 0,
+                           disconnected_at = COALESCE(disconnected_at, ?)
+                     WHERE status IN ('queued', 'running')
+                    """,
+                    (now, now),
+                )
+            self._finish_interrupted_runs(has_checkpoint)
+        except BaseException:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if self._lock_fd is not None:
+                try:
+                    os.close(self._lock_fd)
+                finally:
+                    self._lock_fd = None
+            raise
 
     def _finish_interrupted_runs(
         self, has_checkpoint: Optional[Callable[[str], bool]]

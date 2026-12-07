@@ -17,6 +17,7 @@ The Linux tests start a real ``sleep`` through the real sandbox paths
 sandbox can start.
 """
 
+import errno
 import os
 import sys
 import threading
@@ -80,6 +81,74 @@ def test_a_failed_write_is_raised_so_the_spawn_is_refused(tmp_path, monkeypatch)
     monkeypatch.setattr(process_mod, "_OOM_SCORE_ADJ_PATH", str(tmp_path / "no" / "such"))
 
     with pytest.raises(OSError):
+        process_mod.apply_child_limits()
+
+
+@pytest.mark.parametrize("err_no", [errno.EACCES, errno.EPERM, errno.EROFS])
+@pytest.mark.parametrize("phase", ["open", "write"])
+def test_restricted_oom_score_adj_is_tolerated_when_sandbox_is_off(tmp_path, monkeypatch, err_no, phase):
+    """Library mode / restricted Linux containers tolerate EACCES/EPERM/EROFS when sandbox=off."""
+    _keep_this_process_limits(monkeypatch)
+    monkeypatch.setattr(process_mod, "_ON_LINUX", True)
+    monkeypatch.setenv(SANDBOX_POLICY_ENV, " Off ")
+
+    closed = []
+    real_open = os.open
+    real_write = os.write
+    real_close = os.close
+    target = tmp_path / "oom_score_adj"
+    target.write_text("0")
+    monkeypatch.setattr(process_mod, "_OOM_SCORE_ADJ_PATH", str(target))
+
+    def fake_open(path, flags, *args, **kwargs):
+        if path == str(target) and phase == "open":
+            raise OSError(err_no, os.strerror(err_no))
+        return real_open(path, flags, *args, **kwargs)
+
+    def fake_write(fd, data):
+        if phase == "write":
+            raise OSError(err_no, os.strerror(err_no))
+        return real_write(fd, data)
+
+    def fake_close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(process_mod.os, "open", fake_open)
+    monkeypatch.setattr(process_mod.os, "write", fake_write)
+    monkeypatch.setattr(process_mod.os, "close", fake_close)
+
+    process_mod.apply_child_limits()
+    if phase == "write":
+        assert len(closed) == 1
+
+
+@pytest.mark.parametrize("err_no", [errno.EACCES, errno.EPERM, errno.EROFS])
+@pytest.mark.parametrize("policy", [None, "auto"])
+def test_restricted_oom_score_adj_still_fails_closed_when_sandbox_is_mandatory(
+    tmp_path, monkeypatch, err_no, policy,
+):
+    _keep_this_process_limits(monkeypatch)
+    monkeypatch.setattr(process_mod, "_ON_LINUX", True)
+    if policy is None:
+        monkeypatch.delenv(SANDBOX_POLICY_ENV, raising=False)
+    else:
+        monkeypatch.setenv(SANDBOX_POLICY_ENV, policy)
+    monkeypatch.setattr(process_mod, "_OOM_SCORE_ADJ_PATH", str(tmp_path / "oom_score_adj"))
+    monkeypatch.setattr(process_mod.os, "open", lambda *_a, **_kw: (_ for _ in ()).throw(OSError(err_no, "denied")))
+
+    with pytest.raises(OSError) as exc_info:
+        process_mod.apply_child_limits()
+    assert exc_info.value.errno == err_no
+
+
+def test_unexpected_enoent_still_fails_even_when_sandbox_is_off(tmp_path, monkeypatch):
+    _keep_this_process_limits(monkeypatch)
+    monkeypatch.setattr(process_mod, "_ON_LINUX", True)
+    monkeypatch.setenv(SANDBOX_POLICY_ENV, "off")
+    monkeypatch.setattr(process_mod, "_OOM_SCORE_ADJ_PATH", str(tmp_path / "no" / "such"))
+
+    with pytest.raises(FileNotFoundError):
         process_mod.apply_child_limits()
 
 

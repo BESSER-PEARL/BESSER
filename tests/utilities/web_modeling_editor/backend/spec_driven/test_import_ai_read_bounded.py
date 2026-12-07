@@ -19,6 +19,8 @@ import pytest
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import ImportGitHubRunRequest
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.code_reverse import CodeAnalysis
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import SmartRunRegistry
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 # The server holds a request at most this long; a reading still blocked after the
 # import returned would otherwise wait for the client's 75 s request timeout.
@@ -152,3 +154,107 @@ def test_a_cancelled_import_stops_its_model_call(monkeypatch, reading):
 
     assert ended, "the reading thread was still blocked in its model call after the request was cancelled"
     assert closed, "the model server never saw the connection closed"
+
+
+@pytest.mark.parametrize("mode", ["timeout", "cancel"])
+def test_read_repo_with_ai_joins_worker_thread_before_returning(monkeypatch, tmp_path, mode):
+    """The worker thread must finish unwinding before _read_repo_with_ai returns or raises."""
+    entered = threading.Event()
+    release = threading.Event()
+    ended = threading.Event()
+
+    def slow_propose(*_args, **_kwargs):
+        entered.set()
+        release.wait(timeout=5.0)
+        # Simulate non-instant thread unwind after deadline.cancel()
+        time.sleep(0.15)
+        ended.set()
+        return None
+
+    class FakeDeadline:
+        def cancel(self):
+            release.set()
+
+    class FakeReading:
+        def __init__(self):
+            self.deadline = FakeDeadline()
+
+        def propose(self, extract_dir, analysis, provider):
+            return slow_propose(extract_dir, analysis, provider)
+
+    monkeypatch.setattr(github_sync, "ai_reading_available", lambda _p: True)
+    monkeypatch.setattr(github_sync, "_AIReading", FakeReading)
+    monkeypatch.setattr(github_sync, "AI_READ_TIMEOUT_SECONDS", 0.05 if mode == "timeout" else 60.0)
+
+    req = ImportGitHubRunRequest(owner="me", repo="shop", allow_ai_reading=True)
+
+    async def scenario():
+        if mode == "timeout":
+            model, _, _ = await github_sync._read_repo_with_ai(req, str(tmp_path), CodeAnalysis(), "me", "shop")
+            assert model is None
+            assert ended.is_set(), "worker thread was not joined before timeout return"
+        else:
+            task = asyncio.ensure_future(
+                github_sync._read_repo_with_ai(req, str(tmp_path), CodeAnalysis(), "me", "shop")
+            )
+            assert await asyncio.to_thread(entered.wait, 5.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert ended.is_set(), "worker thread was not joined before CancelledError propagated"
+
+    asyncio.run(scenario())
+
+
+def test_import_run_from_github_cleans_up_registry_and_workspace_on_step5_cancel(monkeypatch, tmp_path):
+    """Cancelling import_run_from_github in step 5 pops the registry entry and removes workspace dirs."""
+    monkeypatch.setattr(get_settings(), "llm_run_workspace_root", str(tmp_path))
+
+    class FakeGitHub:
+        async def get_branches(self, owner, repo):
+            return ["main"]
+
+        async def get_default_branch(self, owner, repo):
+            return "main"
+
+        async def get_branch_head(self, owner, repo, branch):
+            return "a" * 40
+
+        async def download_repo_tarball(self, owner, repo, commit_sha, dest_dir):
+            os.makedirs(os.path.join(dest_dir, "src"), exist_ok=True)
+            with open(os.path.join(dest_dir, "src", "app.py"), "w", encoding="utf-8") as fh:
+                fh.write("print('hi')\n")
+
+        async def get_commits(self, owner, repo, path=None, per_page=1, ref=None):
+            return []
+
+    monkeypatch.setattr(github_sync, "create_github_service", lambda _tok: FakeGitHub())
+
+    step5_entered = threading.Event()
+    step5_release = threading.Event()
+
+    def stalled_analyze(_extract_dir):
+        step5_entered.set()
+        step5_release.wait(timeout=5.0)
+        return CodeAnalysis(), None
+
+    monkeypatch.setattr(github_sync, "analyze_repository", stalled_analyze)
+
+    registry = SmartRunRegistry()
+    req = ImportGitHubRunRequest(owner="me", repo="shop")
+
+    async def scenario():
+        task = asyncio.ensure_future(github_sync.import_run_from_github(req, "tok", registry))
+        assert await asyncio.to_thread(step5_entered.wait, 5.0)
+        # Step 3-4 must have populated both the registry and the workspace + .download dir.
+        assert len(registry._entries) == 1
+        run_id = next(iter(registry._entries))
+        task.cancel()
+        step5_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await registry.get(run_id) is None
+        assert len(registry._entries) == 0
+
+    asyncio.run(scenario())
+    assert list(tmp_path.iterdir()) == [], f"leftover workspace/download dirs: {list(tmp_path.iterdir())}"

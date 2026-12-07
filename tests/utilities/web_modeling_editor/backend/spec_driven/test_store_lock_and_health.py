@@ -8,6 +8,7 @@ process's live runs ``interrupted`` (nothing stopped two openers), and
 from __future__ import annotations
 
 import logging
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -159,3 +160,19 @@ def test_health_is_unavailable_when_the_run_store_cannot_be_written(client, monk
 
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable"}
+
+
+def test_failed_init_releases_lock_fd(tmp_path):
+    db_file = tmp_path / "runs.sqlite3"
+    db_file.write_bytes(b"not a valid sqlite database at all")
+    path = str(db_file)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        SqliteRunEventStore(path)
+
+    db_file.unlink()
+    fresh = SqliteRunEventStore(path)
+    try:
+        assert fresh.writable() is True
+    finally:
+        fresh.close()

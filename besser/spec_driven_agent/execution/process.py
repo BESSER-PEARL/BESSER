@@ -1,5 +1,6 @@
 """Subprocess environment and artefact locations shared by tools and probes."""
 
+import errno
 import io
 import locale
 import os
@@ -20,6 +21,7 @@ from besser.utilities.subprocess_env import (  # noqa: F401
     safe_subprocess_env as _safe_subprocess_env,
 )
 from besser.spec_driven_agent.execution.deadline import OUT_OF_TIME, current_deadline
+from besser.spec_driven_agent.settings import AgentSettings
 
 if sys.platform != "win32":
     import resource  # POSIX only; apply_child_limits is never a preexec_fn on Windows
@@ -48,6 +50,7 @@ def timeout_cause(error: subprocess.TimeoutExpired, own: str) -> str:
 _ON_LINUX = sys.platform.startswith("linux")
 _OOM_SCORE_ADJ_PATH = "/proc/self/oom_score_adj"
 _OOM_SCORE_ADJ_MAX = b"1000"
+_SANDBOX_POLICY_ENV = AgentSettings.model_fields["llm_shell_sandbox"].validation_alias
 
 # Per-process limits of every child the agent starts (POSIX), inherited by
 # everything it starts in turn. Soft = hard, so the child cannot raise them
@@ -88,11 +91,23 @@ def apply_child_limits() -> None:
     _limit_resources()
     if not _ON_LINUX:
         return
-    fd = os.open(_OOM_SCORE_ADJ_PATH, os.O_WRONLY)
     try:
-        os.write(fd, _OOM_SCORE_ADJ_MAX)
-    finally:
-        os.close(fd)
+        fd = os.open(_OOM_SCORE_ADJ_PATH, os.O_WRONLY)
+        try:
+            os.write(fd, _OOM_SCORE_ADJ_MAX)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        # Read-only /proc (EROFS) or locked oom_score_adj (EACCES/EPERM) is
+        # expected in restricted containers / library mode when sandboxing is
+        # opted out; keep fail-closed when mandatory sandboxing is active or
+        # on unexpected errors such as ENOENT.
+        if (
+            exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+            and os.environ.get(_SANDBOX_POLICY_ENV, "").strip().lower() == "off"
+        ):
+            return
+        raise
 
 
 # Workspace subdirectory holding the untruncated output of shell commands.

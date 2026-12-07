@@ -52,6 +52,22 @@ def is_server_owned_attribute(attribute: Property) -> bool:
     )
 
 
+def external_id_key(cls: Class) -> List[Property]:
+    """The attributes of ``cls`` whose values must be unique together, sorted by name.
+
+    A class's external ids form one key: two of them are unique as a pair, not
+    each on its own. Empty when the key needs no constraint of its own: a primary
+    key is part of it, or a parent declares external ids (the parent's key, a part
+    of this one, is already unique for every record of this class).
+    """
+    if any(attr.is_external_id for parent in cls.all_parents() for attr in parent.attributes):
+        return []
+    key = [attr for attr in cls.attributes if attr.is_external_id]
+    if any(attr.is_id for attr in key):
+        return []
+    return sorted(key, key=lambda attr: attr.name)
+
+
 def is_shadowed_by_association_end(attribute: Property) -> bool:
     """Whether an attribute has the name of a navigable association end its class reaches.
 

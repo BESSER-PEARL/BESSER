@@ -23,10 +23,16 @@ In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``m
 A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
 PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on
 SQL Server 2012 and later, and ``VARCHAR2(4000)`` on Oracle, where ``TEXT`` would be a ``CLOB`` that CHECK constraints,
-equality filters and sorting cannot compare. A ``str`` attribute that is the primary key or an external
-id (a unique column) becomes ``String(255)`` instead, because MySQL, SQL Server and Oracle cannot index
+equality filters and sorting cannot compare. A ``str`` attribute that is the primary key or part of an
+external-id key (below) becomes ``String(255)`` instead, because MySQL, SQL Server and Oracle cannot index
 these long types; foreign keys that reference it get the same type. To index or constrain another
 ``str`` column as unique, give it ``String(255)`` first.
+
+The external ids (``is_external_id``) of a class form one key. A single one is a ``unique=True`` column;
+two or more are unique together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` in the
+table's ``__table_args__``: two records may share some of the values, not all of them. No
+constraint is added when the primary key is part of the key, nor for the external ids a subclass adds
+to its parent's: the parent's key, a part of the subclass's, is already unique.
 
 Pass ``ocl_check_constraints=True`` to ``generate`` to turn the simple OCL invariants of the model
 into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by default). Which invariants

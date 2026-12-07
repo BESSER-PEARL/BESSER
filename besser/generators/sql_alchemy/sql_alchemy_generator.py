@@ -4,11 +4,12 @@ from besser.generators.default_literals import register_default_literals
 from besser.BUML.metamodel.structural import DomainModel, AssociationClass
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints
+from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_check_constraints
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 from besser.generators.structural_utils import (
     end_hidden_by_attribute,
+    external_id_key,
     get_deferred_fk_associations,
     get_foreign_keys,
     is_shadowed_by_association_end,
@@ -180,6 +181,34 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 concrete_parents.append(class_.name)
         return concrete_parents
 
+    @staticmethod
+    def get_external_id_keys(classes: list, concrete_parents: list) -> tuple[dict, dict]:
+        """The external-id key of each class, as column names, and the tables that need a composite constraint.
+
+        Returns ``(keys, composite_keys)``: ``keys`` maps a class name to the columns of its
+        key (see ``external_id_key``; a one-column key is written as ``unique=True``), and
+        ``composite_keys`` maps the name of a class with a table to ``(columns, constraint name)``
+        for each key of two or more columns it enforces. A tableless parent (``AbstractConcreteBase``) has its columns,
+        and so its key, copied into the table of each direct child. An attribute named like
+        an association end is no column, so it is left out.
+        """
+        keys = {
+            cls.name: [attr.name for attr in external_id_key(cls) if not is_shadowed_by_association_end(attr)]
+            for cls in classes
+        }
+        composite_keys, used_names = {}, set()
+        for cls in classes:
+            if cls.name in concrete_parents:
+                continue
+            owners = [cls] + sorted((p for p in cls.parents() if p.name in concrete_parents), key=lambda p: p.name)
+            composite = [keys[owner.name] for owner in owners if len(keys[owner.name]) > 1]
+            if composite:
+                composite_keys[cls.name] = [
+                    (columns, constraint_name(cls.name, "_".join(columns), used_names, prefix="uq"))
+                    for columns in composite
+                ]
+        return keys, composite_keys
+
     def validate_model(self):
         """
         Validates that the model doesn't use reserved names for classes, enumerations, or attributes.
@@ -277,6 +306,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
+        external_id_keys, composite_keys = self.get_external_id_keys(classes + asso_classes, concrete_parents)
 
         check_constraints = {}
         if ocl_check_constraints:
@@ -311,6 +341,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
             check_constraints=check_constraints,
+            external_id_keys=external_id_keys,
+            composite_keys=composite_keys,
         )
         self._write_traced("sql_alchemy.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="sql_alchemy.py"))

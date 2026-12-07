@@ -28,11 +28,14 @@ external-id key (below) becomes ``String(255)`` instead, because MySQL, SQL Serv
 these long types; foreign keys that reference it get the same type. To index or constrain another
 ``str`` column as unique, give it ``String(255)`` first.
 
-The external ids (``is_external_id``) of a class form one key. A single one is a ``unique=True`` column;
-two or more are unique together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` in the
-table's ``__table_args__``: two records may share some of the values, not all of them. No
-constraint is added when the primary key is part of the key, nor for the external ids a subclass adds
-to its parent's: the parent's key, a part of the subclass's, is already unique.
+The external ids (``is_external_id``) a class declares together form its key; an external id that is
+also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique
+together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` (capped at 30 characters) in the
+table's ``__table_args__``: two records may share some of the values, not all of them. Inherited
+external ids are the parent's key, enforced on the parent's table, or on each child's table for an
+abstract parent that has none. An external id named like a to-one association end of the class is its
+foreign-key column in the key; when there is no such column, the key gets no constraint rather than a
+stricter one over its other members.
 
 Pass ``ocl_check_constraints=True`` to ``generate`` to turn the simple OCL invariants of the model
 into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by default). Which invariants

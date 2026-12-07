@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 import re
-from typing import Dict, List, Optional
+from typing import Collection, Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
 from besser.utilities import sort_by_timestamp
+
+logger = logging.getLogger(__name__)
 
 # Last word of an attribute name that marks a stored secret, and the words before a last
 # "token" that make it one (an invitation or device token is data a client reads back).
@@ -52,20 +55,35 @@ def is_server_owned_attribute(attribute: Property) -> bool:
     )
 
 
-def external_id_key(cls: Class) -> List[Property]:
-    """The attributes of ``cls`` whose values must be unique together, sorted by name.
+def external_id_key(cls: Class, foreign_key_ends: Collection[str] = ()) -> List[Property]:
+    """The external ids ``cls`` declares, primary keys left out, sorted by name.
 
-    A class's external ids form one key: two of them are unique as a pair, not
-    each on its own. Empty when the key needs no constraint of its own: a primary
-    key is part of it, or a parent declares external ids (the parent's key, a part
-    of this one, is already unique for every record of this class).
+    They form the class's key: one alone is a unique attribute, several are unique
+    together. Inherited external ids are the parent's key, not part of this one.
+
+    In a key of several, an external id named like an association end of ``cls``
+    has no attribute of its own: the end takes its place when ``cls`` holds its
+    foreign key (``foreign_key_ends``, the names of those ends). Otherwise the key
+    cannot be enforced and is empty: a part of it would be stricter than the key.
     """
-    if any(attr.is_external_id for parent in cls.all_parents() for attr in parent.attributes):
-        return []
-    key = [attr for attr in cls.attributes if attr.is_external_id]
-    if any(attr.is_id for attr in key):
-        return []
-    return sorted(key, key=lambda attr: attr.name)
+    key = sorted((attr for attr in cls.attributes if attr.is_external_id and not attr.is_id),
+                 key=lambda attr: attr.name)
+    if len(key) < 2:
+        return key
+    members = []
+    for attr in key:
+        if not is_shadowed_by_association_end(attr):
+            members.append(attr)
+            continue
+        end = next((end for end in cls.association_ends() if end.name == attr.name
+                    and end.name in foreign_key_ends), None)
+        if end is None:
+            logger.warning("%s.%s is an external id named like an association end whose foreign key %s does "
+                           "not hold, so the key %s gets no unique constraint",
+                           cls.name, attr.name, cls.name, [a.name for a in key])
+            return []
+        members.append(end)
+    return members
 
 
 def is_shadowed_by_association_end(attribute: Property) -> bool:

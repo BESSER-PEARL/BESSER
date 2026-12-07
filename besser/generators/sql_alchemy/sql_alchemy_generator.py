@@ -182,22 +182,26 @@ class SQLAlchemyGenerator(GeneratorInterface):
         return concrete_parents
 
     @staticmethod
-    def get_external_id_keys(classes: list, concrete_parents: list) -> tuple[dict, dict]:
+    def get_external_id_keys(classes: list, concrete_parents: list, fkeys: dict, ids: dict) -> tuple[dict, dict]:
         """The external-id key of each class, as column names, and the tables that need a composite constraint.
 
         Returns ``(keys, composite_keys)``: ``keys`` maps a class name to the columns of its
         key (see ``external_id_key``; a one-column key is written as ``unique=True``), and
         ``composite_keys`` maps the name of a class with a table to ``(columns, constraint name)``
-        for each key of two or more columns it enforces. A tableless parent (``AbstractConcreteBase``) has its columns,
-        and so its key, copied into the table of each direct child. An attribute named like
-        an association end is no column, so it is left out.
+        for each key of two or more columns its table holds: its own, and that of a tableless
+        (``AbstractConcreteBase``) parent, whose columns are copied into each direct child's table.
+        An association end in a key is its foreign-key column; the primary key is left out.
         """
-        keys = {
-            cls.name: [attr.name for attr in external_id_key(cls) if not is_shadowed_by_association_end(attr)]
-            for cls in classes
-        }
-        composite_keys, used_names = {}, set()
+        keys = {}
         for cls in classes:
+            fk_ends = {end.name for end in cls.association_ends() if fkeys.get(end.owner.name) == [cls.name, end.name]}
+            keys[cls.name] = [
+                member.name if member.owner is cls else f"{member.name}_id"
+                for member in external_id_key(cls, fk_ends)
+                if not (member.owner is cls and member.name == ids.get(cls.name))
+            ]
+        composite_keys, used_names = {}, set()
+        for cls in sorted(classes, key=lambda c: c.name):
             if cls.name in concrete_parents:
                 continue
             owners = [cls] + sorted((p for p in cls.parents() if p.name in concrete_parents), key=lambda p: p.name)
@@ -306,7 +310,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
-        external_id_keys, composite_keys = self.get_external_id_keys(classes + asso_classes, concrete_parents)
+        external_id_keys, composite_keys = self.get_external_id_keys(
+            classes + asso_classes, concrete_parents, get_foreign_keys(self.model), self.get_ids())
 
         check_constraints = {}
         if ocl_check_constraints:

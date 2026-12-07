@@ -23,7 +23,6 @@ from besser.BUML.metamodel.structural import (
     Multiplicity,
 )
 from besser.generators.django import DjangoGenerator
-from besser.generators.structural_utils import external_id_key
 from besser.utilities import sort_by_timestamp
 
 
@@ -97,7 +96,6 @@ def _render_models_template(
 
     env = traced_environment(templates_path)
     env.tests["is_primitive_data_type"] = DjangoGenerator.is_primitive_data_type
-    env.globals["external_id_key"] = external_id_key
     template = env.get_template("models.py.j2")
     return template.render(
         model=model,

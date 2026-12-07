@@ -188,8 +188,8 @@ def test_single_external_id_keeps_its_unique_column(tmpdir):
     assert "__table_args__" not in code
 
 
-def test_external_id_key_containing_the_primary_key_needs_no_constraint(tmpdir):
-    """The primary key alone is unique, so any key that includes it already is."""
+def test_primary_key_is_left_out_of_the_external_id_key(tmpdir):
+    """A primary key that is also an external id is unique already: the key is the other external ids."""
     edition = Class(name="Edition")
     edition.attributes = {
         Property(name="code", type=StringType, is_id=True, is_external_id=True),
@@ -198,8 +198,13 @@ def test_external_id_key_containing_the_primary_key_needs_no_constraint(tmpdir):
     model = DomainModel(name="Shop")
     model.add_type(edition)
     code = _generate_code(model, tmpdir, "pk_in_key")
+    assert "year: Mapped_[int] = mapped_column(Integer_, unique=True)" in code
+    assert "__table_args__" not in code
+
+    edition.add_attribute(Property(name="title", type=StringType, is_external_id=True))
+    code = _generate_code(model, tmpdir, "pk_in_composite_key")
+    assert '_UniqueConstraint("title", "year", name="uq_edition_title_year"),' in code
     assert "unique=True" not in code
-    assert "_UniqueConstraint(" not in code.split("# Tables definition\n", 1)[1]
 
 
 def test_composite_external_id_joins_check_constraints_in_one_table_args(tmpdir):
@@ -245,30 +250,49 @@ def test_composite_external_id_on_association_class_keeps_the_endpoint_pair(tmpd
     assert _unique_sets(engine, "loan") == {("book_id", "reader_id"), ("branch", "number")}
 
 
-def test_external_ids_of_a_parent_and_a_child_form_one_key(tmpdir):
-    """Joined inheritance: the parent's key is enforced on the parent's table,
-    which every child record has a row in, so the child's own external id
-    (the rest of its key) is not unique on its own."""
+def test_parent_and_child_external_ids_are_each_their_own_key(tmpdir):
+    """Inherited external ids are the parent's key; the child's own are its key, unique in its table."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
     from besser.BUML.metamodel.structural import Generalization
 
-    product = Class(name="Product", attributes={Property(name="code", type=StringType, is_external_id=True)})
-    edition = Class(name="Edition", attributes={Property(name="year", type=IntegerType, is_external_id=True)})
-    model = DomainModel(name="Shop", types={product, edition},
-                        generalizations={Generalization(general=product, specific=edition)})
+    vehicle = Class(name="Vehicle", attributes={Property(name="code", type=StringType, is_external_id=True)})
+    car = Class(name="Car", attributes={Property(name="vin", type=StringType, is_external_id=True)})
+    model = DomainModel(name="Fleet", types={vehicle, car},
+                        generalizations={Generalization(general=vehicle, specific=car)})
     code = _generate_code(model, tmpdir, "joined")
     assert "code: Mapped_[str] = mapped_column(String_(255), unique=True)" in code
-    assert "year: Mapped_[int] = mapped_column(Integer_)" in code
+    assert "vin: Mapped_[str] = mapped_column(String_(255), unique=True)" in code
 
     module = _import_generated(model, tmpdir, "joined_external_id_module")
     engine = create_engine("sqlite:///:memory:")
     module.Base.metadata.create_all(engine)
-    assert _unique_sets(engine, "product") == {("code",)}
-    assert _unique_sets(engine, "edition") == set()
+    with Session(engine) as session:
+        session.add_all([module.Car(code="A", vin="V1"), module.Car(code="B", vin="V1")])
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_each_level_of_a_hierarchy_keeps_its_own_key(tmpdir):
+    from besser.BUML.metamodel.structural import Generalization
+
+    group = Class(name="Group", attributes={Property(name="code", type=StringType, is_external_id=True)})
+    part = Class(name="Part", attributes={Property(name="name", type=StringType, is_external_id=True)})
+    unit = Class(name="Unit", attributes={Property(name="serial", type=StringType, is_external_id=True),
+                                          Property(name="batch", type=IntegerType, is_external_id=True)})
+    model = DomainModel(name="Stock", types={group, part, unit}, generalizations={
+        Generalization(general=group, specific=part), Generalization(general=part, specific=unit)})
+    module = _import_generated(model, tmpdir, "three_level_external_id_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    assert _unique_sets(engine, "group") == {("code",)}
+    assert _unique_sets(engine, "part") == {("name",)}
+    assert _unique_sets(engine, "unit") == {("batch", "serial")}
 
 
 def test_composite_external_id_of_a_tableless_parent_is_enforced_in_each_child_table(tmpdir):
     """An abstract root without associations maps as AbstractConcreteBase: its
-    columns are copied into each child's table, and so is its key."""
+    columns are copied into each child's table, and so is its key, next to the child's own."""
     from besser.BUML.metamodel.structural import Generalization
 
     item = Class(name="Item", is_abstract=True, attributes={
@@ -280,12 +304,71 @@ def test_composite_external_id_of_a_tableless_parent_is_enforced_in_each_child_t
     model = DomainModel(name="Shop", types={item, book, disc}, generalizations={
         Generalization(general=item, specific=book), Generalization(general=item, specific=disc)})
     code = _generate_code(model, tmpdir, "concrete")
-    assert "unique=True" not in code
     assert '_UniqueConstraint("code", "year", name="uq_book_code_year"),' in code
     assert '_UniqueConstraint("code", "year", name="uq_disc_code_year"),' in code
+    assert "minutes: Mapped_[int] = mapped_column(Integer_, unique=True)" in code
 
     module = _import_generated(model, tmpdir, "concrete_external_id_module")
     engine = create_engine("sqlite:///:memory:")
     module.Base.metadata.create_all(engine)
     assert _unique_sets(engine, "book") == {("code", "year")}
-    assert _unique_sets(engine, "disc") == {("code", "year")}
+    assert _unique_sets(engine, "disc") == {("code", "year"), ("minutes",)}
+
+
+def _book_keyed_by_title_and_author(author_end_max) -> DomainModel:
+    """Book(title, author) as external ids, where ``author`` is also an association end."""
+    from besser.BUML.metamodel.structural import BinaryAssociation, Multiplicity
+
+    author = Class(name="Author", attributes={Property(name="name", type=StringType)})
+    book = Class(name="Book", attributes={Property(name="title", type=StringType, is_external_id=True),
+                                          Property(name="author", type=StringType, is_external_id=True)})
+    wrote = BinaryAssociation(name="wrote", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, author_end_max)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*"))})
+    return DomainModel(name="Lib", types={author, book}, associations={wrote})
+
+
+def test_external_id_named_like_a_to_one_end_is_its_foreign_key_in_the_key(tmpdir):
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    model = _book_keyed_by_title_and_author(1)
+    code = _generate_code(model, tmpdir, "fk_member")
+    assert '_UniqueConstraint("author_id", "title", name="uq_book_author_id_title"),' in code
+    assert "unique=True" not in code
+
+    module = _import_generated(model, tmpdir, "fk_member_module")
+    engine = create_engine("sqlite:///:memory:")
+    module.Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        first, second = module.Author(name="x"), module.Author(name="y")
+        session.add_all([module.Book(title="T", author=first), module.Book(title="T", author=second)])
+        session.commit()
+        session.add(module.Book(title="T", author=first))
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_key_whose_member_has_no_column_is_not_shrunk(tmpdir):
+    """``author`` is a to-many end here: the key cannot be enforced, and enforcing
+    ``title`` alone would refuse records the key allows."""
+    code = _generate_code(_book_keyed_by_title_and_author("*"), tmpdir, "no_column_member")
+    assert "unique=True" not in code
+    assert "_UniqueConstraint(" not in code.split("# Tables definition\n", 1)[1]
+
+
+def test_composite_constraint_names_are_capped_and_never_collide(tmpdir):
+    classes = {
+        Class(name="A_b", attributes={Property(name="c", type=StringType, is_external_id=True),
+                                      Property(name="d", type=StringType, is_external_id=True)}),
+        Class(name="A", attributes={Property(name="b_c", type=StringType, is_external_id=True),
+                                    Property(name="d", type=StringType, is_external_id=True)}),
+        Class(name="AVeryLongClassNameForTesting", attributes={
+            Property(name="firstIdentifyingAttribute", type=StringType, is_external_id=True),
+            Property(name="secondIdentifyingAttribute", type=StringType, is_external_id=True)}),
+    }
+    module = _import_generated(DomainModel(name="Names", types=classes), tmpdir, "names_module")
+    names = [c.name for table in module.Base.metadata.tables.values()
+             for c in table.constraints if type(c).__name__ == "UniqueConstraint"]
+    assert len(names) == 3 and len(set(names)) == 3
+    assert all(len(name) <= 30 for name in names)

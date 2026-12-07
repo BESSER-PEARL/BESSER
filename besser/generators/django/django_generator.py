@@ -15,6 +15,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name
 from besser.generators.structural_utils import external_id_key, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment, trace_source
@@ -66,8 +67,7 @@ class DjangoGenerator(GeneratorInterface):
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
-        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
-                                external_id_key=external_id_key)
+        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -184,6 +184,23 @@ class DjangoGenerator(GeneratorInterface):
         return {**files, settings: _SECRET_KEY_LINE.sub(lambda _: _RECORDED_SECRET_KEY, files[settings], count=1)}
 
     ## DjangoGeneratorModelsFile:
+    @staticmethod
+    def get_external_id_keys(model: DomainModel, fkeys: dict, one_to_one: dict) -> dict:
+        """Class name -> (fields of its external-id key, see ``external_id_key``; the
+        ``UniqueConstraint`` name when there are two or more fields, else ``None``).
+
+        A key field may be a foreign key or one-to-one field the class holds.
+        """
+        keys, used_names = {}, set()
+        for cls in sorted(model.get_classes(), key=lambda c: c.name):
+            fk_ends = {end.name for end in cls.association_ends()
+                       if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
+                       or one_to_one.get(end.owner.name) == cls.name}
+            fields = [member.name for member in external_id_key(cls, fk_ends)]
+            name = constraint_name(cls.name, "_".join(fields), used_names, prefix="uq") if len(fields) > 1 else None
+            keys[cls.name] = (fields, name)
+        return keys
+
     def generate_models(self):
 
         """
@@ -240,7 +257,9 @@ class DjangoGenerator(GeneratorInterface):
                                          one_to_one = self.one_to_one,
                                          many_to_many = self.many_to_many,
                                          fkeys = self.fkeys,
-                                         constraints_map = constraints_map)
+                                         constraints_map = constraints_map,
+                                         external_id_keys=self.get_external_id_keys(
+                                             self.model, self.fkeys, self.one_to_one))
         self._write_rendered(file_path, generated_code)
 
     ## DjangoGeneratorURLsFile:

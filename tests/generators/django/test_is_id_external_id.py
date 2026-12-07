@@ -20,7 +20,7 @@ from besser.BUML.metamodel.structural import (
     Class, DomainModel, Enumeration, IntegerType, PrimitiveDataType, Property,
     StringType,
 )
-from besser.generators.structural_utils import external_id_key
+from besser.generators.django import DjangoGenerator
 from besser.utilities import sort_by_timestamp
 
 
@@ -41,12 +41,12 @@ def render_models():
     env.tests["is_primitive_data_type"] = lambda v: isinstance(v, PrimitiveDataType)
     env.tests["is_enumeration"] = lambda v: isinstance(v, Enumeration)
     env.globals["sort_by_timestamp"] = sort_by_timestamp
-    env.globals["external_id_key"] = external_id_key
     tpl = env.get_template("models.py.j2")
 
     def _render(model: DomainModel) -> str:
         return tpl.render(
             model=model, one_to_one={}, fkeys={}, many_to_many={},
+            external_id_keys=DjangoGenerator.get_external_id_keys(model, {}, {}),
         )
 
     return _render
@@ -174,17 +174,57 @@ def test_two_external_ids_form_one_composite_unique_constraint(tmp_path):
     compile(rendered, "<rendered-models>", "exec")
 
 
-def test_child_external_id_completes_the_parent_key(tmp_path):
-    """The parent's key is unique on the parent's table, which every child
-    record has a row in; the child's own external id is not unique alone."""
+def test_parent_and_child_external_ids_are_each_unique(tmp_path):
+    """Inherited external ids are the parent's key; the child's own are its key."""
     from besser.BUML.metamodel.structural import Generalization
 
-    product = Class(name="Product", attributes={Property(name="code", type=StringType, is_external_id=True)})
-    edition = Class(name="Edition", attributes={Property(name="year", type=IntegerType, is_external_id=True)})
-    model = DomainModel(name="Shop", types={product, edition},
-                        generalizations={Generalization(general=product, specific=edition)})
+    vehicle = Class(name="Vehicle", attributes={Property(name="code", type=StringType, is_external_id=True)})
+    car = Class(name="Car", attributes={Property(name="vin", type=StringType, is_external_id=True)})
+    model = DomainModel(name="Fleet", types={vehicle, car},
+                        generalizations={Generalization(general=vehicle, specific=car)})
 
     rendered = _generated_models(model, tmp_path)
     assert "unique=True" in _field_line(rendered, "code")
-    assert "unique=True" not in _field_line(rendered, "year")
+    assert "unique=True" in _field_line(rendered, "vin")
     assert "UniqueConstraint" not in rendered
+
+
+def _book_keyed_by_title_and_author(author_end_max) -> DomainModel:
+    from besser.BUML.metamodel.structural import BinaryAssociation, Multiplicity
+
+    author = Class(name="Author", attributes={Property(name="name", type=StringType)})
+    book = Class(name="Book", attributes={Property(name="title", type=StringType, is_external_id=True),
+                                          Property(name="author", type=StringType, is_external_id=True)})
+    wrote = BinaryAssociation(name="wrote", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, author_end_max)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*"))})
+    return DomainModel(name="Lib", types={author, book}, associations={wrote})
+
+
+def test_external_id_named_like_a_to_one_end_is_its_foreign_key_in_the_key(tmp_path):
+    rendered = _generated_models(_book_keyed_by_title_and_author(1), tmp_path)
+    assert 'models.UniqueConstraint(fields=["author", "title"], name="uq_book_author_title"),' in rendered
+    assert "author = models.ForeignKey(" in rendered
+
+
+def test_key_whose_member_has_no_field_is_not_shrunk(tmp_path):
+    rendered = _generated_models(_book_keyed_by_title_and_author("*"), tmp_path)
+    assert "UniqueConstraint" not in rendered
+    assert "unique=True" not in _field_line(rendered, "title")
+
+
+def test_constraint_names_are_capped_and_never_collide(tmp_path):
+    import re
+
+    model = DomainModel(name="Names", types={
+        Class(name="A_b", attributes={Property(name="c", type=StringType, is_external_id=True),
+                                      Property(name="d", type=StringType, is_external_id=True)}),
+        Class(name="A", attributes={Property(name="b_c", type=StringType, is_external_id=True),
+                                    Property(name="d", type=StringType, is_external_id=True)}),
+        Class(name="AVeryLongClassNameForTesting", attributes={
+            Property(name="firstIdentifyingAttribute", type=StringType, is_external_id=True),
+            Property(name="secondIdentifyingAttribute", type=StringType, is_external_id=True)}),
+    })
+    names = re.findall(r'UniqueConstraint\(fields=\[[^]]*\], name="([^"]+)"\)', _generated_models(model, tmp_path))
+    assert len(names) == 3 and len(set(names)) == 3
+    assert all(len(name) <= 30 for name in names)

@@ -203,10 +203,16 @@ def test_personalization_uses_llm_matches_the_calls_configure_agent_makes(config
     assert personalization_uses_llm(config) == (chat.call_count > 0)
 
 
-def test_a_user_profile_model_makes_the_personalization_use_an_llm():
-    assert personalization_uses_llm({"userProfileModel": {"name": "p"}})
-    assert not personalization_uses_llm({"userProfileModel": "p"})
+def test_adapting_content_to_the_profile_makes_the_personalization_use_an_llm():
+    assert personalization_uses_llm({"adaptContentToUserProfile": True, "userProfileModel": {"name": "p"}})
+    assert not personalization_uses_llm({"adaptContentToUserProfile": True, "userProfileModel": "p"})
     assert not personalization_uses_llm(None)
+
+
+def test_a_profile_model_alone_does_not_use_an_llm():
+    # the editor sends the profile with every personalization; the rule decides
+    assert not personalization_uses_llm({"userProfileModel": {"name": "p"}})
+    assert not personalization_uses_llm({"adaptContentToUserProfile": False, "userProfileModel": {"name": "p"}})
 
 
 def test_trace_source_of_an_agent_without_an_id_is_none():

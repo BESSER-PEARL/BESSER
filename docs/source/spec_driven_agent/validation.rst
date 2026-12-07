@@ -420,10 +420,20 @@ the same, and the same create without the violation succeeds. Accepting it,
 refusing it but storing the record, or answering 5xx while the same create
 without the violation succeeds is a ``rule:`` blocker naming the route, the rule
 and the input. An invariant the generator leaves to the app's code (one across a
-relationship, or rejected by the OCL converter), one no candidate breaks, one of
-a class the probe could not create, one whose create is refused with and without
+relationship, or rejected by the OCL converter), one no candidate breaks, one
+that is not evaluated, one of a class the probe could not create, one whose create is refused with and without
 the violation (an overlap or duplicate check), and one past the check's
-20-second budget are ``rule unverified:``. Only
+20-second budget are ``rule unverified:``. The
+evaluation runs in the worker process, so a rule is evaluated only when every
+``+``, ``*`` and ``%`` in its validator expression has number operands (number
+literals and ``int`` or ``float`` attributes) and it has at most 32 arithmetic
+operations: ``self.title * 3 <> 'x'`` or ``self.title + self.title <> 'x'`` is
+not evaluated. An integer literal in such arithmetic is at most 10\ :sup:`30`, and
+a ``matches`` pattern is run only when it is at most 2000 characters and an
+estimate of its matching steps on a one-character value is small: nested
+counted repeats such as ``(?:(?:x?){300}){300}``, many nested ``(...)*``, and a
+``re.fullmatch`` typed into the rule itself are not evaluated. The generated
+validator and the editor's OCL check accept such a rule as before. Only
 creates are tested, and only on the FastAPI backends the probe drives.
 The probe drives only entity creates: a ``POST`` whose body is ``<Name>Create``
 where ``<Name>`` is a mapped ORM class the model does not mark abstract. A

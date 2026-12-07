@@ -288,3 +288,264 @@ def test_a_missing_library_is_the_harness_s_fault(tmp_path, models, monkeypatch,
     assert result.payload["cause"] == "harness"
     assert "No module named 'torch'" in result.payload["error"]
     assert not (tmp_path / spec.agent_tool.output_dir).exists()
+
+
+def _link(target, link) -> None:
+    """A directory link, or a skip where this account cannot create one (Windows without the right)."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symbolic link here: {exc}")
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """A workspace and, beside it, a folder holding a file no generator call may touch."""
+    (tmp_path / "ws").mkdir()
+    folder = tmp_path / "outside"
+    folder.mkdir()
+    (folder / "classes.py").write_text("# ORIGINAL outside file\n", encoding="utf-8")
+    return tmp_path / "ws", folder
+
+
+def _assert_refused_and_untouched(executor, tool, outside_folder, names, payload=None):
+    if payload is None:
+        result = executor.execute_typed(tool, {})
+        assert result.status == "error"
+        payload = result.payload
+
+    assert payload["error"].startswith(f"{tool} refused: ")
+    for name in names:
+        assert name in payload["error"]
+    assert _tree(str(outside_folder)) == {"classes.py": b"# ORIGINAL outside file\n"}
+    assert executor._generator_files == set()
+    assert executor._pre_generation == {} and executor._generation_started == {}
+
+
+def test_a_generator_refuses_an_output_folder_that_is_a_link(models, outside):
+    """``ln -s ../outside python`` from the agent's shell: the generator must not write there."""
+    workspace, folder = outside
+    _link(folder, workspace / "python")
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder, ["python", "symbolic link"])
+    assert os.path.islink(workspace / "python")  # the link is the agent's to remove, not followed or deleted
+
+
+def test_a_generator_refuses_an_output_folder_below_a_link(models, outside):
+    """A link at a parent component of the output folder leads out as well."""
+    import dataclasses
+
+    from besser.generators.registry import GENERATORS
+
+    workspace, folder = outside
+    _link(folder, workspace / "nested")
+    spec = next(s for s in GENERATORS if s.agent_tool and s.agent_tool.name == "generate_python_classes")
+    spec = dataclasses.replace(spec, agent_tool=dataclasses.replace(spec.agent_tool, output_dir="nested/python"))
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    payload = executor._run_generator(spec, {})
+
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder, ["nested", "symbolic link"], payload)
+    assert os.listdir(folder) == ["classes.py"]  # no python/ created through the link
+
+
+def test_a_generator_refuses_a_link_inside_its_output_folder(models, outside, monkeypatch):
+    """A generator that writes into a subfolder must not follow a link planted at that subfolder."""
+    from besser.generators.python_classes import PythonGenerator
+
+    workspace, folder = outside
+    (workspace / "python").mkdir()
+    (workspace / "python" / "notes.py").write_text("# the model's own file\n", encoding="utf-8")
+    _link(folder, workspace / "python" / "pkg")
+
+    def generate(self, *args):
+        os.makedirs(os.path.join(self.output_dir, "pkg"), exist_ok=True)
+        with open(os.path.join(self.output_dir, "pkg", "classes.py"), "w", encoding="utf-8") as handle:
+            handle.write("# generated\n")
+
+    monkeypatch.setattr(PythonGenerator, "generate", generate)
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder, ["python/pkg", "symbolic link"])
+    assert (workspace / "python" / "notes.py").read_text(encoding="utf-8") == "# the model's own file\n"
+
+
+def test_a_generator_keeps_a_link_that_stays_inside_the_workspace(models, outside):
+    """npm's ``node_modules/.bin`` links and the like: a link inside the output folder that
+    resolves inside the workspace is not a refusal."""
+    workspace, _ = outside
+    (workspace / "python").mkdir()
+    (workspace / "shared").mkdir()
+    _link(workspace / "shared", workspace / "python" / "shared")
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    assert executor.execute_typed("generate_python_classes", {}).status == "ok"
+    assert (workspace / "python" / "classes.py").is_file()
+
+
+def test_a_generator_runs_again_over_its_own_plain_folder(tmp_path, models):
+    """The pre-check changes nothing for a first run or a rerun over an existing plain folder."""
+    executor, folder = _python_tool(tmp_path, models)
+
+    first = executor.execute_typed("generate_python_classes", {})
+    written = _tree(str(folder))
+    second = executor.execute_typed("generate_python_classes", {})
+
+    assert first.status == "ok" and second.status == "ok"
+    assert first.payload["files"] and _tree(str(folder)) == written
+
+
+def test_a_generator_refuses_a_file_link_and_a_link_deep_inside_its_output_folder(models, outside):
+    """A link at a file the generator would overwrite, and a link several folders down."""
+    workspace, folder = outside
+    (workspace / "python").mkdir()
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    try:
+        os.symlink(folder / "classes.py", workspace / "python" / "classes.py")
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symbolic link here: {exc}")
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder,
+                                  ["python/classes.py", "leads outside the workspace"])
+
+    os.remove(workspace / "python" / "classes.py")
+    (workspace / "python" / "a" / "b").mkdir(parents=True)
+    _link(folder, workspace / "python" / "a" / "b" / "c")
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder,
+                                  ["python/a/b/c", "leads outside the workspace"])
+
+
+def test_a_generator_refuses_a_link_reached_through_a_link_that_stays_inside(models, outside, monkeypatch):
+    """Two links instead of one: ``python/pkg`` leads to a workspace folder, and that folder
+    holds the link that leads out. The generator would follow both."""
+    from besser.generators.python_classes import PythonGenerator
+
+    workspace, folder = outside
+    (workspace / "python").mkdir()
+    (workspace / "shared").mkdir()
+    _link(workspace / "shared", workspace / "python" / "pkg")
+    _link(folder, workspace / "shared" / "sub")
+
+    def generate(self, *args):
+        os.makedirs(os.path.join(self.output_dir, "pkg", "sub"), exist_ok=True)
+        with open(os.path.join(self.output_dir, "pkg", "sub", "classes.py"), "w", encoding="utf-8") as handle:
+            handle.write("# generated\n")
+
+    monkeypatch.setattr(PythonGenerator, "generate", generate)
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder,
+                                  ["shared/sub", "leads outside the workspace"])
+
+
+def test_a_generator_refuses_an_output_folder_that_is_a_link_inside_or_a_file(models, outside):
+    """The output folder itself is a real folder or nothing: not a link to another workspace
+    folder, not a file."""
+    workspace, folder = outside
+    (workspace / "elsewhere").mkdir()
+    _link(workspace / "elsewhere", workspace / "python")
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder, ["python is a symbolic link"])
+    assert os.listdir(workspace / "elsewhere") == []
+
+    os.remove(workspace / "python")
+    (workspace / "python").write_text("a file\n", encoding="utf-8")
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder, ["python is not a folder"])
+    assert (workspace / "python").read_text(encoding="utf-8") == "a file\n"
+
+
+def _venv(folder, interpreter):
+    """What ``python -m venv`` leaves on POSIX: ``pyvenv.cfg`` and ``bin/python*`` links to the interpreter."""
+    (folder / "bin").mkdir(parents=True)
+    (folder / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    try:
+        os.symlink(interpreter, folder / "bin" / "python3.12")
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symbolic link here: {exc}")
+    os.symlink("python3.12", folder / "bin" / "python3")
+    os.symlink("python3.12", folder / "bin" / "python")
+
+
+def test_a_generator_runs_again_beside_a_virtualenv_in_its_folder(models, outside):
+    """``cd backend && python -m venv .venv`` is what the generated README says to do. The
+    interpreter links of a virtualenv lead outside every workspace and are no refusal."""
+    workspace, folder = outside
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+    assert executor.execute_typed("generate_python_classes", {}).status == "ok"
+    for name in (".venv", "env"):
+        _venv(workspace / "python" / name, folder / "classes.py")
+
+    result = executor.execute_typed("generate_python_classes", {})
+
+    assert result.status == "ok", result.payload
+    assert os.path.islink(workspace / "python" / ".venv" / "bin" / "python3.12")
+    assert _tree(str(folder)) == {"classes.py": b"# ORIGINAL outside file\n"}
+
+
+@pytest.mark.parametrize("plant, named", [
+    # An interpreter name outside a virtualenv's bin/ is an ordinary link.
+    (lambda py, out: os.remove(py / ".venv" / "pyvenv.cfg"), "python/.venv/bin/python"),
+    # Any other name in a virtualenv's bin/ is one too.
+    (lambda py, out: os.symlink(out / "classes.py", py / ".venv" / "bin" / "classes.py"),
+     "python/.venv/bin/classes.py"),
+    (lambda py, out: os.symlink(out / "classes.py", py / ".venv" / "bin" / "python_app.py"),
+     "python/.venv/bin/python_app.py"),
+    (lambda py, out: (os.mkdir(py / ".venv" / "share"),
+                      os.symlink(out / "classes.py", py / ".venv" / "share" / "python3")),
+     "python/.venv/share/python3"),
+    # A folder link is never an interpreter.
+    (lambda py, out: os.symlink(out, py / ".venv" / "bin" / "python3.13", target_is_directory=True),
+     "python/.venv/bin/python3.13"),
+    # A virtualenv does not hide the links beside its interpreter.
+    (lambda py, out: os.symlink(out, py / ".venv" / "lib", target_is_directory=True), "python/.venv/lib"),
+])
+def test_only_the_interpreter_links_of_a_virtualenv_are_let_through(models, outside, plant, named):
+    workspace, folder = outside
+    (workspace / "python").mkdir()
+    _venv(workspace / "python" / ".venv", folder / "classes.py")
+    plant(workspace / "python", folder)
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    _assert_refused_and_untouched(executor, "generate_python_classes", folder,
+                                  [named, "leads outside the workspace"])
+
+
+def test_links_that_loop_inside_the_workspace_do_not_hang_the_check(models, outside):
+    workspace, _ = outside
+    (workspace / "python").mkdir()
+    _link("..", workspace / "python" / "up")
+    _link("b", workspace / "python" / "a")
+    _link("a", workspace / "python" / "b")
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    assert executor.execute_typed("generate_python_classes", {}).status == "ok"
+
+
+def test_a_generator_refuses_a_folder_it_cannot_list(models, outside, monkeypatch):
+    """``chmod 311 python/pkg`` hides the link in it from the check, not from the generator:
+    writing ``pkg/sub/classes.py`` needs only search permission on ``pkg``."""
+    from besser.generators.python_classes import PythonGenerator
+
+    workspace, folder = outside
+    hidden = workspace / "python" / "pkg"
+    hidden.mkdir(parents=True)
+    _link(folder, hidden / "sub")
+    os.chmod(hidden, 0o311)
+    if os.access(hidden, os.R_OK):  # root, or a file system without permission bits
+        os.chmod(hidden, 0o755)
+        pytest.skip("this account can list a folder without read permission")
+
+    def generate(self, *args):
+        with open(os.path.join(self.output_dir, "pkg", "sub", "classes.py"), "w", encoding="utf-8") as handle:
+            handle.write("# generated\n")
+
+    monkeypatch.setattr(PythonGenerator, "generate", generate)
+    executor = ToolExecutor(workspace=str(workspace), domain_model=models["domain_model"])
+
+    try:
+        _assert_refused_and_untouched(executor, "generate_python_classes", folder,
+                                      ["python/pkg", "cannot be listed"])
+    finally:
+        os.chmod(hidden, 0o755)

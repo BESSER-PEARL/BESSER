@@ -64,7 +64,7 @@ from besser.spec_driven_agent.execution.sandbox import (
 )
 from besser.spec_driven_agent.execution.shell_session import ShellSession
 from besser.utilities.workspace_fs import (
-    copytree_plain, makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain,
+    copytree_plain, is_link, makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain,
     write_atomic_plain, write_atomic_plain_bytes,
 )
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
@@ -2448,6 +2448,11 @@ class ToolExecutor:
             generator_class = spec.load_class()
         except ImportError as exc:
             return self._missing_library(tool.name, exc)
+        refusal = self._generator_folder_refusal(tool.output_dir)
+        if refusal:
+            logger.warning("%s refused: %s", tool.name, refusal)
+            return {"error": f"{tool.name} refused: {refusal} A generator writes only into a real folder "
+                             "inside the workspace. Remove the link (run_command) and call the tool again."}
         created = not os.path.isdir(os.path.join(self.workspace, tool.output_dir))
         out = self._gen_dir(tool.output_dir)
         kept = {} if created else self._folder_bytes(out)
@@ -2463,6 +2468,64 @@ class ToolExecutor:
         if tool.name in self._MODIFICATION_GUIDES:
             result["guide"] = self._MODIFICATION_GUIDES[tool.name]
         return result
+
+    def _generator_folder_refusal(self, name: str) -> str | None:
+        """Why no generator may write into the workspace folder ``name``, or None when it may.
+
+        A generator class opens its files itself, with plain ``open``, so a link in its way
+        (``run_command`` can plant one) would take its output out of the workspace. Refused
+        before anything is created: a link at the folder or at a folder above it, wherever it
+        points, and a link that resolves outside the workspace anywhere inside the existing
+        folder. A link there that stays inside (as in ``node_modules/.bin``) is left alone and
+        the folder it leads to is checked the same way, so two links cannot do what one may not.
+        The interpreter links of a virtualenv (``.venv/bin/python3``) are let through.
+        A folder that cannot be listed is refused, since a link in it could not be seen.
+        Checked once, before the run: a link swapped in while the generator runs is not seen.
+        """
+        current = self.workspace
+        for part in os.path.normpath(name).split(os.sep):
+            current = os.path.join(current, part)
+            rel = os.path.relpath(current, self.workspace).replace("\\", "/")
+            if is_link(current):
+                return f"{rel} is a symbolic link, not a folder."
+            if os.path.lexists(current) and not os.path.isdir(current):
+                return f"{rel} is not a folder."
+        seen, pending = set(), [current]
+        while pending:
+            folder = pending.pop()
+            if os.path.normcase(folder) in seen:
+                continue
+            seen.add(os.path.normcase(folder))
+            try:
+                entries = os.listdir(folder)
+            except FileNotFoundError:  # not there yet (a first run), or gone since
+                continue
+            except OSError:  # chmod 311: the generator can still write through a link in it
+                rel = os.path.relpath(folder, self.workspace).replace("\\", "/")
+                return f"{rel} cannot be listed (chmod u+rx it), so a link in it cannot be ruled out."
+            for entry in entries:
+                path = os.path.join(folder, entry)
+                if not is_link(path):
+                    if os.path.isdir(path):
+                        pending.append(path)
+                elif self._is_virtualenv_interpreter(path):
+                    continue
+                elif not self._resolves_inside(path):
+                    rel = os.path.relpath(path, self.workspace).replace("\\", "/")
+                    return f"{rel} is a symbolic link that leads outside the workspace."
+                elif os.path.isdir(path):
+                    pending.append(self._safe_path(os.path.relpath(path, self.workspace)))
+        return None
+
+    @staticmethod
+    def _is_virtualenv_interpreter(link: str) -> bool:
+        """True for ``<venv>/bin/python``, ``python3`` or ``python3.12`` linking to a file: what
+        ``python -m venv`` leaves, and no name a generator writes."""
+        bin_dir = os.path.dirname(link)
+        return (re.fullmatch(r"python[\d.]*", os.path.basename(link)) is not None
+                and os.path.basename(bin_dir) == "bin"
+                and os.path.isfile(os.path.join(os.path.dirname(bin_dir), "pyvenv.cfg"))
+                and not os.path.isdir(link))
 
     def _generator_inputs(self, tool) -> dict:
         """The run values ``tool.inputs`` names, by constructor argument."""

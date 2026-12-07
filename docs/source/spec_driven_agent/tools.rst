@@ -81,7 +81,11 @@ exactly that display of a whole file (every line numbered from 1), so numbered
 data such as a pipe-delimited id column is written as sent; any stripping is
 reported in the result's ``note``. ``list_files`` and ``search_in_files`` skip links that
 resolve outside the workspace, and the harness never reads or writes a
-workspace file through a symbolic link or special file. A call with a missing required argument, or
+workspace file through a symbolic link or special file. A ``generate_*`` tool is refused,
+before it writes anything, when its output folder or a folder above it is a symbolic link, or
+when the folder already holds a link that leads outside the workspace, directly or through
+a link to another workspace folder (the interpreter links of a virtualenv, ``.venv/bin/python3``,
+are the exception), or holds a folder that cannot be listed. A call with a missing required argument, or
 arguments that are not valid JSON, returns a tool error naming the problem
 instead of running. Each argument is also checked against the type its tool's
 schema declares: a null optional argument counts as omitted, ``"12"`` or ``12.0``

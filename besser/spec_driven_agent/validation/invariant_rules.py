@@ -12,11 +12,13 @@ case with a ``reason`` and becomes ``rule unverified:``: no request tested it.
 
 from __future__ import annotations
 
+import ast
 import datetime as _dt
 import itertools
 import json
 import logging
 import re
+from re import _constants as _sre, _parser as _sre_parser  # the standard library's own pattern parser
 from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,19 @@ RULE_UNVERIFIED_PREFIX = "rule unverified:"
 _MAX_COMBINATIONS = 512
 _PAYLOAD_CHARS = 300
 _BODY_CHARS = 160
+# Arithmetic operations in one evaluated rule; with no power or shift, and literals the generator's
+# screen already compiled, this bounds the size of every value an evaluation can build.
+_MAX_ARITHMETIC = 32
+_NUMBER_TYPES = ("int", "float")
+# An integer literal in arithmetic: a hexadecimal one has no digit limit, and products of long ones are slow.
+_MAX_LITERAL = 10 ** 30
+# A ``matches`` pattern: its length (compiling is linear in it) and ``_pattern_cost`` (steps and memory).
+_MAX_PATTERN_CHARS = 2000
+_MAX_PATTERN_COST = 10_000
+_ONE_CHARACTER = (_sre.LITERAL, _sre.NOT_LITERAL, _sre.IN, _sre.ANY)
+_NOT_EVALUATED = ("it is not evaluated here, because its arithmetic is not provably on small numbers only (or "
+                  "is too long), or its pattern is not provably quick to match, and evaluating it could take "
+                  "unbounded memory or time")
 _NOT_ENFORCED = ("the generator does not enforce it in the Create schema (it is not translatable into a "
                  "validator there), so the app's own code has to, and no check built a request that breaks it")
 
@@ -64,8 +79,14 @@ def rule_cases(domain_model) -> list[dict]:
                 if rule.get("skipped"):
                     case["reason"] = _NOT_ENFORCED
                 else:
-                    values = _violating_values(rule, _attribute_types(classes.get(entity)))
-                    if values is None:
+                    types = _attribute_types(classes.get(entity))
+                    # A rule with a literal is also tried on that literal, a subject of any length.
+                    evaluable = _bounded(_rule_expression(rule), types, rule.get("property"),
+                                         patterns="value" not in rule)
+                    values = _violating_values(rule, types) if evaluable else None
+                    if not evaluable:
+                        case["reason"] = _NOT_EVALUATED
+                    elif values is None:
                         case["reason"] = "no value of its attributes' types that breaks it was found"
                     else:
                         case["values"] = values
@@ -100,6 +121,111 @@ def _candidates(type_name: str, literal=None) -> list:
     return []
 
 
+def _rule_expression(rule: dict) -> str:
+    """The validator expression the generator emits for ``rule``."""
+    if "model_expression" in rule:
+        return rule["model_expression"]
+    return rule.get("python_expression") or f"v {rule.get('python_operator')} {rule.get('value_repr')}"
+
+
+def _numeric(node, types: dict, field) -> bool:
+    """Whether ``node`` is a number for every candidate: a number literal, an int or float
+    attribute, or arithmetic on those."""
+    if isinstance(node, ast.Constant):
+        return (isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+                and not (isinstance(node.value, int) and abs(node.value) > _MAX_LITERAL))
+    if isinstance(node, ast.Name):
+        return node.id == "v" and types.get(field) in _NUMBER_TYPES
+    if isinstance(node, ast.Attribute):
+        return (isinstance(node.value, ast.Name) and node.value.id == "self"
+                and types.get(node.attr) in _NUMBER_TYPES)
+    if isinstance(node, ast.UnaryOp):
+        return isinstance(node.op, (ast.USub, ast.UAdd)) and _numeric(node.operand, types, field)
+    if isinstance(node, ast.BinOp):
+        return (isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod))
+                and _numeric(node.left, types, field) and _numeric(node.right, types, field))
+    return False
+
+
+def _pattern_cost(items) -> int:
+    """An upper estimate of the steps ``re`` takes to match the parsed pattern ``items`` on a subject
+    of at most one character, above ``_MAX_PATTERN_COST`` when it is not known to be small.
+
+    Alternatives add up and what follows multiplies; a repeated group counts once per required
+    iteration (each allocates) and its own choices once per iteration, which is what makes
+    ``(?:(?:x?){300}){300}`` or thirty nested ``(...)*`` slow even on an empty subject."""
+    cost = 1
+    for op, value in items:
+        if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
+            low, high, body = value
+            if not (len(body) == 1 and body[0][0] in _ONE_CHARACTER):
+                times = max(low, 1)
+                if times > _MAX_PATTERN_COST:
+                    return _MAX_PATTERN_COST + 1
+                cost *= times * _pattern_cost(body) ** times
+            cost *= 2 if high > low else 1
+        elif op is _sre.BRANCH:
+            cost *= sum(_pattern_cost(alternative) for alternative in value[1])
+        elif op is _sre.SUBPATTERN:
+            cost *= _pattern_cost(value[3])
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            cost *= _pattern_cost(value[1])
+        elif op is _sre.ATOMIC_GROUP:
+            cost *= _pattern_cost(value)
+        elif op not in (*_ONE_CHARACTER, _sre.AT, _sre.GROUPREF):
+            return _MAX_PATTERN_COST + 1
+        if cost > _MAX_PATTERN_COST:
+            return _MAX_PATTERN_COST + 1
+    return cost
+
+
+def _quick_match(node: ast.Call) -> bool:
+    """Whether ``node`` is the generator's ``re.fullmatch('<pattern>', <attribute>)`` with a pattern
+    that is short and cheap: the subject is then a candidate of at most one character."""
+    if len(node.args) != 2 or node.keywords:
+        return False
+    pattern, subject = node.args
+    if not (isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)
+            and len(pattern.value) <= _MAX_PATTERN_CHARS and isinstance(subject, (ast.Name, ast.Attribute))):
+        return False
+    try:
+        return _pattern_cost(_sre_parser.parse(pattern.value)) <= _MAX_PATTERN_COST
+    except (re.error, RecursionError, OverflowError, ValueError):
+        return False
+
+
+def _bounded(expression: str, types: dict, field=None, patterns: bool = True) -> bool:
+    """Whether evaluating ``expression`` on candidates can only build small values, quickly.
+
+    This process is shared, and the generator's screen allows ``*``, ``+`` and ``%`` on any operand:
+    ``v * 200000000`` on a string, or ``'%2000000000d' % v``, allocates what the rule's author chose.
+    So every operator that can build a larger value must have number operands (``types`` maps an
+    attribute to its type name; ``field`` is the attribute ``v`` stands for), their count is capped,
+    and a power, a shift or any other operator is refused. ``-``, ``/`` and ``//`` cannot grow a
+    string or a list, so they are left to fail at evaluation as before. An integer literal in such
+    arithmetic is at most ``_MAX_LITERAL``. A ``re.fullmatch`` must be the generator's own on a cheap
+    pattern (``_quick_match``), and none is allowed when ``patterns`` is false.
+    """
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    arithmetic = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and not (patterns and _quick_match(node)):
+            return False
+        if not isinstance(node, ast.BinOp):
+            continue
+        arithmetic += 1
+        if arithmetic > _MAX_ARITHMETIC:
+            return False
+        if isinstance(node.op, (ast.Sub, ast.Div, ast.FloorDiv)):
+            continue
+        if not isinstance(node.op, (ast.Add, ast.Mult, ast.Mod)) or not _numeric(node, types, field):
+            return False
+    return True
+
+
 def _holds(expression: str, names: dict) -> bool:
     """The generator's validator expression (AST-screened by ``ocl_utils``) on ``names``."""
     return bool(eval(compile(expression, "<ocl>", "eval"), {"__builtins__": {}, "re": re}, names))
@@ -125,7 +251,7 @@ def _violating_values(rule: dict, types: dict) -> dict | None:
                 continue
         return None
     field = rule.get("property")
-    expression = rule.get("python_expression") or f"v {rule.get('python_operator')} {rule.get('value_repr')}"
+    expression = _rule_expression(rule)
     for candidate in _candidates(types.get(field, ""), rule.get("value")):
         try:
             if not _holds(expression, {"v": candidate}):

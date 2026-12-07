@@ -13,6 +13,7 @@ import re
 import tempfile
 import uuid
 from typing import Dict, Literal, Optional, List
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
@@ -63,6 +64,7 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import (
 from besser.utilities.web_modeling_editor.backend.models.responses import (
     CommitStatus,
     DeployToGitHubResponse,
+    GitHubFileContentResponse,
     ResponseModel,
 )
 
@@ -1398,6 +1400,71 @@ async def check_file_exists(
     except Exception:
         logger.exception("Unexpected error checking file existence on GitHub")
         raise HTTPException(status_code=500, detail="An internal error occurred while checking file existence.")
+
+
+# Hosts of the file links ``GET /github/file`` reads: a page ``/blob/`` URL and a raw file URL.
+GITHUB_WEB_HOSTS = frozenset({"github.com", "www.github.com"})
+GITHUB_RAW_HOST = "raw.githubusercontent.com"
+# Most ref/path splits of a link ``GET /github/file`` tries (one GitHub request each).
+MAX_FILE_REF_SPLITS = 8
+_GITHUB_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _github_file_link(url: str) -> tuple[str, str, list[str]]:
+    """``(owner, repo, segments)`` of a GitHub file link, ``segments`` being ``<ref...>/<path...>``.
+
+    Only github.com ``/blob/`` and raw.githubusercontent.com links are read, so
+    the backend only ever asks the GitHub API, never the user's URL.
+    """
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username or parts.password:
+        raise HTTPException(status_code=400, detail="Only https GitHub file links can be opened.")
+    segments = [unquote(s) for s in parts.path.split("/") if s]
+    if host in GITHUB_WEB_HOSTS:
+        if len(segments) < 5 or segments[2] != "blob":
+            raise HTTPException(status_code=400, detail="A github.com link must point to a file (/<owner>/<repo>/blob/<ref>/<path>).")
+        owner, repo, rest = segments[0], segments[1], segments[3:]
+    elif host == GITHUB_RAW_HOST:
+        if len(segments) < 4:
+            raise HTTPException(status_code=400, detail="A raw.githubusercontent.com link must point to a file.")
+        owner, repo, rest = segments[0], segments[1], segments[2:]
+    else:
+        raise HTTPException(status_code=400, detail="Only github.com and raw.githubusercontent.com file links can be opened.")
+    if not (_GITHUB_NAME.match(owner) and _GITHUB_NAME.match(repo)) or any(s in (".", "..") for s in rest):
+        raise HTTPException(status_code=400, detail="The link does not name a GitHub repository file.")
+    return owner, repo, rest
+
+
+@router.get("/file", response_model=GitHubFileContentResponse)
+async def read_github_file(
+    github_sessions: GitHubSessionsDep,
+    url: str = Query(..., max_length=2048, description="A github.com /blob/ or raw.githubusercontent.com file link"),
+    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+):
+    """A repository file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repo's model.
+
+    A branch name may hold slashes, so the link's ``<ref>/<path>`` is split
+    from the shortest ref on, up to ``MAX_FILE_REF_SPLITS`` tries. 404 when no
+    split names a file the user can read.
+    """
+    owner, repo, rest = _github_file_link(url)
+    github = _github_for(github_sessions, github_session)
+    try:
+        for split in range(1, min(len(rest), MAX_FILE_REF_SPLITS + 1)):
+            ref, path = "/".join(rest[:split]), "/".join(rest[split:])
+            file_data = await github.get_file_content(owner, repo, path, ref=ref)
+            if file_data is not None:
+                return GitHubFileContentResponse(path=path, ref=ref, content=file_data.get("content") or "")
+    except httpx.HTTPStatusError as exc:
+        raise _github_status_error(exc, "read_github_file") from exc
+    except (UnicodeDecodeError, AttributeError):
+        # Not UTF-8 text, or a directory (the contents API answers a list).
+        raise HTTPException(status_code=422, detail="The link does not point to a text file.")
+    except Exception:
+        logger.exception("Unexpected error reading a file from GitHub")
+        raise HTTPException(status_code=500, detail="An internal error occurred while reading the file.")
+    raise HTTPException(status_code=404, detail="File not found, or your GitHub account has no access to it.")
 
 
 

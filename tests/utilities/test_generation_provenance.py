@@ -384,13 +384,15 @@ def test_readme_block_links_no_catalog_but_keeps_the_badge():
     assert "img.shields.io/badge/Built_with-BESSER" in _todowindows_block()
 
 
-def test_readme_block_of_a_private_repo_has_no_editor_link_and_says_continue_from_github():
+def test_readme_block_of_a_private_repo_links_the_model_for_those_with_access():
     from besser.utilities.provenance import readme_besser_block
     block = readme_besser_block("ana", "shop", "main", model_source="buml/domain_model.py",
                                 has_provenance=True, is_private=True)
-    assert "?buml=" not in block and "Open the model in the BESSER editor" not in block
+    assert ("[Open the model in the BESSER editor](https://editor.besser-pearl.org/"
+            "?buml=https://github.com/ana/shop/blob/main/buml/domain_model.py)") in block
     assert "**Continue from GitHub**" in block
-    assert "This repository is private" in block
+    assert "This repository is private" in block and "signed in to GitHub" in block
+    assert "cannot open the model" not in block
     assert "[Generation details](BESSER_GENERATION.md)" in block
 
 

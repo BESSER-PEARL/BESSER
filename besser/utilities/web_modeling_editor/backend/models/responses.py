@@ -249,3 +249,10 @@ class KGRefinementResponse(ResponseModel):
     pendingOrphanClassification: Optional[KGPendingOrphanClassification] = None
     exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     version: str = "1.0.0"
+
+
+class GitHubFileContentResponse(ResponseModel):
+    """Response of ``GET /github/file``: a repository file read with the user's GitHub sign-in."""
+    path: str = Field(description="The file's path in the repository.")
+    ref: str = Field(description="The branch, tag or commit the file was read at.")
+    content: str = Field(description="The file's text.")

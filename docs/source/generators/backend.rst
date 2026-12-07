@@ -339,7 +339,9 @@ value as ``null``. Any other rule
 (``forAll``, ``select``, ``collect``, ``sum``, the length of a string, enumeration literals, dates, …)
 keeps a ``TODO`` comment in ``pydantic_classes.py``. So does a minimum on an end whose records each need
 a record of the rule's class (``self.items->notEmpty()`` when every item needs an order): checked at
-commit, it would refuse creating the first record.
+commit, it would refuse creating the first record. A rule
+``<Class>.allInstances()->isUnique(<attribute>)`` is a unique column of ``sql_alchemy.py`` (see
+:doc:`alchemy`): a duplicate value is refused with HTTP 409, and the comment says so.
 
 Class Methods Endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^

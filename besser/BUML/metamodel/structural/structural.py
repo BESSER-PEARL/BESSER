@@ -780,10 +780,11 @@ class Property(TypedElement):
 
         External identifiers are user-facing keys (e.g. ``name``, ``email``,
         ``sku``) that people outside the system use to locate an object,
-        distinct from the internal/surrogate primary key (``is_id``). A class
-        may have multiple external-id properties forming a composite key, and a
-        property can be both ``is_id`` and ``is_external_id`` when a natural
-        key also serves as the PK.
+        distinct from the internal/surrogate primary key (``is_id``). The
+        external ids a class declares together form its key: one alone is a
+        unique attribute, several are unique together, and inherited ones are
+        the parent's key. A property can be both ``is_id`` and
+        ``is_external_id`` when a natural key also serves as the PK.
         """
         return self.__is_external_id
 

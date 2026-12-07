@@ -562,10 +562,12 @@ Backend-side notes that do not belong in the contract:
   ``.agent-trace/<run id>.json``, the AI commit headers (``AI-Tool``,
   ``AI-Model``, ``AI-Role``, ``AI-Tokens``, ``BESSER-Origin``) and
   ``buml/diagrams.json`` are; when the project has a trace, it says the trace is
-  in ``buml/diagrams.json`` under ``trace``. The editor reads the ``?buml=`` file
-  without a token, so a new private repo gets no such link, and its block says
-  to use "Continue from GitHub". The backend does not look up the visibility
-  of an existing repo, so that block keeps the link. A new repo whose
+  in ``buml/diagrams.json`` under ``trace``. The editor reads a public
+  ``?buml=`` file from ``raw.githubusercontent.com`` and a private repo's file
+  through ``GET /github/file`` with the user's GitHub sign-in, so every block
+  keeps the link; a new private repo's block adds that the link opens the model
+  for anyone signed in to GitHub who has access. The backend does not look up
+  the visibility of an existing repo, so that block has no such line. A new repo whose
   run has no README gets one titled with the repo name, followed by the
   project's description (left out when blank) and the date it was generated.
   Each push renders the block again in
@@ -895,6 +897,7 @@ testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 - ``GET /github/star/status``, ``PUT /github/star``, ``DELETE /github/star`` -- Read / set / clear the signed-in user's star on the BESSER repository
 - ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository
 - ``GET /github/repos``, ``GET /github/branches``, ``GET /github/commits``, ``GET /github/contents``, ``GET /github/file/exists`` -- Repository browsing for the editor's save/load flow. ``/repos`` lists every repository the user can open (own, collaborator and organization), most recently updated first, across GitHub's pages up to 1,000, with each one's topics and ``can_push``; ``truncated`` says the account has more. ``/branches`` follows the pages too. ``/commits`` marks each commit's ``origin``.
+- ``GET /github/file?url=`` -- A file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repository's model. ``url`` must be a ``https://github.com/<owner>/<repo>/blob/<ref>/<path>`` or ``https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` link; any other host answers 400, so the backend only calls the GitHub API. A branch name may hold slashes, so the ref/path split is tried from the shortest ref on, at most ``MAX_FILE_REF_SPLITS`` times. Returns ``{path, ref, content}``; 404 when no split names a file the account can read, 401 without a session
 - ``POST /github/project/save``, ``GET /github/project/load``, ``GET /github/project/load-commit``, ``POST /github/project/create-repo`` -- Store and retrieve a BESSER project in a repository (including loading it back from a specific commit). ``create-repo`` makes the first commit with the model files and a README holding the project's description and the date it was created. A save takes an optional ``legacy_file_path`` (a relative ``.json`` path without ``..``; default ``besser-project.json``): the project file the old editor sidebar saved, removed in the same commit when it holds a BESSER project. A merged save lists anything the user should know in ``warnings``
 - ``GET /github/repo-summary`` -- What a repository holds: the model's name, diagrams per type, classes, and the last commit. ``model_path`` says which file the model was read from and ``model_paths`` lists every file in the repository holding a BESSER project, so the editor can let the user pick one; a ``model_path`` query parameter summarizes that file. ``/project/load``, ``/project/load-commit``, ``/model-history`` and ``/spec-driven/import-github-run`` take the same optional ``model_path`` (the first model found when it is omitted or the file is gone)
 - ``GET /github/sync-status`` -- Commits on a branch since ``base_sha``, the commit the editor last synced. Each commit carries ``author_login`` (the GitHub account it matched, or null) and ``is_merge``. With ``pending_branch`` (a ``besser/…`` branch a conflict or pull-request push left), ``pending`` says whether that branch still exists and the state of its pull request (``open``, ``closed``, ``merged``, or none yet)

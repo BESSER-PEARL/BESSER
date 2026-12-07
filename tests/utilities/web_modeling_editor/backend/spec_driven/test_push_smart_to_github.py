@@ -462,8 +462,8 @@ class TestPushSmartToGitHub:
         with open(os.path.join(tmp, "README.md"), encoding="utf-8") as fh:
             assert "besser:begin" not in fh.read()
 
-    def test_push_to_a_private_repo_does_not_link_the_editor_to_its_model(self, monkeypatch):
-        # The editor reads ?buml= files without a token, so the link cannot open a private repo's model.
+    def test_push_to_a_private_repo_links_the_editor_to_its_model_for_those_with_access(self, monkeypatch):
+        # The editor opens a private repo's ?buml= file through the user's GitHub sign-in.
         run_id = "4" * 32
         _seed_run(run_id)
         fake = _FakeGitHubService()
@@ -477,9 +477,10 @@ class TestPushSmartToGitHub:
         r = _post(body, headers={"X-GitHub-Session": "sess"})
         assert r.status_code == 200, r.text
         readme = fake.push["readme"]
-        assert "?buml=" not in readme
+        assert ("https://editor.besser-pearl.org/?buml=https://github.com/test-owner/my-generated-app/"
+                "blob/main/buml/domain_model.py") in readme
         assert "**Continue from GitHub**" in readme
-        assert "This repository is private" in readme
+        assert "This repository is private" in readme and "signed in to GitHub" in readme
 
     def test_readme_names_where_the_trace_is_kept_when_the_project_has_one(self, monkeypatch):
         run_id = "5" * 32

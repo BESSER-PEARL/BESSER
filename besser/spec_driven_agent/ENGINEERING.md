@@ -428,7 +428,7 @@ Committed locally as `400831794` (K1, K2) and `a26ca0afe` (K3), on top of the CR
 
 ### Batch 12 (wider model sync, after the live CRM chains)
 
-Uncommitted. From the S35 verdict above: in 17 of 18 structural requests the agent hand-wrote into generator-owned files exactly what model sync could not express, and those hand-edits are what conflicted with later regenerations.
+Committed as `91d38a30f`; measured live below. From the S35 verdict above: in 17 of 18 structural requests the agent hand-wrote into generator-owned files exactly what model sync could not express, and those hand-edits are what conflicted with later regenerations.
 
 | Ticket | What changed | Where | Proof and what is left |
 | --- | --- | --- | --- |
@@ -725,6 +725,26 @@ Plan tickets S35 (go/no-go data), S22 (regression blocker live) and the modify h
 * **Integration at `be747011c`** (`harness-baselines/exec/batch10-integration-1/`): macOS 17,930 passed, Linux privileged 17,997, Linux non-privileged 18,014 (`verify.sh` steps p x b a), 0 failed in each; `ruff check besser/`, `lint-imports` and the docs gate pass. The editor and modeling-agent suites were not rerun (unchanged).
 * **Spend.** $8.54 of the $11.86 ($4.32 + $2.74 + $1.48); cumulative live spend $26.30.
 
+### Live CRM chains after the wider model sync (7 December 2026, `91d38a30f`)
+
+Same driver, benchmark and model as the section above, two chains, now with `--score-ui` (the browser acceptance tests run against the run's own frontend). Rows `harness-baselines/s34/crm-chain-b12.jsonl`, workspaces `kept-crm-b12/`.
+
+| | `a26ca0afe` (1 chain) | `91d38a30f` (2 chains) |
+|---|---|---|
+| Runs completed, no blocker | 5/5 | 10/10 |
+| Acceptance at i04, backend + browser | 8/8, browser not run | 12/12 and 12/12 (8 backend, 4 browser), 0 failed at any step |
+| Model sync | i01-i04 could not express the change | `synced` in 8 of 8 modify runs, nothing left out: `DealPriority` + `Deal.priority`, `DealLine` and `Product` with two associations, derived `Contact.fullName`, `Deal.closeDate` optional |
+| Mean cost of a modify run $ | 0.277 | 0.158 (-43%) |
+| Mean tool calls / output tokens / seconds of a modify run | 31.5 / 15,727 / 98 | 15.5 / 10,848 / 66 |
+| Cost per chain $ | 1.48 | 0.94, 1.02 |
+| Warnings at i01-i04 | 2, 14, 5, 4 | 2, 2, 2, 2 and 2, 2, 9, 2 |
+| Regression findings, repair attempts | 0, 0 | 0, 0 |
+
+* **S35 scan on `kept-crm-b12`.** Structural requests the agent still hand-edited into generator-owned files: 1 of 6 (17 of 18 before). Replays of one more attribute through `regenerate`: 44 of 44 by merge, 40 with no conflict file and 4 with one (limit 1; up to 4 files before). Own regenerations: 0 conflict files in 8 of 8.
+* **Verdict on `change_model` (S41, S42).** The gate asked whether the agent keeps hand-writing structural changes (it did, 17/18) and whether regeneration is safe on such trees (it was not). Widening the sync at the start of the modify run removed the first and fixed the second. The remaining demand is 1 of 6, below the 20% the gate requires, so a separate in-loop `change_model` tool is not built: the model sync is the model-change path. The agent still hand-writes what the model cannot hold (the `fullName` value, the WON rule, migrations), and both acceptance tests for those pass.
+* **Left open.** One i03 run showed 7 `requirement unverified` warnings on requirements the re-judge itself described as implemented (the judge wrote a `status_override` field the tool does not have, and cited decorators or nothing); they cleared at i04. M2's batching ran but did not remove this case. Two chains is a small sample: the cost difference is large and consistent across all 8 modify runs, the warning count is not settled.
+* **Spend.** $1.96; the $11.86 round ends at $10.50, cumulative live spend $28.26.
+
 ### Reference side of the comparison (one attempt each, 4 December 2026)
 
 The two tasks were given to Claude Code subagents as a reference harness. Each got a fresh `--prepare` starter and its `TASK.md`, was confined to that directory, and was scored afterwards with `--score` (Shelf with `--unsandboxed` on macOS).
@@ -740,7 +760,7 @@ This shows both tasks are solvable as written and that the scorers accept indepe
 
 ## Resume here
 
-The worktree is `BESSER-harness` on `arm/agent-harness`, `HEAD` = `a26ca0afe` (batch 10 from the live CRM chains; batch 8 was `8425e9c9d`; editor pointer `ef8b049f`, the regenerated OpenAPI files; its modeling-agent half is `e9ba046` on `feat/ma-harness-stepup` in the worktree `modeling-agent-stepup`), on top of `2b472c02b` (the record of the live re-measure at `9360fda02`), `9360fda02` (step-up batch 7, J8; no editor change), `a334e38eb` (step-up batch 6; no editor change), `b10a8ffd7` (step-up batch 5; no editor change), `a51ba2684` (step-up batch 4; no editor change), `91a53844d` (step-up batch 3, editor `067337c3`) and `1cc9eca49` (the merge of `origin/development` through `30d57272e`, on top of step-up batch 2 `d23a6f338` (editor `9c044f1c`), the merge `2e817c4c6`, the hardening pass `7ae04e1d6` / `271e7e66e` and step-up batch 1 `99691719f`; all committed locally, not pushed). The ninth batch is uncommitted on top of `HEAD` (see "Ninth batch"): in core and in the editor submodule's working tree (S37e), which must be committed in the submodule before its pointer; the modeling-agent worktree is clean. The table below lists the earlier pass's new files, now committed. Before touching code:
+The worktree is `BESSER-harness` on `arm/agent-harness`, `HEAD` = `91d38a30f` plus this record (batch 12, wider model sync; batch 10 was `a26ca0afe`; batch 8 was `8425e9c9d`; editor pointer `ef8b049f`, the regenerated OpenAPI files; its modeling-agent half is `e9ba046` on `feat/ma-harness-stepup` in the worktree `modeling-agent-stepup`), on top of `2b472c02b` (the record of the live re-measure at `9360fda02`), `9360fda02` (step-up batch 7, J8; no editor change), `a334e38eb` (step-up batch 6; no editor change), `b10a8ffd7` (step-up batch 5; no editor change), `a51ba2684` (step-up batch 4; no editor change), `91a53844d` (step-up batch 3, editor `067337c3`) and `1cc9eca49` (the merge of `origin/development` through `30d57272e`, on top of step-up batch 2 `d23a6f338` (editor `9c044f1c`), the merge `2e817c4c6`, the hardening pass `7ae04e1d6` / `271e7e66e` and step-up batch 1 `99691719f`; all committed locally, not pushed). The ninth batch is uncommitted on top of `HEAD` (see "Ninth batch"): in core and in the editor submodule's working tree (S37e), which must be committed in the submodule before its pointer; the modeling-agent worktree is clean. The table below lists the earlier pass's new files, now committed. Before touching code:
 
 ```sh
 . venv/bin/activate

@@ -134,6 +134,13 @@ ToolExecutionStatus = Literal["ok", "error", "skipped"]
 _TASK_LABEL_CHARS = 80
 
 
+# An ``add`` result when the list already held items; only then, so it costs nothing otherwise.
+_ADD_TO_LISTED_NOTE = (
+    "add is for work no listed item covers, not a restatement of one or a note to yourself. "
+    "Drop an added item that repeats a listed one: task_list(drop=[{id, reason}])."
+)
+
+
 def _task_label(text: str) -> str:
     """A task's text cut to ``_TASK_LABEL_CHARS`` at a word boundary."""
     if len(text) <= _TASK_LABEL_CHARS:
@@ -1615,6 +1622,7 @@ class ToolExecutor:
             )}
         ids: list[int] = []
         appended: set[int] = set()
+        listed = bool(self._tasks)
         for text in items:
             # Same item already listed (case, whitespace, trailing period
             # aside): hand back its id rather than a second copy the model
@@ -1634,8 +1642,9 @@ class ToolExecutor:
                                 "added": True})
             ids.append(new_id)
             appended.add(new_id)
+        note = {"note": _ADD_TO_LISTED_NOTE} if listed and appended else {}
         if batched:
-            return {"status": "added", "ids": ids, "open": len(self.open_tasks())}
+            return {"status": "added", "ids": ids, "open": len(self.open_tasks()), **note}
         # Single-item shape unchanged, including the "exists" status a
         # caller may branch on.
         only = ids[0]
@@ -1643,6 +1652,7 @@ class ToolExecutor:
             "status": "added" if only in appended else "exists",
             "id": only,
             "open": len(self.open_tasks()),
+            **note,
         }
 
     def _do_mixed(self, args: dict) -> dict:

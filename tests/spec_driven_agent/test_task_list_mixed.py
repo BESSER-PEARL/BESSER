@@ -14,7 +14,7 @@ blocked still apply per item, unchanged.
 
 import pytest
 
-from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.agent.tool_executor import _ADD_TO_LISTED_NOTE, ToolExecutor
 
 
 @pytest.fixture
@@ -164,10 +164,10 @@ def test_single_action_shapes_are_unaffected_by_the_refactor(executor):
     assert done_batch["id"] == 2  # a single-item ids=[...] batch still reports `id`
 
     added_single = executor._task_list({"action": "add", "text": "One more"})
-    assert added_single == {"status": "added", "id": 4, "open": 2}
+    assert added_single == {"status": "added", "id": 4, "open": 2, "note": _ADD_TO_LISTED_NOTE}
 
     added_batch = executor._task_list({"action": "add", "texts": ["Batch one", "Batch two"]})
-    assert added_batch == {"status": "added", "ids": [5, 6], "open": 4}
+    assert added_batch == {"status": "added", "ids": [5, 6], "open": 4, "note": _ADD_TO_LISTED_NOTE}
 
     dropped = executor._task_list({"action": "drop", "id": 3, "reason": "not requested"})
     assert dropped == {"status": "dropped", "id": 3, "open": 3}

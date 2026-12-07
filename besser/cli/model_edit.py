@@ -728,9 +728,10 @@ class ModelEditor:
         return var
 
     def property_code(self, owner: str, spec: str, existing: Iterable[str],
-                      derived: bool = False) -> tuple[str, str, str]:
+                      derived: bool = False, read_only: bool = False) -> tuple[str, str, str]:
         """The ``Property(...)`` of an attribute spec of the class ``owner``, its name, and the spec as
-        ``besser info`` prints it. ``derived``: the server computes it, so clients never send it."""
+        ``besser info`` prints it. ``derived``: the server computes it, so clients never send it.
+        ``read_only``: only the server sets it (its default, then your code), a sent value is ignored."""
         name, type_name, optional, default = parse_attribute(spec)
         if name in existing:
             raise EditError(f"'{name}' exists already; rename or remove it first")
@@ -743,8 +744,10 @@ class ModelEditor:
             code += f", default_value={self.default_code(type_name, default.strip())}"
         if derived:
             code += ", is_derived=True"
+        if read_only:
+            code += ", is_read_only=True"
         shown = f"{name}:{type_name}{'?' if optional else ''}" + (f"={default.strip()}" if default is not None else "")
-        return code + ")", name, shown + (" (derived)" if derived else "")
+        return code + ")", name, shown + (" (derived)" if derived else "") + (" (read-only)" if read_only else "")
 
     def refuse_class_type(self, owner: str, name: str, type_name: str, optional: bool, first: str = "") -> None:
         """Refuse a class as the type of the attribute ``name`` of ``owner``, with the association to add
@@ -986,7 +989,8 @@ def _attribute_var_base(editor: ModelEditor, cls: Class, name: str) -> str:
     return f"{prefix}{name}"
 
 
-def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str], derived: bool = False) -> Edited:
+def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str], derived: bool = False,
+                  read_only: bool = False) -> Edited:
     cls = editor.find_type(class_name, Class)
     existing = [attribute.name for attribute in cls.all_attributes()] + [end.name for end in cls.association_ends()]
     shown = []
@@ -999,7 +1003,7 @@ def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str
     before = min(anchors, key=lambda statement: statement.lineno) if tables and anchors else None
     added = []
     for spec in attributes:
-        code, name, text = editor.property_code(class_name, spec, existing, derived)
+        code, name, text = editor.property_code(class_name, spec, existing, derived, read_only)
         existing.append(name)
         shown.append(text)
         added.append((name, editor.add(
@@ -3405,7 +3409,7 @@ def _remove_gui_element(editor: ModelEditor, element: Any, drops: dict[int, tupl
 OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-class": ("add a class: NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen [--title TITLE] "
                   "[--route /PATH] [--rows N]]", add_class),
-    "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived]", add_attribute),
+    "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived] [--read-only]", add_attribute),
     "add-parent": ("make a class specialize another (a generalization): CLASS PARENT", add_parent),
     "add-association": ("add an association: NAME END END [--composite]", add_association),
     "add-method": ("add a method: CLASS 'name(param:type, ...) -> type' [--code CODE]", add_method),

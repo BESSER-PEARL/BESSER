@@ -155,6 +155,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("attributes",), {"nargs": "+", "metavar": "ATTRIBUTE", "help": "name:type, name:type? or name:type=default"}),
         (("--derived",), {"action": "store_true", "help": "computed by the server: clients never send them (your "
                                                           "code sets them)"}),
+        (("--read-only",), {"action": "store_true", "help": "set by the server only: left out of request bodies, a "
+                                                            "sent value is ignored (the default, then your code)"}),
     ],
     "add-parent": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),

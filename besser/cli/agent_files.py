@@ -42,8 +42,8 @@ it writes only a valid model.
 Types: `str int float bool date datetime time`, or an enumeration's name.
 - `besser model add-class Invoice number:str total:float paid:bool=false [--parent Document]`,
   `add-parent Invoice Document`
-- `besser model add-attribute Contact source:str? score:int=0 stage:Stage=LEAD`; with `--derived`: computed
-  by the server, never sent by clients (set it in `extensions.py`: `@event.listens_for(Contact,
+- `besser model add-attribute Contact source:str? score:int=0 stage:Stage=LEAD`; `--read-only`: sent
+  values ignored; `--derived`: server-computed (set it in `extensions.py`: `@event.listens_for(Contact,
   "before_insert")` and `"before_update"`, `def f(mapper, connection, target)`)
 - `besser model add-association invoice_contact invoices:Invoice[*] contact:Contact[1]`
 - `besser model set-enum Stage LEAD WON LOST` (sets all its literals)

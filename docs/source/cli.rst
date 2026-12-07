@@ -717,13 +717,17 @@ name one of each).
    * - ``add-class NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen]``
      - A class, with its attributes and the generalization to its parent;
        ``--screen`` adds its screen too, as ``add-screen`` does.
-   * - ``add-attribute CLASS ATTRIBUTE... [--derived]``
+   * - ``add-attribute CLASS ATTRIBUTE... [--derived] [--read-only]``
      - Attributes: ``name:type``, ``name:type?`` (optional) or
        ``name:type=default``. With ``--derived`` the server computes them:
        the generated API never takes them from a client (your code sets
        them, for example in a SQLAlchemy ``before_insert`` /
        ``before_update`` listener in ``extensions.py``), and ``besser info``
-       marks them ``(derived)``. Types are written as ``besser info`` prints them
+       marks them ``(derived)``. With ``--read-only`` only the server sets
+       them (a booking's status, an owner id): they are left out of request
+       bodies, a value a client sends is ignored, the default fills them on
+       create and your code changes them afterwards; ``besser info`` marks
+       them ``(read-only)``. Types are written as ``besser info`` prints them
        (``str``, ``int``, ``float``, ``bool``, ``date``, ``datetime``,
        ``time``, ``timedelta``, ``any``) or name an enumeration. A class is
        no attribute type: the refusal gives the ``add-association`` command

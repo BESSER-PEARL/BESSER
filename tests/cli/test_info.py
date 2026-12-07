@@ -53,10 +53,10 @@ def test_json_describes_each_model(besser, model):
         "counts": {"classes": 2, "enumerations": 0, "associations": 1, "generalizations": 0, "constraints": 0},
         "classes": [
             {"name": "Library", "is_abstract": False, "parents": [], "methods": [],
-             "attributes": [{"name": "name", "type": "str", "optional": False, "default": None, "derived": False}]},
+             "attributes": [{"name": "name", "type": "str", "optional": False, "default": None, "derived": False, "read_only": False}]},
             {"name": "Book", "is_abstract": False, "parents": [], "methods": [],
-             "attributes": [{"name": "title", "type": "str", "optional": False, "default": None, "derived": False},
-                            {"name": "pages", "type": "int", "optional": False, "default": None, "derived": False}]},
+             "attributes": [{"name": "title", "type": "str", "optional": False, "default": None, "derived": False, "read_only": False},
+                            {"name": "pages", "type": "int", "optional": False, "default": None, "derived": False, "read_only": False}]},
         ],
         "enumerations": [],
         "associations": [{"name": "holds", "ends": [

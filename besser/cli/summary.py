@@ -111,7 +111,8 @@ def _domain_details(model: DomainModel) -> dict[str, Any]:
                 "parents": sorted(_name(parent) for parent in cls.parents()),
                 "attributes": [
                     {"name": attribute.name, "type": _name(attribute.type), "optional": attribute.is_optional,
-                     "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived)}
+                     "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
+                     "read_only": bool(attribute.is_read_only)}
                     for attribute in sort_by_timestamp(cls.attributes)
                 ],
                 "methods": [method.name for method in sort_by_timestamp(cls.methods)],
@@ -235,7 +236,7 @@ def attribute_text(attribute: dict[str, Any]) -> str:
     """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``?`` when optional, ``=default``."""
     text = f"{attribute['name']}:{attribute['type']}{'?' if attribute.get('optional') else ''}"
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
-    return text + (" (derived)" if attribute.get("derived") else "")
+    return text + (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
 
 
 def end_text(end: dict[str, Any]) -> str:
@@ -377,7 +378,8 @@ def describe_class(model: DomainModel, cls: Any) -> dict[str, Any]:
 
 def _attribute(attribute: Any) -> dict[str, Any]:
     return {"name": attribute.name, "type": _name(attribute.type), "optional": attribute.is_optional,
-            "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived)}
+            "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
+            "read_only": bool(attribute.is_read_only)}
 
 
 def class_lines(entry: dict[str, Any]) -> list[str]:

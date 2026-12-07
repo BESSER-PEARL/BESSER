@@ -40,15 +40,20 @@ def is_secret_attribute(attribute: Property) -> bool:
 def is_server_owned_attribute(attribute: Property) -> bool:
     """Whether backend create/update payloads omit this generated attribute.
 
-    Covers the surrogate `id`, audit timestamps (createdAt/updatedAt), and any
+    Covers the surrogate `id`, audit timestamps (createdAt/updatedAt), any
     attribute the model marks `is_derived=True` -- a value the server computes,
-    which the client must never be asked to supply on create/update. A declared
-    primary key (`is_id`) is always client-supplied regardless of these checks.
+    which the client must never be asked to supply on create/update -- and any
+    attribute marked `is_read_only=True`: a value only the server sets (a
+    booking's status, an owner id), which is OpenAPI's `readOnly`: absent from
+    request bodies, a sent value ignored, the default or server code supplies
+    it. A declared primary key (`is_id`) is always client-supplied regardless
+    of these checks.
     """
     return not attribute.is_id and (
         attribute.name == "id"
         or attribute.name.lower().replace("_", "") in {"createdat", "updatedat"}
         or attribute.is_derived
+        or attribute.is_read_only
     )
 
 

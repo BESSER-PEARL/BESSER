@@ -828,3 +828,13 @@ def test_rows_alone_change_the_table_of_a_screen_that_exists(starter, change, be
     assert '"rowsPerPage": 25' in pages["Books"] and '"rowsPerPage": 5' in pages["Authors"]
     refused = besser("model", "add-screen", "Book", "--title", "Novels", "--rows", "10")
     assert refused.returncode == 2 and "screen Books shows Book already (--rows alone changes" in refused.stderr
+
+
+def test_a_read_only_attribute_is_set_by_the_server_only(starter, change, besser, write, tmp_path):
+    # Why: "a booking is created as PENDING whatever the client sends". A default alone fills an omitted
+    # value but takes a sent one; read-only leaves the attribute out of the request bodies.
+    change("set-enum", "Status", "PENDING", "DONE")
+    assert change("add-attribute", "Author", "status:Status=PENDING", "--read-only") == (
+        "model.py: added Author.status:Status=PENDING (read-only); column added to table author_table")
+    assert "is_read_only=True" in (tmp_path / "model.py").read_text(encoding="utf-8")
+    assert "status:Status='PENDING' (read-only)" in besser("info", "model.py").stdout

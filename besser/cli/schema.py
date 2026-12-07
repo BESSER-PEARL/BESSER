@@ -207,7 +207,7 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "model": {"type": "string"},
         "models": {"type": "array", "description": "per model: name, kind, type, model_name, current, counts, "
                                                    "elements; a domain model's classes (attributes with name, "
-                                                   "type, optional, default, derived), enumerations, associations, "
+                                                   "type, optional, default, derived, read_only), enumerations, associations, "
                                                    "constraints and backend_endpoints (per class, 'METHOD /path/'); a GUI "
                                                    "model's screens (name, route, main, tables with name, class "
                                                    "and columns, cards, charts, links, menu, and opens: the screens "

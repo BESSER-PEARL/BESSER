@@ -26,10 +26,11 @@
         booking "starts out with the guests not yet arrived"), and the spec's real
         one is the agent's job. Before this, a derived enum column shipped NOT NULL
         with no default and POST /booking/ died on every raw generated app.
-        An explicit model default, and audit timestamps, keep their own value. #}
+        An explicit model default, and audit timestamps, keep their own value.
+        A read-only attribute is in the same place: only the server sets it. #}
     {%- set is_audit_default = not is_pk and attribute.default_value is none
         and _audit_norm in ['createdat', 'updatedat'] and attribute.type.name in ('datetime', 'date') %}
-    {%- set derived_unset = attribute.is_derived and not is_pk and not attribute.is_optional
+    {%- set derived_unset = (attribute.is_derived or attribute.is_read_only) and not is_pk and not attribute.is_optional
         and attribute.default_value is none and not is_audit_default %}
     {%- set derived_zero = {'int': '0', 'float': '0', 'str': '""', 'string': '""',
                             'bool': 'False'}.get(attribute.type.name) %}

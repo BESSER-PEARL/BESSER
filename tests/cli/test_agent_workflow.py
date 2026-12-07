@@ -641,7 +641,7 @@ def test_info_shows_optional_attributes_defaults_constraints_and_routes(besser, 
     assert "constraint positive on Product: self.price > 0" in text
     assert "backend routes per class X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in text
     assert product["backend_endpoints"]["Product"][2] == "GET /product/{product_id}/"
-    assert code == {"name": "code", "type": "str", "optional": True, "default": "X", "derived": False}
+    assert code == {"name": "code", "type": "str", "optional": True, "default": "X", "derived": False, "read_only": False}
 
 
 @needs_pygit2

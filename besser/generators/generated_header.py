@@ -37,15 +37,24 @@ def _keeps_first_line(line: str) -> bool:
     return line.startswith("#!") and not line.startswith("#![") or line.startswith("# -*-")
 
 
-def mark_generated(files: dict[str, bytes], extension_file: str | None = None) -> dict[str, bytes]:
+# The files of a frontend: their header names the frontend's hook file, when the generator has one.
+_FRONTEND_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".css", ".scss")
+
+
+def mark_generated(files: dict[str, bytes], extension_file: str | None = None,
+                   frontend_extension_file: str | None = None) -> dict[str, bytes]:
     """``files`` (path -> content) with the header added to each text file of a known language.
 
-    A file that already names BESSER at its top is left as it is, so marking twice changes nothing.
+    A frontend file names ``frontend_extension_file`` as the place for custom code when the generator
+    has one. A file that already names BESSER at its top is left as it is, so marking twice changes nothing.
     """
-    text = header_text(extension_file)
+    backend_text = header_text(extension_file)
+    frontend_text = header_text(frontend_extension_file) if frontend_extension_file else backend_text
     marked = {}
     for rel, content in files.items():
-        comment = _COMMENTS.get(os.path.splitext(rel)[1].lower())
+        suffix = os.path.splitext(rel)[1].lower()
+        text = frontend_text if suffix in _FRONTEND_SUFFIXES else backend_text
+        comment = _COMMENTS.get(suffix)
         try:
             source = content.decode("utf-8") if comment else None
         except UnicodeDecodeError:

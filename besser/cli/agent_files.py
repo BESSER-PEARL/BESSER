@@ -94,6 +94,15 @@ table: after a model change delete its SQLite file (`data/*.db` there) before ru
 _GUI_GUIDE_BEFORE = "Then one command, `besser apply`"
 # The guide's lines on the GUI model, only in a project with an output that reads one (``web_app``):
 # every other project would pay for them in each session's context.
+# The line on hand-written UI: only where an output's frontend loads such a file (not flutter).
+_OWN_UI_GUIDE = '''\
+- Anything else in the UI: `<dir>/frontend/src/extensions.tsx`, yours (never edit a generated page). Type each
+  export `Extensions["routes"]`... (`import type { Extensions } from "./extensions.runtime"`): `routes`
+  `[{path, element}]`, `menuLinks` `[{label, to}]`, `pageSections` `{Books: <X />}` by page; by class, `columns`
+  `{Book: [{label, render}]}`, `tableLinks` `{Book: [{label, href}]}`, `rowActions` `{Book: [{label, onClick}]}`.
+  Backend's address: `API_BASE_URL` of `./api/generated/client`.
+'''
+
 GUI_GUIDE = """\
 Pages come from the GUI model in `model.py` (`web_app`: React in `<dir>/frontend/`):
 - `besser model add-screen Invoice [--title Bills] [--route /bills] [--rows 10]`: a page with a table of the
@@ -110,12 +119,7 @@ Pages come from the GUI model in `model.py` (`web_app`: React in `<dir>/frontend
 - Tables follow their class and its parents: attributes added, renamed or removed are columns too; a renamed
   class renames the page titled after it and its route (not with `rename A B --keep-pages`), a removed one
   takes it along. `besser info` lists each page's route, table, cards and charts.
-- Anything else on a page (a computed line, your own component): edit the page's file,
-  `<dir>/frontend/src/pages/<Screen>.tsx`, the one generated file to open (the backend's address there:
-  `import.meta.env.VITE_API_URL || "http://localhost:8000"`); `besser apply` merges later model changes
-  into your edit.
-
-"""
+""" + _OWN_UI_GUIDE + "\n"
 
 
 # GUIDE describes a project as 'besser init' sets it up: the API's tests are generated (option ``tests``)
@@ -153,6 +157,8 @@ table: after a model change delete its SQLite file (`data/*.db` there) before ru
 '''
 
 
+# How GUI_GUIDE names the file for hand-written UI of a project it does not know.
+_FRONTEND_EXTENSION_FILE = "`<dir>/frontend/src/extensions.tsx`"
 # How GUIDE names the file for hand-written backend code of a project it does not know.
 _EXTENSION_FILE = "`extensions.py` beside `main_api.py`"
 
@@ -202,6 +208,13 @@ def _builtin_guide(generated: "Sequence[GeneratedDir]") -> str:
         folder = files[0].rsplit("/", 1)[0]
         text = text.replace("`extensions.py`", f"`{files[0]}`")
         text = text.replace("(`data/*.db` there)", f"(`{folder}/data/*.db`)")
+    # The file for hand-written UI by its path too, when the project has one frontend.
+    own_ui = sorted({f"{output.path}/{output.frontend_extension_file}" for output in generated
+                     if output.frontend_extension_file})
+    if len(own_ui) == 1:
+        text = text.replace(_FRONTEND_EXTENSION_FILE, f"`{own_ui[0]}`")
+    elif not own_ui:
+        text = text.replace(_OWN_UI_GUIDE, "")  # no frontend of the project loads such a file
     return text
 
 
@@ -221,6 +234,8 @@ class GeneratedDir:
     # The output's generator could not be read (unknown, or its class does not import): what the guide
     # should say of it is not known.
     unknown: bool = False
+    # The file of the output's frontend that is the user's (``GeneratorInterface.frontend_extension_file``).
+    frontend_extension_file: str | None = None
 
 
 def _with_block(text: str, begin: str, end: str, block: str) -> str:
@@ -264,6 +279,9 @@ def ignore_block(generated: Sequence[GeneratedDir]) -> str:
                 prefix = f"{prefix}/{part}"
                 lines += [f"!{prefix}/", f"{prefix}/*"]
             lines.append(f"!{root}/{folder.extension_file}")
+        # Not the frontend's file (frontend_extension_file): Tailwind reads this .ignore when it looks for
+        # the classes the pages use, and a rule that reaches below the frontend's folder (as re-including
+        # src/extensions.tsx needs) leaves the built app without its styles. The guide names the file.
     lines += ["**/.besser_generated.json", _IGNORE_END]
     return "\n".join(lines)
 

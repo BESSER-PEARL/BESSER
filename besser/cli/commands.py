@@ -523,13 +523,15 @@ def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
             cls = spec.load_class()
             extension_file, reads_gui = cls.extension_file, "gui" in spec.models
             offered, guide = spec.options, getattr(cls, "agent_guide", None)
+            frontend_file = getattr(cls, "frontend_extension_file", None)
             unknown = False
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
-            extension_file, reads_gui, offered, guide, unknown = None, False, {}, None, True
+            extension_file, reads_gui, offered, guide, unknown, frontend_file = None, False, {}, None, True, None
         on = {name: output.options.get(name) is True if name in offered else None
               for name in ("tests", "uniform_responses")}
         dirs.append(GeneratedDir(path, extension_file, reads_gui, on["tests"], on["uniform_responses"],
-                                 guide if isinstance(guide, str) and guide.strip() else None, unknown))
+                                 guide if isinstance(guide, str) and guide.strip() else None, unknown,
+                                 frontend_file))
     return dirs
 
 

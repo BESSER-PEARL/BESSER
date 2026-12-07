@@ -107,6 +107,8 @@ class WebAppGenerator(GeneratorInterface):
     regenerable = True
     # The backend it writes in backend/ loads hand-written code from this file (see BackendGenerator).
     extension_file = "backend/extensions.py"
+    # ... and the React app it writes in frontend/ loads hand-written UI from this one (see ReactGenerator).
+    frontend_extension_file = "frontend/src/extensions.tsx"
 
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None,
                  agent_models=None, agent_configs=None,

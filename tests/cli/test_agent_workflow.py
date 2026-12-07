@@ -208,15 +208,20 @@ def test_the_guide_has_the_lines_on_pages_only_in_a_project_that_builds_a_gui(be
 
     # The project's own file for hand-written backend code is named by its path. Before: "extensions.py
     # beside main_api.py", and a small model wrote it in the project folder, where nothing loads it.
-    guide = _project_guide(guide_text(gui=True), "web_app/backend")
+    guide = _project_guide(guide_text(gui=True), "web_app/backend").replace(
+        "`<dir>/frontend/src/extensions.tsx`", "`web_app/frontend/src/extensions.tsx`")
     assert "`web_app/backend/extensions.py`, with" in guide
     # ... and so are its other mentions and the database beside it (sessions looked for both).
     assert "set it in `web_app/backend/extensions.py`" in guide and "(`web_app/backend/data/*.db`)" in guide
     assert "`extensions.py`" not in guide and "data/*.db` there" not in guide
-    assert run.stdout == guide and GUI_GUIDE in run.stdout and "add-screen" not in GUIDE
+    gui_lines = GUI_GUIDE.replace("`<dir>/frontend/src/extensions.tsx`", "`web_app/frontend/src/extensions.tsx`")
+    assert run.stdout == guide and gui_lines in run.stdout and "add-screen" not in GUIDE
     assert guide in (tmp_path / "AGENTS.md").read_text()
     # What a project with a web_app output pays for them, besides the guide's budget above.
-    assert len(GUI_GUIDE.encode("utf-8")) < 1750 and len(GUI_GUIDE.splitlines()) <= 20
+    assert len(GUI_GUIDE.encode("utf-8")) < 1950 and len(GUI_GUIDE.splitlines()) <= 21
+    # The file for hand-written UI is named by its path, and no line sends the agent to a generated page.
+    assert "`web_app/frontend/src/extensions.tsx`, yours (never edit a generated page)." in guide
+    assert "src/pages" not in guide
 
 
 # What the guide says the generated backend answers, as tests that use the guide's own conftest.py.

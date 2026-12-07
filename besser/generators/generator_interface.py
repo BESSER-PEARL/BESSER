@@ -95,6 +95,11 @@ class GeneratorInterface(ABC):
     # from and that no generation writes (``extensions.py`` of the backend); None when there is none.
     extension_file = None
 
+    # The file of a generated frontend that is the user's, relative to the output folder: the frontend
+    # loads what it exports (pages, menu entries, columns), so hand-written UI needs no edit of a
+    # generated page. Not generated, and kept by regenerate. None: the generator has no such file.
+    frontend_extension_file = None
+
     # What ``AGENTS.md`` of a ``besser`` project tells a coding agent about this generator's output, in
     # place of the guide to BESSER's own backend and web app: where hand-written code goes, what the
     # generated API looks like. Markdown; ``{dir}`` is replaced by the output's folder. None: the

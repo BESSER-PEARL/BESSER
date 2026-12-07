@@ -382,7 +382,7 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         generator.output_dir = scratch
         generator.generate()
         files, modes = _read_tree(scratch)
-        return mark_generated(files, generator.extension_file), modes
+        return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
     finally:
         generator.output_dir = output_dir
         shutil.rmtree(scratch, ignore_errors=True)

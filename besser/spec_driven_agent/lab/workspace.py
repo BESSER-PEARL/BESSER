@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -590,6 +591,24 @@ class LabWorkspace:
                 result.append(RepoChange(repo=key, branch=change.branches[key], base=spec.base_branch,
                                          files=tuple(files)))
         return result
+
+    def work_fingerprint(self, change: LabChange) -> str:
+        """A digest of the change's trees as they are now: each repository's commit, its uncommitted diff and its
+        untracked files. Equal digests mean no file changed in between, so checks run on one hold for the other."""
+        digest = hashlib.sha256()
+        for key in self._keys():
+            if key not in change.branches:
+                continue
+            spec = self._spec(key, change)
+            untracked = self._git(spec, "ls-files", "--others", "--exclude-standard", "-z")
+            parts = [key, self._git(spec, "rev-parse", "HEAD"),
+                     self._git(spec, "diff", "--ignore-submodules=all", "HEAD", "--"), untracked]
+            if untracked:
+                parts.append(self._git(spec, "hash-object", "--stdin-paths",
+                                       input="\n".join(path for path in untracked.split("\0") if path)))
+            for part in parts:
+                digest.update(part.encode("utf-8", "surrogateescape") + b"\0")
+        return digest.hexdigest()
 
     def commit_all(self, change: LabChange, message: str, *, login: str) -> dict[str, str]:
         """Commit the uncommitted work of every repository of the change, authored as ``login``.

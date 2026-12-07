@@ -290,10 +290,16 @@ class LabSession:
             environments=self.environments, repos=repos, limits=self.limits,
             time_left=self._time_left(run.started))
         tool_checks: list[list[CheckResult]] = []  # each run_checks call's results
+        # The trees as they were when the model's last run_checks call ended: unchanged since, its results stand.
+        checked: dict[str, str] = {}
+
+        def keep_tool_checks(results: list[CheckResult]) -> None:
+            tool_checks.append(results)
+            checked["fingerprint"] = self._fingerprint(change)
         reports: list[BuildReport] = []
         proposals: list[NoteDraft] = []
         extra_tools = [run_checks_tool(lambda: runner.new_batch(self.workspace.repo_changes(change)), repos,
-                                       runner=runner, callbacks=self.callbacks, on_results=tool_checks.append),
+                                       runner=runner, callbacks=self.callbacks, on_results=keep_tool_checks),
                        submit_build_report_tool(reports.append), propose_lab_note_tool(proposals.append)]
         if change.kind is ChangeKind.GENERATOR and REPO_BESSER in repos:
             extra_tools.append(scaffold_generator_tool(repos[REPO_BESSER].path))
@@ -313,7 +319,7 @@ class LabSession:
                                    sandbox_mounts=mounts)
         try:
             loop = self._loop(executor, system, messages, run.started)
-            changes, checks = self._run_checks(change, repos, runner)
+            changes, checks = self._final_checks(change, repos, runner, tool_checks, checked)
             checks = _what_ran(checks, tool_checks)
             rounds = 0
             while True:
@@ -328,7 +334,7 @@ class LabSession:
                 loop = _combined(loop, then)
                 if not then.tool_calls:
                     break  # nothing was changed: the results stand
-                changes, checks = self._run_checks(change, repos, runner)
+                changes, checks = self._final_checks(change, repos, runner, tool_checks, checked)
         finally:
             executor.close()
         if not self.callbacks.should_continue():
@@ -368,6 +374,28 @@ class LabSession:
         """The change's files and the results of their checks, each check cut at the time the run has left."""
         changes = runner.new_batch(self.workspace.repo_changes(change))
         return changes, run_checks(checks_for(changes, repos), repos, runner=runner, callbacks=self.callbacks)
+
+    def _final_checks(self, change: LabChange, repos: Mapping[str, RepoSpec], runner: _CheckRunner,
+                      tool_checks: list[list[CheckResult]],
+                      checked: Mapping[str, str]) -> tuple[list[RepoChange], list[CheckResult]]:
+        """The checks after the loop. When no file changed since the model's own last ``run_checks`` call, and
+        every check of that call ran, its results are the answer: a real build ran each round of checks twice,
+        six minutes apart, on the same files."""
+        last = tool_checks[-1] if tool_checks else []
+        complete = bool(last) and self.callbacks.should_continue() and not any(
+            check.summary.startswith((_NOT_RUN, _STOPPED)) for check in last)
+        if complete and checked.get("fingerprint") and checked["fingerprint"] == self._fingerprint(change):
+            self.callbacks.on_phase("check", "No file changed since the last checks: their results stand")
+            return self.workspace.repo_changes(change), last
+        return self._run_checks(change, repos, runner)
+
+    def _fingerprint(self, change: LabChange) -> str:
+        """The change's trees as a digest, or "" when git cannot say (then nothing is reused)."""
+        try:
+            return self.workspace.work_fingerprint(change)
+        except LabWorkspaceError as exc:
+            logger.warning("BESSER Lab: the trees of change %s could not be fingerprinted: %s", change.id, exc)
+            return ""
 
     def _reading_tools(self, run: _Run, change: LabChange, repos: Mapping[str, RepoSpec]) -> list[ExtraTool]:
         """The read-only tools of both steps: GitHub (when it can be read), git history, team notes."""
@@ -413,8 +441,9 @@ class LabSession:
                     "you change before changing it.")
 
 
-#: How the summary of a check starts when the run's time limit left none of it to run.
+#: How the summary of a check starts when the run's time limit left none of it to run, or a stop cut it.
 _NOT_RUN = "Not run:"
+_STOPPED = "Stopped:"
 
 
 def _what_ran(checks: list[CheckResult], tool_checks: list[list[CheckResult]]) -> list[CheckResult]:

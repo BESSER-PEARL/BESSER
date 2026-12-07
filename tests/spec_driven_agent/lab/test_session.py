@@ -467,9 +467,9 @@ def test_plan_then_build_builds_the_change_checks_it_and_reports_it(ws, scripted
     tree = ws.change_repos(change)[REPO_MODELING_AGENT].path
     assert read(os.path.join(tree, "src", "greeting.py")) == "GREETING = 'hello'\n"
     assert not os.path.exists(os.path.join(ws.base_repos[REPO_MODELING_AGENT].path, "src", "greeting.py"))
-    # The run_checks tool and the check after the loop both ran the agent's checks.
+    # The run_checks tool ran the agent's checks; no file changed after it, so they are not run a second time.
     ids = check_ids(ws, change, outcome)
-    assert "modeling_agent:tests" in ids and runner.calls == ids * 2
+    assert "modeling_agent:tests" in ids and runner.calls == ids
     assert f"Checks: 0 failed, 0 skipped, {len(ids)} passed." in last_user_text(client.calls[3][1])
 
     build = outcome.build
@@ -516,6 +516,44 @@ def test_the_build_runs_in_the_changes_sandbox_and_ensures_each_touched_environm
     assert install[1] is mounts and install[2] is callbacks.should_continue
     assert environments.calls == [(REPO_MODELING_AGENT, trees[REPO_MODELING_AGENT].path, install)]
     assert log[0] == "ensure modeling_agent" and log[1:] == [f"check {i}" for i in check_ids(ws, change, outcome)]
+
+
+def test_checks_the_model_just_ran_are_not_run_again_on_unchanged_files(ws, scripted_client, monkeypatch):
+    # A real build (5f94f700, 7 Dec): each round ran the checks twice, six minutes apart, on the same files:
+    # once from the model's run_checks call and once after the loop. 28 of its 40 minutes went to checks.
+    change = open_change(ws)
+    ran = []
+
+    def run(spec, cwd):
+        ran.append(spec.id)
+        return 0, "ok"
+
+    use_checks(monkeypatch, run)
+    client = scripted_client([tool_use(*GREETING), tool_use("run_checks", {}), end_turn("Done.")])
+
+    outcome = session(ws, client).handle("Build it", change_id=change.id, login="jordi")
+
+    once = check_ids(ws, change, outcome)
+    assert ran == once  # not twice
+    assert [c.spec_id for c in outcome.build.checks] == once and all(c.passed for c in outcome.build.checks)
+
+
+def test_checks_run_again_after_the_model_changes_a_file(ws, scripted_client, monkeypatch):
+    change = open_change(ws)
+    ran = []
+
+    def run(spec, cwd):
+        ran.append(spec.id)
+        return 0, "ok"
+
+    use_checks(monkeypatch, run)
+    client = scripted_client([tool_use(*GREETING), tool_use("run_checks", {}), tool_use(*GREETING_TEST),
+                              end_turn("Done.")])
+
+    outcome = session(ws, client).handle("Build it", change_id=change.id, login="jordi")
+
+    assert len(ran) > len(check_ids(ws, change, outcome)) and ran[-len(check_ids(ws, change, outcome)):] == check_ids(
+        ws, change, outcome)
 
 
 def test_an_environment_that_cannot_be_made_is_a_failed_check_the_model_reads(ws, scripted_client, runner):

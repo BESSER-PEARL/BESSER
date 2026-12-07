@@ -1188,6 +1188,8 @@ the table of :doc:`spec_driven_agent/lab`, "Configuration"):
   ``BESSER_LAB_LLM_API_KEY`` (the server's key; users never send their own).
 - Limits: ``BESSER_LAB_MAX_COST_USD`` (``5.0`` per run),
   ``BESSER_LAB_MAX_RUNTIME_SECONDS`` (``2400``),
+  ``BESSER_LAB_TEST_SUITES`` (``lab``; ``ci`` leaves the test suites to the
+  pull request's CI),
   ``BESSER_LAB_USER_MONTHLY_CAP_USD`` (``75.0``),
   ``BESSER_LAB_MONTHLY_CAP_USD`` (``300.0``),
   ``BESSER_LAB_MAX_CONCURRENT_RUNS`` (``2``).

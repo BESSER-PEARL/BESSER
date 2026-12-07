@@ -623,6 +623,7 @@ def test_memory_notes_round_trip(client, lab):
 def test_settings_and_audit(client, lab):
     settings = client.get("/besser_api/lab/settings", headers=session("ana")).json()
     assert settings["admins"] == [ADMIN] and settings["limits"]["perRunUsd"] == 2.5
+    assert settings["limits"]["testSuites"] == "lab"
 
     client.post("/besser_api/lab/change", headers=session("ana"))
     audit = client.get("/besser_api/lab/audit", headers=session("ana")).json()

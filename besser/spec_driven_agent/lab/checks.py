@@ -163,8 +163,11 @@ _VENV_SCRIPTS = os.path.join("venv", "Scripts") if os.name == "nt" else os.path.
 
 
 def checks_for(changes: Sequence[RepoChange], repos: Mapping[str, RepoSpec], *,
-               full: bool = False) -> list[CheckSpec]:
+               full: bool = False, suites_in_ci: bool = False) -> list[CheckSpec]:
     """The CI checks of the touched repositories, narrowed to the changed files unless ``full``.
+
+    With ``suites_in_ci`` (``BESSER_LAB_TEST_SUITES=ci``) the Python repositories run only the test files the
+    change added or modified, and a skipped result says that the rest runs on the pull request's CI.
 
     A spec with an empty ``argv`` is not run: :func:`run_checks` reports it as
     skipped, with its title as the reason (used for "No tests found for ...").
@@ -179,11 +182,11 @@ def checks_for(changes: Sequence[RepoChange], repos: Mapping[str, RepoSpec], *,
             continue
         root = repos[key].path
         if key == REPO_BESSER:
-            specs += _full_besser(root) if full else _besser_checks(change, root, editor_schema)
+            specs += _full_besser(root) if full else _besser_checks(change, root, editor_schema, suites_in_ci)
         elif key == REPO_FRONTEND:
             specs += _full_frontend() if full else _frontend_checks(change, root)
         elif key == REPO_MODELING_AGENT:
-            specs += _agent_checks(change, full, root)
+            specs += _agent_checks(change, full, root, suites_in_ci)
     # The editor's schema can change without a BESSER change; the check runs in BESSER.
     if editor_schema and not full and REPO_BESSER not in by_repo and REPO_BESSER in repos:
         specs.append(_schema_check(repos[REPO_BESSER].path))
@@ -437,7 +440,8 @@ def format_results(results: Sequence[CheckResult]) -> str:
 
 def run_checks_tool(get_changes: Callable[[], list[RepoChange]], repos: Mapping[str, RepoSpec], *,
                     runner: Runner, callbacks: LabCallbacks | None = None,
-                    on_results: Callable[[list[CheckResult]], None] | None = None) -> ExtraTool:
+                    on_results: Callable[[list[CheckResult]], None] | None = None,
+                    suites_in_ci: bool = False) -> ExtraTool:
     """The ``run_checks`` tool: the checks of what the change touched so far, formatted for the model.
 
     ``runner`` runs each check as in :func:`run_checks` (a caller bounds it by the run's time left).
@@ -447,7 +451,8 @@ def run_checks_tool(get_changes: Callable[[], list[RepoChange]], repos: Mapping[
     callbacks = callbacks or LabCallbacks()
 
     def handler(arguments: dict) -> str:
-        results = run_checks(checks_for(get_changes(), repos), repos, runner=runner, callbacks=callbacks)
+        results = run_checks(checks_for(get_changes(), repos, suites_in_ci=suites_in_ci), repos, runner=runner,
+                             callbacks=callbacks)
         if on_results is not None:
             on_results(results)
         if not callbacks.should_continue():
@@ -469,8 +474,8 @@ def run_checks_tool(get_changes: Callable[[], list[RepoChange]], repos: Mapping[
 # --- BESSER ---------------------------------------------------------------
 
 
-def _besser_checks(change: RepoChange, root: str, editor_schema: bool) -> list[CheckSpec]:
-    tests, unmapped = _besser_tests(change, root)
+def _besser_checks(change: RepoChange, root: str, editor_schema: bool, suites_in_ci: bool) -> list[CheckSpec]:
+    tests, unmapped = (_changed_tests(change, root, "tests/"), []) if suites_in_ci else _besser_tests(change, root)
     python_files = [f for f in change.files if f.path.startswith("besser/") and f.path.endswith(".py")]
     lint_files = [f.path for f in python_files if f.status != _DELETED]
     specs: list[CheckSpec] = []
@@ -481,12 +486,15 @@ def _besser_checks(change: RepoChange, root: str, editor_schema: bool) -> list[C
     if python_files:
         specs.append(_imports_check(root))
     if tests:
-        specs.append(CheckSpec(id="besser:tests", repo=REPO_BESSER, title="Tests of the touched areas",
+        specs.append(CheckSpec(id="besser:tests", repo=REPO_BESSER,
+                               title=_CHANGED_TESTS_TITLE if suites_in_ci else "Tests of the touched areas",
                                argv=(_python(root), "-m", "pytest", *tests, "-q", "--tb=short",
                                      "-p", "no:cacheprovider"),
                                timeout_seconds=_TESTS_TIMEOUT))
     if unmapped:
         specs.append(_no_tests(REPO_BESSER, unmapped))
+    if suites_in_ci and (python_files or tests):
+        specs.append(_suites_in_ci(REPO_BESSER))
     if any(f.path.startswith("docs/") for f in change.files) or _touches_documented_module(python_files, root):
         specs.append(_docs_check(root))
     # Any module the app imports can define a schema component (lab contracts, the traceability metamodel);
@@ -764,7 +772,7 @@ def _api_types_check() -> CheckSpec:
 # --- Modeling agent -------------------------------------------------------
 
 
-def _agent_checks(change: RepoChange, full: bool, root: str) -> list[CheckSpec]:
+def _agent_checks(change: RepoChange, full: bool, root: str, suites_in_ci: bool = False) -> list[CheckSpec]:
     # The agent's tests are flat (tests/test_*.py), so any change that can affect them runs the whole suite.
     relevant = full or any(not f.path.startswith("docs/") and not f.path.endswith(".md") for f in change.files)
     specs: list[CheckSpec] = []
@@ -775,7 +783,15 @@ def _agent_checks(change: RepoChange, full: bool, root: str) -> list[CheckSpec]:
     if full or any(f.path.startswith("src/") and f.path.endswith(".py") for f in change.files):
         specs.append(CheckSpec(id="modeling_agent:imports", repo=REPO_MODELING_AGENT, title="Import layers",
                                argv=(_python_tool("lint-imports", root),), timeout_seconds=300, kind="lint"))
-    if relevant:
+    if relevant and suites_in_ci and not full:
+        tests = _changed_tests(change, root, "tests/")
+        if tests:
+            specs.append(CheckSpec(id="modeling_agent:tests", repo=REPO_MODELING_AGENT, title=_CHANGED_TESTS_TITLE,
+                                   argv=(_python(root), "-m", "pytest", *tests, "-q", "--tb=short",
+                                         "-p", "no:cacheprovider"),
+                                   timeout_seconds=_TESTS_TIMEOUT))
+        specs.append(_suites_in_ci(REPO_MODELING_AGENT))
+    elif relevant:
         specs.append(CheckSpec(id="modeling_agent:tests", repo=REPO_MODELING_AGENT, title="Test suite",
                                argv=(_python(root), "-m", "pytest", "tests", "-q", "--tb=short",
                                      "--ignore=tests/live", "-p", "no:cacheprovider"),
@@ -784,6 +800,24 @@ def _agent_checks(change: RepoChange, full: bool, root: str) -> list[CheckSpec]:
 
 
 # --- Running --------------------------------------------------------------
+
+
+#: Title of the tests check when the suites run on the pull request's CI (``suites_in_ci``).
+_CHANGED_TESTS_TITLE = "Tests the change added or modified"
+
+
+def _changed_tests(change: RepoChange, root: str, folder: str) -> list[str]:
+    """The Python test files under ``folder`` that the change added or modified and that exist."""
+    return sorted(f.path for f in change.files
+                  if f.path.startswith(folder) and _is_python_test(f.path.rsplit("/", 1)[-1])
+                  and f.status != _DELETED and os.path.isfile(os.path.join(root, *f.path.split("/"))))
+
+
+def _suites_in_ci(repo: str) -> CheckSpec:
+    """The skipped result that says where the rest of the tests run, so neither the user nor the model takes
+    the lab's short test run for the whole suite."""
+    return CheckSpec(id=f"{repo}:tests-ci", repo=repo, argv=(),
+                     title="The other tests run on the pull request's CI, not in the lab (BESSER_LAB_TEST_SUITES=ci)")
 
 
 def _no_tests(repo: str, paths: list[str]) -> CheckSpec:

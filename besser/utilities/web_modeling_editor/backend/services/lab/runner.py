@@ -414,7 +414,8 @@ class LabRunner:
                                  login=self._user.login)
         session = LabSession(self._lab.workspace, client=self._client, environments=self._lab.environments,
                              limits=limits, callbacks=callbacks, sandbox_policy=self._lab.sandbox_policy(),
-                             github_reader=reader, memory=self._lab.memory, plan_model=self._plan_model)
+                             github_reader=reader, memory=self._lab.memory, plan_model=self._plan_model,
+                             suites_in_ci=settings.lab_test_suites == "ci")
         issue = self.request.issue
         issues = [IssueRef(issue.repo, issue.number)] if issue is not None else []
 

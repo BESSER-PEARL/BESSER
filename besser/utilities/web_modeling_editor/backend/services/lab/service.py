@@ -646,6 +646,7 @@ class LabService:
             limits=LabLimitsView(perRunUsd=settings.lab_max_cost_usd, userMonthlyUsd=settings.lab_user_monthly_cap_usd,
                                  instanceMonthlyUsd=settings.lab_monthly_cap_usd,
                                  maxConcurrentRuns=settings.lab_max_concurrent_runs,
+                                 testSuites=settings.lab_test_suites,
                                  previewSlots=self._preview_slots(),
                                  baseRefreshMinutes=settings.lab_base_refresh_minutes),
             admins=self.admins(), meters=self.budget.meters(user.login), linkMode=self.environments.mode)

@@ -823,6 +823,9 @@ class LabLimitsView(ResponseModel):
     userMonthlyUsd: float
     instanceMonthlyUsd: float
     maxConcurrentRuns: int
+    #: Where a build's test suites run: in the lab, or on the pull request's CI (the lab then runs only the
+    #: tests the change added or modified).
+    testSuites: Literal["lab", "ci"]
     previewSlots: int
     #: 0: bases are refreshed by hand and when a change opens.
     baseRefreshMinutes: int

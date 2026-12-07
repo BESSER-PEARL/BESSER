@@ -23,7 +23,7 @@ import functools
 import hmac
 import os
 import re
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 from pydantic import BeforeValidator, Field, SecretStr, model_validator
@@ -470,6 +470,11 @@ class BackendSettings(BaseSettings):
     lab_max_concurrent_runs: _PositiveInt = Field(
         2, validation_alias="BESSER_LAB_MAX_CONCURRENT_RUNS",
         description="Lab runs in progress at once across all changes; more are refused.")
+    lab_test_suites: Literal["lab", "ci"] = Field(
+        "lab", validation_alias="BESSER_LAB_TEST_SUITES",
+        description="Where a build's test suites run. lab: the tests of the touched areas run in the lab before "
+                    "a push. ci: the lab runs only the test files the change added or modified, with its lint, "
+                    "type, docs and schema checks, and the pull request's CI runs the rest.")
     lab_max_runtime_seconds: _PositiveInt = Field(
         2400, validation_alias="BESSER_LAB_MAX_RUNTIME_SECONDS",
         description="Runtime cap (seconds) of one lab run.")

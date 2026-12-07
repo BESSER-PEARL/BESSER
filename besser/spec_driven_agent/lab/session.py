@@ -137,8 +137,10 @@ class LabSession:
                  limits: LabLimits = LabLimits(), callbacks: LabCallbacks | None = None, allow_shell: bool = True,
                  max_check_rounds: int = 3, sandbox_policy: SandboxPolicy | None = None,
                  github_reader: GitHubReader | None = None, memory: LabMemory | None = None,
-                 plan_model: str | None = None):
+                 plan_model: str | None = None, suites_in_ci: bool = False):
         self.workspace = workspace
+        #: The test suites run on the pull request's CI: a build runs only the tests the change wrote.
+        self.suites_in_ci = suites_in_ci
         self.client = client
         self.environments = environments
         self.limits = limits
@@ -299,7 +301,8 @@ class LabSession:
         reports: list[BuildReport] = []
         proposals: list[NoteDraft] = []
         extra_tools = [run_checks_tool(lambda: runner.new_batch(self.workspace.repo_changes(change)), repos,
-                                       runner=runner, callbacks=self.callbacks, on_results=keep_tool_checks),
+                                       runner=runner, callbacks=self.callbacks, on_results=keep_tool_checks,
+                                       suites_in_ci=self.suites_in_ci),
                        submit_build_report_tool(reports.append), propose_lab_note_tool(proposals.append)]
         if change.kind is ChangeKind.GENERATOR and REPO_BESSER in repos:
             extra_tools.append(scaffold_generator_tool(repos[REPO_BESSER].path))
@@ -373,7 +376,8 @@ class LabSession:
                     runner: _CheckRunner) -> tuple[list[RepoChange], list[CheckResult]]:
         """The change's files and the results of their checks, each check cut at the time the run has left."""
         changes = runner.new_batch(self.workspace.repo_changes(change))
-        return changes, run_checks(checks_for(changes, repos), repos, runner=runner, callbacks=self.callbacks)
+        return changes, run_checks(checks_for(changes, repos, suites_in_ci=self.suites_in_ci), repos,
+                                   runner=runner, callbacks=self.callbacks)
 
     def _final_checks(self, change: LabChange, repos: Mapping[str, RepoSpec], runner: _CheckRunner,
                       tool_checks: list[list[CheckResult]],

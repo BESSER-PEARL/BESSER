@@ -241,6 +241,31 @@ def test_a_check_planned_before_its_environment_uses_the_environments_tools_once
     assert in_checkout_environment(npm, str(root)) is npm
 
 
+def test_with_the_suites_in_ci_only_the_tests_the_change_wrote_run_and_a_result_says_so(tmp_path):
+    # A real build (5f94f700): 23 of 40 minutes went to the tests of the touched areas, five times over.
+    root = _besser_tree(tmp_path)
+    change = RepoChange(repo="besser", branch="lab/u/x", base="development", files=(
+        FileChange("besser/generators/django/gen.py", "modified"),
+        FileChange("tests/spec_driven_agent/test_other.py", "modified"),
+        FileChange("tests/spec_driven_agent/test_removed.py", "deleted"),
+    ))
+    in_lab = _by_id(checks_for([change], _repos(besser=root)))
+    in_ci = _by_id(checks_for([change], _repos(besser=root), suites_in_ci=True))
+
+    assert "tests/generators/django/test_django.py" in _pytest_files(in_lab["besser:tests"])
+    assert _pytest_files(in_ci["besser:tests"]) == ["tests/spec_driven_agent/test_other.py"]
+    assert in_ci["besser:tests"].title == "Tests the change added or modified"
+    note = in_ci["besser:tests-ci"]
+    assert note.argv == () and "pull request's CI" in note.title and "BESSER_LAB_TEST_SUITES=ci" in note.title
+    # Lint, import layers and the schema check are the same in both.
+    assert {"besser:ruff", "besser:imports", "besser:openapi"} <= set(in_ci) and "besser:tests-ci" not in in_lab
+
+    # A change that wrote no test runs none, and still says where the tests run.
+    source_only = [_change("besser", "besser/generators/django/gen.py")]
+    only = _by_id(checks_for(source_only, _repos(besser=root), suites_in_ci=True))
+    assert "besser:tests" not in only and "besser:tests-ci" in only
+
+
 def test_a_file_without_tests_is_reported_not_dropped(tmp_path):
     root = _besser_tree(tmp_path)
     specs = checks_for([_change("besser", "besser/spec_driven_agent/agent/tool_executor.py")], _repos(besser=root))

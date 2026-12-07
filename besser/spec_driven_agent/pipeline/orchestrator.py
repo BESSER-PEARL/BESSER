@@ -4639,8 +4639,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
                     f"{task['text']}. No passing workflow showed it."
                 )
-        # Any other item closed on the model's word, with no check and no evidence: said once.
-        word_only = []
+        # Any other item closed on the model's word, with no check and no evidence: said once,
+        # the items the model added itself apart from the planned ones.
+        word_only, added_word_only = [], []
         for task in self.executor.unverified_tasks():
             if (task.get("unchecked") or task.get("verify") is not None or task.get("evidence") is not None
                     or task.get("verification", "unverified") != "unverified"):
@@ -4652,12 +4653,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     "No check confirmed the rest."
                 )
             else:
-                word_only.append(task["id"])
-        if word_only:
-            issues.append(
-                f"task unverified: {len(word_only)} checklist item{'s were' if len(word_only) > 1 else ' was'} "
-                f"closed with no check: {', '.join(map(str, word_only))}. No check showed their work."
-            )
+                (added_word_only if task.get("added") else word_only).append(task["id"])
+        for ids, whose in ((word_only, ""), (added_word_only, " the agent added")):
+            if ids:
+                issues.append(
+                    f"task unverified: {len(ids)} checklist item{'s' if len(ids) > 1 else ''}{whose} "
+                    f"{'were' if len(ids) > 1 else 'was'} closed with no check: {', '.join(map(str, ids))}. "
+                    "No check showed their work."
+                )
         return issues
 
     def _passing_workflows(self) -> list[dict]:

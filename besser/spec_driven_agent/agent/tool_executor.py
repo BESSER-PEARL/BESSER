@@ -1319,7 +1319,7 @@ class ToolExecutor:
             {"id": t["id"], "text": t["text"], "done": bool(t["done"]),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in t}}
             for t in self._tasks
         ]
 
@@ -1356,7 +1356,7 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in item},
             })
         self._tasks = restored
 
@@ -1629,7 +1629,9 @@ class ToolExecutor:
                 ids.append(existing["id"])
                 continue
             new_id = max((t["id"] for t in self._tasks), default=0) + 1
-            self._tasks.append({"id": new_id, "text": text, "done": False, "files": task_paths(text)})
+            # ``added``: the model's item, reported apart from the planned ones.
+            self._tasks.append({"id": new_id, "text": text, "done": False, "files": task_paths(text),
+                                "added": True})
             ids.append(new_id)
             appended.add(new_id)
         if batched:

@@ -377,7 +377,8 @@ reading a trace and wondering why a run did what it did.
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
        confirmed, and so, in one line with their count and ids, are the items
-       closed with no check and no evidence.
+       closed with no check and no evidence; the items the model added itself
+       with ``add`` get a line of their own, apart from the planned changes.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for

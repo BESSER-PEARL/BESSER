@@ -15,7 +15,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
-from besser.generators.structural_utils import normalize_method_code
+from besser.generators.structural_utils import external_id_key, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment, trace_source
 
@@ -66,7 +66,8 @@ class DjangoGenerator(GeneratorInterface):
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
-        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp)
+        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
+                                external_id_key=external_id_key)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button

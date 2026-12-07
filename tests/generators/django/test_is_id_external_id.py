@@ -20,6 +20,7 @@ from besser.BUML.metamodel.structural import (
     Class, DomainModel, Enumeration, IntegerType, PrimitiveDataType, Property,
     StringType,
 )
+from besser.generators.structural_utils import external_id_key
 from besser.utilities import sort_by_timestamp
 
 
@@ -40,6 +41,7 @@ def render_models():
     env.tests["is_primitive_data_type"] = lambda v: isinstance(v, PrimitiveDataType)
     env.tests["is_enumeration"] = lambda v: isinstance(v, Enumeration)
     env.globals["sort_by_timestamp"] = sort_by_timestamp
+    env.globals["external_id_key"] = external_id_key
     tpl = env.get_template("models.py.j2")
 
     def _render(model: DomainModel) -> str:
@@ -140,3 +142,49 @@ def test_rendered_models_are_valid_python(render_models):
     rendered = render_models(_book_with_pk_and_external_id())
     # Compile with a fake filename; raises SyntaxError on bad output.
     compile(rendered, "<rendered-models>", "exec")
+
+
+def _generated_models(model: DomainModel, tmp_path) -> str:
+    from besser.generators.django import DjangoGenerator
+
+    DjangoGenerator(model, project_name="proj", app_name="shop", output_dir=str(tmp_path)).generate_models()
+    return (tmp_path / "proj" / "shop" / "models.py").read_text(encoding="utf-8")
+
+
+def _field_line(rendered: str, name: str) -> str:
+    return next(line for line in rendered.splitlines() if line.strip().startswith(f"{name} ="))
+
+
+def test_two_external_ids_form_one_composite_unique_constraint(tmp_path):
+    """Several external ids are one key: unique together, not each on its own."""
+    edition = Class(name="Edition")
+    edition.attributes = {
+        Property(name="year", type=IntegerType, is_external_id=True),
+        Property(name="title", type=StringType, is_external_id=True),
+    }
+    model = DomainModel(name="Shop")
+    model.add_type(edition)
+
+    rendered = _generated_models(model, tmp_path)
+    assert "unique=True" not in _field_line(rendered, "title")
+    assert "unique=True" not in _field_line(rendered, "year")
+    assert ('        constraints = [\n'
+            '            models.UniqueConstraint(fields=["title", "year"], name="uq_edition_title_year"),\n'
+            '        ]') in rendered
+    compile(rendered, "<rendered-models>", "exec")
+
+
+def test_child_external_id_completes_the_parent_key(tmp_path):
+    """The parent's key is unique on the parent's table, which every child
+    record has a row in; the child's own external id is not unique alone."""
+    from besser.BUML.metamodel.structural import Generalization
+
+    product = Class(name="Product", attributes={Property(name="code", type=StringType, is_external_id=True)})
+    edition = Class(name="Edition", attributes={Property(name="year", type=IntegerType, is_external_id=True)})
+    model = DomainModel(name="Shop", types={product, edition},
+                        generalizations={Generalization(general=product, specific=edition)})
+
+    rendered = _generated_models(model, tmp_path)
+    assert "unique=True" in _field_line(rendered, "code")
+    assert "unique=True" not in _field_line(rendered, "year")
+    assert "UniqueConstraint" not in rendered

@@ -641,3 +641,100 @@ def test_a_run_removed_while_it_is_copied_says_its_files_are_gone(client, fake, 
     assert response.status_code == 404
     assert response.json()["detail"] == RUN_FILES_GONE
     assert fake.requests == []
+
+
+# ---------------------------------------------------------------------------
+# The deploy limit: one budget per client address, spent only by a deploy that is sent
+# ---------------------------------------------------------------------------
+
+def _from_run_as(address, application=None, headers=None):
+    """``POST /apps/from-run`` from the client ``address``; ``application`` defaults to the backend app."""
+    from besser.utilities.web_modeling_editor.backend.backend import app
+
+    async def send():
+        transport = httpx.ASGITransport(app=application or app, client=(address, 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            return await http.post(f"{APPS}/from-run/{RUN_ID}", headers=headers or {})
+    return asyncio.run(send()).status_code
+
+
+def _served_app(monkeypatch):
+    """The backend as ``backend.run()`` serves it: uvicorn's app, proxy-header handling included."""
+    import uvicorn
+    from besser.utilities.web_modeling_editor.backend import backend
+
+    served = {}
+    monkeypatch.setattr(uvicorn, "run", lambda application, **options: served.update(
+        config=uvicorn.Config(application, **options)))
+    backend.run()
+    served["config"].load()
+    return served["config"].loaded_app
+
+
+def test_each_client_address_has_its_own_deploy_limit(fake, run_dir):
+    _agent_app(run_dir)
+    _register(run_dir)
+    limit = app_host.APP_HOST_DEPLOYS_PER_HOUR
+
+    assert [_from_run_as("198.51.100.1") for _ in range(limit + 1)] == [200] * limit + [429]
+    assert _from_run_as("198.51.100.2") == 200
+
+
+def test_a_refused_deploy_does_not_use_up_the_limit(client, fake, run_dir, monkeypatch):
+    _agent_app(run_dir)
+    _register(run_dir)
+    limit = app_host.APP_HOST_DEPLOYS_PER_HOUR
+    files, upload = app_host.APP_HOST_MAX_FILES, app_host.APP_HOST_MAX_UPLOAD_BYTES
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_FILES", 3)
+    assert [_from_run(client).status_code for _ in range(limit)] == [400] * limit  # too many files
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_FILES", files)
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_UPLOAD_BYTES", 10)
+    assert [_from_run(client).status_code for _ in range(limit)] == [413] * limit  # archive too large
+    monkeypatch.setattr(app_host, "APP_HOST_MAX_UPLOAD_BYTES", upload)
+    assert client.put(f"{APPS}/abcdefabcdef/from-run/{RUN_ID}").status_code == 403
+    assert fake.requests == []
+
+    assert [_from_run(client).status_code for _ in range(limit + 1)] == [200] * limit + [429]
+
+
+def test_a_client_over_the_limit_is_refused_before_its_app_is_packed(client, fake, run_dir, monkeypatch):
+    _agent_app(run_dir)
+    _register(run_dir)
+    for _ in range(app_host.APP_HOST_DEPLOYS_PER_HOUR):
+        assert _from_run(client).status_code == 200
+    packed = []
+    monkeypatch.setattr(app_host, "run_archive", lambda path: packed.append(path))
+
+    assert _from_run(client).status_code == 429
+    assert packed == []
+
+
+def test_behind_a_trusted_proxy_the_forwarded_client_is_limited(fake, run_dir, monkeypatch):
+    """With the proxy in ``FORWARDED_ALLOW_IPS``, each client it forwards has its own budget; a
+    forwarded-for entry the client wrote itself (left of the proxy's) does not choose the budget."""
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "10.0.0.5")
+    served = _served_app(monkeypatch)
+    _agent_app(run_dir)
+    _register(run_dir)
+    limit = app_host.APP_HOST_DEPLOYS_PER_HOUR
+
+    one = [_from_run_as("10.0.0.5", served, {"X-Forwarded-For": f"192.0.2.{i}, 203.0.113.1"}) for i in range(limit)]
+    assert one == [200] * limit
+    assert _from_run_as("10.0.0.5", served, {"X-Forwarded-For": "192.0.2.99, 203.0.113.1"}) == 429
+    assert _from_run_as("10.0.0.5", served, {"X-Forwarded-For": "203.0.113.2"}) == 200
+
+
+def test_a_forwarded_for_header_from_an_untrusted_source_is_ignored(fake, run_dir, monkeypatch):
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "10.0.0.5")
+    served = _served_app(monkeypatch)
+    _agent_app(run_dir)
+    _register(run_dir)
+    limit = app_host.APP_HOST_DEPLOYS_PER_HOUR
+
+    spoofed = [_from_run_as("198.51.100.7", served, {"X-Forwarded-For": f"192.0.2.{i}"}) for i in range(limit + 1)]
+    assert spoofed == [200] * limit + [429]
+    # Without the setting no proxy is trusted: every client behind it shares the proxy's budget.
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS")
+    shared = _served_app(monkeypatch)
+    behind = [_from_run_as("10.0.0.6", shared, {"X-Forwarded-For": f"203.0.113.{i}"}) for i in range(limit + 1)]
+    assert behind == [200] * limit + [429]

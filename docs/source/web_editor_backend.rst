@@ -487,7 +487,10 @@ Four middlewares wrap every request, outermost first:
   HSTS, and a Content-Security-Policy on every response.
 
 Per-client rate limits apply to the agent simulator (see `Agent Simulation`_)
-and to test-link deploys (see `Test Links`_). The other throughput control is
+and to test-link deploys (see `Test Links`_). A client is its address as uvicorn
+reports it: behind a reverse proxy, that is the proxy's address, shared by every
+user, unless ``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
+The other throughput control is
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
 slots are full; starting or resuming a run that is already in flight answers
@@ -843,7 +846,10 @@ deployed: one with agents is refused (``400``; an agent must reach its LLM
 provider), as is a project with several personalized versions. The upload holds
 only the generated ``backend/`` and ``frontend/`` folders. Deploys are limited
 to ``APP_HOST_DEPLOYS_PER_HOUR`` (10) per client address per hour (``429``);
-status and removal are not. App host failures are reported as ``409`` (a deploy
+status and removal are not. A client over the limit is refused before its app is
+generated or packed, and a deploy counts only once it is sent to the app host: a
+refusal (``400``, ``403``, ``404``, or a ``413`` for an archive too large to send)
+does not use up the limit. App host failures are reported as ``409`` (a deploy
 of that app is running), ``413``, ``503`` (the host is full), ``502`` (refused
 or unreachable) or ``504`` (no answer in time), with the details in the server
 log; neither the token nor a key is ever logged or returned.
@@ -1171,6 +1177,20 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   editor's "Deploy locally" sends when backend and browser run on one machine.
   ``true`` allows every caller, ``false`` refuses every caller (403).
   ``docker-compose.prod.yml`` sets ``false``; a shared server should too.
+
+**Reverse proxy:**
+
+- ``FORWARDED_ALLOW_IPS`` (default ``127.0.0.1,::1``) -- read by uvicorn, which
+  ``backend.py`` runs: the addresses or networks (``172.18.0.0/16``) of the reverse
+  proxies whose ``X-Forwarded-For`` and ``X-Forwarded-Proto`` headers it trusts. A
+  request from one of them is taken to come from the right-most address in
+  ``X-Forwarded-For`` that is not itself trusted, so a client cannot choose its own
+  address by sending the header. The per-client limits (`Test Links`_, `Agent
+  Simulation`_) key on that address. Set it to where your proxy connects from: in
+  ``docker-compose.prod.yml`` the backend sees its proxy at an address of
+  ``besser_network`` (``docker network inspect besser_network`` shows the subnet),
+  plus the address of any proxy in front of that one, if it sets ``X-Forwarded-For``.
+  Never ``*`` on a server the internet reaches directly.
 
 **Test links (all optional; see `Test Links`_):**
 

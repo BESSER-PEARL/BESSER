@@ -21,7 +21,7 @@ import string
 import tarfile
 import tempfile
 import zipfile
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 import httpx
 
@@ -251,22 +251,27 @@ def _leave_out(member: str):
     return lambda info: None if info.name == member or info.name.startswith(member + "/") else info
 
 
-async def deploy_web_app(project: ProjectInput, name: str, settings: BackendSettings) -> dict:
+async def deploy_web_app(project: ProjectInput, name: str, settings: BackendSettings,
+                         before_upload: Callable[[], None] = lambda: None) -> dict:
     """Generate the project's web app as ``/generate-output-from-project`` does and upload it as ``name``.
 
+    ``before_upload`` runs once the app is packed and accepted, just before it is sent.
     Returns the app host's answer: ``{"slug", "status": "deploying", "url"}``.
     """
     web_app = project.model_copy(update={"settings": {**(project.settings or {}), "generator": "web_app"}})
     archive = await asyncio.to_thread(web_app_archive, (await generate_from_project(web_app)).output.content)
+    before_upload()
     return await _upload(archive, name, settings)
 
 
-async def deploy_run(run_dir: str, name: str, settings: BackendSettings) -> dict:
+async def deploy_run(run_dir: str, name: str, settings: BackendSettings,
+                     before_upload: Callable[[], None] = lambda: None) -> dict:
     """Upload the app of the Spec-Driven Agent run in ``run_dir`` as ``name``.
 
     Answers as ``deploy_web_app``, plus ``warnings``: what may not work behind the test link.
     """
     packed = await asyncio.to_thread(run_archive, run_dir)
+    before_upload()
     return {**await _upload(packed.content, name, settings), "warnings": packed.warnings}
 
 

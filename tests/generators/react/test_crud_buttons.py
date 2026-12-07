@@ -100,8 +100,44 @@ def test_the_runtime_wires_the_button_to_the_table_dialog_and_row(build_app):
     assert "await axios.delete(fullUrl);" in table
 
     button = app.file("components", "runtime", "CrudButton.tsx")
-    assert "runTableAction(tableId, action)" in button
+    assert "runTableAction(tableId, action, false, confirmed)" in button
     assert "window.confirm(confirmMessage)" in button
+
+
+def test_delete_asks_for_confirmation_only_once_a_row_is_selected(build_app, run_ts, ts_function):
+    """The prompt came first, so a user confirmed a delete and only then read
+    "Select a row in the table first"."""
+    app = build_app(CLASSES, {"Books": [_table(), _crud_button("delete", "Remove", table="table-books", confirm=True)]})
+    run_action = ts_function(app.file("contexts", "TableContext.tsx"), "  const runTableAction = (")
+    handle_click = ts_function(app.file("components", "runtime", "CrudButton.tsx"), "  const handleClick = () => {")
+
+    clicks = run_ts(
+        "type TableActionName = string;\n"
+        "const log: string[] = [];\n"
+        "let selectedRows: Record<string, any> = {};\n"
+        "const tableActions = { current: { books: { create: () => log.push('create'),"
+        " edit: () => log.push('edit'), remove: () => log.push('remove') } } as Record<string, any> };\n"
+        "const pendingActions = { current: {} as Record<string, any> };\n"
+        + run_action
+        + "\nlet answer = true;\n"
+        "const window = { confirm: (_message: string) => { log.push('confirm'); return answer; } };\n"
+        "const navigate = (_path: string) => log.push('navigate');\n"
+        "let message: string | null = null;\n"
+        "const setMessage = (next: string | null) => { message = next; };\n"
+        "function click(tableId: string, row: any, reply: boolean) {\n"
+        "  const action = 'delete', confirmMessage = 'Delete this book?';\n"
+        "  const targetPath: string | undefined = undefined, entity: string | undefined = undefined;\n"
+        "  log.length = 0; message = null; answer = reply; selectedRows = row ? { [tableId]: row } : {};\n"
+        + handle_click
+        + "\n  handleClick();\n  return { log: [...log], message };\n}\n"
+        "console.log(JSON.stringify([click('books', null, true), click('books', { id: 1 }, false),"
+        " click('books', { id: 1 }, true), click('other', null, true)]));\n")
+
+    nothing_selected, declined, confirmed, other_page = clicks
+    assert nothing_selected == {"log": [], "message": "Select a row in the table first."}
+    assert declined == {"log": ["confirm"], "message": None}
+    assert confirmed == {"log": ["confirm", "remove"], "message": None}
+    assert other_page == {"log": [], "message": "The table for this action is not on this page."}
 
 
 def test_a_create_button_without_a_table_on_its_page_opens_the_table_page(build_app, jsx):
@@ -113,3 +149,21 @@ def test_a_create_button_without_a_table_on_its_page_opens_the_table_page(build_
     create = jsx(app.page("Home"), "CrudButton")
     assert 'tableId="table-books"' in create
     assert 'targetPath="/books"' in create
+
+
+def test_a_button_without_an_action_is_reported(build_app, caplog):
+    """A button with no action, method or target page still renders, and says so."""
+    dead = {"tagName": "button", "attributes": {"id": "refresh", "type": "button"},
+            "components": [{"type": "textnode", "content": "Refresh"}]}
+    go = {"type": "button", "attributes": {"id": "go", "data-action-type": "navigate",
+                                           "data-target-screen": "page-other"},
+          "components": [{"type": "textnode", "content": "Open"}]}
+    with caplog.at_level("WARNING", logger="besser.generators.react.page_builder"):
+        app = build_app(CLASSES, {"Home": [dead, go], "Other": []})
+
+    assert '<button id="refresh"' in app.page("Home")
+    messages = [record.getMessage() for record in caplog.records]
+    assert [m for m in messages if "has no action" in m] == [
+        "Button 'Refresh' (refresh) has no action, method or target page: it is generated as a "
+        "button that does nothing."
+    ]

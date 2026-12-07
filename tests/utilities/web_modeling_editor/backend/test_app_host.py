@@ -426,14 +426,14 @@ def test_go_live_keeps_its_own_wording_for_the_same_refusal(tmp_path):
 def test_a_run_whose_files_are_gone_says_so(client, fake, run_dir, route_settings, gone):
     _agent_app(run_dir)
     if gone == "expired":
-        # Written by the worker 31 minutes ago: past the download TTL, the registry removes it.
+        # Written by the worker longer ago than the download TTL: the registry removes its workspace.
         _register(run_dir)
         asyncio.run(current_runtime().registry.pop(RUN_ID))
-        manifest = os.path.join(run_dir, ".besser_download.json")
+        manifest = os.path.join(run_dir + ".download", "manifest.json")
         with open(manifest, encoding="utf-8") as fh:
             data = json.load(fh)
         with open(manifest, "w", encoding="utf-8") as fh:
-            json.dump({**data, "createdAt": time.time() - 31 * 60}, fh)
+            json.dump({**data, "createdAt": time.time() - route_settings.llm_download_ttl_seconds - 60}, fh)
     elif gone == "removed":
         _register(run_dir)
         shutil.rmtree(run_dir)

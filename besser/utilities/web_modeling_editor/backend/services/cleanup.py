@@ -17,7 +17,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
     TEMP_DIR_PREFIXES,
 )
-from besser.utilities.web_modeling_editor.backend.settings import get_settings
+from besser.utilities.web_modeling_editor.backend.settings import TEMP_DIR_MAX_AGE_HOURS, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,9 @@ _BESSER_TEMP_PREFIXES = TEMP_DIR_PREFIXES + _LEGACY_TEMP_PREFIXES
 _CLEANUP_INTERVAL_SECONDS = 3600  # 1 hour
 
 
-def cleanup_old_temp_files(max_age_hours: int = 24) -> None:
+
+
+def cleanup_old_temp_files(max_age_hours: int = TEMP_DIR_MAX_AGE_HOURS) -> None:
     """Remove BESSER-created temp directories older than *max_age_hours*.
 
     The function iterates over the system temp directory, identifies
@@ -45,6 +47,7 @@ def cleanup_old_temp_files(max_age_hours: int = 24) -> None:
 
     Errors on individual directories are logged and silently skipped so
     that one problematic entry does not prevent the rest from being cleaned.
+    Run records past their retention go too (``prune_run_evidence``).
     """
     cutoff = time.time() - (max_age_hours * 3600)
     removed = 0
@@ -85,9 +88,12 @@ def cleanup_old_temp_files(max_age_hours: int = 24) -> None:
 
     if removed:
         logger.info("Cleaned up %d stale BESSER temp directories", removed)
+    # Imported here: the spec_driven package imports this module.
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_evidence import prune_run_evidence
+    prune_run_evidence()
 
 
-async def _periodic_cleanup(max_age_hours: int = 24) -> None:
+async def _periodic_cleanup(max_age_hours: int = TEMP_DIR_MAX_AGE_HOURS) -> None:
     """Run :func:`cleanup_old_temp_files` in a loop every hour."""
     while True:
         await asyncio.sleep(_CLEANUP_INTERVAL_SECONDS)
@@ -97,7 +103,7 @@ async def _periodic_cleanup(max_age_hours: int = 24) -> None:
             logger.exception("Error during periodic temp-file cleanup")
 
 
-def schedule_cleanup(max_age_hours: int = 24) -> asyncio.Task:
+def schedule_cleanup(max_age_hours: int = TEMP_DIR_MAX_AGE_HOURS) -> asyncio.Task:
     """Start the periodic cleanup background task.
 
     Should be called once during application startup (inside the lifespan

@@ -257,7 +257,7 @@ async def deploy_web_app(project: ProjectInput, name: str, settings: BackendSett
     Returns the app host's answer: ``{"slug", "status": "deploying", "url"}``.
     """
     web_app = project.model_copy(update={"settings": {**(project.settings or {}), "generator": "web_app"}})
-    archive = await asyncio.to_thread(web_app_archive, (await generate_from_project(web_app)).content)
+    archive = await asyncio.to_thread(web_app_archive, (await generate_from_project(web_app)).output.content)
     return await _upload(archive, name, settings)
 
 

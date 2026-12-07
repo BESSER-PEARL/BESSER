@@ -26,7 +26,8 @@ Prices are USD per 1M tokens; a missing cache rate bills at the input rate.
 Public vendor list prices stay in ``data/model_prices.json``; a model's
 ``price`` here overrides them on that provider's route (see
 :mod:`besser.llm.pricing`). A model marked
-``"default": true`` is the provider's default when a request names none. An
+``"default": true`` is the provider's default when a request names none, and the
+one marked ``"planning": true`` serves its one-shot planning calls. An
 optional ``"request"`` object sets the model's request quirks
 (``forced_tool_choice``, ``thinking_can_be_disabled``,
 ``reasoning_effort_for_tools``) over the Spec-Driven Agent's built-in row
@@ -86,6 +87,14 @@ class ModelCatalog:
         if not entry:
             return None
         return next((m["id"] for m in entry["models"] if m["default"]), None)
+
+    def planning_model(self, provider: str) -> str | None:
+        """The model the catalog marks ``"planning": true`` for ``provider``: its cheap
+        model for one-shot planning calls. ``None`` means those calls use the main model."""
+        entry = self.providers.get(provider)
+        if not entry:
+            return None
+        return next((m["id"] for m in entry["models"] if m["planning"]), None)
 
     def default_model(self, provider: str) -> str | None:
         entry = self.providers.get(provider)
@@ -190,6 +199,7 @@ class _Model(_Entry):
     id: _Name
     label: str | None = None
     default: bool = False
+    planning: bool = False
     price: _Price | None = None
     request: _Request | None = None
 
@@ -251,6 +261,7 @@ def _provider(provider_id: str, raw: Any) -> dict[str, Any]:
             "id": model.id,
             "label": model.label or model.id,
             "default": model.default,
+            "planning": model.planning,
             "price": model.price.rate() if model.price else None,
             "request": model.request.model_dump(exclude_unset=True) if model.request else {},
         } for model in entry.models],

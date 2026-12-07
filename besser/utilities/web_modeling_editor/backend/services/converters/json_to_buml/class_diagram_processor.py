@@ -8,6 +8,9 @@ import logging
 from typing import Any, Callable, Optional, Union
 
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    generalization_layout_key, type_layout_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +178,7 @@ def _process_enumerations(
 
             # Capture layout bounds for round-trip fidelity
             if "bounds" in element:
-                layout_positions[element_name] = element["bounds"]
+                layout_positions[type_layout_key(enum)] = element["bounds"]
 
 
 def _process_classes(
@@ -233,7 +236,7 @@ def _process_classes(
 
             # Capture layout bounds for round-trip fidelity
             if "bounds" in element:
-                layout_positions[class_name] = element["bounds"]
+                layout_positions[type_layout_key(cls)] = element["bounds"]
 
     # Rebuild the type lookup now that all class shells have been added,
     # so that cross-class references in attributes/methods resolve correctly.
@@ -243,7 +246,8 @@ def _process_classes(
     for element_id, element in elements.items():
         if element.get("type") in ["Class", "AbstractClass"]:
             class_name = element.get("name", "").strip()
-            cls = domain_model.get_class_by_name(class_name)
+            # By id, not by name: several placeholder classes ("...") share a name.
+            cls = class_id_to_class.get(element_id)
 
             if not cls:
                 continue  # Skip if class wasn't created successfully in first pass
@@ -461,6 +465,7 @@ def _process_relationships(
     relationships: dict[str, Any],
     elements: dict[str, Any],
     domain_model: DomainModel,
+    class_id_to_class: dict[str, Class],
     layout_positions: dict[str, Any],
     comment_elements: dict[str, str],
     comment_links: dict[str, list[str]],
@@ -545,8 +550,9 @@ def _process_relationships(
             all_warnings.append(f"Skipped relationship '{rel_id}': source or target element not found.")
             continue
 
-        source_class = domain_model.get_class_by_name(source_element.get("name", ""))
-        target_class = domain_model.get_class_by_name(target_element.get("name", ""))
+        # By id, not by name: several placeholder classes ("...") share a name.
+        source_class = class_id_to_class.get(source.get("element"))
+        target_class = class_id_to_class.get(target.get("element"))
 
         if not source_class or not target_class:
             logger.warning("Skipping relationship %s: classes not found in domain model.", rel_id)
@@ -691,7 +697,7 @@ def _process_relationships(
             if target.get("bounds"):
                 gen_layout["target_bounds"] = target["bounds"]
             if gen_layout:
-                layout_positions[f"gen_{source_class.name}_{target_class.name}"] = gen_layout
+                layout_positions[generalization_layout_key(source_class, target_class)] = gen_layout
 
     return association_class_candidates, association_by_id
 
@@ -701,6 +707,7 @@ def _process_association_classes(
     association_by_id: dict[str, BinaryAssociation],
     elements: dict[str, Any],
     domain_model: DomainModel,
+    class_id_to_class: dict[str, Class],
     all_warnings: list[str],
 ) -> None:
     """Promote regular classes to association classes where linked.
@@ -716,7 +723,7 @@ def _process_association_classes(
             continue
 
         class_name = class_element.get("name", "")
-        class_obj = domain_model.get_class_by_name(class_name)
+        class_obj = class_id_to_class.get(class_id)
 
         if not class_obj:
             continue
@@ -1047,11 +1054,13 @@ def _process_constraints(
             continue
         all_warnings.extend(warnings)
         # A box holding a single constraint is that constraint, so it carries
-        # the box's timestamp. Boxes with several blocks are split into
-        # separate constraints, which keep their own creation times.
+        # the box's id and timestamp. Boxes with several blocks are split into
+        # separate constraints, which keep their own creation times and no id.
         box_timestamp = parse_iso_timestamp(element.get("timestamp"))
-        if box_timestamp is not None and len(routing) == 1:
-            routing[0][1].timestamp = box_timestamp
+        if len(routing) == 1:
+            routing[0][1].id = element_id
+            if box_timestamp is not None:
+                routing[0][1].timestamp = box_timestamp
         for issue in parser_issues:
             conversion_issues.append({
                 **provenance(element_id, element, issue),
@@ -1146,14 +1155,14 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
 
     # Process relationships (Associations, Generalizations, and Compositions)
     association_class_candidates, association_by_id = _process_relationships(
-        relationships, elements, domain_model, layout_positions,
+        relationships, elements, domain_model, class_id_to_class, layout_positions,
         comment_elements, comment_links, all_warnings,
     )
 
     # THIRD PASS: Process association classes
     _process_association_classes(
         association_class_candidates, association_by_id,
-        elements, domain_model, all_warnings,
+        elements, domain_model, class_id_to_class, all_warnings,
     )
 
     # Stale-role-name detection is DISABLED: the heuristic cannot tell a role

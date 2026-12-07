@@ -27,6 +27,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _TRUTHY = ("1", "true", "yes", "on")
 
 
+# How long a BESSER temp directory, a spec-driven run's folders included, is kept (services/cleanup.py).
+TEMP_DIR_MAX_AGE_HOURS = 24
+
+
 def _positive(parse):
     """A blank, unparsable or non-positive value gives the default."""
     def validate(value):
@@ -53,6 +57,17 @@ def _number_or_default(parse):
         except ValueError:
             raise PydanticUseDefault() from None
     return validate
+
+
+def _days(value) -> int:
+    """A blank or unparsable value gives the default; a negative one is 0."""
+    raw = str(value).strip()
+    if not raw:
+        raise PydanticUseDefault()
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        raise PydanticUseDefault() from None
 
 
 def _flag(value) -> bool:
@@ -89,6 +104,7 @@ def _simulator_url(value) -> str:
 _PositiveInt = Annotated[int, BeforeValidator(_positive(int))]
 _PositiveFloat = Annotated[float, BeforeValidator(_positive(float))]
 _Flag = Annotated[bool, BeforeValidator(_flag)]
+_Days = Annotated[int, BeforeValidator(_days)]
 _FlagOrDefault = Annotated[bool, BeforeValidator(_flag_or_default)]
 _FlagOrUnset = Annotated[Optional[bool], BeforeValidator(_flag_or_default)]
 _IntOrDefault = Annotated[Optional[int], BeforeValidator(_number_or_default(int))]
@@ -138,8 +154,8 @@ class BackendSettings(BaseSettings):
 
     # -- Spec-Driven Agent: per-run caps -----------------------------------
     # The UI reads the hard caps from /spec-driven/config, so they are what a
-    # run is actually allowed. The turns cap fits models that make one tool
-    # call per turn (about 4x the turns of one that batches).
+    # run is actually allowed. max_turns budgets four executed tool calls per
+    # turn; the same multiple of turns is only a runaway guard.
     llm_max_cost_usd_hard_cap: _PositiveFloat = Field(
         5.0, validation_alias="BESSER_LLM_MAX_COST_USD_HARD_CAP",
         description="Ceiling (USD) a run's max_cost_usd is clamped to.")
@@ -164,8 +180,11 @@ class BackendSettings(BaseSettings):
 
     # -- Spec-Driven Agent: runs, downloads and concurrency ----------------
     llm_download_ttl_seconds: _PositiveInt = Field(
-        1800, validation_alias="BESSER_LLM_DOWNLOAD_TTL_SECONDS",
-        description="How long a finished run's download stays available.")
+        10800, validation_alias="BESSER_LLM_DOWNLOAD_TTL_SECONDS",
+        description="How long a finished run's workspace stays: what a modify run, a push and the events need.")
+    llm_archive_ttl_seconds: _PositiveInt = Field(
+        86400, validation_alias="BESSER_LLM_ARCHIVE_TTL_SECONDS",
+        description="How long a finished run's download stays available: at least its workspace, at most a day.")
     llm_cost_emitter_interval_seconds: _PositiveFloat = Field(
         2.0, validation_alias="BESSER_LLM_COST_EMITTER_INTERVAL_SECONDS",
         description="Seconds between two cost events on a run's stream.")
@@ -181,6 +200,10 @@ class BackendSettings(BaseSettings):
     llm_max_concurrent_runs: _PositiveInt = Field(
         10, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS",
         description="Runs (and other LLM jobs) allowed at once.")
+    llm_run_evidence_retention_days: _Days = Field(
+        30, validation_alias="BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS",
+        description="Days a run's full record is kept in the runs/ folder of BESSER_INCIDENT_LOG_DIR, "
+                    "when that is set; 0 (or less) keeps none. Read per call.")
     llm_run_store_path: _AbsPath = Field(
         None, validation_alias="BESSER_LLM_RUN_STORE_PATH",
         description="SQLite file of the durable run store (unset: the system temp dir). Read per call.")
@@ -204,7 +227,7 @@ class BackendSettings(BaseSettings):
     # Off: on a shared BYOK host they are user-steerable remote code execution.
     llm_enable_shell_tools: _Flag = Field(
         False, validation_alias="BESSER_LLM_ENABLE_SHELL_TOOLS",
-        description="Let the agent run shell commands (run_command, install_dependencies).")
+        description="Let the agent run shell commands (run_command).")
     # Runs LLM-authored Python on the host, with the stripped subprocess
     # environment, no network and a 30 s timeout.
     llm_enable_import_smoke_check: _Flag = Field(
@@ -234,8 +257,8 @@ class BackendSettings(BaseSettings):
         description="Token GET /telemetry/report requires; unset answers 404. Read per call.")
     incident_log_dir: Optional[str] = Field(
         None, validation_alias="BESSER_INCIDENT_LOG_DIR",
-        description="Incident log directory (unset: /app/incidents); set, it also keeps run traces. "
-                    "Read per call.")
+        description="Incident log directory (unset or blank: /app/incidents); set, it also keeps run "
+                    "traces and each run's full record (runs/). Read per call.")
 
     # -- SDMX import ---------------------------------------------------------
     # The largest message seen (Eurostat Comext DS-045409) is 23.6 MB; parsing
@@ -255,6 +278,16 @@ class BackendSettings(BaseSettings):
     sdmx_allow_custom_url: _Flag = Field(
         False, validation_alias="BESSER_SDMX_ALLOW_CUSTOM_URL",
         description="Accept an SDMX API that is not one of the presets.")
+
+    # -- Semantic check (the Alloy Analyzer) ----------------------------------
+    # Behind /semantic-consistency-check and /generate-object-diagram.
+    alloy_max_concurrent_checks: _PositiveInt = Field(
+        1, validation_alias="BESSER_ALLOY_MAX_CONCURRENT_CHECKS",
+        description="Semantic checks running at once, each in its own JVM; more are refused with 503.")
+    alloy_max_heap_mb: _PositiveInt = Field(
+        1024, validation_alias="BESSER_ALLOY_MAX_HEAP_MB",
+        description="Maximum heap of each Alloy Analyzer JVM (-Xmx), in MB, so that a large search "
+                    "cannot exhaust the host's memory.")
 
     # -- Agent simulation ----------------------------------------------------
     # The rate limiter is per process: the backend runs one uvicorn worker.
@@ -352,7 +385,19 @@ class BackendSettings(BaseSettings):
         self.llm_default_max_runtime_seconds = min(
             self.llm_default_max_runtime_seconds, self.llm_max_runtime_seconds_hard_cap)
         self.llm_default_max_turns = min(self.llm_default_max_turns, self.llm_max_turns_hard_cap)
+        # The hourly temp cleanup deletes run folders older than it allows, downloads included.
+        self.llm_archive_ttl_seconds = min(max(self.llm_archive_ttl_seconds, self.llm_download_ttl_seconds),
+                                           TEMP_DIR_MAX_AGE_HOURS * 3600)
         return self
+
+
+def server_secrets() -> tuple[str, ...]:
+    """Every secret this server holds (tokens, passwords) that is set, for literal redaction."""
+    from besser.spec_driven_agent.settings import AgentSettings
+
+    return tuple(value.get_secret_value() for settings in (BackendSettings(), AgentSettings())
+                 for value in (getattr(settings, name) for name in type(settings).model_fields)
+                 if isinstance(value, SecretStr) and value.get_secret_value())
 
 
 @functools.cache

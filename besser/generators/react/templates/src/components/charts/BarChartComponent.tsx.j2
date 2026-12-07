@@ -12,6 +12,8 @@ import {
 
 interface SeriesConfig {
   name: string;
+  // Shown in the legend and tooltip; `name` is the data key
+  label?: string;
   color?: string;
 }
 
@@ -159,7 +161,7 @@ export const BarChartComponent: React.FC<Props> = ({
   };
 
   return (
-    <div id={id} className={className} style={containerStyle}>
+    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
       {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
       <ResponsiveContainer
         width="100%"
@@ -195,7 +197,7 @@ export const BarChartComponent: React.FC<Props> = ({
               <Bar
                 key={s.name || index}
                 dataKey={s.name}
-                name={s.name}
+                name={s.label || s.name}
                 fill={s.color || defaultSeriesColors[index % defaultSeriesColors.length]}
                 stackId={options?.stacked ? "stack" : undefined}
                 isAnimationActive={options?.animate ?? true}

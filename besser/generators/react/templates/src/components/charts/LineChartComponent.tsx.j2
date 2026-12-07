@@ -229,7 +229,7 @@ export const LineChartComponent: React.FC<Props> = ({
   };
 
   return (
-    <div id={id} className={className} style={containerStyle}>
+    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
       {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
       <ResponsiveContainer width="100%" height={360}>
         <LineChart data={mergedData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
@@ -243,7 +243,7 @@ export const LineChartComponent: React.FC<Props> = ({
               key={s.name}
               type={options?.curveType || "monotone"}
               dataKey={s.name}
-              name={s.name}
+              name={s.label || s.name}
               stroke={s.color || defaultColors[index % defaultColors.length]}
               strokeWidth={strokeWidth}
               dot={options?.dotSize ? { r: options.dotSize } : true}

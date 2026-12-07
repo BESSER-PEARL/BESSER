@@ -67,18 +67,18 @@ class TestFileTools:
     def test_write_and_read(self, executor):
         _call(executor, "write_file", {"path": "test.py", "content": "x = 1"})
         result = _call(executor, "read_file", {"path": "test.py"})
-        assert result["content"] == "   1| x = 1"
+        assert result["content"] == "1| x = 1"
 
     def test_write_creates_subdirs(self, executor):
         _call(executor, "write_file", {"path": "deep/dir/file.py", "content": "y = 2"})
         result = _call(executor, "read_file", {"path": "deep/dir/file.py"})
-        assert result["content"] == "   1| y = 2"
+        assert result["content"] == "1| y = 2"
 
     def test_modify_file(self, executor):
         _call(executor, "write_file", {"path": "app.py", "content": "name = 'old'"})
         result = _call(executor, "modify_file", {"path": "app.py", "old_text": "'old'", "new_text": "'new'"})
         assert result["status"] == "modified"
-        assert _call(executor, "read_file", {"path": "app.py"})["content"] == "   1| name = 'new'"
+        assert _call(executor, "read_file", {"path": "app.py"})["content"] == "1| name = 'new'"
 
     def test_modify_not_found(self, executor):
         assert "error" in _call(executor, "modify_file", {"path": "nope.py", "old_text": "x", "new_text": "y"})
@@ -91,7 +91,7 @@ class TestFileTools:
     def test_list_files(self, executor):
         _call(executor, "write_file", {"path": "a.py", "content": "1"})
         _call(executor, "write_file", {"path": "sub/b.py", "content": "2"})
-        paths = {f["path"] for f in _call(executor, "list_files")["files"]}
+        paths = {line.rsplit(" ", 1)[0] for line in _call(executor, "list_files")["files"].splitlines()}
         assert "a.py" in paths and "sub/b.py" in paths
 
     def test_read_missing(self, executor):
@@ -132,7 +132,7 @@ class TestFileTools:
         read_file result is quotable straight back into modify_file."""
         _call(executor, "write_file", {"path": "n.py", "content": "a = 1\nb = 2\nc = 3"})
         result = _call(executor, "read_file", {"path": "n.py"})
-        assert result["content"] == "   1| a = 1\n   2| b = 2\n   3| c = 3"
+        assert result["content"] == "1| a = 1\n2| b = 2\n3| c = 3"
 
     def test_read_file_numbers_lines_from_the_offset(self, executor):
         """offset=10 starts at line 11: the file's own numbers, not the slice's."""
@@ -140,7 +140,7 @@ class TestFileTools:
         _call(executor, "write_file", {"path": "off.py", "content": content})
         result = _call(executor, "read_file", {"path": "off.py", "offset": 10, "limit": 3})
         assert result["content"].split("\n") == [
-            "  11| line 10", "  12| line 11", "  13| line 12",
+            "11| line 10", "12| line 11", "13| line 12",
         ]
 
     def test_truncation_marker_is_not_numbered_like_a_file_line(self, executor):
@@ -219,7 +219,7 @@ class TestPathNormalization:
             "content": "# puma config",
         })
         result = _call(executor, "read_file", {"path": "config/puma.rb"})
-        assert result["content"] == "   1| # puma config"
+        assert result["content"] == "1| # puma config"
         assert (tmp_path / "config" / "puma.rb").exists()
 
     def test_deeply_nested_write_works(self, executor, tmp_path):
@@ -300,30 +300,6 @@ class TestExecutionTools:
             assert "error" in result and "timed out" in result["error"]
         finally:
             mod.COMMAND_TIMEOUT = old_timeout
-
-    def test_install_dependencies_no_files(self, shell_executor):
-        result = _call(shell_executor, "install_dependencies", {})
-        assert "error" in result
-
-    def test_install_dependencies_custom_command(self, shell_executor):
-        result = _call(shell_executor, "install_dependencies", {"command": f"{PYTHON} --version"})
-        assert result["exit_code"] == 0
-
-
-# ======================================================================
-# Validation tools
-# ======================================================================
-
-class TestValidationTools:
-
-    def test_check_syntax_valid(self, executor):
-        _call(executor, "write_file", {"path": "good.py", "content": "x = 1\ny = x + 2"})
-        assert _call(executor, "check_syntax", {"path": "good.py"})["status"] == "ok"
-
-    def test_check_syntax_invalid(self, executor):
-        _call(executor, "write_file", {"path": "bad.py", "content": "def f(\n    x ="})
-        result = _call(executor, "check_syntax", {"path": "bad.py"})
-        assert "error" in result and "Syntax error" in result["error"]
 
 
 # ======================================================================
@@ -449,139 +425,6 @@ class TestOrchestratorIntegration:
         # Phase 1 adds generate_fastapi_backend (turn 0) + mock LLM adds 4 tool calls
         assert recipe["turns"] >= 4
         assert len(recipe["tool_calls"]) >= 4
-
-
-# ======================================================================
-# Model query tools
-# ======================================================================
-
-
-@pytest.fixture
-def library_executor(tmp_path):
-    """Executor with a richer model for query tests.
-
-    Two classes (Book extends Item, abstract Item), one constraint, one
-    method, a couple of attributes — enough to exercise every predicate
-    branch in ``list_classes_with``.
-    """
-    from besser.BUML.metamodel.structural import (
-        Constraint,
-        Generalization,
-        Method,
-    )
-
-    String = PrimitiveDataType("str")
-    Int = PrimitiveDataType("int")
-
-    item = Class(name="Item", is_abstract=True)
-    item.attributes = {
-        Property(name="id", type=Int, is_id=True),
-        Property(name="title", type=String),
-    }
-    item.methods = {Method(name="describe", type=String)}
-
-    book = Class(name="Book")
-    book.attributes = {Property(name="isbn", type=String)}
-
-    Generalization(general=item, specific=book)
-
-    constraint = Constraint(
-        name="non_empty_title",
-        context=item,
-        expression="self.title.size() > 0",
-        language="OCL",
-    )
-
-    model = DomainModel(
-        name="Library",
-        types={item, book},
-        constraints={constraint},
-    )
-    return ToolExecutor(workspace=str(tmp_path), domain_model=model)
-
-
-class TestModelQueryTools:
-
-    def test_query_class_returns_full_definition(self, library_executor):
-        result = _call(library_executor, "query_class", {"name": "Item"})
-        assert result["name"] == "Item"
-        assert result["is_abstract"] is True
-        attr_names = {a["name"] for a in result["attributes"]}
-        assert {"id", "title"} <= attr_names
-        method_names = {m["name"] for m in result["methods"]}
-        assert "describe" in method_names
-
-    def test_query_class_unknown_returns_error(self, library_executor):
-        result = _call(library_executor, "query_class", {"name": "DoesNotExist"})
-        assert "error" in result
-        assert "DoesNotExist" in result["error"]
-
-    def test_list_classes_is_abstract(self, library_executor):
-        result = _call(library_executor, "list_classes_with", {"predicate": "is_abstract"})
-        assert result["matches"] == ["Item"]
-        assert result["count"] == 1
-
-    def test_list_classes_is_root(self, library_executor):
-        """``is_root`` = classes with no parents."""
-        result = _call(library_executor, "list_classes_with", {"predicate": "is_root"})
-        # Item is abstract root. Book extends Item, so it is not root.
-        assert "Item" in result["matches"]
-        assert "Book" not in result["matches"]
-
-    def test_list_classes_has_constraint(self, library_executor):
-        result = _call(
-            library_executor, "list_classes_with", {"predicate": "has_constraint"}
-        )
-        assert result["matches"] == ["Item"]
-
-    def test_list_classes_has_attribute(self, library_executor):
-        result = _call(
-            library_executor, "list_classes_with", {"predicate": "has_attribute:isbn"}
-        )
-        assert result["matches"] == ["Book"]
-
-    def test_list_classes_extends(self, library_executor):
-        result = _call(
-            library_executor, "list_classes_with", {"predicate": "extends:Item"}
-        )
-        assert result["matches"] == ["Book"]
-
-    def test_list_classes_unknown_predicate(self, library_executor):
-        result = _call(
-            library_executor, "list_classes_with", {"predicate": "quantum_entangled"}
-        )
-        assert "error" in result
-        assert "Unknown predicate" in result["error"]
-
-    def test_list_classes_predicate_requires_value(self, library_executor):
-        result = _call(
-            library_executor, "list_classes_with", {"predicate": "has_attribute"}
-        )
-        assert "error" in result
-        assert "requires a value" in result["error"]
-
-    def test_get_constraints_for_class(self, library_executor):
-        result = _call(
-            library_executor, "get_constraints_for", {"class_name": "Item"}
-        )
-        assert result["class"] == "Item"
-        assert result["count"] == 1
-        assert result["constraints"][0]["name"] == "non_empty_title"
-        assert "title.size" in result["constraints"][0]["expression"]
-
-    def test_get_constraints_for_class_without_any(self, library_executor):
-        result = _call(
-            library_executor, "get_constraints_for", {"class_name": "Book"}
-        )
-        assert result["class"] == "Book"
-        assert result["count"] == 0
-        assert result["constraints"] == []
-
-    def test_get_constraints_for_unknown_class(self, library_executor):
-        result = _call(
-            library_executor, "get_constraints_for", {"class_name": "Nope"}
-        )
-        assert "error" in result
 
 
 # ---------------------------------------------------------------------------

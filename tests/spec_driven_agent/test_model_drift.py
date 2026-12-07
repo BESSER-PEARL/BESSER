@@ -1,0 +1,192 @@
+"""What the app's ORM code has that the class diagram lacks (``model_drift``).
+
+Run 519276c8 (2026-12-02, an edit run) added ``Recommendation.rating`` and three
+``RecommendationCategory`` literals to the code; the delivered ``buml/`` had
+neither and nothing said so, so the next regeneration from the model would drop them.
+"""
+import json
+
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    AssociationClass,
+    BinaryAssociation,
+    Class,
+    DomainModel,
+    Enumeration,
+    EnumerationLiteral,
+    Generalization,
+    IntegerType,
+    Multiplicity,
+    Property,
+    StringType,
+)
+from besser.generators.sql_alchemy.sql_alchemy_generator import SQLAlchemyGenerator
+from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
+
+NOTHING = {"classes": [], "attributes": [], "enumerations": [], "literals": []}
+NONE_MISSING = {"classes": [], "attributes": [], "associations": []}
+
+
+def _recommendations() -> DomainModel:
+    category = Enumeration(name="Category", literals={EnumerationLiteral(name=n) for n in ("Book", "Film")})
+    recommendation = Class(name="Recommendation")
+    recommendation.attributes = {Property(name="title", type=StringType), Property(name="category", type=category)}
+    return DomainModel(name="Recommendations", types={recommendation, category})
+
+
+def _shop() -> DomainModel:
+    """Inheritance, an association class, a self association, a modelled key and an enumeration."""
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name=n) for n in ("Open", "Closed")})
+    party = Class(name="Party")
+    party.attributes = {Property(name="code", type=StringType, is_id=True), Property(name="name", type=StringType)}
+    customer = Class(name="Customer")
+    customer.attributes = {Property(name="points", type=IntegerType)}
+    product = Class(name="Product")
+    product.attributes = {Property(name="label", type=StringType), Property(name="status", type=status)}
+    orders = BinaryAssociation(name="Orders", ends={
+        Property(name="buyers", type=customer, multiplicity=Multiplicity(0, "*")),
+        Property(name="products", type=product, multiplicity=Multiplicity(0, "*"))})
+    line = AssociationClass(name="OrderLine", attributes={Property(name="quantity", type=IntegerType)},
+                            association=orders)
+    parts = BinaryAssociation(name="Parts", ends={
+        Property(name="whole", type=product, multiplicity=Multiplicity(0, 1)),
+        Property(name="parts", type=product, multiplicity=Multiplicity(0, "*"))})
+    return DomainModel(name="Shop", types={status, party, customer, product, line},
+                       associations={orders, parts},
+                       generalizations={Generalization(general=party, specific=customer)})
+
+
+def _generate(model, tmp_path):
+    SQLAlchemyGenerator(model, output_dir=str(tmp_path)).generate()
+    return tmp_path / "sql_alchemy.py"
+
+
+@pytest.mark.parametrize("model", [_recommendations, _shop])
+def test_the_generators_own_code_has_no_drift(model, tmp_path):
+    _generate(model(), tmp_path)
+    assert model_drift(str(tmp_path), model()) == NOTHING
+
+
+def test_what_the_code_adds_is_drift_by_element(tmp_path):
+    orm = _generate(_recommendations(), tmp_path)
+    text = orm.read_text(encoding="utf-8")
+    # What the edit run's agent wrote: a column, enumeration literals, a class and an enumeration.
+    text = text.replace('    Film = "Film"\n', '    Film = "Film"\n    Podcast = "Podcast"\n    Game = "Game"\n')
+    text = text.replace('    __tablename__ = "recommendation"\n',
+                        '    __tablename__ = "recommendation"\n    rating: Mapped_[int] = mapped_column(Integer_)\n')
+    text += ('\nclass Mood(enum.Enum):\n    Happy = "Happy"\n\n'
+             'class Note(Base):\n    __tablename__ = "note"\n    id: Mapped_[int] = mapped_column(primary_key=True)\n'
+             '    body: Mapped_[str] = mapped_column(Text_())\n')
+    orm.write_text(text, encoding="utf-8")
+
+    assert model_drift(str(tmp_path), _recommendations()) == {
+        "classes": ["Note"], "attributes": ["Recommendation.rating"], "enumerations": ["Mood"],
+        "literals": ["Category.Game", "Category.Podcast"]}
+
+
+def test_an_app_without_an_orm_file_is_not_compared(tmp_path):
+    (tmp_path / "server.js").write_text("// another stack\n", encoding="utf-8")
+    assert model_drift(str(tmp_path), _recommendations()) is None
+    assert model_elements_not_in_code(str(tmp_path), _recommendations()) is None
+
+
+@pytest.mark.parametrize("model", [_recommendations, _shop])
+def test_the_generators_own_code_lacks_nothing_of_its_model(model, tmp_path):
+    _generate(model(), tmp_path)
+    assert model_elements_not_in_code(str(tmp_path), model()) == NONE_MISSING
+
+
+def test_what_an_edit_removed_from_the_code_is_listed_by_model_element(tmp_path):
+    """An edit removed a field and an association from the code; the class diagram kept both and
+    nothing said so (renames and removals never reach the model)."""
+    orm = _generate(_shop(), tmp_path)
+    kept = [line for line in orm.read_text(encoding="utf-8").splitlines(keepends=True)
+            if not line.lstrip().startswith(("label:", "Product.whole", "Product.parts", "whole_id"))]
+    orm.write_text("".join(kept), encoding="utf-8")
+
+    assert model_elements_not_in_code(str(tmp_path), _shop()) == {
+        "classes": [], "attributes": ["Product.label"], "associations": ["Parts"]}
+
+
+# -- the recipe and BESSER_GENERATION.md ---------------------------------------
+
+
+def _orchestrator(tmp_path, model):
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+    from besser.spec_driven_agent.providers.llm_client import UsageTracker
+
+    class _Client:
+        model = "mock-model"
+        usage = UsageTracker("mock-model")
+
+        def chat(self, **kwargs):
+            raise AssertionError("no LLM call expected")
+
+    return LLMOrchestrator(llm_client=_Client(), domain_model=model, output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+
+
+def _recipe(tmp_path) -> dict:
+    with open(tmp_path / ".besser_recipe.json", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_the_recipe_records_the_drift_after_model_sync(tmp_path):
+    (tmp_path / "backend").mkdir()
+    orm = _generate(_recommendations(), tmp_path / "backend")
+    orm.write_text(orm.read_text(encoding="utf-8").replace(
+        '    Film = "Film"\n', '    Film = "Film"\n    Podcast = "Podcast"\n'), encoding="utf-8")
+    orch = _orchestrator(tmp_path, _recommendations())
+
+    orch._save_recipe("add podcasts", 1.0)
+    assert _recipe(tmp_path)["model_drift"] == {"status": "found", **NOTHING, "literals": ["Category.Podcast"],
+                                                "not_in_code": NONE_MISSING}
+
+    # Model sync added the literal to the run's model: the model describes the code again.
+    orch._apply_new_literals([{"enumeration": "Category", "literals": ["Podcast"]}])
+    orch._save_recipe("add podcasts", 1.0)
+    assert _recipe(tmp_path)["model_drift"] == {"status": "none", **NOTHING, "not_in_code": NONE_MISSING}
+
+
+def test_the_recipe_says_when_drift_was_not_compared(tmp_path):
+    orch = _orchestrator(tmp_path, _recommendations())
+    orch._save_recipe("build it", 1.0)
+    assert _recipe(tmp_path)["model_drift"] == {"status": "not_checked", "reason": "no_sqlalchemy_models"}
+
+
+def test_drift_is_a_line_of_the_run_summary():
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+        run_summary_markdown,
+    )
+
+    recipe = {"model_drift": {"status": "found", **NOTHING, "attributes": ["Recommendation.rating"],
+                              "literals": ["Category.Podcast"]}}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
+    assert ("- Model drift: the code has `Recommendation.rating`, `Category.Podcast`, which the class "
+            "diagram lacks; regenerating from the model would drop them") in summary
+    for status in ("none", "not_checked"):
+        summary = "\n".join(run_summary_markdown({"model_drift": {"status": status}}, build_verification_report({})))
+        assert "Model drift" not in summary
+
+
+def test_what_the_code_no_longer_has_is_recorded_and_reported(tmp_path):
+    (tmp_path / "backend").mkdir()
+    orm = _generate(_recommendations(), tmp_path / "backend")
+    orm.write_text("".join(line for line in orm.read_text(encoding="utf-8").splitlines(keepends=True)
+                           if not line.lstrip().startswith("title:")), encoding="utf-8")
+    _orchestrator(tmp_path, _recommendations())._save_recipe("remove the title", 1.0)
+    recipe = _recipe(tmp_path)
+    assert recipe["model_drift"]["status"] == "found"
+    assert recipe["model_drift"]["not_in_code"] == {**NONE_MISSING, "attributes": ["Recommendation.title"]}
+
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+        run_summary_markdown,
+    )
+    report = build_verification_report(recipe)
+    [seen] = report.advisory
+    assert seen.what == ("The class diagram has Recommendation.title, which the code does not have, so the "
+                         "delivered model and the code differ there")
+    assert "Model drift: the code has" not in "\n".join(run_summary_markdown(recipe, report))

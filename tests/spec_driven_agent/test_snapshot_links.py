@@ -96,11 +96,11 @@ def test_the_snapshot_does_not_copy_a_top_level_file_swapped_for_a_link(orch, ru
     fired = _at_the_copy_of(monkeypatch, run, "README.md",
                             lambda: _swap_for_link(readme, tmp_path / "outside" / "secret.txt"))
 
-    orch._create_snapshot()
+    # The copy refuses the link, so this snapshot is not taken.
+    assert orch._create_snapshot() is False
 
     assert fired and readme.is_symlink()
-    assert (run / _SNAPSHOT_DIR / "web_app" / "main.py").is_file()
-    assert _holding_secret(run / _SNAPSHOT_DIR) == []
+    assert _holding_secret(run) == []
 
 
 def test_the_snapshot_does_not_write_through_a_link_planted_in_its_staging_folder(orch, run, tmp_path,
@@ -127,7 +127,8 @@ def test_the_restore_does_not_copy_a_top_level_file_swapped_for_a_link(orch, run
     fired = _at_the_copy_of(monkeypatch, run / _SNAPSHOT_DIR, "README.md",
                             lambda: _swap_for_link(snapshot_readme, tmp_path / "outside" / "secret.txt"))
 
-    assert orch._restore_snapshot() is True
+    # The copy refuses the link: the restore fails and the tree stays as it was.
+    assert orch._restore_snapshot() is False
 
     assert fired and snapshot_readme.is_symlink()
     assert _holding_secret(run) == []

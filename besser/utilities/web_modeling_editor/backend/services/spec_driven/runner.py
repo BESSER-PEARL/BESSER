@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import fnmatch
+import copy
+import hashlib
 import json
 import logging
 import os
@@ -29,7 +30,10 @@ import tempfile
 import time
 import uuid
 import zipfile
-from dataclasses import dataclass
+import zlib
+from collections import Counter
+from dataclasses import dataclass, replace as dataclass_replace
+from datetime import datetime, timezone
 from itertools import chain, zip_longest
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable, Optional
 
@@ -41,26 +45,60 @@ from besser.spec_driven_agent.errors import (
     InvalidApiKeyError,
     UpstreamLLMError,
 )
-from besser.spec_driven_agent.execution.process import COMMAND_OUTPUT_DIR
 from besser.spec_driven_agent.execution.sandbox import sandbox_home
 from besser.spec_driven_agent.execution.shell_session import close_sessions_for
-from besser.utilities.workspace_fs import copytree_plain, is_plain_entry
+from besser.utilities.workspace_fs import (
+    copy_plain_file, copytree_plain, is_plain_entry, is_plain_file, open_plain, open_plain_write, walk_plain,
+    write_atomic_plain,
+)
 from besser.spec_driven_agent.providers.llm_client import (
     DEFAULT_MODELS,
     create_llm_client,
     default_model,
     free_alt_choice,
+    free_secondary_choice,
     free_tier_model,
     is_free_fallback_choice,
 )
 from besser.llm.catalog import load_model_catalog
-from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+from besser.spec_driven_agent.pipeline.constants import (
+    EXCLUDED_OUTPUT_NAMES,
+    INSTALLED_AND_BUILT_DIRS,
+    is_excluded_output_file as _is_excluded_output_file,
+)
+from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS
+from besser.spec_driven_agent.pipeline.orchestrator import FINISH_NOW_DETAIL, LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
+from besser.spec_driven_agent.planning.requirements_ledger import (
+    ABSENCE_KIND,
+    CHANGED_EARLIER_PREFIX,
+    CHANGED_LATER,
+    CHANGED_LATER_PREFIX,
+    COUNTEREXAMPLE,
+    EVIDENCE_REFUTED,
+    EXTRACTION_RETURNED_NOTHING,
+    INHERITED,
+    NOT_PROVABLE,
+    RETIRED_IN_RUN,
+    render_counterexample,
+    render_evidence,
+)
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
+from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS, COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace
+from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME
 from besser.spec_driven_agent.state.generator_output import GENERATOR_OUTPUT_FILENAME, attach_model, stored_model
+from besser.spec_driven_agent.state.trace_model import (
+    TRACE_MODEL_FILENAME,
+    RunModel,
+    build_run_trace_model,
+    traced_requirement_id,
+)
+from besser.BUML.metamodel.traceability import ExecutionStatus
+from besser.utilities.generation_trace import ElementRef, InputModel, input_model
+from besser.spec_driven_agent.state.recipe_size import MAX_RECIPE_BYTES
 from besser.utilities.provenance import (
     PROVENANCE_FILENAME,
     get_besser_version,
@@ -69,14 +107,25 @@ from besser.utilities.provenance import (
     remove_readme_block,
     write_generation_provenance,
 )
+from besser.spec_driven_agent.validation.user_wording import (
+    Finding, exposes_accounts, not_checked, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
+)
 from besser.spec_driven_agent.validation.issues import (
+    JUDGMENT_DEFERRED,
+    RUNTIME_NOT_RUNNABLE,
+    _classify_issue,
     is_completion_issue,
+    is_configured_off,
+    is_not_confirmed,
     required_check_unverified,
     unresolved_defects,
 )
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
+    TRACE_MAX_STORED_CONTENT_BYTES,
+    TRACE_MAX_TOTAL_CONTENT_BYTES,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters import trace_buml_to_json
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     SmartGenerateRequest,
 )
@@ -92,27 +141,41 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_ass
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     telemetry,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
+    MAX_RUN_RECORD_BYTES,
+    read_run_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
     BaseSseEvent,
+    ChecklistEvent,
+    ChecklistItem,
     CostEvent,
     DoneEvent,
     ErrorEvent,
+    FindingsEvent,
     ModelUpdateEvent,
     PhaseEvent,
     PhaseUpdateEvent,
     StartEvent,
+    StepEvent,
     TextDeltaEvent,
     ToolCallEvent,
+    UpdatedModel,
     VerificationCounts,
     VerificationItem,
     VerificationReport,
     format_sse,
 )
 from besser.utilities.secret_redaction import (
+    redact_credentials,
+    redact_data,
     redact_text,
     scrub_secret_files,
 )
-from besser.utilities.web_modeling_editor.backend.settings import get_settings
+from besser.utilities.web_modeling_editor.backend.settings import get_settings, server_secrets
 
 if TYPE_CHECKING:
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import (
@@ -127,15 +190,33 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MODELS = DEFAULT_MODELS
 
 _REGISTRY_SWEEP_INTERVAL_SECONDS = 60
-_DOWNLOAD_MANIFEST_NAME = ".besser_download.json"
+# A run's download (the served file and its manifest) lives in ``<run dir>.download``,
+# outside the tree the run's shell can write, so neither can be swapped for a link.
+# Its ``besser_llm_`` prefix puts it under the run-root cleanup.
+_DOWNLOAD_DIR_SUFFIX = ".download"
+_DOWNLOAD_MANIFEST_NAME = "manifest.json"
+_DOWNLOAD_ARTIFACT_NAME = "artifact"
+# The run's ``updated_project_export``, for a process that did not run it (the push, the model endpoint).
+_UPDATED_PROJECT_NAME = "updated_project.json"
+_DOWNLOAD_DIR_RE = re.compile(
+    re.escape(LLM_TEMP_DIR_PREFIX) + r"(?P<run_id>[a-f0-9]{32})_[a-z0-9_]+" + re.escape(_DOWNLOAD_DIR_SUFFIX)
+)
 # Written into a run imported from GitHub: where it came from. Its ``.besser_``
 # prefix keeps it out of every push and download.
 GITHUB_SOURCE_FILENAME = ".besser_github_source.json"
 # BESSER's own files a later run reads back, so they ride in the ZIP and the
-# GitHub push: the recipe (generator, history), the line attribution, and the
-# generator's stored output (the base a model change is merged against).
-CARRIED_RUN_FILES = (RECIPE_FILENAME, agent_trace.ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME)
+# GitHub push: the recipe (generator, history), the line attribution, the
+# generator's stored output (the base a model change is merged against), and
+# the API workflows a later modify run replays.
+# In a download zip: which run it is, and the commit message that keeps the run's trailers on a hand push.
+DELIVERY_FILE = ".besser/delivery.json"
+COMMIT_MESSAGE_FILE = ".besser/COMMIT_MSG"
+CARRIED_RUN_FILES = (RECIPE_FILENAME, agent_trace.ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME,
+                     WORKFLOWS_FILENAME)
 _MAX_DOWNLOAD_MANIFEST_BYTES = 16 * 1024
+
+# Error codes a run that goes on to deliver output is shown as warnings.
+_WARNING_CODES = frozenset({"INCOMPLETE", "COST_CAP", "TIMEOUT"})
 
 # Upper bound on queued SSE events so a runaway worker can't exhaust
 # memory. 2048 is comfortably above the steady-state queue depth (one
@@ -144,45 +225,97 @@ _MAX_DOWNLOAD_MANIFEST_BYTES = 16 * 1024
 # memory at a few MB.
 _EVENT_QUEUE_MAXSIZE = 2048
 
-# Max size in bytes of the .besser_recipe.json file that's embedded in
-# the final DoneEvent. A malformed or maliciously huge recipe would
-# otherwise bloat the last SSE frame beyond any reasonable size.
-_MAX_RECIPE_BYTES = 256 * 1024  # 256 KB
-
 # Build-output dirs + runtime/artifact FILE globs that must never reach the
 # download zip OR a GitHub push. Fed to shutil.ignore_patterns (used by both
 # the modify/continue-from-repo SEED copy and the push copy), which fnmatches
-# base names, so file globs work alongside the directory names. The file
-# globs matter because a run leaves artifacts IN the workspace that the seed
-# would otherwise carry into the next run and the push would commit: the
-# download zip itself (besser_smart_*.zip) and the SQLite DB that seed_data /
-# a validation run creates (*.db) were both landing in the pushed repo.
-_EXCLUDED_OUTPUT_DIRS = {
-    # build-output / dependency directories
-    "target", "node_modules", "__pycache__", ".git", "dist", "build",
-    ".next", ".gradle", "venv", ".venv", ".besser_snapshot", ".pytest_cache",
-    # A rollback that could not complete parks the pre-rollback tree here
-    # rather than deleting it; it is recovery state, not deliverable output.
-    ".besser_rollback_discard",
-    # Untruncated run_command logs: a debugging aid for the agent, not output.
-    COMMAND_OUTPUT_DIR,
-    # runtime / build artifact files (never belong in source or a push)
-    "*.zip", "*.db", "*.sqlite", "*.sqlite3", "*.db-journal", "*.pyc", "*.log",
-}
+# base names, so file globs work alongside the directory names. The engine
+# owns the list: its recipe manifest leaves out the same names.
+_EXCLUDED_OUTPUT_DIRS = EXCLUDED_OUTPUT_NAMES
 
 
-def _remove_run_dir(path: str) -> None:
-    """Delete a run's workspace and the sandbox ``$HOME`` beside it, ending the
-    run's shell session first so none of its processes outlive the folder."""
+def run_download_dir(workspace: str) -> str:
+    """Where the run's download and its manifest are kept: beside its workspace."""
+    return workspace.rstrip("/\\") + _DOWNLOAD_DIR_SUFFIX
+
+
+def _remove_run_workspace(path: str) -> None:
+    """Delete a run's workspace and the sandbox ``$HOME`` beside it, keeping its download,
+    ending the run's shell session first so none of its processes outlive the folder."""
     close_sessions_for(path)
     shutil.rmtree(path, ignore_errors=True)
     shutil.rmtree(sandbox_home(path), ignore_errors=True)
 
 
+def _remove_run_dir(path: str) -> None:
+    """Delete a run's workspace, its sandbox ``$HOME`` and its download."""
+    _remove_run_workspace(path)
+    shutil.rmtree(run_download_dir(path), ignore_errors=True)
 
-def _is_excluded_output_file(name: str) -> bool:
-    """True for a file the push's ``ignore_patterns`` would drop too."""
-    return any(fnmatch.fnmatch(name, pattern) for pattern in _EXCLUDED_OUTPUT_DIRS)
+
+def drop_installed_dependencies(workspace: str) -> None:
+    """Remove what a finished run installed and built: those folders and its sandbox ``$HOME``.
+
+    Hundreds of MB that nothing reads once the run is packaged: the download, a
+    push and a modify run's seed leave them out.
+    """
+    close_sessions_for(workspace)
+    shutil.rmtree(sandbox_home(workspace), ignore_errors=True)
+    for root, dirs, _files in walk_plain(workspace):
+        for name in [d for d in dirs if d in INSTALLED_AND_BUILT_DIRS]:
+            dirs.remove(name)
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+
+
+def _expire_run(path: str, age: float) -> bool:
+    """Apply a finished run's two lifetimes; True when its download is gone too.
+
+    The workspace (what a modify run, a push and resume read) goes after
+    ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``; the download, a small archive, stays
+    for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``.
+    """
+    settings = get_settings()
+    if age > settings.llm_archive_ttl_seconds:
+        _remove_run_dir(path)
+        return True
+    if age > settings.llm_download_ttl_seconds and os.path.isdir(path):
+        _remove_run_workspace(path)
+    return False
+
+
+
+# The range of a ZIP entry's DOS timestamp.
+_ZIP_FIRST_STAMP = (1980, 1, 1, 0, 0, 0)
+_ZIP_LAST_STAMP = (2107, 12, 31, 23, 59, 58)
+
+
+def _zip_plain_file(zf: zipfile.ZipFile, path: str, arcname: str, root: str) -> None:
+    """Add ``path`` to ``zf`` through a link-refusing open, so a file the run's
+    shell swaps for a link after the walk is left out, not read through."""
+    try:
+        with open_plain(path, "rb", root=root) as src:
+            info = os.fstat(src.fileno())
+            # ZIP stores years 1980-2107 only; a file touched outside them must not fail the packaging.
+            stamp = min(max(time.localtime(info.st_mtime)[:6], _ZIP_FIRST_STAMP), _ZIP_LAST_STAMP)
+            entry = zipfile.ZipInfo(arcname.replace(os.sep, "/"), stamp)
+            entry.external_attr = (info.st_mode & 0xFFFF) << 16  # keeps the executable bit, as zf.write does
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.file_size = info.st_size
+            with zf.open(entry, "w") as dst:
+                shutil.copyfileobj(src, dst)
+    except OSError:
+        logger.warning("Left %s out of the download: no longer a plain file", arcname)
+
+
+async def _stop_helper_task(task: asyncio.Task, run_id: str) -> None:
+    """Cancel one of a run's helper tasks; its own error is logged, not raised,
+    so it cannot skip stopping the worker and releasing the run."""
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        logger.exception("Run %s: helper task %s failed", run_id, task.get_name())
 
 
 def _dir_has_user_output(path: Optional[str]) -> bool:
@@ -205,7 +338,7 @@ def _dir_has_user_output(path: Optional[str]) -> bool:
 # ----------------------------------------------------------------------
 # What the run verified, could not verify, and shipped unenforced
 # ----------------------------------------------------------------------
-# Per list, so a large model can't push the recipe past _MAX_RECIPE_BYTES on
+# Per list, so a large model can't push the recipe past MAX_RECIPE_BYTES on
 # the next run that reads it back. counts carries the true totals.
 _MAX_VERIFICATION_ITEMS = 25
 
@@ -220,6 +353,10 @@ _MAX_WHAT = 1300
 _MAX_WHY = 1200
 _MAX_HOW = 320
 _TRUNCATION_MARK = " …[truncated]"
+# A findings event lists this many blockers, each clipped: enough to read which
+# checks failed, while a 300-error tsc run stays a small frame.
+_MAX_FINDINGS_LISTED = 20
+_MAX_FINDING_CHARS = 300
 
 # ``_check_did_not_run`` / ``required_check_unverified`` wording. Follow the
 # convention rather than re-deriving which checks were skipped.
@@ -229,13 +366,46 @@ _SKIPPED_CHECK_RE = re.compile(
 )
 
 # Validator prefixes from _classify_issue, split by which of the three states
-# they report. A modeled operation left as an HTTP 501 placeholder is the spec
-# stating something the delivered code does not implement; a task whose
-# verification never concluded is the opposite — unknown, not absent. Other
+# they report. A modeled operation left as an HTTP 501 placeholder, or a planned
+# change whose deterministic check fails, is something the delivered code does
+# not implement; a task nothing confirmed is the opposite — unknown, not absent. Other
 # prefixes (ruff, frontend/data contract, create contract) describe code that
 # was built and is defective, which is a different question.
-_UNENFORCED_PREFIXES = ("action contract:", "model contract:")
-_UNCHECKED_PREFIXES = ("task unverified:", "runtime unverified:")
+_UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:")
+# The ``why`` of a requirement the check could not confirm, and of a workflow that failed. A workflow
+# is a test the agent wrote for its own code, not a rule the user stated: when it fails, the test or the
+# app may be wrong, so it is a result to look at, not a rule shipped unenforced.
+_UNCONFIRMED = "the check could not confirm it in the delivered code"
+# The request's requirements came back empty twice: not a sign that it stated none.
+_NOT_EXTRACTED = ("The requirements of your request could not be extracted, so the result was not checked "
+                  "against them")
+# The ``why`` of a requirement whose cited code the check found is not an implementation of it.
+_UNSUPPORTED = "the code the check was pointed at does not do this"
+# A modify run's requirement the previous run had also left unmet.
+_OPEN_BEFORE = "open since the previous run; this request did not concern it"
+_CHANGED_LATER = "a newer message changes or removes it"
+_WORKFLOW_FAILED = ("a test the agent wrote ran against the app and failed; it is not a rule from your "
+                    "request, and the test or the app may be wrong")
+# The heading of the checked-and-not-met state in BESSER_GENERATION.md: a rule missing in the
+# code, a cited implementation that does not do it.
+_NOT_MET = "Checked and not met"
+# The heading of the advisory findings: observed, blocking nothing, no verdict.
+_SEEN = "Seen, not blocking"
+# Verification levels (``requirements_ledger.with_verification_levels``) at which a call to the
+# running app exercised the requirement; ``unverified`` means only its source citation was checked.
+_RAN_LEVELS = ("verified", "api_verified")
+
+
+def _ran(verdict: dict) -> bool:
+    """Whether a call to the running app exercised an implemented verdict. Recipes written before
+    levels existed have none, and keep their old place among the verified."""
+    return verdict.get("verification", "verified") in _RAN_LEVELS
+
+
+# A judge note's citation annotation: a file path and a remark for the agent.
+_CITATION_NOTE_RE = re.compile(r"\s*\[citation [^\]]*\]")
+# "agent left out:": the project's agent is not in the web app, so nothing about it was checked there.
+_UNCHECKED_PREFIXES = ("task unverified:", "runtime unverified:", "agent left out:", JUDGMENT_DEFERRED)
 
 
 def _user_facing_cost(usage: Any, cost_usd: float) -> float:
@@ -296,31 +466,143 @@ _FILE_CHANGE_TOOLS = frozenset({"write_file", "modify_file", "replace_file_lines
 _MAX_CHANGED_FILES = 50
 
 
-def run_changes(recipe: dict) -> dict:
-    """The ``DoneEvent`` fields that say what a run changed, read from its recipe."""
+def _run_status(exited_cleanly: bool, stop_reason: Optional[str]) -> ExecutionStatus:
+    """How the run's operation ended, for its trace: a run cut short before its loop finished
+    did not succeed, whatever it delivered (its findings are in the trace's log records)."""
+    if exited_cleanly:
+        return ExecutionStatus.SUCCEEDED
+    return {"cancelled": ExecutionStatus.CANCELLED,
+            "timeout": ExecutionStatus.TIMED_OUT}.get(stop_reason or "", ExecutionStatus.FAILED)
+
+
+def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
+    """The ``DoneEvent`` fields that say what a run changed, read from its recipe; ``unchanged``
+    are files the run delivers as it found them, whatever wrote to them meanwhile."""
     history = recipe.get("history") or []
     mode = (history[-1] if history and isinstance(history[-1], dict) else {}).get("mode")
-    changed = sorted({
+    # Distinct files: successful edit calls (a failed or refused one changed nothing, a
+    # rollback discarded a rolled-back one), the files a shell command changed, created or
+    # deleted, and the files the model change regeneration wrote, merged, moved or removed.
+    edited = {
         (call.get("input") or {}).get("path")
         for call in recipe.get("tool_calls") or []
         if isinstance(call, dict) and call.get("tool") in _FILE_CHANGE_TOOLS
-        and isinstance((call.get("input") or {}).get("path"), str)
-    })
+        and call.get("success") is not False and not call.get("rolled_back")
+    }
+    regenerated, shell = recipe.get("regenerated_files"), recipe.get("shell_edited_files")
+    shell_moved = recipe.get("shell_added_or_removed_files")
+    changed = sorted(path for path in edited | set(regenerated if isinstance(regenerated, list) else [])
+                     | set(shell if isinstance(shell, list) else [])
+                     | set(shell_moved if isinstance(shell_moved, list) else [])
+                     if isinstance(path, str) and path not in unchanged)
     model_change = recipe.get("model_change") or {}
     return {
         "mode": "modify" if mode == "modify" else "create",
         "changedFiles": changed[:_MAX_CHANGED_FILES],
         "changedFileCount": len(changed),
-        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)],
+        "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)]
+        + _model_sync_changes(recipe),
     }
+
+
+def _model_sync_changes(recipe: dict) -> list[str]:
+    """What model sync added to the class diagram, worded as ``model_change`` words a change."""
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") != "synced":
+        return []
+
+    def added(key: str) -> list[str]:
+        return [name for name in sync.get(key) or [] if isinstance(name, str)]
+
+    literals: dict[str, list[str]] = {}
+    for name in added("added_literals"):
+        enumeration, _, literal = name.partition(".")
+        literals.setdefault(enumeration, []).append(literal)
+    return ([f"class {name} added from the request" for name in added("added_classes")]
+            + [f"{name} added from the request" for name in added("added_attributes")]
+            + [f"enumeration {enumeration}: {', '.join(names)} added from the request"
+               for enumeration, names in literals.items()])
 
 
 # Items listed per verification state; the counts give the totals.
 _SUMMARY_ITEMS_PER_STATE = 8
+# Elements the summary's model-drift line names; the recipe's ``model_drift`` has them all.
+_MAX_DRIFT_NAMES = 20
+# ``model_sync.reason`` of a failure without a provider error, in ``BESSER_GENERATION.md``.
+_MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of model elements",
+                        "serialise_failed": "the updated class diagram could not be written"}
+
+
+# Paths ``excluded_from_delivery`` lists; ``count`` has them all.
+_MAX_EXCLUDED_PATHS = 50
+
+
+def _excluded_from_delivery(result_path: str) -> dict:
+    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files."""
+    paths: list[str] = []
+    for root, dirs, files in walk_plain(result_path):
+        rel = os.path.relpath(root, result_path).replace(os.sep, "/")
+        prefix = "" if rel == "." else rel + "/"
+        excluded = [d for d in dirs if not d.startswith(".besser_") and _is_excluded_output_file(d)]
+        dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d != agent_trace.TRACE_DIRNAME]
+        paths += [f"{prefix}{d}/" for d in sorted(excluded)]
+        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)]
+    return {"paths": paths[:_MAX_EXCLUDED_PATHS], "count": len(paths)}
+
+
+def _without_workspace_paths(value: Any, roots: tuple) -> Any:
+    """``value`` with the run workspace's absolute paths in its strings made relative to it."""
+    prefixes = sorted({p for root in roots if root for p in (root, os.path.realpath(root))}, key=len, reverse=True)
+
+    def strip(item: Any) -> Any:
+        if isinstance(item, str):
+            for prefix in prefixes:
+                item = item.replace(prefix + os.sep, "").replace(prefix, ".")
+            return item
+        if isinstance(item, list):
+            return [strip(entry) for entry in item]
+        if isinstance(item, dict):
+            return {key: strip(entry) for key, entry in item.items()}
+        return item
+
+    return strip(value)
+
+
+def redact_recipe_models(recipe: dict, provider: str) -> None:
+    """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes.
+
+    ``usage.by_model`` entries whose models share a label are summed; a rate they disagree on is dropped.
+    """
+    usage = recipe.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    for holder, key in ((recipe, "llm_model"), (usage, "model")):
+        if key in holder:
+            holder[key] = agent_trace.normalize_model_id(provider, holder[key])
+    for hop in usage.get("model_hops") or ():
+        if isinstance(hop, dict):
+            hop["model"] = agent_trace.normalize_model_id(provider, hop.get("model"))
+    by_model = usage.get("by_model")
+    if isinstance(by_model, dict):
+        merged: dict = {}
+        for model, entry in by_model.items():
+            if not isinstance(entry, dict):
+                continue
+            label = agent_trace.normalize_model_id(provider, model) or provider
+            if label not in merged:
+                merged[label] = dict(entry)
+                continue
+            into = merged[label]
+            for key, value in entry.items():
+                if key == "pricing":
+                    if into.get("pricing") != value:
+                        into["pricing"] = None
+                elif isinstance(value, (int, float)) and isinstance(into.get(key), (int, float)):
+                    into[key] = round(into[key] + value, 4) if isinstance(value, float) else into[key] + value
+        usage["by_model"] = merged
 
 
 def run_summary_markdown(
-    recipe: dict, verification: VerificationReport, secrets: Iterable[str] = (),
+    recipe: dict, verification: VerificationReport, secrets: Iterable[str] = (), *, readme: bool = False,
 ) -> list[str]:
     """The run section of ``BESSER_GENERATION.md``: target and verification.
 
@@ -341,40 +623,179 @@ def run_summary_markdown(
         lines.append(f"- Built as: {one_line(target.get('description') or target.get('kind'))}")
     generator = recipe.get("generator_used")
     lines.append(f"- Base generator: {one_line(generator) if generator else 'none, written from scratch'}")
+    run = recipe.get("run") if isinstance(recipe.get("run"), dict) else None
+    unchecked = run_record.not_checkable((gap.get("check"), gap.get("reason"))
+                                         for gap in (run or {}).get("not_verified") or [] if isinstance(gap, dict))
+    if run:
+        lines.append(f"- Run: {run.get('mode')}, {run.get('mode_reason')}; ended: {run.get('stopped_by')}")
+        if run.get("models"):
+            lines.append(f"- Model: {', '.join(map(one_line, run['models']))} ({run.get('key_tier')})")
+        if isinstance(run.get("not_done"), list):
+            items = [one_line(item.get("text")) for item in run["not_done"] if isinstance(item, dict)]
+            lines.append("- Not done: " + ("; ".join(items) if items else "nothing, every checklist item was closed"))
+        unverified = "completed_unverified" in (run.get("outcome"), run.get("outcome_before_no_change"))
+        why = str(run.get("stop_message") or "").removeprefix(run_record.NO_CHANGE_MESSAGE).strip()
+        if unverified and why:
+            lines.append(f"- Not verified: {one_line(why)}")
+        if run.get("workflows_run") == 0 and recipe.get("requirements") and not unchecked:
+            # Not a class of checks the outcome counts (the startup check may still have run the app).
+            lines.append("- Not run: no test workflow ran against the app, so no requirement was confirmed "
+                         "by running it")
+        if run.get("outcome") == run_record.NO_CHANGE:
+            lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
+        if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
+            lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
+        if unchecked:
+            lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
+        off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")
+               and not run_record.is_kind_limit(gap.get("check"), gap.get("reason"))]
+        if off:
+            lines.append("- Checks off on this server: " + "; ".join(
+                f"{one_line(gap.get('check'))} ({one_line(gap.get('reason'))})" for gap in off))
+    sync = recipe.get("model_sync") if isinstance(recipe.get("model_sync"), dict) else {}
+    if sync.get("status") == "failed":
+        reason = MODEL_SYNC_ERRORS.get(sync.get("error_code")) or _MODEL_SYNC_FAILURES.get(sync.get("reason"))
+        lines.append(f"- Model sync: failed ({reason or 'it failed'}); the class diagram may lack elements this "
+                     "run's request implies")
+    elif sync.get("status") == "synced":
+        added = [name for key in ("added_classes", "added_attributes", "added_literals")
+                 if isinstance(sync.get(key), list) for name in sync[key]]
+        if added:
+            lines.append(f"- Model sync: added {', '.join(map(one_line, added))} to the class diagram")
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    differs = [name for key in ("classes", "attributes", "enumerations", "literals")
+               if isinstance(drift.get(key), list) for name in drift[key]]
+    if drift.get("status") == "found" and differs:
+        shown = ", ".join(map(one_line, differs[:_MAX_DRIFT_NAMES]))
+        more = f" and {len(differs) - _MAX_DRIFT_NAMES} more" if len(differs) > _MAX_DRIFT_NAMES else ""
+        lines.append(f"- Model drift: the code has {shown}{more}, which the class diagram lacks; "
+                     "regenerating from the model would drop them")
+    if readme:
+        lines.append("- How to run it: see `README.md`")
+    # A program no check can run has no API to confirm anything by.
+    no_api = unchecked == RUNTIME_NOT_RUNNABLE and not counts.verified
     lines.append(
-        f"- Verification: {counts.verified} checked and working, {counts.notVerified} not checked, "
-        f"{counts.shippedUnenforced} checked and missing in the code")
-    for title, items in (("Missing in the code", verification.shippedUnenforced),
-                         ("Not checked", verification.notVerified)):
+        "- Verification: " + ("" if no_api else f"{counts.verified} confirmed by running the app's API, ")
+        + f"{counts.foundInCode} found in the code but not run, {counts.notVerified} not confirmed, "
+        f"{counts.shippedUnenforced} checked and not met"
+        + (f", {counts.failed} test workflow(s) ran and failed" if counts.failed else "")
+        + (f", {counts.advisory} seen, not blocking" if counts.advisory else ""))
+    removed, kept = (recipe.get(key) if type(recipe.get(key)) is int else 0
+                     for key in ("runtime_files_removed_count", "runtime_files_not_removed_count"))
+    note = recipe.get("runtime_files_note")
+    if removed or kept or note:
+        lines.append(
+            f"- Left out: {removed} file(s) the app wrote while it was test-run"
+            + (f"; {kept} more could not be removed and are still in the output" if kept else "")
+            + (f" ({one_line(note)})" if note else ""))
+    scratch = recipe.get("scratch_files_removed")
+    if isinstance(scratch, list) and scratch:
+        lines.append("- Left out: helper script(s) the agent wrote that named the run's temporary folder: "
+                     + ", ".join(one_line(path) for path in scratch[:10]))
+    bound = recipe.get("temporary_path_files")
+    if isinstance(bound, list) and bound:
+        lines.append("- Names a temporary path: the run's folder, which does not exist after the run; "
+                     "replace it with a relative path: " + ", ".join(one_line(path) for path in bound[:10]))
+    findings = {finding.sentence: finding for finding in map(user_finding, _issue_messages(recipe))}
+    for title, items, total in ((_NOT_MET, verification.shippedUnenforced, counts.shippedUnenforced),
+                                ("Ran and failed", verification.failed, counts.failed),
+                                ("Not confirmed", verification.notVerified, counts.notVerified)):
         if items:
+            entries = [(_summary_finding(item, findings),
+                        one_line(item.what) + (f": {one_line(item.why)}" if item.why else "")) for item in items]
+            shown, covered = summary_lines(entries, _SUMMARY_ITEMS_PER_STATE, quote=one_line)
             lines += ["", f"### {title}", ""]
-            lines += [f"- {one_line(item.what)}" + (f": {one_line(item.why)}" if item.why else "")
-                      for item in items[:_SUMMARY_ITEMS_PER_STATE]]
+            lines += [f"- {line}" for line in shown]
+            if max(total, len(items)) > covered:
+                lines.append(f"- and {max(total, len(items)) - covered} more")
+    if verification.advisory:
+        # One line per sentence: several lint or screen findings say the same thing.
+        seen = list(Counter(one_line(item.what) for item in verification.advisory).items())
+        shown = seen[:_SUMMARY_ITEMS_PER_STATE]
+        lines += ["", f"### {_SEEN}", ""]
+        lines += [f"- {line}" + (f" ({n} findings)" if n > 1 else "") for line, n in shown]
+        rest = max(counts.advisory, len(verification.advisory)) - sum(n for _, n in shown)
+        if rest > 0:
+            lines.append(f"- and {rest} more")
     return lines
 
 
-def build_verification_report(recipe: dict) -> VerificationReport:
-    """Split the recipe's own evidence into the three states a count hides.
+def _verification_gaps(orchestrator: Any) -> list[tuple[str, str, bool]]:
+    """The orchestrator's ``verification_gaps``: each class of checks with no evidence at all.
 
-    "we checked and it works", "we could not check" and "we checked and it is
-    missing" are different results. A run that scored 11/11 and passed its
+    Fails closed: a summary that could not be computed is itself a gap.
+    """
+    gaps = getattr(orchestrator, "verification_gaps", None)
+    if not callable(gaps):
+        return []
+    try:
+        found = gaps()
+    except Exception:
+        logger.warning("Could not tell which checks left no evidence", exc_info=True)
+        return [("checks", "the check summary could not be computed", False)]
+    return [run_record.as_gap(gap) for gap in found] if isinstance(found, list) else []
+
+
+def _issue_messages(recipe: dict) -> list[str]:
+    return [str(issue.get("message") or "") for issue in recipe.get("validation_issues") or []
+            if isinstance(issue, dict)]
+
+
+def _summary_finding(item: VerificationItem, findings: dict) -> Finding:
+    """The group a report item merges into in the summary: by its sentence, else by its kind."""
+    if item.what in findings:
+        return findings[item.what]
+    if item.kind == "requirement" and item.id and item.why == _UNCONFIRMED:
+        return Finding(item.what, "requirement_unconfirmed", item.id)
+    if item.kind == "api_workflow" and item.why == _WORKFLOW_FAILED:
+        return Finding(item.what, "workflow_failed", item.id)
+    return Finding(item.what)
+
+
+def build_verification_report(recipe: dict, run_id: Optional[str] = None) -> VerificationReport:
+    """The verification report of ``recipe`` (:func:`verification_states`)."""
+    return _verification_report(verification_states(recipe, run_id))
+
+
+def _verification_report(states: dict[str, list[VerificationItem]]) -> VerificationReport:
+    """The report of ``states``: lists capped, counts true."""
+    return VerificationReport(**{state: _capped(items) for state, items in states.items()},
+                              counts=VerificationCounts(**{state: len(items) for state, items in states.items()}))
+
+
+def verification_states(recipe: dict, run_id: Optional[str] = None,
+                        gaps: Optional[list] = None) -> dict[str, list[VerificationItem]]:
+    """Split the recipe's own evidence into the four states a count hides, uncapped, by report field.
+
+    "we ran it and it works", "we found it in the code but did not run it",
+    "we could not check" and "we checked and it is missing" are different results. A run that scored 11/11 and passed its
     booking workflow still double-sold rooms because two OCL constraints
     failed conversion; the evidence was in the recipe, flattened into
     "21 blockers".
+
+    With ``run_id``, a requirement item carries its ``traceRef``: the id of
+    its RequirementArtifact in the run's trace. ``gaps``: the run's classes of checks with no
+    evidence, before the recipe has its run section; read from that section when None.
     """
     verified: list[VerificationItem] = []
+    found_in_code: list[VerificationItem] = []
     not_verified: list[VerificationItem] = []
     unenforced: list[VerificationItem] = []
+    failed: list[VerificationItem] = []
+    advisory: list[VerificationItem] = []
+    # Listed first, so a cut summary keeps them ahead of one record's link changed by another account.
+    exposed: list[VerificationItem] = []
 
     if recipe.get("warning") and not any(
         recipe.get(key) for key in
         ("requirements", "api_scenarios", "model_conversion_issues", "validation_issues")
     ):
-        # _read_recipe dropped an oversized/unreadable recipe. Empty lists here
-        # would read as "there was nothing to verify".
+        # _read_recipe could not read the recipe. Empty lists here would read
+        # as "there was nothing to verify".
         not_verified.append(_item(
-            "check", "", "everything this run did",
-            why=f"the run's own report could not be read ({recipe['warning']})",
+            "check", "", "the results of this run's checks",
+            why=f"the run's record could not be read ({recipe['warning']}), so they cannot be shown; "
+                "the record is kept unchanged",
         ))
 
     verdicts = [v for v in (recipe.get("requirements") or []) if isinstance(v, dict)]
@@ -402,10 +823,10 @@ def build_verification_report(recipe: dict) -> VerificationReport:
             f"{issue.get('expression') or issue.get('original_text') or ''}"
         )
         if verdict is not None and verdict.get("status") == "implemented":
-            verified.append(_item(
+            (verified if _ran(verdict) else found_in_code).append(_item(
                 "ocl_constraint", label, what,
                 how="rejected by the OCL converter, then recovered in code: "
-                    + str(verdict.get("evidence") or "no citation"),
+                    + (render_evidence(verdict.get("evidence")) or "no citation"),
             ))
             continue
         if is_dropped_by_model_change(issue):
@@ -436,25 +857,54 @@ def build_verification_report(recipe: dict) -> VerificationReport:
         if id(verdict) in consumed:
             continue
         status = verdict.get("status")
+        # A newer message changed or removed it: its new form, if any, is judged on its own, and
+        # the old form is no result of this app, met or not.
+        if verdict.get(RETIRED_IN_RUN):
+            continue
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
         note = str(verdict.get("note") or "")
         if status == "implemented":
-            verified.append(_item(
-                "requirement", ident, what,
-                how="implementation cited and re-checked against the delivered "
-                    f"source: {verdict.get('evidence') or 'no citation'}",
-            ))
+            how = ("implementation cited and re-checked against the delivered "
+                   f"source: {render_evidence(verdict.get('evidence')) or 'no citation'}")
+            # The note names the call that exercised it, or why the API or the screens did not run.
+            level = str(verdict.get("verification_note") or "")
+            if level:
+                # Clip the citation, not the note: a bare "implemented" would read as checked.
+                how = f"{_clip(how, _MAX_HOW - len(_TRUNCATION_MARK) - len(level) - 2)}; {level}"
+            item = _item("requirement", ident, what, how=how)
+            (verified if _ran(verdict) else found_in_code).append(item)
+        elif status == NOT_PROVABLE:
+            item = _item("requirement", ident, what, why=note)
+            not_verified.append(item)
+        elif status == "unverified" and verdict.get(EVIDENCE_REFUTED):
+            item = _item("requirement", ident, what, why=_UNSUPPORTED)
+            unenforced.append(item)
         elif status in ("missing", "partial"):
-            reason = ("the delivered code does not implement it" if status == "missing"
+            reason = (("the delivered app has what it excludes" if verdict.get("kind") == ABSENCE_KIND
+                       else "the delivered code does not implement it") if status == "missing"
                       else "the delivered code implements it only partly")
-            unenforced.append(_item(
-                "requirement", ident, what, why=f"{reason}{f'; {note}' if note else ''}",
-            ))
+            # The judge's counterexample is what shows the gap; its note is how it got there.
+            # A verdict recorded before counterexamples existed keeps its note.
+            shown = render_counterexample(verdict.get(COUNTEREXAMPLE)) or _CITATION_NOTE_RE.sub("", note).strip()
+            item = _item("requirement", ident, what, why=f"{reason}{f'; {shown}' if shown else ''}")
+            unenforced.append(item)
         else:
-            not_verified.append(_item(
-                "requirement", ident, what, why=note or "no verdict was reached",
-            ))
+            # The judge's note argues about citations with the agent; the user needs the outcome.
+            item = _item("requirement", ident, what, why=_UNCONFIRMED)
+            not_verified.append(item)
+        if verdict.get(INHERITED) or verdict.get(CHANGED_LATER):
+            marker = _OPEN_BEFORE if verdict.get(INHERITED) else _CHANGED_LATER
+            item.why = _clip(f"{marker}: {item.why}", _MAX_WHY)
+        if run_id:
+            item.traceRef = traced_requirement_id(run_id, verdict)
+
+    # 2b. An empty ledger is not a clean one: the request stated no rule to check, or no
+    #     requirement could be extracted from it, which is not the same.
+    if recipe.get("business_rules_stated") is False:
+        not_verified.append(_item("check", "", NO_RULES_STATED))
+    elif recipe.get("requirements_source") == EXTRACTION_RETURNED_NOTHING:
+        not_verified.append(_item("check", "", _NOT_EXTRACTED))
 
     # 3. API workflows — the only evidence in the recipe that something was
     #    actually RUN against the app rather than read.
@@ -464,7 +914,7 @@ def build_verification_report(recipe: dict) -> VerificationReport:
         report = scenario.get("report") or {}
         requests = (scenario.get("scenario") or {}).get("requests") or []
         ident = str(scenario.get("scenario_id") or "")
-        what = f"API workflow '{ident}'"
+        what = f"Test workflow '{ident}'"
         ran = ", ".join(
             f"{r.get('method', '?')} {r.get('path', '?')}"
             for r in requests if isinstance(r, dict)
@@ -473,27 +923,40 @@ def build_verification_report(recipe: dict) -> VerificationReport:
         if status == "passed":
             verified.append(_item(
                 "api_workflow", ident, what,
-                how=f"{len(requests)} request(s) run against the app: {ran}",
+                how=f"a test the agent wrote passed: {len(requests)} request(s) run against the app: {ran}",
             ))
         elif status == "failed":
-            unenforced.append(_item(
-                "api_workflow", ident, what,
-                why="exercised and failed: "
-                    + str(report.get("error") or "see the run report"),
-            ))
+            # An ``api scenario:`` blocker: it ran and failed, which is not "could not check",
+            # and a test the agent wrote, which is not a rule the user asked for.
+            failed.append(_item("api_workflow", ident, what, why=_WORKFLOW_FAILED))
         else:
-            not_verified.append(_item(
-                "api_workflow", ident, what,
-                why=str(report.get("error") or f"workflow status '{status}'"),
-            ))
+            not_verified.append(_item("api_workflow", ident, what, why="it could not be run against the app"))
+    # Workflows the agent retired as replaced by another: not run at the end, so not evidence either way.
+    # One that had failed says so: retiring it settled nothing.
+    for retired in recipe.get("api_scenarios_retired") or []:
+        # One the request retired tests what the request removed or renamed: no result of this app.
+        if isinstance(retired, dict) and retired.get("retired_by") != "request":
+            ident = str(retired.get("scenario_id") or "")
+            reason = retired.get("reason") or "no reason given"
+            if retired.get("last_status") == "failed":
+                not_verified.append(_item("api_workflow", ident, f"Test workflow '{ident}' (failed, retired)",
+                                          why=f"it ran against the app and failed, then the agent retired it: "
+                                              f"{reason}"))
+            else:
+                not_verified.append(_item("api_workflow", ident, f"Test workflow '{ident}'",
+                                          why=f"the agent retired it: {reason}"))
 
     # 3b. A run that judged its requirements but never ran the app has no
-    #     runtime evidence at all. Silence here reads as "it works".
-    if verdicts and not (recipe.get("api_scenarios") or []):
+    #     runtime evidence at all. Silence here reads as "it works". A run no check
+    #     can start gives that reason: a command-line tool has no API.
+    run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+    if gaps is None:
+        gaps = [(gap.get("check"), gap.get("reason")) for gap in run.get("not_verified") or [] if isinstance(gap, dict)]
+    if verdicts and not (recipe.get("api_scenarios") or []) and not run.get("workflows_run"):
         not_verified.append(_item(
             "check", "", "runtime behaviour of the delivered app",
-            why="no API workflow was run against it, so nothing here shows the "
-                "app behaves as specified when it runs",
+            why=(run_record.not_checkable(gaps) or "no API workflow was run against it")
+            + ", so nothing here shows the app behaves as specified when it runs",
         ))
 
     # 4. Checks that were SKIPPED. A collector returning [] on a timeout is
@@ -503,24 +966,42 @@ def build_verification_report(recipe: dict) -> VerificationReport:
         if not isinstance(issue, dict):
             continue
         message = str(issue.get("message") or "")
-        match = _SKIPPED_CHECK_RE.match(message)
-        if match:
+        # The message is written for the agent; the report says it in the user's words.
+        skipped = _SKIPPED_CHECK_RE.match(message)
+        if message.startswith((CHANGED_LATER_PREFIX, CHANGED_EARLIER_PREFIX)):
+            continue  # retired by the request, as its verdict above
+        if skipped:
             not_verified.append(_item(
-                "check", "", match.group("check"),
-                why=f"the check did not run ({match.group('reason') or 'no reason recorded'}), "
+                "check", "", plain_check(skipped.group("check")),
+                why=f"the check did not run ({plain_reason(skipped.group('reason') or 'no reason recorded')}), "
                     "so this result does not cover it",
             ))
-        elif message.startswith(_UNENFORCED_PREFIXES):
-            unenforced.append(_item(
-                "requirement", "", message.partition(": ")[2] or message,
-                why="the model states this operation and the delivered code "
-                    "does not implement it",
-            ))
         elif message.startswith(_UNCHECKED_PREFIXES):
-            not_verified.append(_item(
-                "check", "", message.partition(": ")[2] or message,
-                why="verification never established it; this is unknown, not absent",
-            ))
+            not_verified.append(_item("check", "", user_sentence(message)))
+        elif message.startswith(_UNENFORCED_PREFIXES):
+            unenforced.append(_item("requirement", "", user_sentence(message)))
+        elif is_not_confirmed(message) and not message.startswith("requirement unverified:"):
+            # Every other finding the counts call not confirmed (the runtime gate's "no runtime
+            # evidence"); requirements are listed from their verdicts above and below.
+            not_verified.append(_item("check", "", user_sentence(message)))
+        elif not is_not_confirmed(message) and (issue.get("severity") or _classify_issue(message).severity) == "warning":
+            # A plain warning (the stored severity, as blockerCount counts it): what a check could
+            # not look at is not verified; what it saw is advisory.
+            (not_verified if not_checked(message) else exposed if exposes_accounts(message) else advisory).append(
+                _item("check", "", user_sentence(message)))
+
+    # 4b. What the class diagram still has that the code no longer has (model sync adds, never
+    #     removes or renames): the delivered model and the code disagree on it.
+    drift = recipe.get("model_drift") if isinstance(recipe.get("model_drift"), dict) else {}
+    not_in_code = drift.get("not_in_code") if isinstance(drift.get("not_in_code"), dict) else {}
+    gone = [f"{prefix}{name}" for key, prefix in (("classes", "class "), ("attributes", ""),
+                                                  ("associations", "association "))
+            if isinstance(not_in_code.get(key), list) for name in not_in_code[key] if isinstance(name, str)]
+    if gone:
+        more = f" and {len(gone) - _MAX_DRIFT_NAMES} more" if len(gone) > _MAX_DRIFT_NAMES else ""
+        advisory.append(_item("check", "", f"The class diagram has {', '.join(gone[:_MAX_DRIFT_NAMES])}{more}, "
+                                           "which the code does not have, so the delivered model and the code "
+                                           "differ there"))
 
     # 5. The requirements ledger can fail before producing a single verdict
     #    (extraction failed, verification budget exhausted). Its finding then
@@ -529,22 +1010,91 @@ def build_verification_report(recipe: dict) -> VerificationReport:
     if not verdicts:
         for issue in recipe.get("validation_issues") or []:
             message = str((issue or {}).get("message") or "")
-            if message.startswith(("requirement unverified:", "requirement:")):
+            if message.startswith("requirement unverified:"):
                 not_verified.append(_item(
-                    "check", "", "original-specification coverage", why=message,
+                    "check", "", "original-specification coverage", why=user_sentence(message),
                 ))
                 break
 
-    return VerificationReport(
-        verified=_capped(verified),
-        notVerified=_capped(not_verified),
-        shippedUnenforced=_capped(unenforced),
-        counts=VerificationCounts(
-            verified=len(verified),
-            notVerified=len(not_verified),
-            shippedUnenforced=len(unenforced),
-        ),
-    )
+    return {"verified": verified, "foundInCode": found_in_code, "notVerified": not_verified,
+            "shippedUnenforced": unenforced, "failed": failed, "advisory": exposed + advisory}
+
+
+# The ``open_items`` state of each open verification state, and of a blocker the report does not list.
+_OPEN_STATES = {"shippedUnenforced": "not_met", "failed": "failed", "notVerified": "not_confirmed",
+                "blockers": "blocker"}
+# Entries ``open_items`` keeps (open ones first, then the most recently closed) and characters per ``what``.
+_MAX_OPEN_ITEMS_KEPT = 100
+_MAX_OPEN_ITEM_CHARS = 200
+_OPEN_ITEM_FIELDS = ("id", "kind", "state", "what", "first_seen_run", "last_seen_run", "closed_in_run", "reason")
+# The leading characters of a dropped checklist item's text that name it within an open item's ``what``.
+_DROPPED_TASK_HEAD = 60
+
+
+def _recipe_ledgers(workspace: str) -> tuple[Any, Optional[dict]]:
+    """The recipe's ``open_items``, and its requirements with the request they answer (those it
+    carries when it is a cancelled edit's)."""
+    recipe = read_run_json(os.path.join(workspace, RECIPE_FILENAME))
+    if not isinstance(recipe, dict):
+        return None, None
+    carried = recipe.get(CARRIED_REQUIREMENTS)
+    return recipe.get("open_items"), carried if isinstance(carried, dict) else {
+        "instructions": recipe.get("instructions"), "requirements": recipe.get("requirements")}
+
+
+def _unlisted_blockers(recipe: dict) -> list[VerificationItem]:
+    """The recipe's blockers the verification report has no item for."""
+    listed = ("requirement", "api scenario:", *_UNENFORCED_PREFIXES)
+    return [_item("check", "", user_sentence(str(issue.get("message") or "")))
+            for issue in recipe.get("validation_issues") or [] if isinstance(issue, dict)
+            and issue.get("severity") == "blocker" and not str(issue.get("message") or "").startswith(listed)]
+
+
+def _open_item_id(kind: str, what: str) -> str:
+    return "oi-" + hashlib.sha256(f"{kind}\0{what}".encode("utf-8")).hexdigest()[:12]
+
+
+def open_items_ledger(states: dict, previous: Any, run_id: Optional[str], dropped: Iterable = ()) -> list[dict]:
+    """The recipe's ``open_items``: each open item of this run (``states``, by report field, plus
+    ``blockers``) under an id from its kind and text, with the run it was first and last seen in,
+    then the items of ``previous`` (the seed's ledger) this run no longer has: ``dropped`` with its
+    reason when it names a checklist item this run dropped (``dropped``, the recipe's
+    ``dropped_tasks``), else ``closed`` in this run unless they already were."""
+    # The seed's ledger can come from a repository anyone edited: its known string fields only, bounded.
+    before = {entry["id"]: {key: entry[key][:_MAX_OPEN_ITEM_CHARS] for key in _OPEN_ITEM_FIELDS
+                            if isinstance(entry.get(key), str)}
+              for entry in previous[:_MAX_OPEN_ITEMS_KEPT] if isinstance(entry, dict)
+              and isinstance(entry.get("id"), str)} if isinstance(previous, list) else {}
+    current: dict[str, dict] = {}
+    for field_name, state in _OPEN_STATES.items():
+        for item in states.get(field_name) or ():
+            what = _clip(item.what, _MAX_OPEN_ITEM_CHARS)
+            ident = _open_item_id(item.kind, what)
+            if ident in current:
+                continue
+            earlier = before.get(ident, {})
+            current[ident] = {"id": ident, "kind": item.kind, "state": state, "what": what,
+                              "first_seen_run": earlier.get("first_seen_run") or run_id, "last_seen_run": run_id}
+    heads = [(" ".join(str(task.get("text") or "").split())[:_DROPPED_TASK_HEAD], str(task.get("reason") or ""))
+             for task in dropped if isinstance(task, dict)]
+
+    def dropped_reason(entry: dict) -> Optional[str]:
+        what = " ".join(entry.get("what", "").split())
+        return next((reason for head, reason in heads if head and head in what), None)
+
+    gone = [entry for ident, entry in before.items() if ident not in current]
+    settled = [entry for entry in gone if entry.get("state") in ("closed", "dropped")]
+    dropped_now, closed_now = [], []
+    for entry in gone:
+        if entry.get("state") in ("closed", "dropped"):
+            continue
+        reason = dropped_reason(entry)
+        if reason is not None:
+            dropped_now.append({**entry, "state": "dropped", "last_seen_run": run_id,
+                                "reason": _clip(reason, _MAX_OPEN_ITEM_CHARS)})
+        else:
+            closed_now.append({**entry, "state": "closed", "closed_in_run": run_id})
+    return [*current.values(), *dropped_now, *closed_now, *settled][:_MAX_OPEN_ITEMS_KEPT]
 
 
 class _EmptyGenerationError(Exception):
@@ -577,6 +1127,23 @@ class SmartRunEntry:
     # endpoint prefers this over the request's projectExport so the pushed
     # buml/ stays in sync with the code. ``None`` for every other run.
     updated_project_export: Optional[dict] = None
+    # True for the ZIP a spec-driven run packaged; False for an uploaded file, whose
+    # BESSER run records are not trusted when a modify run seeds from it.
+    packaged: bool = False
+
+
+def _redacted_project_export(export: dict) -> dict:
+    """``export`` without the agent's runtime credentials, as the repo's model files carry it."""
+    return redact_credentials(export, yaml_fields=repo_model.AGENT_CONFIG_YAML_FIELDS)[0]
+
+
+def run_updated_project_export(entry: SmartRunEntry) -> Optional[dict]:
+    """The run's ``updated_project_export``, credentials redacted; an entry another process
+    registered reads the copy kept with the download. None when model sync changed no model."""
+    if isinstance(entry.updated_project_export, dict):
+        return _redacted_project_export(entry.updated_project_export)
+    export = read_run_json(os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME))
+    return export if isinstance(export, dict) else None
 
 
 class SmartRunRegistry:
@@ -584,9 +1151,9 @@ class SmartRunRegistry:
 
     The sibling ``GET /spec-driven/download/{run_id}`` endpoint reads entries
     non-destructively (``get``) so a failed blob fetch can be retried.
-    Cleanup is owned by the periodic sweep: anything older than
-    ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` is removed (entry + temp dir) by the
-    task started from the backend's lifespan.
+    Cleanup is owned by the periodic sweep started from the backend's
+    lifespan: a run's workspace goes after ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``,
+    its entry and download after ``BESSER_LLM_ARCHIVE_TTL_SECONDS``.
     """
 
     def __init__(self) -> None:
@@ -594,53 +1161,50 @@ class SmartRunRegistry:
         self._lock = asyncio.Lock()
 
     async def put(self, run_id: str, entry: SmartRunEntry) -> None:
-        self._persist_download_manifest(run_id, entry)
+        """Register ``entry``, keeping its file and manifest in the run's download dir.
+
+        The file is copied there unless it is already there (a packaged ZIP), so
+        the download no longer depends on the workspace the run's shell can
+        still change. When it cannot be kept the run is still registered (push
+        and modify read its workspace) but its download answers 404.
+        """
+        try:
+            # Copying the artifact (tens of MB) is blocking file IO: keep it off the event loop.
+            entry = await asyncio.to_thread(self._store_download, run_id, entry)
+        except OSError:
+            logger.warning("Run %s: its download could not be kept; /download will answer 404",
+                           run_id, exc_info=True)
         async with self._lock:
             self._entries[run_id] = entry
 
     @staticmethod
-    def _persist_download_manifest(run_id: str, entry: SmartRunEntry) -> None:
-        """Best-effort persistence of non-secret download metadata."""
-        if not re.fullmatch(r"[a-f0-9]{32}", run_id):
-            return
-        temp_dir = os.path.realpath(entry.temp_dir)
-        file_path = os.path.realpath(entry.file_path)
-        if not os.path.isdir(temp_dir) or not os.path.isfile(file_path):
-            return
-        try:
-            if os.path.commonpath([temp_dir, file_path]) != temp_dir:
-                return
-            relative_path = os.path.relpath(file_path, temp_dir)
-            manifest_path = os.path.join(temp_dir, _DOWNLOAD_MANIFEST_NAME)
-            pending_path = manifest_path + ".tmp"
-            with open(pending_path, "w", encoding="utf-8") as handle:
-                json.dump(
-                    {
-                        "version": 1,
-                        "runId": run_id,
-                        "relativePath": relative_path,
-                        "fileName": entry.file_name,
-                        "isZip": entry.is_zip,
-                        "createdAt": entry.created_at,
-                    },
-                    handle,
-                    separators=(",", ":"),
-                )
-            os.replace(pending_path, manifest_path)
-        except (OSError, TypeError, ValueError):
-            logger.warning(
-                "Could not persist download metadata for run %s",
-                run_id,
-                exc_info=True,
-            )
+    def _store_download(run_id: str, entry: SmartRunEntry) -> SmartRunEntry:
+        download_dir = run_download_dir(entry.temp_dir)
+        os.makedirs(download_dir, exist_ok=True)
+        artifact = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
+        if os.path.abspath(entry.file_path) != os.path.abspath(artifact):
+            copy_plain_file(entry.file_path, artifact, root=entry.temp_dir, dst_root=download_dir)
+        updated_project = os.path.join(download_dir, _UPDATED_PROJECT_NAME)
+        if isinstance(entry.updated_project_export, dict):
+            write_atomic_plain(
+                updated_project,
+                json.dumps(_redacted_project_export(entry.updated_project_export), separators=(",", ":")),
+                root=download_dir)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(updated_project)
+        write_atomic_plain(os.path.join(download_dir, _DOWNLOAD_MANIFEST_NAME), json.dumps({
+            "version": 2,
+            "runId": run_id,
+            "fileName": entry.file_name,
+            "isZip": entry.is_zip,
+            "createdAt": entry.created_at,
+            "packaged": entry.packaged,
+        }, separators=(",", ":")), root=download_dir)
+        return dataclass_replace(entry, file_path=artifact)
 
-    async def restore_persisted(
-        self,
-        ttl_seconds: Optional[int] = None,
-    ) -> int:
-        """Rehydrate downloadable artifacts from persistent run workspaces."""
-        if ttl_seconds is None:
-            ttl_seconds = get_settings().llm_download_ttl_seconds
+    async def restore_persisted(self) -> int:
+        """Rehydrate downloadable artifacts from the run root's download dirs."""
         root = _run_workspace_root()
         now = time.time()
         restored: dict[str, SmartRunEntry] = {}
@@ -651,9 +1215,7 @@ class SmartRunRegistry:
             return 0
 
         for name in names:
-            if not name.startswith(LLM_TEMP_DIR_PREFIX):
-                continue
-            entry = self._entry_from_workspace(root, name, now, ttl_seconds)
+            entry = self._entry_from_download_dir(root, name, now)
             if entry is not None:
                 restored[entry[0]] = entry[1]
 
@@ -666,61 +1228,53 @@ class SmartRunRegistry:
             )
         return len(restored)
 
-    def _entry_from_workspace(
+    def _entry_from_download_dir(
         self,
         root: str,
         name: str,
         now: float,
-        ttl_seconds: int,
     ) -> Optional[tuple[str, "SmartRunEntry"]]:
-        """Parse one run workspace into a registry entry.
+        """Parse one ``<run dir>.download`` into a registry entry.
 
         Shared by ``restore_persisted`` (boot-time sweep of everything) and
         ``get`` (targeted lookup for a single run). Returns ``None`` for
-        anything unusable -- no manifest, expired, or a manifest that does not
-        agree with its own directory name.
+        anything unusable -- not a download dir, no manifest, expired, or a
+        manifest that does not agree with its directory name. A manifest in a
+        run workspace or its sandbox ``$HOME`` (where releases before this one
+        kept it, and where the run's shell can write one) is never read.
 
         Pure disk IO: the caller takes the lock.
         """
-        temp_dir = os.path.realpath(os.path.join(root, name))
-        manifest_path = os.path.join(temp_dir, _DOWNLOAD_MANIFEST_NAME)
+        match = _DOWNLOAD_DIR_RE.fullmatch(name)
+        if match is None:
+            return None
+        download_dir = os.path.join(root, name)
+        manifest_path = os.path.join(download_dir, _DOWNLOAD_MANIFEST_NAME)
+        data = read_run_json(manifest_path, _MAX_DOWNLOAD_MANIFEST_BYTES)
+        run_id = match["run_id"]
+        if not isinstance(data, dict) or data.get("runId") != run_id:
+            return None
+        workspace = download_dir[: -len(_DOWNLOAD_DIR_SUFFIX)]
         try:
-            if (
-                not os.path.isfile(manifest_path)
-                or os.path.getsize(manifest_path) > _MAX_DOWNLOAD_MANIFEST_BYTES
-            ):
-                return None
-            with open(manifest_path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            run_id = str(data.get("runId") or "")
-            if not re.fullmatch(r"[a-f0-9]{32}", run_id):
-                return None
-            if not name.startswith(f"{LLM_TEMP_DIR_PREFIX}{run_id}_"):
-                return None
             created_at = float(data["createdAt"])
-            if max(0.0, now - created_at) > max(1, ttl_seconds):
-                _remove_run_dir(temp_dir)
+            if _expire_run(workspace, max(0.0, now - created_at)):
                 return None
-            relative_path = str(data["relativePath"])
-            file_path = os.path.realpath(os.path.join(temp_dir, relative_path))
-            if (
-                os.path.commonpath([temp_dir, file_path]) != temp_dir
-                or not os.path.isfile(file_path)
-            ):
+            artifact = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
+            if not is_plain_file(artifact, root=download_dir):
                 return None
             return run_id, SmartRunEntry(
-                file_path=file_path,
+                file_path=artifact,
                 file_name=str(data["fileName"]),
                 is_zip=bool(data["isZip"]),
-                temp_dir=temp_dir,
+                temp_dir=workspace,
                 created_at=created_at,
+                # A manifest written before the flag: only a packaged ZIP is named after its
+                # run id, which the server draws after an upload is named.
+                packaged=data.get("packaged") is True or (
+                    "packaged" not in data and data["fileName"] == f"besser_smart_{run_id}.zip"),
             )
-        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
-            logger.warning(
-                "Ignoring invalid download metadata at %s",
-                manifest_path,
-                exc_info=True,
-            )
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Ignoring invalid download metadata at %s", manifest_path, exc_info=True)
             return None
 
     async def pop(self, run_id: str) -> Optional[SmartRunEntry]:
@@ -745,7 +1299,7 @@ class SmartRunRegistry:
         if not re.fullmatch(r"[a-f0-9]{32}", run_id or ""):
             return None
 
-        # Targeted: only directories belonging to this run, not a full sweep.
+        # Targeted: only this run's download dirs, not a full sweep.
         root = _run_workspace_root()
         now = time.time()
         prefix = f"{LLM_TEMP_DIR_PREFIX}{run_id}_"
@@ -755,9 +1309,7 @@ class SmartRunRegistry:
             return None
 
         for name in names:
-            found = self._entry_from_workspace(
-                root, name, now, get_settings().llm_download_ttl_seconds
-            )
+            found = self._entry_from_download_dir(root, name, now)
             if found is None:
                 continue
             found_id, found_entry = found
@@ -769,7 +1321,6 @@ class SmartRunRegistry:
 
     async def periodic_sweep(
         self,
-        ttl_seconds: Optional[int] = None,
         interval_seconds: int = _REGISTRY_SWEEP_INTERVAL_SECONDS,
     ) -> None:
         """Loop forever, sweeping expired entries every ``interval_seconds``.
@@ -777,8 +1328,6 @@ class SmartRunRegistry:
         Caller is expected to start this as an ``asyncio.Task`` in the
         FastAPI lifespan and cancel it on shutdown.
         """
-        if ttl_seconds is None:
-            ttl_seconds = get_settings().llm_download_ttl_seconds
         while True:
             try:
                 await asyncio.sleep(interval_seconds)
@@ -786,7 +1335,8 @@ class SmartRunRegistry:
                 raise
 
             now = time.time()
-            expired: list[tuple[str, SmartRunEntry]] = []
+            workspace_ttl = get_settings().llm_download_ttl_seconds
+            aged: list[tuple[str, SmartRunEntry, float]] = []
             async with self._lock:
                 for run_id, entry in list(self._entries.items()):
                     # Clamp against backwards clock movements: if the
@@ -795,21 +1345,28 @@ class SmartRunRegistry:
                     # is treated as 0 rather than a negative value that
                     # would let the entry live forever.
                     age = max(0.0, now - entry.created_at)
-                    if age > ttl_seconds:
-                        expired.append((run_id, entry))
-                        self._entries.pop(run_id, None)
+                    if age > workspace_ttl:
+                        aged.append((run_id, entry, age))
 
-            for run_id, entry in expired:
+            swept = 0
+            for run_id, entry, age in aged:
                 try:
-                    _remove_run_dir(entry.temp_dir)
+                    # Off the loop: a large workspace or a busy shell session
+                    # takes seconds to remove and would stall every stream.
+                    gone = await asyncio.to_thread(_expire_run, entry.temp_dir, age)
                 except Exception:
                     logger.exception(
                         "Failed to remove temp dir for expired run %s", run_id
                     )
-            if expired:
+                    continue
+                if gone:
+                    swept += 1
+                    async with self._lock:
+                        self._entries.pop(run_id, None)
+            if swept:
                 logger.info(
                     "SmartRunRegistry: swept %d expired spec-driven run(s)",
-                    len(expired),
+                    swept,
                 )
 
 
@@ -853,9 +1410,11 @@ def _locate_run_temp_dir(run_id: str) -> str | None:
     tempdir = _run_workspace_root()
     prefix = f"{LLM_TEMP_DIR_PREFIX}{run_id}_"
     try:
+        # A dot marks a sibling (``.sandbox-home``, ``.download``), never a
+        # workspace: mkdtemp names have none, and the run's shell writes the home.
         candidates = [
             entry for entry in os.listdir(tempdir)
-            if entry.startswith(prefix)
+            if entry.startswith(prefix) and "." not in entry
         ]
     except OSError:
         return None
@@ -888,9 +1447,72 @@ def _seed_workspace_from_base(base_dir: str, dest_dir: str) -> None:
     while deliberately KEEPING ``.besser_recipe.json`` so the orchestrator
     can replay the previous run's generator-file tags.
     """
-    from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
-
     copytree_plain(base_dir, dest_dir, _EXCLUDED_OUTPUT_DIRS, dirs_exist_ok=True)
+    _strip_seed(dest_dir)
+
+
+def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: bool) -> None:
+    """Unpack a previous run's download into a fresh workspace for editing, when its
+    workspace has expired. The download holds the same tree less what the workspace
+    seed strips; when BESSER ``packaged`` it, the run files a later run reads
+    (``CARRIED_RUN_FILES``) are kept, and the GitHub source record kept beside it is
+    restored. Raises ``ValueError`` for an unsafe or oversized archive, which writes
+    nothing, and ``FileNotFoundError`` when the download is gone."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
+        _extract_generated_zip,
+    )
+
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            _extract_generated_zip(archive, dest_dir, keep=frozenset(CARRIED_RUN_FILES if packaged else ()))
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+        raise ValueError("The previous run's download could not be read.") from exc
+    _strip_seed(dest_dir)
+    download_dir = os.path.dirname(archive_path)
+    source = os.path.join(download_dir, GITHUB_SOURCE_FILENAME)
+    if packaged and is_plain_file(source, root=download_dir):
+        copy_plain_file(source, os.path.join(dest_dir, GITHUB_SOURCE_FILENAME), root=download_dir, dst_root=dest_dir)
+
+
+_BASE_EXPIRED_MESSAGE = (
+    "The previous generation has expired, so there is nothing to edit — rebuilding from scratch "
+    "instead. Re-run to seed a fresh base for future edits."
+)
+
+
+def modify_base(entry: Optional[SmartRunEntry]) -> tuple[Optional[str], Optional[str]]:
+    """What a modify run of ``entry`` seeds from: ``(workspace, None)`` while the
+    workspace is kept, then ``(None, ZIP download)`` until the download expires;
+    ``(None, None)`` when neither is left (or the download is not a ZIP)."""
+    if entry is None or not entry.temp_dir:
+        return None, None
+    if os.path.isdir(entry.temp_dir):
+        return entry.temp_dir, None
+    if entry.is_zip and is_plain_file(entry.file_path, root=run_download_dir(entry.temp_dir)):
+        return None, entry.file_path
+    return None, None
+
+
+def archived_recipe_text(archive_path: str) -> Optional[str]:
+    """The run recipe in a run's ZIP download, or None when it has none or it is too large."""
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            info = archive.getinfo(RECIPE_FILENAME)
+            if info.file_size > MAX_RUN_RECORD_BYTES:
+                logger.warning("The run recipe in %s is over %d bytes; it was not read",
+                               archive_path, MAX_RUN_RECORD_BYTES)
+                return None
+            return archive.read(info).decode("utf-8-sig", errors="replace")
+    except KeyError:
+        return None
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+        logger.warning("Could not read the run recipe in %s: %s", archive_path, exc)
+        return None
+
+
+def _strip_seed(dest_dir: str) -> None:
+    """Remove from a modify run's seed what belonged to the previous run alone."""
+    from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 
     # Drop the copied checkpoint (old run's mid-flight state).
     checkpoint = os.path.join(dest_dir, CHECKPOINT_FILENAME)
@@ -971,6 +1593,7 @@ class SmartGenerationRunner:
         self._telemetry_participant = getattr(request, "telemetry_participant", None)
         self._summary_recorded = False
         self._t_orchestrator: Any = None
+        self._secret_values: tuple[str, ...] | None = None
         self._t_client: Any = None
         self._t_done_payload: Optional[dict] = None
         self._t_last_error_code: Optional[str] = None
@@ -981,8 +1604,25 @@ class SmartGenerationRunner:
         # False once seeding the line attribution failed: the run then ships
         # no Agent Trace record (a person's edits would read as the AI's).
         self._attribution_ok = True
+        # The seed recipe's ``open_items``, which this run's recipe carries on.
+        self._seed_open_items: Any = None
+        self._seed_requirements: Optional[dict] = None
+        # A cancel stopped Phase 2 or Phase 3 before every check ran; set before packaging.
+        self._cancel_cut_work = False
+        # Text files the run delivers line for line as it started (from the attribution states).
+        self._unchanged_files: set[str] = set()
+        # The diagrams the run reads (model assembly) and how it ended, for its trace.
+        self._trace_diagrams: list = []
+        self._trace_status = ExecutionStatus.SUCCEEDED
         self._t_blockers_found: Optional[int] = None
         self._t_stream_aborted: Optional[str] = None
+        # Set once the run is packaged: what ``release_disk`` may clear.
+        self._packaged_workspace: Optional[str] = None
+        # What the run's recipe section and log lines report; see run_record.
+        self._facts = run_record.RunFacts(
+            mode=mode, base_run_id=base_run_id, run_id=self.run_id,
+            mode_reason=run_record.RESUMED if resume_run_id else run_record.FRESH,
+        )
 
     async def generate_and_stream(
         self,
@@ -997,15 +1637,22 @@ class SmartGenerationRunner:
         for successful AND failed runs (failures are the friction data).
         Recording is best-effort and can never affect the stream itself.
         """
-        inner = self._generate_and_stream_impl(http_request=http_request)
+        # aclosing: closing this stream closes the run, which stops its worker.
+        inner = contextlib.aclosing(self._generate_and_stream_impl(http_request=http_request))
         if not self._is_study_run():
-            async for frame in inner:
-                yield frame
+            try:
+                async with inner as frames:
+                    async for frame in frames:
+                        yield frame
+            finally:
+                run_record.run_log.info(run_record.end_line(
+                    self.run_id, self._facts, usage=getattr(self._t_client, "usage", None)))
             return
         try:
-            async for frame in inner:
-                self._telemetry_observe_frame(frame)
-                yield frame
+            async with inner as frames:
+                async for frame in frames:
+                    self._telemetry_observe_frame(frame)
+                    yield frame
         except GeneratorExit:
             # The consumer closed the stream (client disconnect) before a
             # terminal frame was delivered.
@@ -1015,7 +1662,27 @@ class SmartGenerationRunner:
             self._t_stream_aborted = "STREAM_CRASH"
             raise
         finally:
+            run_record.run_log.info(run_record.end_line(
+                self.run_id, self._facts, usage=getattr(self._t_client, "usage", None)))
             self._record_run_summary()
+
+    async def release_disk(self) -> None:
+        """Drop what a packaged run installed and built; called once its slot is free.
+
+        A run that kept its checkpoint loses them too (nothing in the editor
+        resumes a packaged run): its checkpoint records it, and a resume tells
+        the agent to install them again.
+        """
+        from besser.spec_driven_agent.state.checkpoint import mark_dependencies_removed
+
+        workspace = self._packaged_workspace
+        if not workspace:
+            return
+        try:
+            await self._runtime.run_blocking(drop_installed_dependencies, workspace)
+            await self._runtime.run_blocking(mark_dependencies_removed, workspace)
+        except OSError:
+            logger.warning("Run %s: its installed dependencies could not be removed", self.run_id, exc_info=True)
 
     def _is_study_run(self) -> bool:
         """True when this run is recorded for a research study: it carries
@@ -1047,8 +1714,48 @@ class SmartGenerationRunner:
         return free_pilot_model() or self.request.llm_model
 
     def _sse(self, event) -> bytes:
-        """``format_sse`` that also redacts this run's own key, whatever its shape."""
-        return format_sse(event, secrets=(self.request.resolved_api_key(),))
+        """``format_sse`` that also redacts this run's own key, whatever its shape.
+
+        Every frame passes here, so this is also where the run's facts see its
+        phases, the warnings the user was shown, and how it ended.
+        """
+        if isinstance(event, StartEvent):
+            run_record.run_log.info(run_record.start_line(
+                self.run_id, self._facts, provider=self.request.provider, model=event.llmModel,
+                generator=getattr(self.request, "target_generator_override", None)))
+        elif isinstance(event, PhaseEvent):
+            self._facts.saw_phase(event.phase, getattr(self._t_client, "usage", None))
+            if event.elapsedSeconds is None:  # yielded directly, not through the worker queue
+                event = event.model_copy(update=self._run_totals())
+        elif isinstance(event, ErrorEvent):
+            if event.code in _WARNING_CODES:
+                self._facts.saw_warning(event.message)
+            if event.code in ("COST_CAP", "TIMEOUT"):
+                self._facts.outcome = "budget_stop"
+            elif event.code == "CANCELLED":
+                self._facts.outcome = "cancelled"
+            elif event.code not in _WARNING_CODES:
+                self._facts.outcome = "failed"
+        return format_sse(event, secrets=self._secrets())
+
+    def _secrets(self) -> tuple[str, ...]:
+        """The user's own key and the server's tokens: what the stream and the run record redact literally."""
+        if self._secret_values is None:
+            self._secret_values = (self.request.resolved_api_key(), *server_secrets())
+        return self._secret_values
+
+    def _run_totals(self) -> dict[str, Any]:
+        """The run's cost, turns and elapsed seconds so far, as the ``cost`` event reports them."""
+        usage = getattr(self._t_client, "usage", None)
+        try:
+            cost_usd = float(usage.estimated_cost) if usage is not None else 0.0
+        except Exception:
+            cost_usd = 0.0
+        return {
+            "usd": _user_facing_cost(usage, cost_usd) if usage is not None else 0.0,
+            "turns": getattr(self._t_orchestrator, "total_turns", 0) or 0,
+            "elapsedSeconds": round(time.monotonic() - (self._started_at or time.monotonic()), 2),
+        }
 
     async def _generate_and_stream_impl(
         self,
@@ -1079,7 +1786,8 @@ class SmartGenerationRunner:
                 llm_model = (requested or "").strip()
             else:
                 llm_model = (
-                    free_alt_choice(requested)
+                    free_secondary_choice(requested)
+                    or free_alt_choice(requested)
                     or free_tier_model()
                     or "free"
                 )
@@ -1161,44 +1869,37 @@ class SmartGenerationRunner:
             # ---- Incremental modify: seed from the base run --------
             if self._mode == "modify" and self._base_run_id:
                 base_entry = await self._runtime.registry.get(self._base_run_id)
-                if (
-                    base_entry is None
-                    or not base_entry.temp_dir
-                    or not os.path.isdir(base_entry.temp_dir)
-                ):
-                    # Base-expired fallback: the previous run was swept past
-                    # its TTL (or never existed). Warn — non-terminally —
+                base_dir, base_archive = modify_base(base_entry)
+                if base_dir is None and base_archive is None:
+                    # Base-expired fallback: the previous run's workspace and
+                    # download were swept (or never existed). Warn — non-terminally —
                     # and fall through to a normal from-scratch run() so the
                     # user still gets output instead of a hard failure.
-                    yield self._sse(ErrorEvent(
-                        code="INCOMPLETE",
-                        message=(
-                            "The previous generation has expired, so there is "
-                            "nothing to edit — rebuilding from scratch instead. "
-                            "Re-run to seed a fresh base for future edits."
-                        ),
-                    ))
+                    yield self._sse(ErrorEvent(code="INCOMPLETE", message=_BASE_EXPIRED_MESSAGE))
                     logger.info(
                         "smart-modify base %s expired for run %s; "
                         "falling back to from-scratch generation",
                         self._base_run_id, self.run_id,
                     )
+                    self._facts.mode, self._facts.mode_reason = "generate", run_record.BASE_EXPIRED
                     # ``_seeded`` stays False → run_orchestrator uses run().
                 else:
                     try:
-                        await self._runtime.run_blocking(
-                            _seed_workspace_from_base,
-                            base_entry.temp_dir,
-                            self.temp_dir,
-                        )
+                        if base_dir is not None:
+                            await self._runtime.run_blocking(_seed_workspace_from_base, base_dir, self.temp_dir)
+                        else:
+                            await self._runtime.run_blocking(
+                                _seed_workspace_from_archive, base_archive, self.temp_dir, base_entry.packaged)
                         self._seeded = True
+                        self._facts.mode_reason = run_record.EDIT
+                        self._facts.seed_source = self._seed_source(base_entry, base_dir)
+                        self._seed_open_items, self._seed_requirements = await self._runtime.run_blocking(
+                            _recipe_ledgers, self.temp_dir)
                         # Lines that changed since the base run (a person
                         # editing the pushed repo) are attributed to a human.
-                        self._attribution_ok = await self._runtime.run_blocking(
-                            agent_trace.seed_attribution,
-                            self.temp_dir,
-                            _EXCLUDED_OUTPUT_DIRS,
-                        )
+                        status = await self._runtime.run_blocking(self._seed_attribution)
+                        self._attribution_ok = status["status"] != "failed"
+                        self._facts.attribution = status
                         logger.info(
                             "smart-modify run %s seeded from base %s",
                             self.run_id, self._base_run_id,
@@ -1214,9 +1915,13 @@ class SmartGenerationRunner:
                             self.run_id, self._base_run_id,
                         )
                         self._reset_temp_dir_after_failed_seed()
+                        # Swept while being copied: it expired, it was not unreadable.
+                        expired = not os.path.exists(base_dir or base_archive)
+                        self._facts.mode, self._facts.mode_reason = "generate", (
+                            run_record.BASE_EXPIRED if expired else run_record.BASE_NOT_COPIED)
                         yield self._sse(ErrorEvent(
                             code="INCOMPLETE",
-                            message=(
+                            message=_BASE_EXPIRED_MESSAGE if expired else (
                                 "Could not copy the previous generation — "
                                 "rebuilding from scratch instead."
                             ),
@@ -1261,6 +1966,7 @@ class SmartGenerationRunner:
             return
 
         assembly_issues = getattr(assembled, "assembly_issues", []) or []
+        self._trace_diagrams = list(getattr(assembled, "diagrams", None) or [])
         assembly_warnings = [
             required_check_unverified(
                 "model assembly",
@@ -1305,6 +2011,8 @@ class SmartGenerationRunner:
             yield self._sse(PhaseEvent(phase="select", message="Loading your app"))
         else:
             yield self._sse(PhaseEvent(phase="select", message="Selecting generator"))
+        if getattr(assembled, "gui_left_out", None):
+            yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.GUI_LEFT_OUT_MESSAGE))
         if assembly_issues:
             yield self._sse(PhaseUpdateEvent(
                 phase="select", details=json.dumps(assembled.summary(), ensure_ascii=True),
@@ -1359,6 +2067,11 @@ class SmartGenerationRunner:
         model_state: dict[str, str] = {"current": llm_model}
 
         def _put(event: BaseSseEvent) -> None:
+            if isinstance(event, PhaseEvent):
+                # Stamped as the phase starts, not when the consumer gets to it.
+                event = event.model_copy(update=self._run_totals())
+            elif isinstance(event, StepEvent):
+                event = event.model_copy(update={"elapsedSeconds": self._run_totals()["elapsedSeconds"]})
             try:
                 loop.call_soon_threadsafe(_put_in_loop, event)
             except RuntimeError:
@@ -1419,6 +2132,28 @@ class SmartGenerationRunner:
                     "PhaseUpdateEvent emission failed (phase=%s)", phase, exc_info=True
                 )
 
+        def on_checklist(items: list[dict]) -> None:
+            """The agent's checklist, for the run card."""
+            _put(ChecklistEvent(items=[ChecklistItem(**item) for item in items if isinstance(item.get("id"), int)]))
+
+        def on_findings(attempt: int, issues: list, restored: bool = False) -> None:
+            """One Phase 3 validation round, for the run card's findings and repairs."""
+            # The done event's definition, so the last round and the run's blocker count agree.
+            blockers = [i.message for i in issues if is_completion_issue(i)]
+            _put(FindingsEvent(
+                attempt=attempt,
+                blockers=[_clip(m, _MAX_FINDING_CHARS) for m in blockers[:_MAX_FINDINGS_LISTED]],
+                blockerCount=len(blockers),
+                issueCount=len(issues),
+                restored=restored,
+            ))
+
+        def open_customize_row() -> None:
+            """Emit the ``customize`` phase marker once, before anything that belongs to it."""
+            if not phase_state["customize_sent"]:
+                phase_state["customize_sent"] = True
+                _put(PhaseEvent(phase="customize", message="LLM customising generator output"))
+
         def on_progress(turn: int, tool: str, status: str,
                         detail: str | None = None) -> None:
             # Any tool/phase activity ends the current turn's prose; the
@@ -1446,9 +2181,28 @@ class SmartGenerationRunner:
                     ),
                 ))
                 return
+            if tool == "__validating__":
+                # Phase 3 started. Fix-loop tool calls belong to this row:
+                # never open a customize row after it (a run that skipped Phase 2).
+                phase_state["customize_sent"] = True
+                _put(PhaseEvent(phase="validate", message="Validating"))
+                return
             if tool == "validation":
+                # The first check's result, on the row announced above.
                 self._note_validation_counts(status)
-                _put(PhaseEvent(phase="validate", message=status))
+                _put(PhaseUpdateEvent(phase="validate", details="", message=status))
+                return
+            if tool == "__validation_step__":
+                # What Phase 3 is doing now (a check round, a judge call, a fix attempt).
+                _put(StepEvent(phase="validate", message=status))
+                return
+            if tool == "__planning_step__":
+                _put(StepEvent(phase="gap", message=status))
+                return
+            if tool == "__work_step__":
+                # What Phase 2 is doing now, on its own row: open it if no tool call has yet.
+                open_customize_row()
+                _put(StepEvent(phase="customize", message=status))
                 return
             if tool == "gap_analysis":
                 # Sentinel emitted by gap_analyzer.analyze_gaps_via_llm
@@ -1506,14 +2260,7 @@ class SmartGenerationRunner:
             # turn >= 1 means we're inside the LLM customization loop.
             # Emit the `customize` phase marker once, before the first
             # tool_call, so the frontend can show the transition.
-            if not phase_state["customize_sent"]:
-                phase_state["customize_sent"] = True
-                _put(
-                    PhaseEvent(
-                        phase="customize",
-                        message="LLM customising generator output",
-                    )
-                )
+            open_customize_row()
             _put(ToolCallEvent(turn=turn, tool=tool, status="executing",
                                detail=detail or None))
 
@@ -1537,6 +2284,12 @@ class SmartGenerationRunner:
         # synchronous orchestrator can poll between turns.
         def should_continue() -> bool:
             return not cancel_event.is_set()
+
+        # ``POST /spec-driven/finish/{run_id}`` sets it; Phase 2 then hands off to Phase 3.
+        finish_event = self._runtime.active_runs.finish_event(self.run_id)
+
+        def should_finish() -> bool:
+            return finish_event is not None and finish_event.is_set()
 
         target_generator = getattr(
             self.request, "target_generator_override", None
@@ -1564,6 +2317,7 @@ class SmartGenerationRunner:
             bpmn_model=assembled.bpmn_model,
             nn_model=assembled.nn_model,
             assembly_issues=assembly_issues,
+            gui_left_out=bool(getattr(assembled, "gui_left_out", None)),
             output_dir=self.temp_dir,
             max_cost_usd=self.request.max_cost_usd,
             max_runtime_seconds=self.request.max_runtime_seconds,
@@ -1571,8 +2325,11 @@ class SmartGenerationRunner:
             on_progress=on_progress,
             on_text=on_text,
             on_phase_details=on_phase_details,
+            on_findings=on_findings,
+            on_checklist=on_checklist,
             use_streaming=True,
             should_continue=should_continue,
+            should_finish=should_finish,
             # Carry through the assembled primary so the orchestrator
             # doesn't re-detect it. ``assembled.primary_kind`` already
             # honours the user's override (if any) courtesy of
@@ -1584,6 +2341,9 @@ class SmartGenerationRunner:
             # BESSER_LLM_ENABLE_* env vars without a code change.
             enable_tracing=settings.llm_enable_tracing,
             enable_checkpointing=settings.llm_enable_checkpointing,
+            # The full record, kept server-side when the operator asks: the recipe the user gets is
+            # size-bounded.
+            run_evidence=run_evidence.for_run(self.run_id, secrets=self._secrets()),
             # Heavy per-project compilers (tsc / cargo / kotlinc) are
             # opt-in for the web deployment — they were the main driver
             # of the duration/cost regression on non-Python stacks.
@@ -1597,12 +2357,18 @@ class SmartGenerationRunner:
             # Disable the arbitrary-shell tools by default — they are
             # user-steerable RCE / secret-exfil on a shared BYOK host. OFF by
             # default (BESSER_LLM_ENABLE_SHELL_TOOLS). The agent keeps every
-            # static tool; only arbitrary `run_command`/`install_dependencies`
-            # are withheld.
+            # static tool; only arbitrary `run_command` is withheld.
             allow_shell_tools=settings.llm_enable_shell_tools,
             per_write_diagnostics=settings.llm_per_write_diagnostics,
             enable_import_smoke_check=settings.llm_enable_import_smoke_check,
             enable_requirements_ledger=settings.llm_enable_requirements_ledger,
+            # The modeling assistant's requirements, when the editor sent
+            # them: the ledger is built from them instead of extracted again.
+            stated_requirements=(
+                [item.model_dump(mode="json", exclude_none=True) for item in self.request.requirements]
+                if self.request.requirements is not None else None
+            ),
+            followup_states_nothing_new=self.request.followup_states_nothing_new,
             # Binding generator choice from an approved preview plan. A
             # bound None explicitly skips Phase 1; an unbound None auto-selects.
             target_generator=target_generator,
@@ -1626,16 +2392,9 @@ class SmartGenerationRunner:
                     await asyncio.sleep(get_settings().llm_cost_emitter_interval_seconds)
                 except asyncio.CancelledError:
                     raise
-                elapsed = time.monotonic() - (self._started_at or time.monotonic())
-                try:
-                    cost_usd = float(client.usage.estimated_cost)
-                except Exception:
-                    cost_usd = 0.0
                 try:
                     queue.put_nowait(CostEvent(
-                        usd=_user_facing_cost(client.usage, cost_usd),
-                        turns=getattr(orchestrator, "total_turns", 0),
-                        elapsedSeconds=round(elapsed, 2),
+                        **self._run_totals(),
                         servedModel=getattr(client.usage, "served_model", None),
                     ))
                 except Exception:
@@ -1644,18 +2403,17 @@ class SmartGenerationRunner:
         async def run_orchestrator() -> str:
             try:
                 if self._resume_run_id:
-                    return await self._runtime.run_blocking(
-                        orchestrator.resume, self.request.instructions
-                    )
-                if self._mode == "modify" and self._seeded:
+                    entry = orchestrator.resume
+                elif self._mode == "modify" and self._seeded:
                     # Seeded modify: edit the copied files in place.
                     # (A base-expired / failed-seed fallback left _seeded
                     # False and drops through to the from-scratch run().)
-                    return await self._runtime.run_blocking(
-                        orchestrator.modify, self.request.instructions
-                    )
+                    entry = orchestrator.modify
+                else:
+                    entry = orchestrator.run
+                # Every line the worker thread logs names the run.
                 return await self._runtime.run_blocking(
-                    orchestrator.run, self.request.instructions
+                    run_record.with_run_id(self.run_id, entry), self.request.instructions
                 )
             finally:
                 # Sentinel: tells the drain loop to stop waiting for
@@ -1764,9 +2522,19 @@ class SmartGenerationRunner:
             runtime_watchdog(), name="spec-driven-runtime-watchdog",
         )
 
+        # Every stop sets cancel_event: the cancel endpoint, a disconnect, the
+        # abandonment timer, the watchdog. This ends the LLM call or command
+        # running at that moment instead of waiting for it to return.
+        async def cancel_relay() -> None:
+            await cancel_event.wait()
+            await asyncio.to_thread(orchestrator.deadline.cancel)
+
+        relay_task = asyncio.create_task(cancel_relay(), name="spec-driven-cancel-relay")
+
         # ---- 7. Drain the queue, yielding events ----------------------
         worker_exception: Optional[BaseException] = None
         result_path: Optional[str] = None
+        aborted = False
 
         try:
             while True:
@@ -1816,6 +2584,7 @@ class SmartGenerationRunner:
                 # the paid-for workspace: package it as INCOMPLETE instead.
                 if _dir_has_user_output(self.temp_dir):
                     result_path = self.temp_dir
+                    self._facts.late_error = run_record.PROVIDER_ERROR
                     self._late_internal_error = (
                         f"The model provider failed after generating files "
                         f"({str(exc)[:300]}), so the output may be incomplete."
@@ -1833,6 +2602,7 @@ class SmartGenerationRunner:
                 # Only when files were actually written; otherwise fail as before.
                 if _dir_has_user_output(self.temp_dir):
                     result_path = self.temp_dir
+                    self._facts.late_error = run_record.INTERNAL_ERROR
                     self._late_internal_error = (
                         "The run hit an internal error after generating files, "
                         "so the output may be incomplete."
@@ -1843,29 +2613,25 @@ class SmartGenerationRunner:
                         code="INTERNAL",
                         message="Internal server error",
                     ))
+        except BaseException:
+            # The stream was closed (GeneratorExit), cancelled or crashed:
+            # yielding now would swallow that or raise "ignored GeneratorExit".
+            aborted = True
+            raise
         finally:
-            emitter_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await emitter_task
-            disconnect_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await disconnect_task
-            watchdog_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watchdog_task
+            for helper in (emitter_task, disconnect_task, watchdog_task):
+                await _stop_helper_task(helper, self.run_id)
 
-            # Drain any events the emitter enqueued between the sentinel
-            # being put and the task being cancelled. These are cost
-            # ticks — not critical — but missing them can make the
-            # final `cost` event stale by up to the emitter interval.
-            while True:
-                try:
-                    leftover = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                if leftover is None:
-                    continue
-                yield self._sse(leftover)
+            if not worker_task.done():
+                # The stream ended before the worker did: stop it and wait, so
+                # the run id and the slot are freed only once it has stopped.
+                logger.warning("Run %s: stream ended before its worker; cancelling the worker", self.run_id)
+                cancel_event.set()
+                await asyncio.wait({worker_task})
+            await _stop_helper_task(relay_task, self.run_id)
+            if aborted and not worker_task.cancelled() and worker_task.exception() is not None:
+                logger.warning("Run %s: worker failed after its stream ended: %r",
+                               self.run_id, worker_task.exception())
 
             # A caller-supplied reservation is owned by the durable stream
             # adapter, which releases it only after packaging and the terminal
@@ -1874,6 +2640,19 @@ class SmartGenerationRunner:
             if self._reserved_cancel_event is None:
                 await self._runtime.active_runs.release(self.run_id, cancel_event)
 
+            # Drain any events the emitter enqueued between the sentinel
+            # being put and the task being cancelled. These are cost
+            # ticks — not critical — but missing them can make the
+            # final `cost` event stale by up to the emitter interval.
+            while not aborted:
+                try:
+                    leftover = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if leftover is None:
+                    continue
+                yield self._sse(leftover)
+
             # Terminal events are mutually exclusive: CANCELLED (or
             # TIMEOUT when the watchdog fired) is emitted ONLY when the
             # cancellation actually interrupted the run. A run cancelled
@@ -1881,7 +2660,7 @@ class SmartGenerationRunner:
             # to the normal `done` path below — emitting both signals
             # contradicted the documented contract (CANCELLED is
             # terminal) and confused clients.
-            if cancel_event.is_set() and (worker_exception is not None or not result_path):
+            if not aborted and cancel_event.is_set() and (worker_exception is not None or not result_path):
                 if watchdog_fired["value"]:
                     yield self._sse(ErrorEvent(
                         code="TIMEOUT",
@@ -2006,25 +2785,34 @@ class SmartGenerationRunner:
                 or stop_reason == "validation_required"
             )
 
-            # Blockers include unresolved requirement and verification issues,
-            # not only compile/startup failures.
+            # A run that raised after Phase 3 began skipped the settlement at its exit.
+            if (getattr(self, "_late_internal_error", None)
+                    and getattr(orchestrator, "phase3_started_at", None) is not None):
+                orchestrator._settle_open_setup()
+            # Blockers include requirements found missing, not only compile/startup
+            # failures; a check that reached no conclusion is not confirmed, not a blocker.
+            _final_issues = getattr(orchestrator, "_validation_issues", None) or []
             _unfixed_blockers = [
-                getattr(i, "message", str(i))
-                for i in (getattr(orchestrator, "_validation_issues", None) or [])
-                if is_completion_issue(i)
+                getattr(i, "message", str(i)) for i in _final_issues if is_completion_issue(i)
             ]
+            # (A dependency install left undone was rewritten at Phase 3 exit as checks that did not run.)
+            # A check the server has switched off is counted apart: the same on every run there.
+            _off_notes = sum(1 for i in _final_issues if is_configured_off(i))
+            _not_confirmed = sum(1 for i in _final_issues
+                                 if is_not_confirmed(i) and not is_configured_off(i)
+                                 and getattr(i, "message", i) not in assembly_warnings)
             # Assembly warnings count even if the orchestrator dropped them.
             _unfixed_blockers = list(dict.fromkeys(_unfixed_blockers + assembly_warnings))
+            _gaps = _verification_gaps(orchestrator)
 
             _late_err = getattr(self, "_late_internal_error", None)
             # Set only on a fix/modify run whose reported failure could not be
             # confirmed fixed (already a promoted blocker above); replaces the
             # generic incomplete wording.
             _fix_msg = getattr(orchestrator, "_fix_target_message", None)
-            # "Incomplete" means a known defect, not an unverified check:
-            # unverified findings stay in blockerCount but do not set the
-            # verdict. Assembly warnings carry the unverified prefix yet are a
-            # known loss (a diagram never reached the generator), so add them.
+            # "Incomplete" means a known defect that stops the app working.
+            # Assembly warnings carry the unverified prefix yet are a known
+            # loss (a diagram never reached the generator), so add them.
             _real_defects = unresolved_defects(_unfixed_blockers) + assembly_warnings
             incomplete = (
                 (not exited_cleanly)
@@ -2048,11 +2836,14 @@ class SmartGenerationRunner:
                     ))
                 else:
                     # Phase 2 finished cleanly, but Phase 3 left unfixed blockers.
+                    # A modify run names first a hard blocker its previous version did not have.
+                    _regressions = getattr(orchestrator, "_seed_regressions", None) or []
                     incomplete_reason_msg = (
                         f"The app was generated, but {len(_unfixed_blockers)} unresolved "
                         "implementation or verification issue(s) remain. "
-                        "The generated app is not verified complete. First: "
-                        + _unfixed_blockers[0][:160]
+                        "The generated app is not verified complete. "
+                        + (f"New since the previous version, a regression to confirm: {user_sentence(_regressions[0])}"
+                           if _regressions else f"First: {user_sentence(_unfixed_blockers[0])}")
                     )
                     yield self._sse(ErrorEvent(
                         code="INCOMPLETE",
@@ -2072,6 +2863,12 @@ class SmartGenerationRunner:
                     "max_turns": (
                         "The customization loop reached its step limit before "
                         "finishing every requested change."
+                    ),
+                    "output_limit": (
+                        "The customization loop stopped because the model's replies "
+                        "were cut off at its output limit too often"
+                        + (f" ({api_err})" if api_err else "")
+                        + " before all requested changes were applied."
                     ),
                     "stuck_edit_loop": (
                         "The customization loop stopped because repeated edits "
@@ -2122,6 +2919,26 @@ class SmartGenerationRunner:
                     message=_late_err + " You can run the generation again to continue.",
                 ))
 
+            self._trace_status = _run_status(exited_cleanly, stop_reason)
+            # Phase 3 records a handoff whose checklist it found closed as completed; the stop detail stays.
+            finished_early = getattr(orchestrator, "_phase2_stop_detail", "") == FINISH_NOW_DETAIL
+            self._facts.stop(
+                stop_reason="finished_early" if finished_early else stop_reason, cancelled=cancel_event.is_set(),
+                work_left=stop_reason == "validation_required", cap_breach=bool(_cap_breach),
+                timed_out=elapsed > effective_runtime_cap, incomplete=incomplete,
+                blocker_count=len(_unfixed_blockers), not_confirmed=_not_confirmed, cost=final_cost,
+                gaps=_gaps,
+            )
+            # A cancel can land after Phase 2 ended cleanly. It cut the run short only when Phase 3
+            # saw it and stopped; then the reason says so before anything Phase 3 left.
+            cancelled = self._facts.stopped_by == run_record.CANCELLED
+            cut_by_cancel = (cancelled and exited_cleanly
+                             and bool(getattr(orchestrator, "_phase3_interrupted", True)))
+            self._cancel_cut_work = cut_by_cancel or (cancelled and not exited_cleanly)
+            if cut_by_cancel:
+                incomplete = True
+                incomplete_reason_msg = " ".join(filter(None, (self._facts.stop_message, incomplete_reason_msg)))
+
             # ---- 10. Package the result and emit `done` ---------------
             try:
                 done_event, entry = await self._runtime.run_blocking(
@@ -2129,13 +2946,39 @@ class SmartGenerationRunner:
                 )
                 done_event.incomplete = incomplete
                 done_event.incompleteReason = incomplete_reason_msg
+                done_event.cancelled = cancelled
+                done_event.finishedEarly = self._facts.stopped_by == run_record.FINISHED_EARLY
+                # A whole class of checks that left no evidence: reported as its own
+                # state, never as incomplete (which is for a known defect).
+                # A class the server has switched off is reported apart (``checksOff``): it is
+                # the same on every run there, so it never makes a run read "not verified".
+                _run_gaps = run_record.run_gaps(_gaps)
+                unverified = bool(_run_gaps) and not incomplete
+                done_event.unverified = unverified
+                done_event.unverifiedReason = (run_record.not_verified_message(
+                    _run_gaps, updated=self._facts.mode == "modify") if unverified else None)
+                # A kind limit stays in checksOff too: the editor renders only checksOff so far.
+                done_event.checksOff = [kind for kind, _, off in _gaps if off]
+                done_event.notCheckable = run_record.not_checkable(_gaps)
+                done_event.outcome = self._facts.outcome
+                done_event.notConfirmedCount = _not_confirmed
+                done_event.unresolvedBlockerCount = len(_unfixed_blockers)
                 # Completed-with-blockers vs cut-short need different
                 # client framing: a run whose loop finished but left
                 # completion-blocking issues did NOT "stop early". Only set
                 # when the loop exited cleanly — a genuinely cut-short
-                # run keeps 0 so clients use their cut-short copy.
+                # run keeps 0 so clients use their cut-short copy. On a run
+                # that is not incomplete it keeps its legacy meaning for the
+                # released editors, "could not be verified": the blockers plus
+                # the findings not confirmed, and at least one per class of
+                # checks that never ran.
                 done_event.blockerCount = (
-                    len(_unfixed_blockers) if exited_cleanly else 0
+                    0 if not exited_cleanly or cut_by_cancel
+                    else len(_unfixed_blockers) if incomplete
+                    # A switched-off check's note counts here as it always has (no change for
+                    # released editors); ``checksOff`` lets new editors say it quietly.
+                    else len(_unfixed_blockers) + max(_not_confirmed + _off_notes,
+                                                      len(_run_gaps) if unverified else 0)
                 )
                 # Best-effort authorship split (generator vs. LLM) over the
                 # final tree — the headline telemetry metric. Never blocks the
@@ -2157,6 +3000,19 @@ class SmartGenerationRunner:
                     orchestrator, "_updated_project_export", None
                 )
                 await self._runtime.registry.put(self.run_id, entry)
+                self._facts.archive_written = is_plain_file(
+                    os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
+                    root=run_download_dir(entry.temp_dir))
+                self._packaged_workspace = entry.temp_dir
+                # Offered only once it is kept where every process serving the run can read it.
+                if entry.updated_project_export is not None and is_plain_file(
+                    os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME),
+                    root=run_download_dir(entry.temp_dir),
+                ):
+                    done_event.updatedModel = UpdatedModel(
+                        url=f"/besser_api/spec-driven/download/{self.run_id}/model",
+                        changes=_model_sync_changes(done_event.recipe or {}),
+                    )
                 yield self._sse(done_event)
             except _EmptyGenerationError as exc:
                 # Raised inside _package_result when the orchestrator
@@ -2193,6 +3049,17 @@ class SmartGenerationRunner:
         if self.temp_dir is None:
             raise RuntimeError("Runner has no temp_dir")
 
+        # What the app wrote while the agent test-ran it is not output. The
+        # orchestrator removes it before it writes the recipe; a run that
+        # ended without one still holds it, so remove it here as well.
+        runtime_files: dict = {}
+        remove_runtime_files = getattr(self._t_orchestrator, "remove_app_runtime_files", None)
+        if remove_runtime_files is not None:
+            try:
+                runtime_files = remove_runtime_files()
+            except Exception:
+                logger.exception("Removing the app's runtime files failed for run %s", self.run_id)
+
         # Every line that differs from the scaffold (or from the seed) was
         # written by the LLM; attribute it before the deterministic packaging
         # steps below change anything.
@@ -2208,7 +3075,9 @@ class SmartGenerationRunner:
         # deterministically before anything leaves the workspace — the same
         # tree feeds the download zip and the GitHub push.
         try:
-            frontend_repairs = ensure_frontend_scaffold(result_path)
+            frontend_repairs = ensure_frontend_scaffold(
+                result_path, app_name=self.request.project.name,
+                previous_app_name=getattr(self._t_orchestrator, "_seed_app_name", ""))
             if frontend_repairs:
                 logger.info(
                     "spec-driven run %s frontend scaffold repairs: %s",
@@ -2241,23 +3110,39 @@ class SmartGenerationRunner:
                 list(scrub.redacted_files),
             )
 
-        recipe = self._read_recipe(result_path)
+        # This run's own record when its orchestrator wrote one; else the file, which is the
+        # base run's when this run failed before writing its own.
+        saved = getattr(self._t_orchestrator, "saved_recipe", None)
+        if isinstance(saved, dict):
+            recipe, rewritable = copy.deepcopy(saved), True
+        else:
+            recipe, rewritable = self._read_recipe(result_path)
+            if rewritable:
+                # Its top-level fields are those of the run that wrote it, the last in its history.
+                history = recipe.get("history")
+                last = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
+                recipe.setdefault("record_run_id", last.get("run_id"))
         recipe["secret_findings"] = scrub.findings
+        # Where and what kind, never a value; the count above is kept for older readers.
+        recipe["secret_findings_detail"] = {
+            "count": scrub.findings, "removed_files": list(scrub.removed_files),
+            "redacted_files": list(scrub.redacted_files), "kinds": list(scrub.kinds),
+        }
+        recipe.update(runtime_files)
 
         # Agent Trace record (.agent-trace/<run id>.json): who wrote each line
         # of the delivered files. Built after the scrub, so a redacted line
         # is attributed to the redaction and the line numbers match the
-        # files that ship. Best-effort: never blocks the download.
-        ai_share = None
-        if attribution_ok:
-            ai_share = self._write_agent_trace(result_path, recipe)
-        if ai_share is None:
-            # No record: drop the state too, so a GitHub push or a modify
-            # seed never carries hashes taken before the scrub, or a state
-            # that misses someone's lines. The next run starts as "unknown".
-            agent_trace.discard_attribution(result_path)
+        # files that ship; written once the run section exists, which it keeps.
+        # Best-effort: never blocks the download.
+        trace_record = self._build_agent_trace(result_path, recipe) if attribution_ok else None
+        if trace_record is None and self._facts.attribution["status"] != "failed":
+            self._attribution_failed("building the Agent Trace record failed")
+        states: Optional[dict] = None
         try:
-            verification = build_verification_report(recipe)
+            states = verification_states(recipe, self.run_id if self.request.traceabilityEnabled else None,
+                                         gaps=self._facts.not_verified)
+            verification = _verification_report(states)
         except Exception:
             # Never block the download on the report. An empty report would
             # read as "nothing to verify", so say the report itself failed.
@@ -2266,13 +3151,50 @@ class SmartGenerationRunner:
                 kind="check", what="everything this run did",
                 why="the run's verification report could not be built",
             )], counts=VerificationCounts(notVerified=1))
+        usage = getattr(self._t_client, "usage", None)
+        if callable(getattr(usage, "summary", None)):
+            # This run's spend: a run that failed before writing its recipe leaves the seeded base's here.
+            recipe["usage"] = usage.summary()
+        recipe["run"] = run_record.run_section(
+            self._facts, self._t_orchestrator, provider=self.request.provider,
+            models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
+            request_chars=len(self.request.instructions), request=self.request.instructions,
+            diagrams=self._trace_diagrams, usage=usage,
+        )
+        recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
+        redact_recipe_models(recipe, self.request.provider)
+        ai_share = self._write_agent_trace(result_path, trace_record, recipe) if trace_record else None
+        if ai_share is None:
+            # No record: drop the state too, so a GitHub push or a modify
+            # seed never carries hashes taken before the scrub, or a state
+            # that misses someone's lines. The next run starts as "unknown".
+            agent_trace.discard_attribution(result_path)
+            recipe["run"]["lines"] = self._facts.lines = None
+            if self._facts.attribution["status"] != "failed":
+                self._attribution_failed("writing the Agent Trace record failed")
+            recipe["run"]["attribution"] = dict(self._facts.attribution)
+        else:
+            agent_trace.anchor_attribution(result_path, self.run_id)
         recipe["verification"] = verification.model_dump(mode="json")
+        # Without the report's states nothing is known closed: the seed's ledger stays as it was.
+        # An edit a cancel cut short checked nothing to the end, so it leaves both of its seed's ledgers as
+        # they were. A cancel that came after every check ran changes nothing here.
+        cancelled = self._seeded and self._cancel_cut_work
+        recipe["open_items"] = (open_items_ledger({**states, "blockers": _unlisted_blockers(recipe)},
+                                                  self._seed_open_items, self.run_id,
+                                                  recipe.get("dropped_tasks") or ())
+                                if states is not None and not cancelled else self._seed_open_items)
+        if cancelled and self._seed_requirements is not None:
+            recipe[CARRIED_REQUIREMENTS] = self._seed_requirements
         recipe["besser_version"] = get_besser_version()
+        # The in-memory recipe missed the scrub of the files above: redact it here, the
+        # last step before it is written, and keep the server's paths out of it.
+        recipe, recipe_redactions = self._redacted_record(recipe, result_path)
+        recipe["secret_findings_detail"]["recipe_redactions"] = recipe_redactions
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
-        if os.path.isfile(recipe_path):
+        if rewritable and is_plain_file(recipe_path, root=result_path):
             try:
-                with open(recipe_path, "w", encoding="utf-8") as handle:
-                    json.dump(recipe, handle, indent=2)
+                write_atomic_plain(recipe_path, json.dumps(recipe, indent=2), root=result_path)
             except OSError:
                 logger.debug("Could not persist secret finding count", exc_info=True)
 
@@ -2280,8 +3202,19 @@ class SmartGenerationRunner:
         # file, so a single-file run still downloads as that one file.
         provenance_path = write_generation_provenance(result_path, "spec_driven_agent", {
             "base_generator": recipe.get("generator_used"),
+            "base_generator_id": recipe["run"].get("generator_id"),
+            "generator_calls": "; ".join(
+                f"{call['generator_id']} {json.dumps(call['options'], sort_keys=True)}"
+                for call in recipe["run"].get("generators") or ()),
             "llm_model": recipe.get("llm_model"),
-        }, run_summary_markdown(recipe, verification, (self.request.resolved_api_key(),)))
+        }, run_summary_markdown(recipe, verification, (self.request.resolved_api_key(),),
+                                readme=os.path.isfile(os.path.join(result_path, "README.md"))))
+
+        # The run's trace (a fragment of the project trace), from what the run
+        # persisted; built after the scrub and the attribution, like the Agent
+        # Trace record, and only when the project records traces (opt-in).
+        # Best-effort: never blocks the download.
+        trace = self._write_trace_model(result_path) if self.request.traceabilityEnabled else None
 
         # Collect every user file. Skips internal artefacts
         # (.besser_recipe.json etc.) AND build-output directories —
@@ -2332,24 +3265,45 @@ class SmartGenerationRunner:
             )
         else:
             zip_name = f"besser_smart_{self.run_id}.zip"
-            zip_path = os.path.join(self.temp_dir, zip_name)
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            # Written straight to the download dir, outside the tree the run's shell can write.
+            download_dir = run_download_dir(self.temp_dir)
+            os.makedirs(download_dir, exist_ok=True)
+            zip_path = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
+            delivery = self._delivery_files(recipe)
+            with open_plain_write(zip_path, "wb", root=download_dir) as handle, \
+                    zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as zf:
                 for path in user_files:
                     arcname = os.path.relpath(path, result_path)
-                    zf.write(path, arcname)
-                zf.write(provenance_path, PROVENANCE_FILENAME)
+                    if arcname.replace(os.sep, "/") not in delivery:  # a seed's model files are stale
+                        _zip_plain_file(zf, path, arcname, result_path)
+                for arcname, content in delivery.items():
+                    zf.writestr(arcname, content)
+                _zip_plain_file(zf, provenance_path, PROVENANCE_FILENAME, result_path)
+                trace_model_path = os.path.join(result_path, TRACE_MODEL_FILENAME)
+                if trace is not None and is_plain_entry(trace_model_path):
+                    _zip_plain_file(zf, trace_model_path, TRACE_MODEL_FILENAME, result_path)
                 for path in trace_files:
-                    zf.write(path, os.path.relpath(path, result_path))
+                    _zip_plain_file(zf, path, os.path.relpath(path, result_path), result_path)
                 for name in CARRIED_RUN_FILES:
                     path = os.path.join(result_path, name)
-                    if os.path.isfile(path) and is_plain_entry(path):
-                        zf.write(path, name)
+                    if is_plain_entry(path) and os.path.isfile(path):
+                        _zip_plain_file(zf, path, name, result_path)
+            # Not in the ZIP (the user's download): kept beside it for a modify run seeded from it.
+            source = os.path.join(result_path, GITHUB_SOURCE_FILENAME)
+            try:
+                if is_plain_file(source, root=result_path):
+                    copy_plain_file(source, os.path.join(download_dir, GITHUB_SOURCE_FILENAME),
+                                    root=result_path, dst_root=download_dir)
+            except OSError as exc:
+                logger.warning("Run %s: the GitHub source record was not kept beside the download, so an "
+                               "edit seeded from the download loses its repository: %s", self.run_id, exc)
             entry = SmartRunEntry(
                 file_path=zip_path,
                 file_name=zip_name,
                 is_zip=True,
                 temp_dir=self.temp_dir,
                 created_at=time.time(),
+                packaged=True,
             )
 
         # Lightweight "what was generated" summary for the UI: file count and
@@ -2372,9 +3326,78 @@ class SmartGenerationRunner:
             tokensUsed=int(getattr(self, "_final_tokens", 0) or 0),
             verification=verification,
             aiShare=ai_share,
-            **run_changes(recipe),
+            trace=trace,
+            **run_changes(recipe, self._unchanged_files),
         )
         return event, entry
+
+    def _delivery_files(self, recipe: dict) -> dict[str, bytes]:
+        """What a hand push of the download needs to keep the run's record, by zip path: the model the
+        run built from, as a push writes it, a delivery marker and a commit message with the run's trailers."""
+        files: dict[str, bytes] = {}
+        try:
+            updated = getattr(self._t_orchestrator, "_updated_project_export", None)
+            project = updated if isinstance(updated, dict) else self.request.project.model_dump(mode="json")
+            files.update(repo_model.model_files({"project": project}))
+        except Exception:
+            logger.warning("Run %s: the download carries no model files", self.run_id, exc_info=True)
+        files[DELIVERY_FILE] = json.dumps({
+            "run_id": self.run_id, "delivered_as": "zip",
+            "packaged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "besser_version": get_besser_version(),
+        }, indent=2).encode("utf-8")
+        files[COMMIT_MESSAGE_FILE] = repo_model.with_origin(
+            run_record.RUN_COMMIT_MESSAGE, repo_model.ORIGIN_AGENT, run_record.commit_trailers(recipe, self.run_id),
+        ).encode("utf-8")
+        return files
+
+    def _write_trace_model(self, result_path: str) -> Optional[dict]:
+        """Build the run's trace, write it as ``TRACE_MODEL_FILENAME`` and return its JSON; None
+        (and no file, not even a seed's) when it cannot be built."""
+        path = os.path.join(result_path, TRACE_MODEL_FILENAME)
+        with contextlib.suppress(OSError):
+            os.remove(path)  # a seeded workspace holds the previous run's
+        try:
+            trace = build_run_trace_model(
+                result_path,
+                run_id=self.run_id,
+                models=self._trace_models(),
+                instructions=self.request.instructions,
+                provider=self.request.provider,
+                agent_version=get_besser_version(),
+                actor_name=getattr(self.request, "actorName", None),
+                status=self._trace_status,
+                excluded=_EXCLUDED_OUTPUT_DIRS,
+                max_stored_content_bytes=TRACE_MAX_STORED_CONTENT_BYTES,
+                max_total_content_bytes=TRACE_MAX_TOTAL_CONTENT_BYTES,
+            )
+            if trace is None:
+                return None
+            data, _findings = redact_data(trace_buml_to_json(trace), (self.request.resolved_api_key(),))
+            write_atomic_plain(path, json.dumps(data, ensure_ascii=False), root=result_path)
+            return data
+        except Exception:
+            logger.exception("The trace of run %s could not be built", self.run_id)
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            return None
+
+    def _trace_models(self) -> list[RunModel]:
+        """The models the run read, as its trace records them (a diagram without an id cannot be
+        referenced, so it is left out)."""
+        models = []
+        for read in self._trace_diagrams:
+            if not read.diagram_id:
+                logger.warning("Run %s read a %s diagram without an id; its trace leaves it out",
+                               self.run_id, read.kind)
+                continue
+            try:
+                model = input_model(read.model, read.diagram_id, read.title or None)
+            except Exception:  # a model the trace cannot walk is still recorded by its diagram
+                model = InputModel(ElementRef(read.diagram_id, type(read.model).__name__,
+                                              read.title or read.diagram_id))
+            models.append(RunModel(read.kind, model))
+        return models
 
     def _trace_model_id(self) -> Optional[str]:
         """``provider/model`` of the model that served the run (after any switch)."""
@@ -2388,16 +3411,22 @@ class SmartGenerationRunner:
             return True
         except Exception:
             logger.exception("Line attribution failed for run %s", self.run_id)
+            self._attribution_failed("attributing the run's lines failed")
             return False
 
-    def _write_agent_trace(self, result_path: str, recipe: dict) -> Optional[dict]:
-        """Write this run's Agent Trace record; returns the AI-written share."""
+    def _attribution_failed(self, reason: str) -> None:
+        """Record that the run ships no Agent Trace record, and why; the next run's lines start as unknown."""
+        self._facts.attribution = {**self._facts.attribution, "status": "failed", "reason": reason}
+
+    def _build_agent_trace(self, result_path: str, recipe: dict) -> Optional[tuple[dict, dict]]:
+        """This run's Agent Trace record and its AI-written share, or None when attribution failed."""
         try:
             state = agent_trace.reconcile_workspace(
                 result_path,
                 agent_trace.generator_contributor("secret_redaction", get_besser_version()),
                 _EXCLUDED_OUTPUT_DIRS,
             )
+            before = agent_trace.load_start_state(result_path)
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
@@ -2405,39 +3434,96 @@ class SmartGenerationRunner:
                 besser_version=get_besser_version(),
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
+                excluded=_EXCLUDED_OUTPUT_DIRS,
+                creators=agent_trace.creators_from_output_files(recipe.get("output_files")),
+                before=before,
             )
-            path = agent_trace.write_trace_record(result_path, record, self.run_id)
             share = agent_trace.ai_share(state, self.run_id)
-            share["tracePath"] = os.path.relpath(path, result_path).replace(os.sep, "/")
-            return share
+            self._unchanged_files = {rel for rel, (hashes, _) in state.files.items()
+                                     if rel in before.files and before.files[rel][0] == hashes}
+            by_kind = record["metadata"][agent_trace.METADATA_KEY]["lines"]
+            self._facts.lines = {"total": sum(by_kind.values()), **by_kind, "ai_this_run": share["aiLinesThisRun"]}
+            churn = record["metadata"][agent_trace.METADATA_KEY]["churn"]
+            # A binary or over-size file has no lines to diff: compare its bytes with the run's start.
+            self._facts.changed_files = (churn["files_added"] + churn["files_deleted"] + churn["files_modified"]
+                                         + agent_trace.unattributed_changes(result_path, before, state,
+                                                                            _EXCLUDED_OUTPUT_DIRS))
+            return record, share
         except Exception:
             logger.exception("Agent Trace record failed for run %s", self.run_id)
             return None
 
-    def _read_recipe(self, result_path: str) -> dict:
+    def _redacted_record(self, value: Any, result_path: str) -> tuple[Any, int]:
+        """``value`` as the run's records keep it: workspace paths relative, the user's key, the
+        server's tokens and token-shaped values redacted. Not the .env name heuristic, which would
+        rewrite request text such as ``PASSWORD_MIN_LENGTH=8``."""
+        return redact_data(_without_workspace_paths(value, (result_path, self.temp_dir)), self._secrets(),
+                           env_style=False)
+
+    def _write_agent_trace(self, result_path: str, built: tuple[dict, dict], recipe: dict) -> Optional[dict]:
+        """Write this run's Agent Trace record with its run section and usage, which only this
+        file keeps once a later run rewrites the recipe; returns the AI-written share."""
+        record, share = built
+        copied, _ = self._redacted_record({"run": recipe.get("run"), "usage": recipe.get("usage")}, result_path)
+        record["metadata"][agent_trace.METADATA_KEY].update(copied)
+        try:
+            path = agent_trace.write_trace_record(result_path, record, self.run_id)
+        except Exception:
+            logger.exception("Agent Trace record failed for run %s", self.run_id)
+            return None
+        share["tracePath"] = os.path.relpath(path, result_path).replace(os.sep, "/")
+        return share
+
+    def _read_recipe(self, result_path: str) -> tuple[dict, bool]:
+        """The recipe on disk, and whether packaging may rewrite it.
+
+        A file that cannot be read is kept as it is, so the record it holds is
+        never replaced by the packaging annotations alone.
+        """
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
-        if not os.path.isfile(recipe_path):
-            return {}
+        # Not a plain file (absent, or a link the model planted): never read through.
+        if not is_plain_file(recipe_path, root=result_path):
+            return {}, False
         try:
             size = os.path.getsize(recipe_path)
         except OSError:
-            return {}
-        if size > _MAX_RECIPE_BYTES:
+            return {}, False
+        if size > MAX_RECIPE_BYTES:
             logger.warning(
-                "Skipping .besser_recipe.json for run %s: size %d exceeds %d bytes",
-                self.run_id, size, _MAX_RECIPE_BYTES,
+                "Skipping .besser_recipe.json for run %s: size %d exceeds %d bytes; the file is kept unchanged",
+                self.run_id, size, MAX_RECIPE_BYTES,
             )
-            return {"warning": "recipe file exceeded size limit and was dropped"}
-        try:
-            with open(recipe_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-                if isinstance(data, dict):
-                    return data
-        except Exception:
-            logger.exception(
-                "Failed to read .besser_recipe.json for run %s", self.run_id
-            )
-        return {}
+            return {"warning": f"it is {size} bytes, over the {MAX_RECIPE_BYTES}-byte limit"}, False
+        data = read_run_json(recipe_path, MAX_RECIPE_BYTES)
+        if isinstance(data, dict):
+            return data, True
+        logger.warning("Ignoring unreadable .besser_recipe.json for run %s; the file is kept unchanged", self.run_id)
+        return {"warning": "it is not a JSON object"}, False
+
+    def _seed_source(self, base_entry: SmartRunEntry, base_dir: Optional[str]) -> dict:
+        """What the run was seeded from, for its run section; a GitHub import names its commit."""
+        imported = base_entry.file_name == GITHUB_SOURCE_FILENAME
+        source = read_run_json(os.path.join(self.temp_dir, GITHUB_SOURCE_FILENAME)) if imported else None
+        sha = source.get("commitSha") if isinstance(source, dict) else None
+        return {"kind": "github" if imported else "workspace" if base_dir is not None else "download",
+                "run_id": self._base_run_id,
+                "commit_sha": sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None}
+
+    def _seed_attribution(self) -> dict:
+        """Seed the line attribution, crediting what the commits since the base run's push changed
+        to their authors (a GitHub import lists them in the recipe), and say how it went."""
+        recipe = read_run_json(os.path.join(self.temp_dir, RECIPE_FILENAME))
+        recipe = recipe if isinstance(recipe, dict) else {}
+        status = agent_trace.seed_attribution_status(
+            self.temp_dir, _EXCLUDED_OUTPUT_DIRS, agent_trace.authors_from_commits(recipe.get(COMMITS_SINCE_RUN)))
+        base_run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}
+        base_attribution = base_run.get("attribution") if isinstance(base_run.get("attribution"), dict) else {}
+        if status["status"] == "reset_unknown" and base_attribution.get("status") == "failed":
+            base_id = base_run.get("run_id")
+            if not (isinstance(base_id, str) and re.fullmatch(r"[0-9a-f]{32}", base_id)):
+                base_id = None
+            status.update(reason="the base run's attribution failed", previous_state_run_id=base_id)
+        return status
 
     def _reset_temp_dir_after_failed_seed(self) -> None:
         """Wipe a partially-seeded temp dir and re-allocate a clean one.
@@ -2604,7 +3690,12 @@ class SmartGenerationRunner:
         try:
             done = self._t_done_payload
             if done is not None:
-                outcome = "incomplete" if done.get("incomplete") else "success"
+                # "success" is a completed run only; the record's other finished outcomes are their own
+                # values. A cancel is stored as cancelled (run_manager), so it is recorded as one too.
+                outcome = ("cancelled" if done.get("cancelled")
+                           else "incomplete" if done.get("incomplete")
+                           else done.get("outcome") if done.get("outcome") in run_record.FINISHED_UNCLEAN
+                           else "success")
             elif self._t_last_error_code:
                 outcome = f"failed:{self._t_last_error_code}"
             elif self._t_stream_aborted:
@@ -2662,16 +3753,14 @@ class SmartGenerationRunner:
 
             turns = 0
             blockers_remaining: Optional[int] = None
+            not_confirmed: Optional[int] = None
             if orchestrator is not None:
                 turns = int(getattr(orchestrator, "total_turns", 0) or 0)
                 try:
-                    blockers_remaining = sum(
-                        1
-                        for issue in (
-                            getattr(orchestrator, "_validation_issues", None) or []
-                        )
-                        if getattr(issue, "severity", None) == "blocker"
-                    )
+                    issues = getattr(orchestrator, "_validation_issues", None) or []
+                    blockers_remaining = sum(1 for issue in issues if is_completion_issue(issue))
+                    not_confirmed = sum(1 for issue in issues
+                                        if is_not_confirmed(issue) and not is_configured_off(issue))
                 except Exception:
                     blockers_remaining = None
 
@@ -2708,6 +3797,10 @@ class SmartGenerationRunner:
                 "files_produced": int((done or {}).get("fileCount") or 0),
                 "blockers_found": self._t_blockers_found,
                 "blockers_remaining": blockers_remaining,
+                "not_confirmed": not_confirmed,
+                "not_verified": bool((done or {}).get("unverified")),
+                "checks_off": list((done or {}).get("checksOff") or []),
+                "not_checkable": (done or {}).get("notCheckable"),
                 "outcome": outcome,
                 "file_split": file_split,
             }
@@ -2724,6 +3817,22 @@ class SmartGenerationRunner:
             )
 
     def _cleanup_temp_dir(self) -> None:
+        """Delete this run's workspace after a failure, unless it can be resumed."""
+        if self._resume_run_id:
+            # The workspace is the interrupted attempt's: its files, checkpoint
+            # and download outlive a failed resume, so the user can retry with
+            # the right input. The 24 h temp cleanup removes it.
+            logger.warning("Run %s: resume failed; keeping its workspace for another resume", self.run_id)
+            self._drop_dependencies_of_kept_workspace()
+            return
+        from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
+
+        if self.temp_dir and os.path.isfile(os.path.join(self.temp_dir, CHECKPOINT_FILENAME)):
+            # A checkpoint makes the run resumable, and an abandoned run has
+            # already told its client so (``resumeAvailable``).
+            logger.warning("Run %s failed after a checkpoint; keeping its workspace for resume", self.run_id)
+            self._drop_dependencies_of_kept_workspace()
+            return
         if self.temp_dir and os.path.isdir(self.temp_dir):
             try:
                 _remove_run_dir(self.temp_dir)
@@ -2732,3 +3841,20 @@ class SmartGenerationRunner:
                     "Failed to clean up temp dir for run %s", self.run_id
                 )
         self.temp_dir = None
+
+    def _drop_dependencies_of_kept_workspace(self) -> None:
+        """Keep a failed run's files for a resume, but not what it installed and built.
+
+        Failed runs are not in the registry, so ``release_disk`` never reaches them
+        and the 24 h temp cleanup is all that would remove them; a resume installs
+        the dependencies again (``mark_dependencies_removed``).
+        """
+        from besser.spec_driven_agent.state.checkpoint import mark_dependencies_removed
+
+        if not (self.temp_dir and os.path.isdir(self.temp_dir)):
+            return
+        try:
+            drop_installed_dependencies(self.temp_dir)
+            mark_dependencies_removed(self.temp_dir)
+        except OSError:
+            logger.warning("Run %s: its installed dependencies could not be removed", self.run_id, exc_info=True)

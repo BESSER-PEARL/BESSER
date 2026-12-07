@@ -15,6 +15,8 @@ from typing import Optional
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -30,6 +32,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     API_VERSION,
     APP_HOST_KEY_HEADER,
     DEFAULT_CORS_ORIGINS,
+    EXPORT_WARNING_HEADER,
 )
 
 # Pre-load services.converters before config to avoid circular import:
@@ -72,6 +75,7 @@ from besser.utilities.web_modeling_editor.backend.routers import (
     telemetry_router,
     agent_simulator_router,
     app_host_router,
+    traceability_router,
 )
 
 # Per-app state, built in the lifespan (see dependencies.py)
@@ -80,9 +84,13 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.app_host i
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
+from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
+    semantic_check_slots,
+)
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     SpecDrivenRuntime,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import enable_run_log
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -211,9 +219,12 @@ def _validate_env_vars() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _validate_env_vars()
+    enable_run_log()
     # A broken BESSER_MODEL_CATALOG stops startup here rather than silently
     # dropping a provider from the key dialog.
     load_model_catalog()
+    from besser.generators.gui.tts import log_text2speech_environment
+    log_text2speech_environment(logger)
 
     # Run an immediate cleanup of stale temp files left from previous runs,
     # then schedule a background task that repeats every hour.
@@ -226,6 +237,7 @@ async def lifespan(app: FastAPI):
     app.state.kg_consistency_slots = consistency_check_slots()
     app.state.sdmx_import_slots = sdmx_import_slots()
     app.state.app_host_deploys = deploy_rate_limiter()
+    app.state.semantic_check_slots = semantic_check_slots()
     runtime = SpecDrivenRuntime.create(get_settings())
     app.state.spec_driven = runtime
     logger.info("Spec-driven runtime started (%d run slots)", get_settings().llm_max_concurrent_runs)
@@ -266,6 +278,7 @@ async def lifespan(app: FastAPI):
     logger.info("Spec-driven runtime stopped")
 
 
+
 # Initialize FastAPI application
 app = FastAPI(
     title="BESSER Backend API",
@@ -290,7 +303,7 @@ app.add_middleware(
     # that failed at the transport layer (see spec_driven_router).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
                    "Authorization", "Idempotency-Key", APP_HOST_KEY_HEADER],
-    expose_headers=["Content-Disposition", "X-BESSER-Run-Id"],
+    expose_headers=["Content-Disposition", "X-BESSER-Run-Id", EXPORT_WARNING_HEADER],
 )
 
 # Request logging middleware (outermost – added last so it wraps everything)
@@ -312,9 +325,24 @@ app.include_router(spec_driven_router.router)
 app.include_router(telemetry_router.router)
 app.include_router(agent_simulator_router.router)
 app.include_router(app_host_router.router)
+app.include_router(traceability_router.router)
 
 
 # Exception handlers
+# Pydantic's ``input`` (the whole body when a model validator fails, API keys
+# included) and ``ctx`` are dropped from a 422; ``type`` / ``loc`` / ``msg`` stay.
+_REDACTED_VALIDATION_ERROR_KEYS = frozenset({"input", "ctx"})
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(request, exc):
+    errors = [
+        {key: value for key, value in error.items() if key not in _REDACTED_VALIDATION_ERROR_KEYS}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+
 @app.exception_handler(ConversionError)
 async def conversion_error_handler(request, exc):
     return JSONResponse(status_code=400, content={"detail": str(exc)})

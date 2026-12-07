@@ -3,6 +3,7 @@ Utility functions for GUI diagram processing.
 """
 
 import logging
+from html.parser import HTMLParser
 import re
 from typing import Any, Dict, List, Optional
 
@@ -90,8 +91,9 @@ def clean_attribute_name(attr_text: str) -> str:
         Cleaned attribute name
     """
     text = re.sub(r'^[\+\-\#]\s*', '', attr_text)  # remove + - #
-    text = re.sub(r'\s*:\s*.*$', '', text)  # remove type annotation
-    return text.strip()
+    # Cut at the type annotation with str.partition: the regex it replaces was
+    # quadratic on a run of spaces with no ':' after it.
+    return text.partition(':')[0].strip()
 
 def clean_method_name(method_text: str) -> str:
     """
@@ -108,11 +110,11 @@ def clean_method_name(method_text: str) -> str:
 
     # Remove visibility prefix (+ - #)
     text = re.sub(r'^[\+\-\#]\s*', '', method_text)
-    # Remove parameters (everything from opening parenthesis onwards)
-    text = re.sub(r'\s*\(.*$', '', text)
-    # Remove type annotation if present before parameters were removed
-    text = re.sub(r'\s*:\s*.*$', '', text)
-    return text.strip()
+    # Remove parameters (everything from opening parenthesis onwards), then a
+    # type annotation. str.partition, not a regex: ``\s*\(.*$`` was quadratic
+    # on a run of spaces with no '(' after it.
+    text = text.partition('(')[0]
+    return text.partition(':')[0].strip()
 
 def get_element_by_id(class_model, element_id):
     """
@@ -165,6 +167,35 @@ def html_attributes(attributes: Any) -> Dict[str, Any]:
         return {}
     return {key: value for key, value in attributes.items() if key != "class"}
 
+class _PlainTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "br":
+            self.parts.append("\n")
+
+    handle_startendtag = handle_starttag
+
+
+def html_to_plain_text(content: str) -> str:
+    """The text an editor's HTML ``content`` shows: tags dropped, ``<br>`` as a newline, entities decoded.
+
+    GrapesJS keeps text as HTML (``Fish &amp; chips``, ``<strong>Hi</strong><br/>``); the generated app
+    renders ``content`` as a plain string, so markup and entities would be shown literally.
+    """
+    if "<" not in content and "&" not in content:
+        return content
+    parser = _PlainTextParser()
+    parser.feed(content)
+    parser.close()
+    return "".join(parser.parts)
+
+
 def extract_text_content(component: Dict[str, Any]) -> str:
     """
     Collect text content from a GrapesJS component (including nested text nodes).
@@ -184,11 +215,11 @@ def extract_text_content(component: Dict[str, Any]) -> str:
         return str(text).strip() if text else ""
 
     content = ""
-    # Direct content if present
-    if component.get("content"):
+    children = component.get("components", []) or []
+    # GrapesJS renders a component's own content only when it has no children (#821)
+    if component.get("content") and not children:
         content += str(component.get("content"))
     # Recursively extract from all nested children
-    children = component.get("components", []) or []
     for child in children:
         if not isinstance(child, dict):
             continue

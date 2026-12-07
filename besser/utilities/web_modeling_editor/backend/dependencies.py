@@ -49,6 +49,9 @@ def get_sdmx_import_slots(connection: HTTPConnection) -> threading.BoundedSemaph
 def get_app_host_deploys(request: Request) -> SlidingWindowRateLimiter:
     """The per-address limit on test-link deploys, on ``app.state.app_host_deploys``."""
     return request.app.state.app_host_deploys
+def get_semantic_check_slots(connection: HTTPConnection) -> threading.BoundedSemaphore:
+    """The cap on concurrent semantic checks, on ``app.state.semantic_check_slots``."""
+    return connection.app.state.semantic_check_slots
 
 
 SpecDrivenRuntimeDep = Annotated[SpecDrivenRuntime, Depends(get_spec_driven_runtime)]
@@ -57,6 +60,7 @@ AgentSimulatorDep = Annotated[AgentSimulatorState, Depends(get_agent_simulator)]
 KgConsistencySlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_kg_consistency_slots)]
 SdmxImportSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_sdmx_import_slots)]
 AppHostDeploysDep = Annotated[SlidingWindowRateLimiter, Depends(get_app_host_deploys)]
+SemanticCheckSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_semantic_check_slots)]
 
 # The process settings read once (``get_settings``); tests swap them through
 # ``app.dependency_overrides[get_settings]``. Fields read per call stay

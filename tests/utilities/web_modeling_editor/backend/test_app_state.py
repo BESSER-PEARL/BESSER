@@ -104,15 +104,18 @@ def test_two_apps_do_not_share_sign_in_simulator_or_import_state(quiet_lifespan,
                 pass
             while one.sdmx_import_slots.acquire(blocking=False):
                 pass
+            while one.semantic_check_slots.acquire(blocking=False):
+                pass
             session_id = one.agent_simulator.sessions.reserve("ip:1.2.3.4")
             return (
                 one, two,
                 two.kg_consistency_slots.acquire(blocking=False),
                 two.sdmx_import_slots.acquire(blocking=False),
+                two.semantic_check_slots.acquire(blocking=False),
                 two.agent_simulator.sessions.is_owner(session_id, "ip:1.2.3.4"),
             )
 
-    one, two, kg_free, sdmx_free, second_knows_session = asyncio.run(scenario())
+    one, two, kg_free, sdmx_free, semantic_free, second_knows_session = asyncio.run(scenario())
     try:
         assert one.github_sessions is not two.github_sessions
         assert one.agent_simulator is not two.agent_simulator
@@ -120,8 +123,33 @@ def test_two_apps_do_not_share_sign_in_simulator_or_import_state(quiet_lifespan,
         assert one.github_sessions.user_tokens._store_path == tmp_path / "user_tokens.enc"
         assert one.github_sessions.oauth_states._store_path == tmp_path / "oauth_states.enc"
         # Saturating or using the first app's state leaves the second's untouched.
-        assert kg_free and sdmx_free
+        assert kg_free and sdmx_free and semantic_free
         assert not second_knows_session
     finally:
         one.spec_driven.durable_runs.store.close()
         two.spec_driven.durable_runs.store.close()
+
+
+def test_finish_now_asks_only_the_live_run_and_the_config_advertises_it(quiet_lifespan):
+    app = _spec_driven_app()
+    run_id, other = "d" * 32, "e" * 32
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            runtime = app.state.spec_driven
+            cancel_event = await runtime.active_runs.reserve(run_id)
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+                finish = (await client.post(f"/besser_api/spec-driven/finish/{run_id}")).json()
+                missing = (await client.post(f"/besser_api/spec-driven/finish/{other}")).json()
+                features = (await client.get("/besser_api/spec-driven/config")).json()["features"]
+            asked = runtime.active_runs.finish_event(run_id).is_set()
+            await runtime.active_runs.release(run_id, cancel_event)
+            return finish, missing, features, asked, cancel_event.is_set(), runtime.active_runs.finish_event(run_id)
+
+    finish, missing, features, asked, cancelled, after_release = asyncio.run(scenario())
+    assert finish == {"status": "finishing", "runId": run_id} and asked
+    assert not cancelled, "finish now is not a cancel"
+    assert missing == {"status": "not_found", "runId": other}
+    assert features["finish_now_enabled"] is True
+    assert after_release is None

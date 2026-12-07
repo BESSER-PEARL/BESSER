@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+import types
 from typing import Callable, Optional
 
 import pytest
@@ -15,6 +16,9 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
+from besser.spec_driven_agent.execution.deadline import Deadline
+from besser.spec_driven_agent.execution.sandbox import sandbox_home
+from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     SmartGenerationRunner,
 )
@@ -189,8 +193,7 @@ def clear_registry_and_orchestrators():
 async def _clear_registry():
     async with current_runtime().registry._lock:
         for entry in list(current_runtime().registry._entries.values()):
-            import shutil
-            shutil.rmtree(entry.temp_dir, ignore_errors=True)
+            runner_module._remove_run_dir(entry.temp_dir)  # and the download dir beside it
         current_runtime().registry._entries.clear()
 
 
@@ -477,6 +480,115 @@ class TestMultiFileZip:
         assert done.recipe["secret_findings"] == 4
         assert token not in json.dumps(done.recipe)
 
+    def test_the_written_recipe_is_redacted_after_the_in_memory_copy_replaces_the_scrubbed_file(self, tmp_path):
+        """Packaging scrubbed the recipe on disk, then wrote the orchestrator's unscrubbed in-memory copy over
+        it (BESSER@5741caad5 runner.py:2791-2837): a key no pattern matches came back into the pushed recipe."""
+        key = "zq7NOPATTERNkey0123456789abcdef"
+        result_path = tmp_path / "result"
+        result_path.mkdir()
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        (result_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+        (result_path / ".besser_recipe.json").write_text(json.dumps({"instructions": key}), encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(api_key=key), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+        runner._t_orchestrator = types.SimpleNamespace(saved_recipe={
+            "instructions": f"use the key {key}",
+            "history": [{"run_id": "a" * 32, "instructions": f"use the key {key}"}],
+        })
+
+        done, _entry = runner._package_result(str(result_path))
+
+        written = (result_path / ".besser_recipe.json").read_text(encoding="utf-8")
+        assert key not in written
+        assert key not in json.dumps(done.recipe)
+        assert json.loads(written)["secret_findings_detail"]["recipe_redactions"] == 2
+
+    def test_secret_findings_name_the_files_and_kinds_never_the_values(self, tmp_path):
+        """quizapplication@989fde5 and @09cbcaa recipes say ``secret_findings: 1`` and nothing else, so a
+        reader cannot check what was redacted where."""
+        token = "sk-ant-REALSECRET0123456789abcdef"
+        result_path = tmp_path / "result"
+        result_path.mkdir()
+        (result_path / ".env").write_text(f"ANTHROPIC_API_KEY={token}\n", encoding="utf-8")
+        (result_path / "main.py").write_text(f'BROKEN_EXAMPLE = "{token}"\n', encoding="utf-8")
+        (result_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        done, _entry = runner._package_result(str(result_path))
+
+        detail = done.recipe["secret_findings_detail"]
+        assert detail["count"] == done.recipe["secret_findings"] == 2
+        assert detail["removed_files"] == [".env"]
+        assert detail["redacted_files"] == ["main.py"]
+        assert "env_file" in detail["kinds"] and "provider_token" in detail["kinds"]
+        assert token not in json.dumps(detail)
+
+    def test_the_run_section_lists_what_the_download_and_push_leave_out(self, tmp_path):
+        """pockindle@e9264fd shipped .ruff_cache/ and nothing in the repo said what a delivery leaves out."""
+        result_path = tmp_path / "result"
+        (result_path / "backend" / ".ruff_cache").mkdir(parents=True)
+        (result_path / "backend" / ".ruff_cache" / "CACHEDIR.TAG").write_text("x", encoding="utf-8")
+        (result_path / "backend" / "main.py").write_text("print(1)\n", encoding="utf-8")
+        (result_path / "backend" / "app.db").write_text("x", encoding="utf-8")
+        (result_path / "README.md").write_text("# app\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        done, entry = runner._package_result(str(result_path))
+
+        assert done.recipe["run"]["excluded_from_delivery"] == {
+            "paths": ["backend/.ruff_cache/", "backend/app.db"], "count": 2}
+        import zipfile
+        with zipfile.ZipFile(entry.file_path) as archive:
+            assert not any(".ruff_cache" in name for name in archive.namelist())
+
+    def test_the_download_carries_the_runs_model_and_what_a_hand_push_needs(self, tmp_path):
+        """quizapplication@989fde5 (a hand push "after downloading") holds a buml/diagrams.json unchanged since
+        57f1cea, and @8a840f4 lost the run trailers: the zip had no model, marker or commit message."""
+        result_path = tmp_path / "result"
+        (result_path / "buml").mkdir(parents=True)
+        (result_path / "buml" / "diagrams.json").write_text('{"stale": true}', encoding="utf-8")
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+
+        _done, entry = runner._package_result(str(result_path))
+
+        import zipfile
+        with zipfile.ZipFile(entry.file_path) as archive:
+            names = archive.namelist()
+            model = json.loads(archive.read("buml/diagrams.json"))
+            delivery = json.loads(archive.read(".besser/delivery.json"))
+            message = archive.read(".besser/COMMIT_MSG").decode("utf-8")
+            link = json.loads(archive.read(".besser/project.json"))
+        assert names.count("buml/diagrams.json") == 1
+        assert model["project"]["diagrams"]["ClassDiagram"][0]["id"] == "cd1"
+        assert "buml/domain_model.py" in names
+        assert link["diagrams"][0]["buml_source"] == "buml/domain_model.py"
+        assert delivery["run_id"] == runner.run_id and delivery["delivered_as"] == "zip"
+        assert f"BESSER-Run: {runner.run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
+
+    def test_the_recipe_names_files_relative_to_the_workspace_not_by_the_servers_path(self, tmp_path):
+        """The quiz recipe (quizapplication@b72825e) carried absolute server paths; a recipe names the run's
+        files relative to its workspace."""
+        result_path = tmp_path / "result"
+        result_path.mkdir()
+        (result_path / "main.py").write_text("print(1)\n", encoding="utf-8")
+        (result_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+        (result_path / ".besser_recipe.json").write_text("{}", encoding="utf-8")
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        runner.temp_dir = str(tmp_path)
+        runner._t_orchestrator = types.SimpleNamespace(saved_recipe={
+            "tool_calls": [{"tool": "run_command", "input": {"command": f"cd {result_path}/backend && pytest"}}],
+        })
+
+        done, _entry = runner._package_result(str(result_path))
+
+        written = (result_path / ".besser_recipe.json").read_text(encoding="utf-8")
+        assert str(tmp_path) not in written and os.path.realpath(tmp_path) not in written
+        assert done.recipe["tool_calls"][0]["input"]["command"] == "cd backend && pytest"
+
 
 class TestEmptyOutput:
     def test_no_output_files_yields_internal_error(self, monkeypatch):
@@ -497,6 +609,98 @@ class TestEmptyOutput:
         assert not any(p["event"] == "done" for p in parsed)
         # Temp dir should be cleaned up
         assert runner.temp_dir is None or not os.path.isdir(runner.temp_dir)
+
+
+class _InstallingOrchestrator(_FakeOrchestrator):
+    """Leaves what Phase 3 installs and builds: dependencies, build output and the sandbox $HOME's caches."""
+
+    resumable = False
+
+    def run(self, instructions: str) -> str:
+        out = super().run(instructions)
+        for folder in (("frontend", "node_modules", "react"), ("backend", ".venv", "lib"),
+                       ("frontend", "dist", "assets"), ("crate", "target", "debug"), ("site", ".next", "cache")):
+            os.makedirs(os.path.join(out, *folder))
+        os.makedirs(os.path.join(sandbox_home(self.workspace), ".npm"))
+        if type(self).resumable:
+            with open(os.path.join(self.workspace, CHECKPOINT_FILENAME), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+        return out
+
+
+_INSTALLED = (("frontend", "node_modules"), ("backend", ".venv"), ("frontend", "dist"), ("crate", "target"),
+              ("site", ".next"))
+
+
+class TestInstalledDependencies:
+    def _run(self, monkeypatch, resumable=False):
+        monkeypatch.setattr(runner_module, "LLMOrchestrator", _InstallingOrchestrator)
+        monkeypatch.setattr(_InstallingOrchestrator, "resumable", resumable)
+        monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        monkeypatch.setattr(_InstallingOrchestrator, "workspace", property(lambda self: runner.temp_dir),
+                            raising=False)
+        frames = asyncio.run(_collect_frames(runner))
+        assert _parse_frame(frames[-1])["event"] == "done"
+        return runner, _LAST_ORCHESTRATORS[-1].output_dir
+
+    def test_a_packaged_run_drops_what_it_installed_and_built_once_released(self, monkeypatch):
+        """Hundreds of MB per run that nothing reads once the download exists."""
+        runner, out = self._run(monkeypatch)
+        # Still there while the run holds its slot: the stream does not wait on a large delete.
+        assert os.path.isdir(os.path.join(out, "frontend", "node_modules"))
+
+        asyncio.run(runner.release_disk())
+
+        assert os.path.isfile(os.path.join(out, "main.py"))
+        assert os.path.isfile(os.path.join(out, ".besser_recipe.json"))
+        for folder in _INSTALLED:
+            assert not os.path.exists(os.path.join(out, *folder)), folder
+        assert not os.path.exists(sandbox_home(runner.temp_dir))
+        entry = asyncio.run(current_runtime().registry.get(runner.run_id))
+        assert entry is not None and os.path.isfile(entry.file_path)
+
+    def test_a_resumable_run_drops_them_too_and_says_so_for_a_resume(self, monkeypatch):
+        """Nothing in the editor resumes a packaged run; its checkpoint records the removal."""
+        from besser.spec_driven_agent.state.checkpoint import load_checkpoint
+
+        runner, out = self._run(monkeypatch, resumable=True)
+        with open(os.path.join(runner.temp_dir, CHECKPOINT_FILENAME), "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 1, "instructions": "x", "phase": "phase2"}, fh)
+
+        asyncio.run(runner.release_disk())
+
+        for folder in _INSTALLED:
+            assert not os.path.exists(os.path.join(out, *folder)), folder
+        assert not os.path.exists(sandbox_home(runner.temp_dir))
+        assert load_checkpoint(runner.temp_dir).dependencies_removed is True
+
+    @pytest.mark.parametrize("resume", [False, True])
+    def test_a_failed_run_kept_for_resume_drops_them_too(self, tmp_path, resume):
+        """A failed run is not in the registry, so release_disk never reaches it: only the
+        24 h temp cleanup would have removed what it installed."""
+        from besser.spec_driven_agent.state.checkpoint import load_checkpoint
+
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+        workspace = tmp_path / "besser_llm_run"
+        for folder in _INSTALLED:
+            (workspace / "out" / os.path.join(*folder)).mkdir(parents=True)
+        (workspace / "out" / "main.py").write_text("print('app')\n", encoding="utf-8")
+        os.makedirs(os.path.join(sandbox_home(str(workspace)), ".npm"))
+        (workspace / CHECKPOINT_FILENAME).write_text(
+            json.dumps({"schema_version": 1, "instructions": "x", "phase": "phase2"}), encoding="utf-8")
+        runner.temp_dir = str(workspace)
+        if resume:
+            runner._resume_run_id = "an-interrupted-run"
+
+        runner._cleanup_temp_dir()
+
+        assert runner.temp_dir == str(workspace)
+        assert (workspace / "out" / "main.py").is_file()
+        for folder in _INSTALLED:
+            assert not (workspace / "out" / os.path.join(*folder)).exists(), folder
+        assert not os.path.exists(sandbox_home(str(workspace)))
+        assert load_checkpoint(str(workspace)).dependencies_removed is True
 
 
 class TestRegistrySweep:
@@ -586,7 +790,43 @@ class TestRegistrySweep:
                 # max(0, negative) == 0, so the entry is treated as age 0
                 assert age == 0.0
             finally:
-                import shutil as _sh
-                _sh.rmtree(tmp, ignore_errors=True)
+                runner_module._remove_run_dir(tmp)
 
         asyncio.run(_test())
+
+
+class _BlockedOrchestrator(_FakeOrchestrator):
+    """Inside a call that only a cancel pushed to the run's deadline ends."""
+
+    started = threading.Event()
+    stopped_by_cancel: Optional[bool] = None
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.deadline = Deadline(lambda: None)
+
+    def run(self, instructions: str) -> str:
+        type(self).started.set()
+        type(self).stopped_by_cancel = self.deadline.wait(30)
+        return super().run(instructions)
+
+
+class TestCancelReachesTheWorker:
+    def test_a_cancel_stops_the_call_in_flight_not_the_next_turn(self, monkeypatch):
+        monkeypatch.setattr(runner_module, "LLMOrchestrator", _BlockedOrchestrator)
+        monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+        _BlockedOrchestrator.started.clear()
+        runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+
+        async def scenario() -> float:
+            frames = asyncio.create_task(_collect_frames(runner))
+            assert await asyncio.to_thread(_BlockedOrchestrator.started.wait, 10)
+            asked = time.monotonic()
+            assert await current_runtime().active_runs.request_cancellation(runner.run_id)
+            await frames
+            return time.monotonic() - asked
+
+        elapsed = asyncio.run(scenario())
+
+        assert _BlockedOrchestrator.stopped_by_cancel is True
+        assert elapsed < 5, f"the cancel took {elapsed:.1f}s to reach the running call"

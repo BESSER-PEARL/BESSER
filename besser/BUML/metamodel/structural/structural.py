@@ -1,3 +1,4 @@
+import copy as _copy  # aliased: `from .structural import *` would re-export it
 from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,10 @@ if TYPE_CHECKING:
 
 # constant
 UNLIMITED_MAX_MULTIPLICITY = 9999
+
+# The editor names a class or enumeration literal "..." to mark that the diagram hides elements. The model
+# keeps it (the diagram round-trips); validation and generators ignore it (``DomainModel.without_placeholders``).
+PLACEHOLDER_NAME = "..."
 
 _last_timestamp = datetime.min
 _timestamp_lock = threading.Lock()
@@ -247,6 +252,12 @@ class NamedElement(Element):
         if keyword.iskeyword(name):
             logging.warning(f"'{name}' is a Python keyword. This may cause issues in generated code.")
         self.__name = name
+
+    @property
+    def is_placeholder(self) -> bool:
+        """bool: True when the element is named ``PLACEHOLDER_NAME`` (``"..."``), the editor's mark for
+        elements hidden from the diagram. Validation and generators ignore such elements."""
+        return self.__name == PLACEHOLDER_NAME
 
     @property
     def visibility(self) -> str:
@@ -2267,6 +2278,8 @@ class DomainModel(Model):
         """
         set[Type]: Set the set of types in the domain model, including primitive data types.
 
+        Several placeholder types (``PLACEHOLDER_NAME``) may coexist: each hides a different part of the diagram.
+
         Raises:
             ValueError: if there are two types with the same name.
             TypeError: if any element in types is not a Type instance.
@@ -2286,6 +2299,8 @@ class DomainModel(Model):
         duplicates = set()
 
         for type_ in types:
+            if type_.is_placeholder:
+                continue
             if type_.name in names_seen:
                 duplicates.add(type_.name)
             names_seen.add(type_.name)
@@ -2318,6 +2333,51 @@ class DomainModel(Model):
             raise ValueError(f"Type '{type_.name}' is not in the model")
         self.__types.discard(type_)
         self._update_elements()
+
+    def has_placeholders(self) -> bool:
+        """bool: True when the model has a class or an enumeration literal named ``PLACEHOLDER_NAME`` (``"..."``)."""
+        return any(cls.is_placeholder for cls in self.get_classes()) or any(
+            literal.is_placeholder for enum in self.get_enumerations() for literal in enum.literals)
+
+    def without_placeholders(self, copies: dict = None) -> "DomainModel":
+        """The model as validation and generators see it: without the classes and enumeration literals named
+        ``PLACEHOLDER_NAME`` (``"..."``), the editor's mark for elements hidden from the diagram.
+
+        The generalizations and associations of a removed class go with it, and so does an association class
+        built on such an association. An enumeration keeps its other literals.
+
+        Args:
+            copies: The ``memo`` of ``copy.deepcopy``, filled with the original -> copy mapping. Pass the same
+                dict to ``copy.deepcopy`` of another model that refers to this model's elements (a GUI model)
+                to get it referring to the copies.
+
+        Returns:
+            DomainModel: ``self`` when the model has no placeholder; otherwise a pruned deep copy. The model
+            itself is never modified.
+        """
+        if not self.has_placeholders():
+            return self
+        pruned = _copy.deepcopy(self, copies)
+        removed_classes = {cls for cls in pruned.get_classes() if cls.is_placeholder}
+        removed_associations = set()
+        while True:  # an association class goes with its association, and associations with their ends
+            removed_associations |= {a for a in pruned.associations if any(end.type in removed_classes for end in a.ends)}
+            removed_associations |= {c.association for c in removed_classes if isinstance(c, AssociationClass)}
+            more_classes = {c for c in pruned.get_classes() if isinstance(c, AssociationClass)
+                            and c.association in removed_associations} - removed_classes
+            if not more_classes:
+                break
+            removed_classes |= more_classes
+        for generalization in [g for g in pruned.generalizations
+                               if g.general in removed_classes or g.specific in removed_classes]:
+            pruned.remove_generalization(generalization)
+        for association in removed_associations:
+            pruned.remove_association(association)
+        for cls in removed_classes:
+            pruned.remove_type(cls)
+        for enum in pruned.get_enumerations():
+            enum.literals = {literal for literal in enum.literals if not literal.is_placeholder}
+        return pruned
 
     @property
     def associations(self) -> set[Association]:
@@ -2569,6 +2629,10 @@ class DomainModel(Model):
         Returns:
             dict: Validation result with success flag, errors, and warnings.
         """
+        pruned = self.without_placeholders()
+        if pruned is not self:  # "..." classes and literals are hidden elements: not validated
+            return pruned.validate(raise_exception)
+
         errors: list[str] = []
         warnings: list[str] = []
 
@@ -2802,8 +2866,11 @@ class DomainModel(Model):
 
         Code generators call this before rendering: the name setter accepts
         quotes, ``;`` and newlines, and a name written verbatim into generated
-        Python would otherwise become code.
+        Python would otherwise become code. Placeholders (``"..."``) are not emitted, so they are not checked.
         """
+        pruned = self.without_placeholders()
+        if pruned is not self:
+            return pruned.invalid_identifier_names()
         return [
             f"{label} is not a valid identifier: generated code uses the name as written, "
             f"so it will not parse. Use letters, digits and '_' only, not starting with a digit."
@@ -2834,23 +2901,33 @@ class DomainModel(Model):
         """Warn about a class reaching an attribute and an association end of the same name.
 
         Generated code gives both the same member name. The Java generator's
-        class does not compile; the SQLAlchemy generator still emits a module
-        that loads, but the relationship replaces the attribute's mapping, so
-        the column is no longer read or written. A warning, since generation
-        itself succeeds. A name inherited on both sides is reported once, on
-        the class that declares one of them.
+        class does not compile. The SQLAlchemy, Pydantic and FastAPI backend
+        generators keep one of the two: the association end, or the attribute
+        when the end is not navigable from the class. They do not handle an
+        attribute inherited from a parent that does not reach the end. A
+        warning, since generation itself succeeds. A name inherited on both
+        sides is reported once, on the class that declares one of them.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             own_names = {attr.name for attr in cls.attributes} | {end.name for end in cls.association_ends()}
-            attr_names = {attr.name for attr in cls.all_attributes()}
-            end_names = {end.name for end in cls.all_association_ends()}
-            for name in sorted((attr_names & end_names) & own_names):
+            attributes = {attr.name: attr for attr in cls.all_attributes()}
+            ends = {end.name: end for end in cls.all_association_ends()}
+            for name in sorted((attributes.keys() & ends.keys()) & own_names):
+                if not ends[name].is_navigable:
+                    outcome = ("the SQLAlchemy, Pydantic and FastAPI backend generators keep the attribute, "
+                               "since the association end is not navigable from this class")
+                elif name in {end.name for end in attributes[name].owner.all_association_ends()}:
+                    outcome = ("the SQLAlchemy, Pydantic and FastAPI backend generators keep the association "
+                               "end and leave the attribute out")
+                else:
+                    outcome = (f"the attribute comes from a parent class, where it stays, so in the SQLAlchemy "
+                               f"model of '{cls.name}' the relationship hides the attribute's column and the "
+                               f"generated backend cannot create a '{cls.name}'")
                 warnings.append(
                     f"Attribute and association end share a name: class '{cls.name}' has an attribute and an "
                     f"association end both named '{name}'. Generated code gives a class one member per name: "
-                    f"the Java class does not compile, and in the SQLAlchemy model the relationship hides the "
-                    f"attribute's column. Rename one; if the attribute stores the related object, delete it and "
-                    f"keep the association."
+                    f"the Java class does not compile, and {outcome}. Rename one; if the "
+                    f"attribute stores the related object, delete it and keep the association."
                 )
 
     def _validate_python_keyword_names(self, warnings: list[str]):

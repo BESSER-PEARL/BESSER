@@ -1,0 +1,430 @@
+"""The API workflows a run verified travel with the app, and a modify run replays them.
+
+Before: a modify run started with no workflow, and the recipe, once over its size budget,
+kept a workflow's method and path only. Now ``.besser_api_workflows.json`` keeps each
+definition whole within its own bound, and a workflow that passed on the previous version
+and fails on the delivered tree is a regression to confirm, never a blocker.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+
+from besser.BUML.metamodel.structural import Class, DomainModel, PrimitiveDataType, Property
+from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator, ValidationIssue
+from besser.spec_driven_agent.state import api_workflows
+from besser.spec_driven_agent.state.api_workflows import WORKFLOWS_FILENAME, load_workflows, save_workflows
+from besser.spec_driven_agent.validation import api_probe
+from besser.spec_driven_agent.validation.issues import OPEN_SINCE_PREVIOUS, is_completion_issue, is_not_confirmed
+
+
+class _Usage:
+    estimated_cost = 0.0
+
+    def summary(self) -> dict:
+        return {"api_calls": 0, "cost_usd": 0.0}
+
+
+class _Client:
+    model = "test-model"
+    usage = _Usage()
+    max_tokens = 4096
+
+    def chat(self, **kwargs):
+        raise AssertionError("no LLM call expected")
+
+
+def _orch(tmp_path) -> LLMOrchestrator:
+    cls = Class(name="Book")
+    cls.attributes = {Property(name="title", type=PrimitiveDataType("str"), is_id=True)}
+    return LLMOrchestrator(
+        llm_client=_Client(), domain_model=DomainModel(name="Library", types={cls}), output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+    )
+
+
+def _requests(title="Dune"):
+    return [{"method": "POST", "path": "/book/", "json": {"title": title, "pages": 412}, "expected_status": 201},
+            {"method": "GET", "path": "/book/{{0.id}}/", "expected_fields": {"title": title}}]
+
+
+def _workflow(scenario_id, status="passed", title="Dune", backend=None):
+    return {"scenario_id": scenario_id, "scenario": {"requests": _requests(title), "backend": backend},
+            "status": status}
+
+
+def _record(scenario_id, title="Dune", revision="r1"):
+    """A ``test_api`` record as the run retains it."""
+    return {"scenario_id": scenario_id, "scenario": {"requests": _requests(title), "backend": None},
+            "revision": revision, "report": {"status": "passed", "boot": "ok", "responses": [
+                {"method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": title}}]}}
+
+
+def test_the_workflows_file_keeps_request_bodies_and_reads_back(tmp_path):
+    save_workflows(str(tmp_path), [_workflow("add-book"), _workflow("old", status="failed")])
+
+    assert load_workflows(str(tmp_path)) == [_workflow("add-book"), _workflow("old", status="failed")]
+
+
+def test_the_workflows_file_is_bounded_whole_workflow_by_whole_workflow(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_workflows, "MAX_WORKFLOWS_BYTES", 900)
+    big = _workflow("big", title="x" * 1000)
+
+    save_workflows(str(tmp_path), [_workflow("first"), big, _workflow("third")])
+
+    assert [w["scenario_id"] for w in load_workflows(str(tmp_path))] == ["first", "third"]
+
+
+@pytest.mark.parametrize("content", [
+    "not json", json.dumps({"workflows": [{"scenario_id": "x", "scenario": {"requests": "rm -rf"}}]}),
+    json.dumps({"workflows": [_workflow("a")]}) + " " * (api_workflows.MAX_WORKFLOWS_BYTES + 1),
+], ids=["not-json", "invalid-definition", "oversized"])
+def test_a_planted_or_oversized_workflows_file_is_not_read(tmp_path, content):
+    (tmp_path / WORKFLOWS_FILENAME).write_text(content, encoding="utf-8")
+
+    assert load_workflows(str(tmp_path)) == []
+
+
+def test_a_recipe_over_its_budget_still_leaves_the_workflow_bodies(tmp_path):
+    """Before: the size cuts left {'method': 'POST', 'path': '/book/'} and nothing to replay."""
+    orch = _orch(tmp_path)
+    orch._api_scenarios = {"named:add-book": _record("add-book", revision=orch._workspace_revision())}
+    # Kept by the first cut (a path), so the recipe is still over its budget at the second.
+    orch.tool_calls_log = [{"tool": "read_file", "input": {"path": f"{'d/' * 150}f{i}.py"}, "success": True}
+                           for i in range(600)]
+
+    orch._save_recipe("add books", elapsed=1.0)
+
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert recipe["recipe_shortened"]["api_bodies_cut"] > 0
+    assert "json" not in recipe["api_scenarios"][0]["scenario"]["requests"][0]
+    [kept] = load_workflows(str(tmp_path))
+    assert kept["scenario"]["requests"][0]["json"] == {"title": "Dune", "pages": 412}
+    assert kept["status"] == "passed"
+
+
+def _replayed(monkeypatch, report):
+    calls = []
+
+    def probe(output_dir, requests, backend=None):
+        calls.append(requests)
+        return report
+
+    monkeypatch.setattr(api_probe, "probe_api_scenario", probe)
+    return calls
+
+
+_FAILED = {"status": "failed", "boot": "ok", "assertion_failures": [
+    {"request": 1, "field": "title", "expected": "Dune", "actual": None}], "responses": []}
+
+
+def test_a_workflow_the_change_broke_is_a_regression_to_confirm_not_a_blocker(tmp_path, monkeypatch):
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book"), _workflow("never-passed", status="failed")]
+    calls = _replayed(monkeypatch, _FAILED)
+
+    orch._modify_end_checks()
+
+    assert calls == [_requests()]
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book passed on the previous version "
+                                    "and fails now: ")
+    assert not is_completion_issue(issue) and is_not_confirmed(issue)
+    assert orch._seed_regressions == []
+    assert orch._api_workflows_to_keep() == []
+
+
+@pytest.mark.parametrize("report", [{"status": "passed", "boot": "ok", "responses": []},
+                                    {"status": "error", "boot": "timeout", "responses": []},
+                                    {"status": "error", "boot": "not_started",
+                                     "error": "Select exactly one generated FastAPI backend"}])
+def test_a_workflow_that_passes_or_could_not_run_is_kept_for_the_next_run(tmp_path, monkeypatch, report):
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    _replayed(monkeypatch, report)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == []
+    assert orch._api_workflows_to_keep() == [_workflow("add-book")]
+
+
+def test_a_replayed_workflow_that_passes_confirms_the_requirements_it_checks(tmp_path, monkeypatch):
+    """Before: a modify run downgraded to unverified the requirements the previous version's
+    workflows confirmed, though they were replayed on the delivered tree and passed."""
+    router = tmp_path / "backend" / "routers" / "book.py"
+    router.parent.mkdir(parents=True)
+    router.write_text("from fastapi import APIRouter, HTTPException\nrouter = APIRouter(prefix='/book')\n\n\n"
+                      "@router.post('/')\ndef create_book(book: dict):\n    if not book.get('title'):\n"
+                      "        raise HTTPException(status_code=400, detail='a book needs a title')\n"
+                      "    return book\n", encoding="utf-8")
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    orch._requirement_verdicts = [{
+        "id": 1, "text": "A book needs a title", "kind": "rule", "status": "implemented", "note": "",
+        "evidence": [{"path": "backend/routers/book.py", "line": "if not book.get('title'):"}]}]
+    _replayed(monkeypatch, {"status": "passed", "boot": "ok", "responses": [
+        {"index": 0, "method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": "Dune"}}]})
+
+    assert orch._checks_that_ran()["exercised"] == set()
+    orch._modify_end_checks()
+
+    assert orch._checks_that_ran()["exercised"] == {("POST", "/book/")}
+    orch._save_recipe("rename a field", elapsed=1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert recipe["requirements"][0]["verification"] == "verified"
+
+
+_STARTUP = "application startup: backend: ImportError: cannot import name 'Book'"
+
+
+@pytest.mark.parametrize("startup", [ValidationIssue("blocker", _STARTUP),
+                                     ValidationIssue("warning", OPEN_SINCE_PREVIOUS + _STARTUP)],
+                         ids=["new", "open-since-previous"])
+def test_a_workflow_is_not_replayed_on_a_tree_whose_backend_does_not_start(tmp_path, monkeypatch, startup):
+    """Before: each replay booted again and repeated the startup failure as its own regression;
+    and a startup failure the previous version already had, once labelled, did not stop it."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    orch._validation_issues = [startup]
+    calls = _replayed(monkeypatch, {"status": "error", "boot": "failed", "error": "ImportError", "responses": []})
+
+    orch._modify_end_checks()
+
+    assert calls == [] and orch._validation_issues == [startup]
+    assert orch._api_workflows_to_keep() == [_workflow("add-book")]
+
+
+@pytest.mark.parametrize("present", [True, False], ids=["backend-present", "backend-removed"])
+def test_a_workflow_whose_backend_folder_is_gone_is_dropped(tmp_path, monkeypatch, caplog, present):
+    """Before: the probe found no such service, so the workflow counted as not run and was carried forever."""
+    if present:
+        (tmp_path / "services" / "api").mkdir(parents=True)
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book", backend="services/api")]
+    calls = _replayed(monkeypatch, {"status": "passed", "boot": "ok", "responses": []})
+
+    with caplog.at_level(logging.INFO):
+        orch._modify_end_checks()
+
+    assert orch._validation_issues == []
+    if present:
+        assert len(calls) == 1 and orch._api_workflows_to_keep() == [_workflow("add-book", backend="services/api")]
+    else:
+        assert calls == [] and orch._api_workflows_to_keep() == []
+        assert "add-book" in caplog.text and "services/api" in caplog.text
+
+
+def test_a_pass_on_an_earlier_tree_is_saved_without_the_passed_claim(tmp_path):
+    """Before: the last report's status was saved whatever tree it ran on, and the next run replayed it."""
+    orch = _orch(tmp_path)
+    current = orch._workspace_revision()
+    orch._api_scenarios = {"named:add-book": _record("add-book", revision=current),
+                           "named:old": _record("old", revision="an-earlier-tree")}
+
+    assert [(w["scenario_id"], w["status"]) for w in orch._api_workflows_to_keep()] == [
+        ("add-book", "passed"), ("old", None)]
+
+
+def test_a_workflow_saved_without_a_status_is_carried_and_not_replayed(tmp_path, monkeypatch):
+    """Before: it was skipped and so left out of the next file, gone after one run."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("old", status=None)]
+    calls = _replayed(monkeypatch, _FAILED)
+
+    orch._modify_end_checks()
+
+    assert calls == [] and orch._validation_issues == []
+    assert orch._api_workflows_to_keep() == [_workflow("old", status=None)]
+
+
+def test_a_workflow_this_run_kept_under_the_same_id_is_not_replayed(tmp_path, monkeypatch):
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    orch._api_scenarios = {"named:add-book": _record("add-book", title="Emma")}
+    calls = _replayed(monkeypatch, _FAILED)
+
+    orch._modify_end_checks()
+
+    assert calls == [] and orch._validation_issues == []
+    assert [w["scenario"]["requests"][0]["json"]["title"] for w in orch._api_workflows_to_keep()] == ["Emma"]
+
+
+def test_a_modify_run_replays_the_seeds_workflows_on_the_delivered_tree(tmp_path, monkeypatch):
+    save_workflows(str(tmp_path), [_workflow("add-book")])
+    orch = _orch(tmp_path)
+    for name, stub in {"_validate_phase1_output": lambda: [], "_run_phase2": lambda instr, extra_issues=None: None,
+                       "_create_snapshot": lambda: None, "_remove_snapshot": lambda: None,
+                       "_run_phase3_validation": lambda: None}.items():
+        monkeypatch.setattr(orch, name, stub)
+    _replayed(monkeypatch, _FAILED)
+
+    orch.modify("Rename the book title field")
+
+    assert any(i.message.startswith("regression to confirm: api scenario add-book") for i in orch._validation_issues)
+    # Not carried: the next run does not replay a workflow the change broke.
+    assert load_workflows(str(tmp_path)) == []
+
+
+_NOT_FOUND = {"status": "failed", "boot": "ok", "responses": [], "assertion_failures": [
+    {"index": 0, "message": "expected HTTP 2xx, got 404"}, {"index": 1, "message": "expected HTTP 2xx, got 422"}]}
+
+
+def _model_change(**kwargs):
+    from besser.spec_driven_agent.planning.model_change import ModelChange
+    return ModelChange("small", "attributes", 0.0, kwargs.get("removed", ()), (), kwargs.get("renamed", ()))
+
+
+@pytest.mark.parametrize("change", [
+    {"renamed": (("Book.pages", "Book.pageCount"),)}, {"removed": ("Book",)}], ids=["attribute-renamed", "class-removed"])
+def test_a_workflow_about_what_the_model_change_removed_or_renamed_is_retired_by_the_request(
+        tmp_path, monkeypatch, change):
+    """A request that removed or renamed a part of the app reported the workflows of that part as
+    regressions, although failing was what the request asked for."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._model_change = _model_change(**change)
+    orch._seed_workflows = [_workflow("add-book")]
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == [] and orch._api_workflows_to_keep() == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["scenario_id"] == "add-book" and retired["retired_by"] == "request"
+
+
+def _with_removed_router(tmp_path, replaced):
+    router = tmp_path / "backend" / "routers" / "book.py"
+    router.parent.mkdir(parents=True)
+    router.write_text("router = None\n", encoding="utf-8")
+    orch = _orch(tmp_path)
+    router.unlink()
+    orch._modify_mode = True
+    orch._previous_verdicts = [{"id": 4, "text": "Books can be managed", "status": "implemented",
+                                "evidence": [{"path": "backend/routers/book.py", "line": "router = None"}]}]
+    orch._replaced_ids = replaced
+    orch._seed_workflows = [_workflow("add-book")]
+    return orch
+
+
+def test_a_workflow_on_the_route_of_a_file_a_replaced_requirement_cited_is_retired(tmp_path, monkeypatch):
+    orch = _with_removed_router(tmp_path, {4})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == [] and orch._retired_api_scenarios[0]["retired_by"] == "request"
+
+
+@pytest.mark.parametrize("change", [None, {"removed": ("Author",)}], ids=["no-change", "another-class"])
+def test_a_workflow_whose_file_went_without_a_request_for_it_stays_a_regression(tmp_path, monkeypatch, change):
+    """The file is gone but nothing the request replaced cited it, and the model change is elsewhere:
+    the failure may be a real regression, so it is still reported as one."""
+    orch = _with_removed_router(tmp_path, set())
+    orch._model_change = _model_change(**change) if change else None
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert orch._retired_api_scenarios == []
+
+
+@pytest.mark.parametrize("removed", [("Author", "Author.title"), ("Author.title",)],
+                         ids=["class-removed", "attribute-removed"])
+def test_a_workflow_of_another_class_with_a_field_of_the_same_name_stays_a_regression(
+        tmp_path, monkeypatch, removed):
+    """Review of de1c919e9: removing Author (which the model change lists with Author.title) retired a
+    failing add-book workflow because its body has a 'title' key, hiding a real regression."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._model_change = _model_change(removed=removed)
+    orch._seed_workflows = [_workflow("add-book")]
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert orch._retired_api_scenarios == []
+
+
+def test_a_workflow_on_the_route_of_a_file_this_runs_checklist_removed_is_retired(tmp_path, monkeypatch):
+    """The request removed a class without a model change: its checklist deleted the class's router,
+    and the workflows that first fail on that route were reported as regressions."""
+    orch = _with_removed_router(tmp_path, set())
+    (tmp_path / "backend" / "routers" / "book.py").write_text("router = None\n", encoding="utf-8")
+    orch.executor.set_tasks(["Delete backend/routers/book.py and its include from backend/main.py"])
+    assert json.loads(orch.executor.execute("delete_file", {"path": "backend/routers/book.py"}))["status"] == "deleted"
+    orch.executor.execute("task_list", {"done": [1]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    assert orch._validation_issues == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["retired_by"] == "request" and "backend/routers/book.py" in retired["reason"]
+
+
+def test_a_checklist_item_that_only_names_the_file_that_went_does_not_retire_its_workflow(tmp_path, monkeypatch):
+    """Live-shaped mirror: the request edits the book router, which is gone at the end by mistake.
+    An item that merely names the file did not remove it: the failure stays a regression."""
+    orch = _with_removed_router(tmp_path, set())
+    orch.executor.set_tasks(["Add a title filter to the list endpoint in backend/routers/book.py"])
+    orch.executor.execute("task_list", {"done": [1]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+    assert orch._retired_api_scenarios == []
+
+
+def test_a_dropped_checklist_item_does_not_retire_the_workflow_of_a_file_that_went(tmp_path, monkeypatch):
+    orch = _with_removed_router(tmp_path, set())
+    orch.executor.set_tasks(["Delete backend/routers/book.py"])
+    orch.executor.execute("task_list", {"drop": [{"id": 1, "reason": "not requested"}]})
+    _replayed(monkeypatch, _NOT_FOUND)
+
+    orch._modify_end_checks()
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression to confirm: api scenario add-book")
+
+
+_CREATED_AND_READ = {"status": "passed", "boot": "ok", "backend": "backend", "responses": [
+    {"method": "POST", "path": "/book/", "status": 201, "json": {"id": 1, "title": "Dune"}},
+    {"method": "GET", "path": "/book/1/", "status": 200, "json": {"id": 1, "title": "Dune"}}]}
+
+
+def test_a_replayed_workflow_that_created_a_record_settles_the_create_the_probe_could_not_try(
+        tmp_path, monkeypatch):
+    """The probe could not build a create and listed it as not tested, while a workflow this edit
+    replayed on the delivered tree created and read that record."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._seed_workflows = [_workflow("add-book")]
+    other = ("runtime unverified: create unverified: backend: POST /author/ - no request could be "
+             "constructed; unresolved related IDs")
+    orch._validation_issues = [
+        ValidationIssue("warning", "runtime unverified: create unverified: backend: POST /book/ - no request "
+                                   "could be constructed; unresolved related IDs"),
+        ValidationIssue("warning", other)]
+    _replayed(monkeypatch, _CREATED_AND_READ)
+
+    orch._modify_end_checks()
+
+    assert [issue.message for issue in orch._validation_issues] == [other]

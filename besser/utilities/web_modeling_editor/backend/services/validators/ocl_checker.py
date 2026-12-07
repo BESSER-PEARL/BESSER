@@ -1,19 +1,22 @@
 import ast
+import logging
 import re
 from typing import Optional, Tuple
 
 from antlr4 import InputStream, CommonTokenStream
 from bocl import evaluator as bocl_evaluator
 from bocl.OCLWrapper import OCLWrapper
-from besser.BUML.metamodel.ocl.ocl import LoopExp, PropertyCallExpression, VariableExp
+from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
-from besser.BUML.metamodel.structural import Class, PrimitiveDataType, Property
+from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener, BOCLSyntaxError
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
+
+logger = logging.getLogger(__name__)
 
 # Primitive types whose values the B-OCL evaluator (``bocl`` 1.0.1) cannot
 # compare. It splices ``str(value)`` into a Python expression, and
@@ -23,6 +26,7 @@ from besser.BUML.notations.ocl.pretty_printer import pretty_print
 # zero-padded ``Date::today()`` (20260115).
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
 
+OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
 _NOT_EVALUATED = "not evaluated against the object diagram"
 _EVALUATION_DISABLED = "evaluation is disabled on this server"
 
@@ -84,11 +88,16 @@ def _comparison_operand_limitation(operand) -> Optional[str]:
     """Why the evaluator cannot compare ``operand``, or ``None`` if it can."""
     if isinstance(operand, VariableExp):
         return "comparing objects"
+    if isinstance(operand, EnumLiteralExpression):
+        return "comparing enumeration values"
     prop = operand.property if isinstance(operand, PropertyCallExpression) else operand
     if not isinstance(prop, Property):
         return None
     if isinstance(prop.type, Class):
         return "comparing objects"
+    if isinstance(prop.type, Enumeration):
+        # bocl 1.0.4 splices the slot's EnumerationLiteral object into the Python text.
+        return "comparing enumeration values"
     if isinstance(prop.type, PrimitiveDataType) and prop.type.name in _UNEVALUABLE_TEMPORAL_TYPES:
         return f"comparing {prop.type.name} values"
     return None
@@ -407,10 +416,14 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
             "message": f"Found {len(valid_constraints)} valid and {len(invalid_constraints)} invalid constraints"
         }
 
-    except Exception as e:
+    except Exception:
+        # Not a problem with a constraint (those are reported per constraint
+        # above) but a bug here: its text describes our internals, so it goes to
+        # the log and the caller gets one sentence.
+        logger.exception("OCL constraint check failed")
         return {
             "success": False,
-            "message": f"{str(e)}",
+            "message": OCL_CHECK_FAILED_MESSAGE,
             "valid_constraints": [],
             "invalid_constraints": [],
             "warnings": [],

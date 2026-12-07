@@ -19,7 +19,10 @@ the agent keeps in module constants (the context budgets, history eviction, the 
 ceilings, the SDK timeout, the rolling cache) are read when the module is
 imported; a malformed number there fails the import with an error naming the
 variable. The others are read at each use; a shell-session number that is not
-an integer logs a warning and uses its default.
+an integer logs a warning and uses its default. A backend number that does not
+parse, or is not positive, falls back to its default, and a backend flag is on
+only for ``1``, ``true``, ``yes`` or ``on`` (any other value, empty included,
+turns it off). The agent's own switches each name the values they accept below.
 
 Models
 ------
@@ -30,6 +33,16 @@ Models
   backend, the Spec-Driven worker and the modeling agent, with the same file
   mounted in each. Read once at startup; a missing or malformed file stops the
   service. See :doc:`models`.
+- ``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``, ``MISTRAL_BASE_URL``,
+  ``NEBIUS_BASE_URL`` -- Endpoint of that provider's client when the request
+  carries no ``base_url``, read when the client is built. On the backend they
+  redirect every bring-your-own-key run of that provider, so leave them unset
+  unless that is the intent; the keyless tiers and the catalog's gateways set
+  their own endpoint and ignore them.
+- ``ANTHROPIC_API_KEY`` (or ``ANTHROPIC_AUTH_TOKEN``), ``OPENAI_API_KEY``,
+  ``MISTRAL_API_KEY``, ``NEBIUS_API_KEY`` -- The key a :doc:`Python library run
+  <usage>` uses when it passes none. The web backend never reads them for a
+  run: it requires the key in the request.
 
 Keyless tiers
 -------------
@@ -44,6 +57,11 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
 - ``BESSER_FREE_LLM_ALT_MODELS`` -- Comma-separated extra model ids served by
   that *same* endpoint and token. They are offered as alternative free choices
   and used as the first step of the fallback chain.
+- ``BESSER_FREE_LLM_SECONDARY_BASE_URL`` / ``BESSER_FREE_LLM_SECONDARY_MODELS`` /
+  ``BESSER_FREE_LLM_SECONDARY_TOKEN`` -- A second cloud endpoint with its own
+  token (e.g. a Mistral deployment) and a comma-separated list of its models.
+  They are offered as free choices and tried after the alt models, before the
+  last-resort endpoint.
 - ``BESSER_FREE_LLM_FALLBACK_BASE_URL`` / ``BESSER_FREE_LLM_FALLBACK_MODEL`` /
   ``BESSER_FREE_LLM_FALLBACK_TOKEN`` -- A second,
   independently credentialed endpoint used as the last resort in the fallback
@@ -59,7 +77,10 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   served through an OpenAI-compatible endpoint. The URL and token are
   required; the model is the default, and a request may name another model
   from that endpoint's catalog in ``llm_model``. With neither a default nor a
-  request model the run is refused.
+  request model the run is refused. Its only fallback is the free tier's
+  ``BESSER_FREE_LLM_FALLBACK_*`` endpoint. The repository import's AI reading
+  (``/spec-driven/import-github-run``) uses this tier only when all three are
+  set.
 - ``BESSER_DEMO_TOKEN`` -- Shared secret authorising the ``sponsored`` tier.
   A request for that tier must carry the same value in ``demo_token`` or the
   server answers 403; the web editor sends it for tabs opened through a
@@ -74,9 +95,13 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   default. The study-mode variables (``BESSER_TELEMETRY_ENABLED``,
   ``BESSER_TELEMETRY_DIR``, ``BESSER_TELEMETRY_ADMIN_TOKEN``) are listed in
   :doc:`../web_editor_backend`.
-- ``BESSER_LLM_PLANNING_MODEL`` -- Override the small model used for the gap
-  analysis call. Set it to ``primary`` to plan on the main model instead —
-  necessary behind a gateway that does not serve the cheap sibling.
+- ``BESSER_LLM_PLANNING_MODEL`` -- Override the small model used for the
+  planning calls (a new run's generator selection, gap analysis, requirement
+  extraction and judging, a modify run's model sync), on every provider, the free tier included. Set it to ``primary`` (any
+  case) to plan on the main model instead — necessary behind a gateway that
+  does not serve the cheap sibling. Read at each call. Without it, the model
+  catalog's ``"planning": true`` model of the provider is used, else the
+  built-in one (see :doc:`models`).
 - ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL`` (**off**) -- Permit a request to carry
   its own OpenAI-compatible ``base_url``. Having the server open a
   user-supplied URL is an SSRF surface, so this is meant for local or
@@ -102,17 +127,18 @@ See :doc:`runs` for how the caps are enforced.
   get a ``429``. Starting or resuming a run that is already in flight answers
   ``409``.
 - ``BESSER_LLM_CALL_TIMEOUT_SECONDS`` (300) -- Per-request SDK timeout, so a
-  stalled provider call cannot hang a turn indefinitely.
+  stalled provider call cannot hang a turn indefinitely. Inside a run a call
+  gets the run's time left when that is less (see :doc:`runs`).
 - ``BESSER_LLM_WATCHDOG_GRACE_SECONDS`` (120) -- Extra time allowed on top of
   the request's ``max_runtime_seconds`` before the runner-level watchdog
-  force-cancels a run. It covers Phase 3 and packaging, which happen after the
-  Phase 2 loop has already hit its own runtime check.
+  force-cancels a run. A backstop: LLM calls and commands already end by the
+  cap; the grace covers writing the result after it, which takes seconds.
 
 Feature flags
 -------------
 
 - ``BESSER_LLM_ENABLE_SHELL_TOOLS`` (**off**) -- Give the LLM
-  ``run_command`` / ``install_dependencies``. Arbitrary shell next to server
+  ``run_command``. Arbitrary shell next to server
   secrets is an RCE and secret-exfiltration surface, so this stays off on any
   service that holds them. In production only the isolated
   ``besser-wme-smartgen`` worker sets it, in its own ``environment:`` block,
@@ -131,10 +157,11 @@ Feature flags
   bubblewrap; when the sandbox cannot start, commands are refused and checks are
   reported as unverified. ``off`` runs them
   unconfined; use it only on a single-tenant Linux host whose kernel forbids
-  unprivileged user namespaces.
+  unprivileged user namespaces. Any other value logs a warning and means
+  ``auto``.
 - ``BESSER_LLM_SHELL_RUNBOOK`` (**on**) -- With shell tools enabled, add the
   boot-and-verify procedure and its ``.besser_probe.py`` helper to the prompt.
-  ``0`` keeps the shell without the procedure.
+  ``0``, ``false`` or ``no`` keeps the shell without the procedure.
 - ``BESSER_LLM_SHELL_SESSION_IDLE_SECONDS`` (**900**) -- Close a run's shell
   session after this many seconds without a command; its processes stop and
   the next command starts a new session. ``0`` never closes it early; it
@@ -149,15 +176,23 @@ Feature flags
   the worker's ports and other runs are unreachable; when ``pasta`` or
   ``/dev/net/tun`` is missing, every command is refused. ``shared``: the
   worker's own network namespace. ``auto``: ``private`` when a start-up
-  selftest passes, otherwise ``shared`` with one logged warning.
+  selftest passes, otherwise ``shared`` with one logged warning. Any other
+  value logs a warning and means ``auto``.
   ``docker-compose.prod.yml`` sets ``private`` (see :doc:`production_deployment`).
 - ``BESSER_LLM_ENABLE_TOOLCHAIN_VALIDATION`` (**off**) -- Run ``tsc`` /
   ``cargo`` / ``kotlinc`` in Phase 3. Costly on non-Python stacks. The cheap
   in-process checks (syntax, Dockerfile references, contracts, ``ruff``) run
   regardless; the ``pip install --dry-run`` dependency check is gated on
   ``BESSER_LLM_ENABLE_SHELL_TOOLS`` instead. See :doc:`validation`.
+- ``BESSER_LLM_SCREEN_CHECK`` (**on**) -- After a frontend's build has passed,
+  create records through its API, open its screens in a headless browser and
+  warn about screens that throw, show nothing or get a 5xx from the backend, and
+  records no screen shows (:doc:`validation`); never a blocker. Needs a
+  Chromium-family browser and Node.js 22; without them the check reports that
+  it did not run. ``0``, ``false`` or ``no`` turns it off.
 - ``BESSER_LLM_ENABLE_AUTO_FIX`` (on) -- Let Phase 3 spend LLM turns repairing
-  blocker-severity findings.
+  blocker-severity findings. Phase 2 then leaves a quarter of the tool-call
+  budget to that repair (see :doc:`runs`).
 - ``BESSER_LLM_ENABLE_IMPORT_SMOKE_CHECK`` (on) -- Let Phase 3 execute the
   generated backend: import the ORM module in a subprocess and run
   SQLAlchemy's ``configure_mappers()``, boot the app in isolation for the
@@ -176,10 +211,23 @@ Feature flags
   request into a numbered list of atomic requirements once per run (only
   behaviour the request states; a vague request yields few or none), show that
   list to Phase 2, and have every Phase 3 pass judge each requirement against
-  the generated code. A requirement the code does not implement becomes a
+  the generated code (a pass whose execution checks found a defect, such as
+  an app that does not start or a create that fails, skips the judgment
+  until it is fixed; a create the probe could not verify, such as one
+  refused by a login, does not). A
+  requirement the code does not implement becomes a
   ``requirement:`` blocker for the auto-fix loop, and every verdict is written
   to the recipe. It costs extra calls to the planning model: one to extract
-  the list, and one for each Phase 3 pass. Set it to ``0`` (or ``false``) to
+  the list, and one for each Phase 3 pass on which the application source
+  the judge reads (or the request) changed, plus at most one focused
+  re-judgment of unverified citations per revision; an edit to a README, a
+  dependency pin or a test reuses the last judgment, and a verified
+  requirement is not judged again while every file its citation names is
+  byte-identical; an edit to a cited file re-judges it, but an edit elsewhere
+  that stops the cited code from running (for example ``main.py`` no longer
+  including the cited router) does not. A judge that returns
+  nothing is not asked again for the same source, and after failing on two
+  revisions not again in that run. Set it to ``0`` (or ``false``) to
   turn it off; coverage of the request is then reported as
   ``validation unverified`` instead of being checked.
 - ``BESSER_LLM_ENABLE_TRACING`` (on) -- Append the run's phases, turns, tool
@@ -188,33 +236,44 @@ Feature flags
   ``.besser_checkpoint.json`` after every tool-use turn.
 - ``BESSER_LLM_PER_WRITE_DIAGNOSTICS`` (on) -- Parse every file the LLM writes
   immediately and feed findings back in the same tool result.
-- ``BESSER_LLM_INLINE_SCAFFOLD`` (**off**; set to ``1`` to enable) -- Inline
+- ``BESSER_LLM_INLINE_SCAFFOLD`` (**off**; ``1`` or ``true`` enables it) -- Inline
   the small Phase-1 scaffold files into the Phase-2 prompt to save the first
   ``read_file`` turns. Off by default: the inlined copy never changes during
   the run, so once the model has edited a file the copy is stale and quoting
   from it makes ``modify_file`` miss. With it off, file text reaches the model
   only through ``read_file`` (always current; several reads batch in one turn).
-- ``BESSER_LLM_ROLLING_CACHE`` (**on**; ``0`` disables it) -- Add a
+- ``BESSER_LLM_ROLLING_CACHE`` (**on** while unset; set, it is on only for
+  exactly ``1``, so ``0`` or any other value disables it) -- Add a
   rolling prompt-cache breakpoint on the growing conversation, so the prior
   prefix is served from cache instead of re-billed each turn. Anthropic path
-  only — the OpenAI-compatible path caches by prefix automatically.
+  only. On the OpenAI-compatible path the provider caches a repeated prefix
+  on its own, best effort: a gateway may route a turn to a server without
+  it. Requests to OpenAI's own API also carry a ``prompt_cache_key`` unique
+  to the run, which keeps its turns on the same cache; other endpoints get
+  none, since a strict gateway may refuse an unknown field.
 
 Context and token budgets
 -------------------------
 
 - ``BESSER_LLM_COMPACT_THRESHOLD`` (``80000``) -- Estimated-token threshold at
   which the Phase 2 conversation is compacted, for models whose context
-  window is unknown. Models with a known window (from the model catalogs of
-  the free and sponsored tiers, or the built-in table of hosted frontier
-  models) get an
-  adaptive threshold derived from that window instead. Setting this variable
-  also caps the adaptive value, so lowering it to cut cost applies to every
-  model, not only unknown ones. Floored at 8,000.
+  window is unknown. Models in the built-in table of hosted frontier models
+  get an adaptive threshold derived from their window instead: 80% of what
+  is left of the window after a reserve for the reply (the run's
+  output-token ceiling, at least 16,000). A window from the model catalogs
+  of the free and sponsored tiers only lowers the threshold (a small served
+  window), never raises it. Setting this variable also caps the adaptive
+  value, so lowering it to cut cost applies to every model, not only unknown
+  ones. Floored at 8,000. ``docker-compose.prod.yml`` carries it commented out:
+  set on the generation worker it caps every model that worker runs, a user's
+  own key included. The resolved value is the ``compact_threshold`` of the run
+  log's Phase 2 ``phase_enter`` record.
 - ``BESSER_LLM_MAX_COMPACT_THRESHOLD`` (``200000``) -- Ceiling on the adaptive
   threshold for models with a known window, so a million-token model does
-  not send prompts of that size every turn. Models measured to serve a
-  smaller window than they advertise are clamped below both values
-  regardless.
+  not send prompts of that size every turn. A blank value is 200000. Models
+  measured to serve a smaller window than they advertise (self-hosted
+  ``qwen3``, ``qwen4``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
+  clamped to that window minus the reserve, below both values regardless.
 - ``TIKTOKEN_CACHE_DIR`` -- Where ``tiktoken`` keeps the ``cl100k_base`` file
   the compaction threshold counts tokens with. The Docker images fetch it at
   build time into ``/opt/tiktoken-cache``. Elsewhere it is downloaded on first
@@ -222,9 +281,28 @@ Context and token budgets
   (``python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"`` with
   the variable set); without it tokens are estimated as characters/4, which
   compacts earlier than needed, and a warning is logged.
-- ``BESSER_LLM_HISTORY_EVICTION`` (**off**) -- Opt into the lossless
-  alternative to compaction: large file bodies in older messages are replaced
-  by stubs pointing back to disk, instead of whole messages being summarised.
+- ``BESSER_LLM_HISTORY_EVICTION`` (**off**; any value but ``0``, ``false`` or ``no``
+  turns it on) --
+  Replace stale file bodies in older messages by stubs pointing back to disk,
+  so they are not sent again on every turn. It is off by default because it
+  does not lower cost where the provider caches prompts: replaying 13 recorded
+  runs, it sent 7.5% fewer input characters and avoided every compaction, but
+  each batch re-bills the rest of the prompt, for about 2% more cost. Turn it
+  on for an endpoint that does not cache, or to keep requests small. Stale is a ``read_file`` result
+  whose lines a later read shows again or whose file a later ``write_file``
+  or ``delete_file`` replaced; a read of a file edited since, once eight
+  turns old; and an applied edit's body once eight turns old, or as soon as a
+  later whole-file read or ``write_file`` of that file supersedes it. The
+  newest read of lines of a file not edited since is
+  kept however old, so the model can still quote it and edit with its
+  ``read_id``. Each eviction rewrites the cached prompt prefix, so stubs are
+  applied in batches: nothing until the stale bodies are a third of the
+  history (and at least 20,000 characters), then all of them at once. At the
+  compaction threshold every stale body outside the last turns is stubbed,
+  however young, before a summary is tried; the newest read of a file not
+  edited since is still kept. A file whose last whole copy was stubbed must
+  be read again before ``write_file`` may rewrite it. Each eviction is an
+  ``eviction`` record in the run log.
 - ``BESSER_LLM_FROM_SCRATCH_MAX_TOKENS`` (``32768``) -- Output-token ceiling
   for from-scratch generation (no Phase-1 scaffold to build on). Raising it
   costs nothing unless the extra output is actually produced; the truncation
@@ -238,8 +316,55 @@ Both ceilings apply to the main model's turns. A planning-model call keeps to
 the planning model's own output ceiling (16384 by default), since a cheaper
 sibling such as ``gpt-4o-mini`` rejects a larger request. If a modify run's
 model-sync call still fails, the run goes on without it, and the reason is
-logged as a warning and recorded as ``model_sync_error`` in the trace's
-``run_start`` event and in the recipe.
+logged as a warning and recorded as a code in the trace's ``run_start`` event
+(``model_sync_error``) and in the recipe (``model_sync_error_code``, with a fixed
+sentence in ``model_sync_error``): ``quota_exhausted``, ``rate_limited``,
+``key_refused``, ``model_not_found``, ``request_rejected``, ``provider_error`` or
+``failed``. The provider's own error text goes only to the server log. An
+endpoint that refuses a forced tool (a 400 on ``tool_choice``, such as one that
+allows only ``"auto"``) is asked once more with ``tool_choice`` ``auto``.
+
+Model sync adds to the class diagram the new classes, the new attributes of
+existing classes and the new literals of existing enumerations the newest message
+implies, before Phase 2, so the regenerated files and the pushed ``buml/`` folder
+carry them. A new attribute whose type is neither a primitive nor an existing
+enumeration (a class, ``list[str]``) is left out, with a warning in the server
+log, and so is a new class whose name an existing class or enumeration already has,
+ignoring case (the generated app names tables, routes and files by the lower-cased
+name). The prompt lists each class with its typed attributes and each enumeration
+with its literals, and tells the model that a concept the class diagram already
+holds, as a class, an attribute or an enumeration, is not new. Every recipe says how it went, in ``model_sync``: ``status``
+(``synced``, ``skipped``, ``empty``, ``failed`` or ``not_applicable``),
+``reason`` (``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
+``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed``;
+``null`` when synced), ``added_classes``, ``added_attributes`` (``Class.attribute``)
+and ``added_literals`` (``Enumeration.LITERAL``), ``not_covered`` (what model sync
+never changes: ``associations``, ``new_enumerations``,
+``changes_to_existing_elements``, ``gui`` and ``other_diagrams``) and, on
+``llm_error``, the ``error_code`` above. A failure and the elements added are also
+a line of the *This run* section of ``BESSER_GENERATION.md``, and the elements a
+synced run added are listed in the ``done`` event's ``modelChanges`` (see
+:doc:`api`). The synced model itself is kept with the run's download: the
+``done`` event's ``updatedModel`` says where to fetch it, so the editor can
+offer it to a project that is not pushed to GitHub.
+
+Every recipe also says, in ``model_drift``, what the delivered code has that the
+run's class model (after model sync) lacks, so a regeneration from the model would
+drop it. It compares the app's SQLAlchemy models (``sql_alchemy.py``: mapped
+classes, their columns other than relationships, foreign keys, the surrogate ``id``
+and the polymorphic discriminator, and enumerations) with the class model:
+``status`` (``found``, ``none``, ``not_checked`` or ``not_applicable``), on
+``found`` and ``none`` the lists ``classes``, ``attributes``
+(``Class.attribute``), ``enumerations`` and ``literals``
+(``Enumeration.LITERAL``), and on the other two a ``reason``
+(``no_sqlalchemy_models`` for another stack, ``failed``, ``no_class_diagram``).
+Drift that was found is a warning in the server log and a line of the *This run*
+section of ``BESSER_GENERATION.md``. The other direction is ``not_in_code`` (on
+``found`` and ``none``): the ``classes``, ``attributes`` (``Class.attribute``) and
+``associations`` (by name) the class model still has and the code no longer has,
+since model sync never removes or renames an element. Found, it is a server-log
+warning and a *seen, not blocking* item of the verification report, in the
+``done`` event and in ``BESSER_GENERATION.md``.
 
 Storage and lifecycle
 ---------------------
@@ -249,8 +374,30 @@ Storage and lifecycle
   Point it at a persistent volume so runs survive a container restart.
 - ``BESSER_LLM_RUN_WORKSPACE_ROOT`` -- Persistent parent directory for run
   workspaces and checkpoints (default: the OS temp directory).
-- ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` (1800) -- How long an output stays
-  downloadable.
+- ``BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS`` (``30``) -- How long each run's
+  full record stays in the ``runs/`` folder of ``BESSER_INCIDENT_LOG_DIR``, when
+  that is set (see :ref:`spec-driven-run-evidence`); the hourly cleanup removes
+  older files. ``0`` (or a negative value) keeps no record.
+- ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` (10800, 3 hours) -- How long a finished
+  run's workspace stays: the window in which a modify run can edit it, a push
+  can send it to GitHub and its events stay replayable. The editor reads it as
+  ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
+  run has freed its concurrency slot, what it installed and built (the folders
+  the download leaves out: ``node_modules``, virtual environments, ``dist``,
+  ``build``, ``target``, ``.next``, ...) and its sandbox ``$HOME`` are removed,
+  so what stays is the source tree and the run's own files, a few MB. This
+  includes a run that kept its checkpoint: its checkpoint records the removal,
+  and if it is resumed (``POST /spec-driven/resume``, which the editor does not
+  call for a finished run) the worker logs a warning and the agent is told to
+  install them again with ``run_command`` before validating. A run
+  interrupted before packaging keeps them. The run's status record is kept for
+  24 hours, as long as its workspace can be resumed.
+- ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (86400, 24 hours) -- How long the
+  output stays downloadable (``archive_ttl_seconds`` in the config). The
+  archive is small, so it outlives the workspace; it is never shorter than
+  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` and never longer than 24 hours, the age at
+  which the hourly cleanup of BESSER temp folders removes run folders (a larger
+  value is lowered to it, and the config reports the value in force).
 - ``BESSER_LLM_CANCEL_ABANDONED_RUNS`` (on) and
   ``BESSER_LLM_DISCONNECTED_GRACE_SECONDS`` (``300``) -- How long a run with no
   subscribers keeps going before it is cooperatively cancelled through the
@@ -259,7 +406,12 @@ Storage and lifecycle
   ``cost`` SSE tick.
 - ``BESSER_INCIDENT_LOG_DIR`` (``/app/incidents``) -- Where provider-incident
   records (a failed endpoint, a fallback-chain switch) are written, with
-  credentials redacted from their message, traceback and instructions. When it is
+  credentials redacted from their message, traceback and instructions. A blank
+  value counts as unset. When it is set explicitly, its ``runs/`` folder also
+  keeps every run's full record, which holds the start of each request, the
+  files the agent wrote and what its tools returned
+  (:ref:`spec-driven-run-evidence`); on a container it belongs on a persistent
+  mount. When it is
   set explicitly, every run's trace is also copied to its ``traces/``
   folder; when it is unset, only the traces of research-study runs are kept,
   in ``BESSER_TELEMETRY_DIR``. Study mode is described alongside the

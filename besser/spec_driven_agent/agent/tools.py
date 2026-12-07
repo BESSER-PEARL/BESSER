@@ -5,9 +5,10 @@ Four categories:
 1. **Generator tools** — BESSER's built-in code generators
 2. **File tools** — read, write, modify, search files in the workspace
 3. **Execution tools** — run commands, install deps, test code
-4. **Validation tools** — check model validity and code syntax
+4. **Validation tools** — check the application, test its API, keep the checklist
 """
 
+import json
 from typing import Any
 
 from besser.generators.registry import agent_tools
@@ -25,29 +26,43 @@ GENERATOR_TOOLS: list[dict[str, Any]] = [tool.schema() for tool in agent_tools()
 # File tools
 # ======================================================================
 
+# The write tools' argument for a file outside a fix attempt's files. Offered only
+# while an attempt's edits are limited (``with_scope_widening``), not on every turn.
+_NEEDED_FOR = {"type": "string", "description": (
+    "Only when this fix attempt refused the file as outside its files: the listed "
+    "blocker the file is needed to fix. Omit it otherwise.")}
+_SCOPED_WRITE_TOOLS = frozenset({"write_file", "modify_file", "replace_file_lines", "delete_file"})
+
+
+def with_scope_widening(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``tools`` with ``needed_for`` on the write tools, for a fix attempt whose edits are
+    limited to its files."""
+    widened = []
+    for tool in tools:
+        if tool.get("name") in _SCOPED_WRITE_TOOLS:
+            schema = tool["input_schema"]
+            tool = {**tool, "input_schema": {
+                **schema, "properties": {**schema["properties"], "needed_for": _NEEDED_FOR}}}
+        widened.append(tool)
+    return widened
+
 FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_files",
-        "description": "List all files in the output workspace with sizes in bytes.",
+        "description": (
+            "List the workspace's files as '<path> <size in bytes>' lines; dependencies, "
+            "virtualenvs and build output are skipped, and past 300 files the rest are counted."
+        ),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
         "name": "read_file",
         "description": (
-            "Read a file from the workspace. Every line comes back prefixed with "
-            "its line number, as 'N| '. When quoting a region as modify_file's "
-            "old_text, drop that prefix and quote the code itself; a quote that "
-            "keeps the prefix is accepted too. "
-            "Read the WHOLE function or class you intend to change in one call. "
-            "A 600-line file fits in a single read; crawling it in 10-line windows "
-            "spends one turn per window and still leaves you without the enclosing "
-            "block. Only paginate a file too large to read at once, and then in "
-            "large slices. "
-            "Returns read_id for revision-bound replace_file_lines edits. "
-            "offset is a 0-BASED SKIP; the numbers printed beside each line are "
-            "1-based. offset=50, limit=30 displays lines 51-80, so a following "
-            "replace_file_lines uses start_line=51, not 50 - or simply copy the "
-            "start_line/end_line this call returns."
+            "Read a workspace file; without offset and limit, the whole file. Every line "
+            "comes back as 'N| code' with N its 1-based line number (quote the code without "
+            "the prefix). offset is a 0-based skip: offset=50, limit=30 shows lines 51-80. "
+            "Returns start_line, end_line and a read_id for replace_file_lines on the lines "
+            "shown."
         ),
         "input_schema": {
             "type": "object",
@@ -55,14 +70,12 @@ FILE_TOOLS: list[dict[str, Any]] = [
                 "path": {"type": "string", "description": "Relative path within the workspace"},
                 "offset": {
                     "type": "integer",
-                    "description": "Lines to SKIP before the first displayed line (0-based). "
-                                   "offset=50 makes line 51 the first one shown. Default: 0",
+                    "description": "Lines to SKIP before the first displayed line (0-based). Default: 0",
                 },
                 "limit": {
                     "type": "integer",
                     "description": "Max lines to read. Default: all remaining lines, which is "
-                                   "usually what you want. Prefer the whole enclosing block over "
-                                   "a narrow window",
+                                   "usually what you want",
                 },
             },
             "required": ["path"],
@@ -71,14 +84,13 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "write_file",
         "description": (
-            "Create a new file, or replace an existing file's full contents. "
-            "Use it for NEW files (configs, new modules, pages), and for any "
-            "existing file you have just read in full: rewrite the whole file "
-            "when you have just read it in full. That is a first-class way to "
-            "change a file here, not a last resort - it is the most reliable "
-            "write tool. Use modify_file for a small edit to a file you would "
-            "rather not reproduce in full. Do not rewrite a file you have not "
-            "read this run."
+            "Create a new file, or replace an existing file's whole content. An existing "
+            "file must have been read in full (or written) this run. Refused, the file "
+            "unchanged, when a parseable file would no longer parse or import, or when "
+            "a rewrite of a file this run did not create (generated and over 200 lines; "
+            "in a modify run, over 15 lines) drops its code: over 40% of its lines, a "
+            "top-level declaration or class member, a route or registration, or code left as "
+            "a placeholder. For a small change to a large file, modify_file is cheaper."
         ),
         "input_schema": {
             "type": "object",
@@ -92,35 +104,30 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "modify_file",
         "description": (
-            "Apply a targeted search-and-replace edit to an existing file. "
-            "This is the tool for changing existing files: one modify_file "
-            "per change site, as many as the file needs, issued together in "
-            "the SAME turn. Keep old_text short - just the lines that change "
-            "plus a few neighbours so it matches exactly one place; do not "
-            "quote long unchanging runs. Calls on DIFFERENT files run in "
-            "parallel; several calls on the SAME file are applied in the "
-            "order you list them, so each one must match the file as the "
-            "previous one left it. old_text must match exactly, including "
-            "indentation. Completed replacement regions are skipped on replay, "
-            "including insertions that retain old_text. An already_applied result "
-            "requires a receipt for this exact edit and unchanged post-edit file; "
-            "it confirms the edit only, not the whole requirement. A possible_replay "
-            "result refuses a duplicate-looking insertion without claiming success. "
-            "After matching failures, read the target block and use replace_file_lines; "
-            "do not keep retyping a failing old_text."
+            "Replace old_text with new_text in an existing file. old_text must match exactly "
+            "one place (indentation included) unless replace_all; keep it short, the lines "
+            "that change plus enough neighbours to be unique, one call per change site, all "
+            "in the same turn. Calls on one file apply in the order given, each to the file "
+            "the previous left; calls on different files run in parallel. A miss changes "
+            "nothing and returns the nearest lines (did_you_mean) or the span it located "
+            "(located_range, with a read_id for replace_file_lines). already_applied: this "
+            "exact edit landed before and the file is unchanged since; possible_replay: a "
+            "duplicate-looking insertion, refused. An edit that would leave a parseable file "
+            "unparseable or unimportable is refused; new code spanning 90% or more of a file "
+            "is held to write_file's rewrite rule."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "old_text": {"type": "string", "description": "Exact text to find"},
-                "new_text": {"type": "string", "description": "Replacement text"},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
                 "replace_all": {
                     "type": "boolean",
                     "default": False,
                     "description": (
                         "Replace every exact occurrence. Leave false for normal edits; "
-                        "use true only when all matches intentionally need the same change."
+                        "true only when all matches intentionally need the same change."
                     ),
                 },
             },
@@ -130,24 +137,23 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "replace_file_lines",
         "description": (
-            "Replace a specific range of an existing file WITHOUT quoting old_text. "
-            "Use this after modify_file matching failures or for a complete function/block replacement. "
-            "First call read_file on the target block; copy its read_id and select the displayed "
-            "1-based start_line and end_line (both inclusive). new_text is the complete literal "
-            "replacement, with correct indentation and no numbered prefixes or omitted code. "
-            "Use an empty new_text to delete the selected lines. For insertion, include the selected "
-            "anchor line in new_text. Only the selected lines change. Unread ranges, stale reads "
-            "and syntax-breaking replacements are refused. After each successful edit, read again "
-            "before another range edit on the same file; do not batch same-file edits using one read_id."
+            "Replace lines start_line..end_line (1-based, inclusive) of a file with new_text, "
+            "without quoting them. read_id comes from a read_file or a located_range that "
+            "showed those lines; once the file changes it is stale and refused, so read again "
+            "before another range edit on the same file. new_text is the complete literal "
+            "replacement (empty deletes the lines; to insert, include the anchor line). "
+            "Refused, the file unchanged, for unseen lines, abbreviated code, or a replacement "
+            "that breaks the file's syntax or import; new code spanning 90% or more of a file "
+            "is held to write_file's rewrite rule."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Relative path within the workspace"},
-                "read_id": {"type": "string", "description": "Exact read_id returned by read_file for this file"},
+                "read_id": {"type": "string"},
                 "start_line": {"type": "integer", "minimum": 1},
                 "end_line": {"type": "integer", "minimum": 1},
-                "new_text": {"type": "string", "description": "Complete replacement for the selected inclusive lines"},
+                "new_text": {"type": "string"},
             },
             "required": ["path", "read_id", "start_line", "end_line", "new_text"],
             "additionalProperties": False,
@@ -159,16 +165,16 @@ FILE_TOOLS: list[dict[str, Any]] = [
             "Search workspace files for a case-insensitive regex (an invalid regex is "
             "searched as literal text). Returns up to 50 matches as {file, line, text}, "
             "each line clipped to 200 chars, with truncated=true when the cap is hit. "
-            "node_modules, .git, venv/.venv, __pycache__, dist and build are skipped. "
+            "node_modules, .git, venv/.venv, __pycache__, dist, build and lock files are skipped. "
             "Use it to locate code before read_file; it does not return file contents."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "Text or regex pattern to search for"},
+                "pattern": {"type": "string"},
                 "file_glob": {
                     "type": "string",
-                    "description": "Optional filename glob, matched against the file NAME only (e.g. '*.py', '*.tsx'); a pattern containing '/' matches nothing.",
+                    "description": "Optional filename glob, matched against the file NAME only (e.g. '*.py', '*.tsx'); a pattern containing '/' is refused.",
                     "default": "*",
                 },
             },
@@ -178,22 +184,14 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "delete_file",
         "description": (
-            "Delete a file from the workspace. Use it only for a file YOU "
-            "created this run and no longer want — a scratch module, a "
-            "duplicate you superseded. Never delete a generated scaffold "
-            "file: the framework is fixed, and a protected run refuses it. "
-            "To change a generated file, edit it with modify_file (or "
-            "write_file after reading it in full). "
-            "Only deletes regular files (not directories). Path must be "
-            "relative to the workspace root."
+            "Delete one regular file (not a directory), by its path relative to the "
+            "workspace root. The result lists imports of a top-level module the delete "
+            "removed (still_imported). To change a generated file, edit it instead."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Relative path to the file to delete",
-                },
+                "path": {"type": "string"},
             },
             "required": ["path"],
         },
@@ -209,78 +207,48 @@ EXECUTION_TOOLS: list[dict[str, Any]] = [
         "name": "run_command",
         "description": (
             "Run a shell command in this run's shell and return stdout + stderr. Use it to "
-            "test code, run linters and verify builds. The shell is one session for the "
-            "whole run, like a terminal: `cd` and exported variables (`export X=1`, "
+            "test code, run linters and verify builds. Every command starts in the workspace "
+            "root, or in working_dir: a `cd` lasts for its own command only. The shell is one "
+            "session for the whole run: exported variables (`export X=1`, "
             "`source .venv/bin/activate`) carry over to the next command, and a process "
             "started in the background (`python app.py > app.log 2>&1 &`) keeps running "
             "after its command returns, so a server started in one command can be tested "
             "with curl in the next. What a background process prints after its command "
             "returned is discarded: redirect it to a file. Each command has a 120-second "
-            "timeout unless it sets `timeout` (up to 600 s, for a long build or first "
-            "install); a command still running then is killed with everything it started, "
+            "timeout unless it sets `timeout`; a command still running then is killed with everything it started, "
             "while the session and earlier background processes keep running, so a server "
             "started in the foreground blocks for the full timeout: start servers in the "
             "background instead. When a result's notes "
             "say the session was restarted or the command ran in a one-off sandbox, earlier "
-            "background processes are gone. A result's cwd field is the shell's directory "
-            "when it is not the workspace root. Destructive or exfiltrating commands "
+            "background processes are gone. A result's note says when exit_code is only that of the "
+            "last of several commands joined with ';' and an earlier one failed. Destructive or exfiltrating commands "
             "are refused with an error. stdout/stderr are truncated (~15k chars total); "
             "when cut, full_output_path names a file holding the complete log. A command "
-            "whose runtime is not installed returns success=true, skipped=true: treat it "
-            "as not checked, not as passing. Several run_command calls in one turn run "
+            "whose runtime is not installed returns success=false, missing_command=true: "
+            "treat its check as failed, not as passing. git is not installed and the workspace is "
+            "not a git repository. Several run_command calls in one turn run "
             "one after another in the order given."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "command": {
-                    "type": "string",
-                    "description": "Shell command to execute",
-                },
+                "command": {"type": "string"},
                 "working_dir": {
                     "type": "string",
-                    "description": (
-                        "Directory for this command only, relative to the workspace root; "
-                        "the shell's own directory does not move. Default: the shell's "
-                        "current directory (the workspace root until a command cd's elsewhere)."
-                    ),
+                    "description": "Directory for this command, relative to the workspace root. "
+                                   "Default: the workspace root.",
                 },
                 "timeout": {
                     "type": "integer",
                     "description": (
-                        "Seconds before this command is killed. Default 120, max 600, and "
-                        "never past the run's remaining time. Raise it only for a command "
-                        "known to be slow (cargo build, gradle, a first npm install)."
+                        "Seconds before this command is killed: max 600, and never past "
+                        "the run's remaining time. Raise it only for a command known to be "
+                        "slow (a long build: cargo build, gradle; a first npm or pip install: "
+                        "300)."
                     ),
                 },
             },
             "required": ["command"],
-        },
-    },
-    {
-        "name": "install_dependencies",
-        "description": (
-            "Install dependencies for a project. Detects the package manager automatically: "
-            "if requirements.txt exists, runs pip install -r requirements.txt; "
-            "if package.json exists, runs npm install (both, when both exist). "
-            "Returns an error when neither file is found. A custom command runs through "
-            "run_command instead of auto-detection. Every install shares run_command's "
-            "120-second timeout and shell session, and leaves the shell's directory and "
-            "environment as they were."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "working_dir": {
-                    "type": "string",
-                    "description": "Subdirectory containing the project (relative to workspace)",
-                    "default": ".",
-                },
-                "command": {
-                    "type": "string",
-                    "description": "Custom install command (overrides auto-detection)",
-                },
-            },
         },
     },
 ]
@@ -289,13 +257,20 @@ EXECUTION_TOOLS: list[dict[str, Any]] = [
 # Validation tools
 # ======================================================================
 
+# One drop or blocked entry: drop says why the user did not ask for the item,
+# blocked what remains unresolved and why.
+_TASK_REASON = {"type": "object", "required": ["id", "reason"],
+                "properties": {"id": {"type": "integer"}, "reason": {"type": "string"}}}
+
 VALIDATION_TOOLS: list[dict[str, Any]] = [
     {
         "name": "test_api",
         "description": (
             "Exercise a real generated FastAPI workflow in an isolated copy with a fresh SQLite "
             "database. Submit up to 20 requests; state is shared within this call only. "
-            "Use prior response JSON via {{0.room.id}} in later JSON values, paths or header values. "
+            "Use prior response JSON via {{n.path}}, e.g. {{0.room.id}}, in later JSON values, paths, "
+            "header values or expected_fields values, also inside lists; a list item is a path "
+            "part, e.g. {{2.items.0.id}}. "
             "To test a protected API, register and log in within the same scenario and pass the "
             "token as a header on each later request, e.g. headers={\"Authorization\": "
             "\"Bearer {{1.access_token}}\"} when request 1 was the login (use the token field the "
@@ -303,25 +278,30 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
             "Accept-Language, If-Match, If-None-Match, Idempotency-Key and X-* API headers such as "
             "X-API-Key; cookies set by a response are kept for the rest of the scenario. "
             "Credential header values are redacted from results. "
+            "A request body is json, or form (urlencoded fields) and/or files (multipart, text content). "
             "Omitted expected_status means 2xx. Assert business results with expected_fields "
-            "(dotted JSON path -> literal). Test happy paths AND invalid input/state transitions "
-            "from the original specification. Valid scenarios are retained and rerun after code "
-            "changes; failures block completion. Give each workflow a scenario_id; to correct "
-            "a mistaken test payload/assertion reuse that ID with correction_reason, never "
+            "(dotted JSON path -> expected value). Test happy paths AND invalid input/state transitions "
+            "from the original specification. Valid scenarios (at most 10) are retained and rerun after "
+            "code changes; failures block completion. Give each workflow a scenario_id; to correct "
+            "a mistaken test payload/assertion reuse that ID with correction_reason and resubmit "
+            "the whole scenario: a correction that leaves out a request which passed is refused, so "
+            "put unrelated checks under their own scenario_id. Never "
             "weaken the specification to make broken code pass. Derive expected values from the "
             "original specification, not the current implementation. action='list' lists retained "
             "scenarios; action='get' with scenario_id reads its exact requests, expectations and "
             "last report without executing it. action='run' (default) with just scenario_id replays "
             "the saved definition. Inspect failed tests before changing either code or expectations. "
+            "action='retire' with scenario_id and correction_reason drops a scenario another one replaced; "
+            "it no longer runs and is reported as retired. "
             "No shell or external URLs. "
             "Passing proves only the submitted scenario, not every requirement."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["run", "list", "get"], "description": "Default run; list/get inspect saved workflow definitions without execution"},
-                "scenario_id": {"type": "string", "description": "Stable workflow name (max 80 characters); reuse to correct the same test"},
-                "correction_reason": {"type": "string", "description": "Required when changing a saved scenario; explain why the previous test was wrong"},
+                "action": {"type": "string", "enum": ["run", "list", "get", "retire"]},
+                "scenario_id": {"type": "string", "description": "Stable workflow name (max 80 characters)"},
+                "correction_reason": {"type": "string", "description": "Required when changing or retiring a saved scenario; explain why the previous test was wrong or what replaced it"},
                 "backend": {"type": "string", "description": "Optional relative generated backend directory"},
                 "requests": {
                     "type": "array", "minItems": 1, "maxItems": 20,
@@ -331,10 +311,13 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
                             "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
                             "path": {"type": "string", "description": "Local API path beginning with /"},
                             "json": {},
-                            "headers": {
-                                "type": "object", "additionalProperties": {"type": "string"},
-                                "description": "Optional request headers; values may embed {{n.path}} references, e.g. {\"Authorization\": \"Bearer {{1.access_token}}\"}",
-                            },
+                            "form": {"type": "object", "additionalProperties": True},
+                            "files": {"type": "object", "additionalProperties": {
+                                "type": "object", "required": ["filename", "content"],
+                                "properties": {"filename": {"type": "string"}, "content": {"type": "string"},
+                                               "content_type": {"type": "string"}},
+                                "additionalProperties": False}},
+                            "headers": {"type": "object", "additionalProperties": {"type": "string"}},
                             "expected_status": {"anyOf": [{"type": "integer"}, {"type": "array", "items": {"type": "integer"}}]},
                             "expected_fields": {"type": "object", "additionalProperties": True},
                         },
@@ -348,233 +331,39 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
     {
         "name": "validate_app",
         "description": (
-            "Run the harness's application checks now: Python declarations, schema/router "
-            "contracts, and (when enabled) isolated backend startup and create requests. "
+            "Run the checks that decide the run, except the requirements judgment. tsc and "
+            "the build need installed dependencies, the screen check a browser; a check that "
+            "did not run is listed. "
             "No arbitrary shell commands or package installation. Call after a coherent "
-            "change and before claiming completion. Fix the returned blockers, then rerun. "
-            "A passing result covers these checks only, not all business requirements."
+            "code change, not again without one: ending your turn runs it too. Fix the "
+            "returned blockers, then rerun. "
+            "A passing result covers these checks only, not all business requirements. "
+            "citations: the whole line a 'requirement unverified' blocker asks you to cite."
         ),
-        "input_schema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "validate_model",
-        "description": "Run structural validation on the domain model. Returns errors and warnings.",
-        "input_schema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "check_syntax",
-        "description": (
-            "Parse a Python file and report the first syntax error with its line. "
-            "Python only; it does not import or execute the file, so missing imports and "
-            "undefined names are not detected (validate_app checks those)."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Path to Python file to check"},
-            },
-            "required": ["path"],
-        },
+        "input_schema": {"type": "object", "properties": {"citations": {"type": "array", "items": {
+            "type": "object", "required": ["requirement", "path", "line"],
+            "properties": {"requirement": {"type": "integer"}, "path": {"type": "string"},
+                           "line": {"type": "string"}}}}}},
     },
     {
         "name": "task_list",
         "description": (
-            "Your work checklist for this run. action='list' shows every item "
-            "with its status; action='done' marks items complete — pass "
-            "`ids=[1,2,3]` for SEVERAL AT ONCE, or `id` for one; "
-            "action='add' appends items you discovered — pass `texts=[...]` "
-            "for SEVERAL AT ONCE, or `text` for one. "
-            "action='drop' closes an item the user did NOT ask for (pass `id` and "
-            "`reason`) — never mark such an item done. "
-            "action='blocked' records required but unresolved work (pass `id` or "
-            "`ids` and `reason`); use this when you cannot implement or verify it. "
-            "action='mixed' does SEVERAL OF THE ABOVE IN ONE CALL — the turn "
-            "you finish two items AND discover a new one AND drop one you didn't "
-            "need should be ONE task_list call, not four. Pass any combination of "
-            "`done_ids` (+ `evidence`/`existing`, same as action='done'), "
-            "`add_texts` (same as action='add' `texts`), `drop` (a list of "
-            "{id, reason} objects), and `blocked` (a list of {id, reason} objects). "
-            "The reply nests each verb's own result under `results` — check every "
-            "key you used; a mixed call can succeed on one verb and be refused on "
-            "another in the same response. "
-            "For done without an attached verifier, supply evidence=[{id, path, quote}] "
-            "from your successful writes. For an already-existing implementation, read the "
-            "source first and set existing=true with exact executable evidence; do not make "
-            "unnecessary edits just to close a task. This records implementation only, not verified acceptance. "
-            "Mark items done as you complete them — the run does not finish "
-            "while items are open. Batch them: one task per call wastes a turn "
-            "each, and you have a limited number of turns. Some items are "
-            "checked before they are accepted; if one is refused, do the work "
-            "and try again — after a few refusals it is recorded as blocked "
-            "and you should move on rather than retry it."
+            "Your checklist for this run. Every field is optional and one call may combine "
+            "them: done marks items complete, add appends items you found, drop closes an "
+            "item the user did not ask for, blocked records required work you cannot finish. "
+            "A call with no fields lists every item. Every result lists the open items. The "
+            "run does not finish while items are open. An item with a machine check closes "
+            "by itself once the check passes, and done on it is refused while it fails; any "
+            "other item closes when you mark it done."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["list", "done", "add", "drop", "blocked", "mixed"],
-                    "description": "list | done | add | drop | blocked | mixed",
-                },
-                "existing": {"type": "boolean", "description": "For done: cite an already-existing implementation that you have read, without claiming you wrote it. Acceptance remains unverified."},
-                "id": {
-                    "type": "integer",
-                    "description": (
-                        "A single item id to mark done. Prefer `ids` when you "
-                        "have finished more than one."
-                    ),
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "For drop: why not requested. For blocked: what remains unresolved and why.",
-                },
-                "evidence": {
-                    "type": "array",
-                    "maxItems": 20,
-                    "description": "For done without a verifier: current exact quotes from files you successfully changed; not acceptance proof.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "integer"},
-                            "path": {"type": "string"},
-                            "quote": {"type": "string", "maxLength": 4000},
-                        },
-                        "required": ["id", "path", "quote"],
-                    },
-                },
-                "ids": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "description": (
-                        "Item ids to mark done in ONE call, e.g. [1,2,3]. "
-                        "Use this instead of one call per item."
-                    ),
-                },
-                "text": {
-                    "type": "string",
-                    "description": (
-                        "New item text for action='add'. Prefer `texts` when "
-                        "you have more than one."
-                    ),
-                },
-                "texts": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": (
-                        "Several new items to append in ONE call. Use this "
-                        "instead of one call per item."
-                    ),
-                },
-                "done_ids": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "description": (
-                        "For action='mixed': item ids to mark done, together "
-                        "with top-level `evidence` (and optional `existing`) "
-                        "exactly as action='done' uses them."
-                    ),
-                },
-                "add_texts": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "For action='mixed': new items to append, same as action='add' `texts`.",
-                },
-                "drop": {
-                    "type": "array",
-                    "description": "For action='mixed': items to drop, each with its own reason.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "integer"},
-                            "reason": {"type": "string", "description": "Why the user did not ask for it."},
-                        },
-                        "required": ["id", "reason"],
-                    },
-                },
-                "blocked": {
-                    "type": "array",
-                    "description": "For action='mixed': items to record as blocked, each with its own reason.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "integer"},
-                            "reason": {"type": "string", "description": "What remains unresolved and why."},
-                        },
-                        "required": ["id", "reason"],
-                    },
-                },
+                "done": {"type": "array", "items": {"type": "integer"}},
+                "add": {"type": "array", "items": {"type": "string"}},
+                "drop": {"type": "array", "items": _TASK_REASON},
+                "blocked": {"type": "array", "items": _TASK_REASON},
             },
-            "required": ["action"],
-        },
-    },
-]
-
-
-# ======================================================================
-# Model query tools — lightweight random-access into the domain model
-# so the LLM doesn't have to keep the full JSON in context.
-# ======================================================================
-
-MODEL_QUERY_TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "query_class",
-        "description": (
-            "Return the full definition of a single class from the domain "
-            "model: attributes, methods (with inheritance flattened), "
-            "parents, and association ends. Use this when you need deeper "
-            "detail on one class than the system-prompt summary provides."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Class name (case-sensitive).",
-                },
-            },
-            "required": ["name"],
-        },
-    },
-    {
-        "name": "list_classes_with",
-        "description": (
-            "List every class in the domain model matching a simple "
-            "predicate. Keeps context small when the model has dozens of "
-            "classes. Supported predicates: 'is_abstract', 'is_root' "
-            "(no parents), 'has_constraint', 'has_attribute:<name>', "
-            "'has_method:<name>', 'extends:<parent_name>'."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "predicate": {
-                    "type": "string",
-                    "description": (
-                        "One of: is_abstract | is_root | has_constraint | "
-                        "has_attribute:<name> | has_method:<name> | "
-                        "extends:<parent_name>"
-                    ),
-                },
-            },
-            "required": ["predicate"],
-        },
-    },
-    {
-        "name": "get_constraints_for",
-        "description": (
-            "Return all constraints (OCL expressions) whose context is the "
-            "given class. Use this to translate OCL constraints into "
-            "runtime validators (Pydantic / Zod / serializers)."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "class_name": {
-                    "type": "string",
-                    "description": "Class name to look up constraints for.",
-                },
-            },
-            "required": ["class_name"],
         },
     },
 ]
@@ -586,7 +375,6 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
         GENERATOR_TOOLS
         + FILE_TOOLS
         + EXECUTION_TOOLS
-        + MODEL_QUERY_TOOLS
         + VALIDATION_TOOLS
     )
 
@@ -598,11 +386,6 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
 _TOOL_MODEL_REQUIREMENTS: dict[str, frozenset[str]] = {
     # Generators: from their registry entry
     **{tool.name: tool.requires for tool in agent_tools()},
-    # Model-query tools need the domain model
-    "query_class":              frozenset({"domain"}),
-    "list_classes_with":        frozenset({"domain"}),
-    "get_constraints_for":      frozenset({"domain"}),
-    "validate_model":           frozenset({"domain"}),
 }
 
 
@@ -648,12 +431,24 @@ def get_available_generator_names(
     ]
 
 
-_SHELL_TOOLS = frozenset({"run_command", "install_dependencies"})
+_SHELL_TOOLS = frozenset({"run_command"})
 
 # A provider whose tool-call arguments fail to parse passes
 # ``{INVALID_ARGUMENTS_KEY: "<parse error>"}`` instead of ``{}``, so the
 # executor refuses the call rather than running it with no arguments.
 INVALID_ARGUMENTS_KEY = "__invalid_arguments__"
+
+
+def dumps_for_model(value: Any) -> str:
+    """JSON text of a tool result or tool call as the model reads it.
+
+    Non-ASCII stays literal: ``é`` is one token, ``\\u00e9`` several (a TS file
+    with accented strings: 4,459 chars escaped, 2,459 literal). A lone
+    surrogate, which a request body cannot carry as UTF-8, stays a ``\\uXXXX``
+    escape, so ``json.loads`` still returns the same value.
+    """
+    text = json.dumps(value, default=str, ensure_ascii=False)
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def get_tools_for(

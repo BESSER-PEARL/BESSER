@@ -64,6 +64,8 @@ class ProjectExportResponse(ResponseModel):
     project: Dict[str, Any]
     exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     version: str = "1.0.0"
+    # The project trace (trace file JSON) when the B-UML file has a TRACEABILITY section.
+    trace: Optional[Dict[str, Any]] = None
     warnings: Optional[List[Dict[str, Any]]] = None
 
 
@@ -76,6 +78,20 @@ class ValidationResponse(ResponseModel):
     valid_constraints: List[str] = []
     invalid_constraints: List[str] = []
     ocl_message: str = ""
+    missing_user_name_fields: List[str] = []
+
+
+class SemanticCheckEvent(BaseModel):
+    """An event of the semantic check streams (``/semantic-consistency-check``, ``/generate-object-diagram``).
+    The last one has ``done``; as in :class:`ValidationResponse`, ``isValid`` says whether an instance was
+    found, and ``message`` what was searched and, when nothing was found, why."""
+    done: bool = False
+    message: str
+    isValid: bool = False
+    errors: List[str] = []
+    warnings: List[str] = []
+    # The instance found, as an object diagram (``/generate-object-diagram`` only)
+    object_model: Optional[Dict[str, Any]] = None
 
 
 class ApiInfoResponse(ResponseModel):

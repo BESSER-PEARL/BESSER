@@ -166,6 +166,7 @@ The frontend is a Git submodule at
 ``besser/utilities/web_modeling_editor/backend``.
 
 * `Run locally <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/user-guide/deploy_locally.html>`_.
+* :doc:`Run the editor in one container <web_editor_all_in_one>`, for on-prem demos and teaching.
 * `Add a diagram type <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/contributing/new-diagram-guide/index.html>`_.
 * `Frontend source <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor>`_.
 
@@ -174,3 +175,4 @@ The frontend is a Git submodule at
 
    web_editor_backend
    web_editor_github
+   web_editor_all_in_one

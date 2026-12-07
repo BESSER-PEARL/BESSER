@@ -21,6 +21,7 @@ import os
 import posixpath
 import re
 import shlex
+import signal
 import stat
 import sys
 import threading
@@ -487,6 +488,24 @@ def _joins_commands_unconditionally(command: str) -> bool:
     except ValueError:
         return False  # unbalanced quotes: the shell reports that itself
     return commands + bool(words) >= 2
+
+
+# `pkill -f` / `pgrep -f` (or --full): matched against full command lines, the shell's own included.
+_FULL_LINE_MATCH_RE = re.compile(r"\b(?:pkill|pgrep)\b[^;&|\n]*\s(?:-[a-zA-Z]*f|--full)\b")
+
+
+def _signal_note(command: str, signal_number: int) -> str:
+    """Why a command's shell exited on ``signal_number``, for the model."""
+    try:
+        name = signal.Signals(signal_number).name
+    except ValueError:
+        name = f"signal {signal_number}"
+    note = f"The shell running this command was ended by {name} before it finished."
+    if _FULL_LINE_MATCH_RE.search(command):
+        note += (" pkill -f matches full command lines, and this command's shell has the pattern in its own "
+                 "command line, so it stopped itself. Write the pattern so it does not match its own text "
+                 "('[s]erver.py' matches server.py).")
+    return note
 
 
 def ends_shell_session(method):
@@ -3950,6 +3969,9 @@ class ToolExecutor:
                 "environment, so the command did not run. Treat its check as "
                 "failed, not as passing."
             )
+        # A negative exit code is the signal that ended the shell; it prints nothing of its own.
+        if result.returncode is not None and result.returncode < 0:
+            payload["note"] = _signal_note(command, -result.returncode)
         spilled = self._spill_command_output(command, raw_stdout, raw_stderr)
         if spilled:
             payload["full_output_path"] = spilled

@@ -15,7 +15,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
-from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name
+from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
 from besser.generators.structural_utils import external_id_key, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment, trace_source
@@ -251,6 +251,10 @@ class DjangoGenerator(GeneratorInterface):
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
         constraints_map = build_constraints_map(self.model)
+        # Every class has a table of its own (multi-table inheritance).
+        unique_fields = {}
+        for _, attribute in get_unique_invariants(self.model, list(self.model.get_classes())):
+            unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
 
         generated_code = template.render(model=self.model,
                                          sort_by_timestamp=sort_by_timestamp,
@@ -258,6 +262,7 @@ class DjangoGenerator(GeneratorInterface):
                                          many_to_many = self.many_to_many,
                                          fkeys = self.fkeys,
                                          constraints_map = constraints_map,
+                                         unique_fields=unique_fields,
                                          external_id_keys=self.get_external_id_keys(
                                              self.model, self.fkeys, self.one_to_one))
         self._write_rendered(file_path, generated_code)

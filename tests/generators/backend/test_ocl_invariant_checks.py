@@ -252,3 +252,27 @@ def test_pydantic_schemas_on_their_own_keep_the_todo(tmp_path):
     PydanticGenerator(model=_caselens_model(), backend=True, output_dir=str(tmp_path)).generate()
     schemas = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
     assert "TODO: OCL constraint 'OneResultPerLabel'" in schemas
+
+
+UNIQUE_CLIENT = """
+    statuses = [client.post("/customer/", json=body).status_code for body in (
+        {"login": "ann", "nickname": "a"},
+        {"login": "bob", "nickname": "a"},
+        {"login": "ann", "nickname": "b"},
+    )]
+    print(json.dumps({"statuses": statuses, "count": len(client.get("/customer/").json())}))
+"""
+
+
+def test_a_unique_invariant_refuses_a_duplicate_value_with_409(run_generated_backend, tmp_path):
+    customer = Class(name="Customer", attributes={Property(name="login", type=StringType),
+                                                  Property(name="nickname", type=StringType)})
+    model = DomainModel(name="Shop", types={customer}, constraints={Constraint(
+        name="uniqueLogin", context=customer, language="OCL",
+        expression="context Customer inv uniqueLogin: Customer.allInstances()->isUnique(login)")})
+
+    outcome = run_generated_backend(model, UNIQUE_CLIENT)
+    assert outcome == {"statuses": [200, 200, 409], "count": 2}
+    schemas = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
+    assert "TODO: OCL constraint" not in schemas
+    assert "OCL constraint 'uniqueLogin' is enforced by a unique column (sql_alchemy.py)" in schemas

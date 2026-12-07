@@ -228,3 +228,45 @@ def test_constraint_names_are_capped_and_never_collide(tmp_path):
     names = re.findall(r'UniqueConstraint\(fields=\[[^]]*\], name="([^"]+)"\)', _generated_models(model, tmp_path))
     assert len(names) == 3 and len(set(names)) == 3
     assert all(len(name) <= 30 for name in names)
+
+
+def _unique_rule(cls: Class, attribute: str, name: str):
+    from besser.BUML.metamodel.structural import Constraint
+    return Constraint(name=name, context=cls, language="OCL",
+                      expression=f"context {cls.name} inv {name}: {cls.name}.allInstances()->isUnique({attribute})")
+
+
+def test_unique_invariant_makes_its_field_unique_next_to_the_composite_key(tmp_path):
+    customer = Class(name="Customer", attributes={
+        Property(name="region", type=StringType, is_external_id=True),
+        Property(name="number", type=IntegerType, is_external_id=True),
+        Property(name="login", type=StringType),
+        Property(name="nickname", type=StringType),
+    })
+    model = DomainModel(name="Shop", types={customer})
+    model.constraints = {_unique_rule(customer, "login", "uniqueLogin")}
+
+    rendered = _generated_models(model, tmp_path)
+    assert _field_line(rendered, "login").endswith("models.CharField(max_length=255, unique=True)")
+    assert "unique=True" not in _field_line(rendered, "nickname")
+    assert 'models.UniqueConstraint(fields=["number", "region"], name="uq_customer_number_region"),' in rendered
+    compile(rendered, "<rendered-models>", "exec")
+
+
+def test_unique_invariant_on_an_inherited_attribute_is_not_enforced(tmp_path):
+    """The parent's table holds the column and the rows of every subclass: a child's rule
+    would constrain only some of them."""
+    from besser.BUML.metamodel.structural import Generalization
+
+    vehicle = Class(name="Vehicle", attributes={Property(name="plate", type=StringType),
+                                                Property(name="color", type=StringType)})
+    car = Class(name="Car", attributes={Property(name="vin", type=IntegerType)})
+    model = DomainModel(name="Fleet", types={vehicle, car},
+                        generalizations={Generalization(general=vehicle, specific=car)})
+    model.constraints = {_unique_rule(vehicle, "plate", "byPlate"), _unique_rule(car, "vin", "byVin"),
+                         _unique_rule(car, "color", "byColor")}
+
+    rendered = _generated_models(model, tmp_path)
+    assert "unique=True" in _field_line(rendered, "plate")
+    assert _field_line(rendered, "vin").endswith("models.IntegerField(unique=True)")
+    assert "unique=True" not in _field_line(rendered, "color")

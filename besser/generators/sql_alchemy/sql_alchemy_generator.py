@@ -4,7 +4,9 @@ from besser.generators.default_literals import register_default_literals
 from besser.BUML.metamodel.structural import DomainModel, AssociationClass
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_check_constraints
+from besser.generators.sql_alchemy.ocl_check_constraints import (
+    constraint_name, get_check_constraints, get_unique_invariants,
+)
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 from besser.generators.structural_utils import (
@@ -213,6 +215,14 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 ]
         return keys, composite_keys
 
+    def get_unique_invariants(self) -> list:
+        """The OCL invariants this generator enforces as a unique column, as ``(constraint, attribute)``
+        pairs (see ``ocl_check_constraints.get_unique_invariants``). A tableless parent's are left out."""
+        classes, asso_classes = self.separate_classes()
+        concrete_parents = self.get_concrete_table_inheritance()
+        return get_unique_invariants(self.model, [cls for cls in classes if cls.name not in concrete_parents]
+                                     + asso_classes)
+
     def validate_model(self):
         """
         Validates that the model doesn't use reserved names for classes, enumerations, or attributes.
@@ -291,6 +301,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             ocl_check_constraints (bool, optional): Translate simple OCL invariants of the model
             (comparisons of an attribute with a literal, joined by ``and``) into ``CheckConstraint``
             table arguments. Untranslatable constraints are skipped. Defaults to the generator's option.
+            An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` makes a unique column either way.
 
         Returns:
             None, but stores the generated code as a file named sql_alchemy.py
@@ -312,6 +323,9 @@ class SQLAlchemyGenerator(GeneratorInterface):
         concrete_parents = self.get_concrete_table_inheritance()
         external_id_keys, composite_keys = self.get_external_id_keys(
             classes + asso_classes, concrete_parents, get_foreign_keys(self.model), self.get_ids())
+        unique_attributes = {}
+        for _, attribute in self.get_unique_invariants():
+            unique_attributes.setdefault(attribute.owner.name, set()).add(attribute.name)
 
         check_constraints = {}
         if ocl_check_constraints:
@@ -348,6 +362,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             check_constraints=check_constraints,
             external_id_keys=external_id_keys,
             composite_keys=composite_keys,
+            unique_attributes=unique_attributes,
         )
         self._write_traced("sql_alchemy.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="sql_alchemy.py"))

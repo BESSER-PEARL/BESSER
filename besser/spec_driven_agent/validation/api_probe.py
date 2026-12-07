@@ -392,15 +392,28 @@ def _expected_shown(value, previous):
     return _scrub(copy.deepcopy(_walk(body, read)), (), _path_names(read))
 
 
-def _same_literal(actual, expected):
+def _json_scalar(text):
+    """The number, boolean or null ``text`` is exactly the JSON of (``"0"``, ``"1.5"``, ``"false"``), else ``text``."""
+    try:
+        value = json.loads(text) if text == text.strip() else text
+    except ValueError:
+        return text
+    return value if value is None or isinstance(value, (bool, int, float)) else text
+
+
+def _same_literal(actual, expected, *, text_scalars=False):
+    # Some providers send each scalar of an open-typed tool value as its JSON text ("0", "false"):
+    # with ``text_scalars``, such text matches the number, boolean or null it spells.
+    if text_scalars and isinstance(expected, str) and not isinstance(actual, str):
+        expected = _json_scalar(expected)
     if isinstance(actual, bool) or isinstance(expected, bool):
         return type(actual) is type(expected) and actual == expected
     if isinstance(expected, dict):
         return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
-            _same_literal(actual[key], item) for key, item in expected.items())
+            _same_literal(actual[key], item, text_scalars=text_scalars) for key, item in expected.items())
     if isinstance(expected, list):
         return isinstance(actual, list) and len(actual) == len(expected) and all(
-            _same_literal(a, b) for a, b in zip(actual, expected))
+            _same_literal(a, b, text_scalars=text_scalars) for a, b in zip(actual, expected))
     return actual == expected
 
 
@@ -692,7 +705,7 @@ async def _run_requests(app, requests):
                             actual = _json_path(body, path)
                             # Braces that name no earlier value are part of the text: the
                             # value as written is accepted too.
-                            if _same_literal(actual, written):
+                            if _same_literal(actual, written, text_scalars=True):
                                 continue
                             resolved_notes: list[str] = []
                             try:
@@ -702,7 +715,7 @@ async def _run_requests(app, requests):
                                 # Braces that resolve to nothing: the expectation is the text as written.
                                 resolved, unresolved = written, True
                             notes.extend(resolved_notes)
-                            if not _same_literal(actual, resolved):
+                            if not _same_literal(actual, resolved, text_scalars=True):
                                 # A message is a string: redact the response values before quoting
                                 # them. An expected value written out in full is the test's own text.
                                 names = _path_names(path)

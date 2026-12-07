@@ -176,6 +176,7 @@ FINDING_FAMILIES = (
     ("requirement", ("judge",)),
     ("task ", ("judge",)),
     ("tsc [", ("toolchain",)),
+    ("go [", ("toolchain",)),
     ("frontend build [", ("toolchain", "build")),
     ("ruff:", ("file",)),
     ("python contract:", ("file",)),
@@ -430,8 +431,8 @@ def keeps_checkpoint(issue) -> bool:
 _RUFF_BLOCKER_CODES = frozenset({"F811", "F821", "F822", "F823"})
 _RUFF_LINE_RE = _re.compile(r"\b([EWFCNI]\d{2,4})\b")
 # ``ruff: (+N more issues truncated)``, ``tsc [<project>]: (+N more errors truncated)``,
-# and the same for cargo / kotlinc / javac (see toolchain.py).
-_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac) \[[^\]]*\]): \(\+\d+ more ")
+# and the same for cargo / kotlinc / javac / go (see toolchain.py).
+_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac|go) \[[^\]]*\]): \(\+\d+ more ")
 
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
 _WARNING_PREFIXES = (
@@ -456,7 +457,7 @@ KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
     REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
-    "read contract:", "rule:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "javac [", "tsc ",
+    "read contract:", "rule:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "javac [", "go [", "tsc ",
 ) + _WARNING_PREFIXES
 _KNOWN_FINDING_MARKERS = ("but it doesn't exist",)
 
@@ -610,7 +611,7 @@ def _classify_issue(message: str) -> ValidationIssue:
             return ValidationIssue("blocker", text)
         return ValidationIssue("warning", text)
 
-    # Per-project toolchain failures (tsc / cargo / kotlinc / javac) are
+    # Per-project toolchain failures (tsc / cargo / kotlinc / javac / go) are
     # blockers: they mean the artifact does not compile on its own
     # toolchain, which is the per-project compile-pass criterion the
     # bench checks. The Phase 3 fix loop must drive these to zero.
@@ -622,7 +623,8 @@ def _classify_issue(message: str) -> ValidationIssue:
             or text.startswith("frontend build [")
             or text.startswith("cargo [")
             or text.startswith("kotlinc [")
-            or text.startswith("javac [")):
+            or text.startswith("javac [")
+            or text.startswith("go [")):
         return ValidationIssue("blocker", text)
 
     # Legacy ``tsc `` (no bracket) prefix — kept as a soft warning so

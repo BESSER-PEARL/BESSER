@@ -150,7 +150,7 @@ def _toolchain_commands_for(
     for issue in toolchain_blockers:
         msg = issue.message
         # Extract the bracketed sub-path: ``tsc [frontend]:`` -> ``frontend``
-        match = _re.match(r"(tsc|cargo|kotlinc|javac) \[([^\]]+)\]:", msg)
+        match = _re.match(r"(tsc|cargo|kotlinc|javac|go) \[([^\]]+)\]:", msg)
         if not match:
             continue
         tool, path = match.group(1), match.group(2)
@@ -167,6 +167,8 @@ def _toolchain_commands_for(
             command, working_dir = f'kotlinc -nowarn -d /tmp/out $(find {path} -name "*.kt")', "."
         elif tool == "javac":
             command, working_dir = 'javac -proc:none -nowarn -d /tmp/out $(find . -name "*.java")', path
+        elif tool == "go":
+            command, working_dir = "go vet ./...", path
         else:  # pragma: no cover - defensive
             continue
         cmd = (f"run_command: command='{command}', working_dir='{working_dir}'" if shell_tools
@@ -817,24 +819,109 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     return issues
 
 
+KOTLINC_DEPENDENCIES_UNSEEN = "kotlinc cannot see its dependencies"
+_KOTLIN_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)", _re.M)
+_KOTLIN_IMPORT_RE = _re.compile(r"^\s*import\s+(?P<path>[\w.*]+)", _re.M)
+_KOTLIN_UNRESOLVED_RE = _re.compile(
+    r": error: [Uu]nresolved reference(?::\s*|\s+['\"])(?P<name>[A-Za-z_][\w.]*)"
+)
+_KOTLIN_SYNTAX_RE = _re.compile(
+    r": error: (?:expecting |unexpected token|syntax error)", _re.IGNORECASE
+)
+_KOTLIN_EXTERNAL_ROOTS = frozenset({
+    "org", "com", "io", "net", "jakarta", "javax", "springframework", "hibernate",
+    "ktor", "kotlinx", "micrometer", "reactor", "fasterxml", "slf4j", "junit", "mockk",
+})
+_GRADLE_DEP_CONFIG_RE = _re.compile(
+    r"\b(?:implementation|api|compileOnly|runtimeOnly|kapt|ksp|annotationProcessor|compile)\b"
+)
+_GRADLE_EXTERNAL_COORD_RE = _re.compile(r"""['"][\w.-]+:[\w.-]+""")
+
+
+def _kotlin_module_has_external_deps(module_dir: str) -> bool:
+    """Whether ``module_dir``'s Gradle or Maven build file declares external dependencies."""
+    for build_file in ("build.gradle.kts", "build.gradle"):
+        path = os.path.join(module_dir, build_file)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        text = _re.sub(r"//.*", "", raw)
+        if any(marker in text for marker in (
+            "org.springframework.boot", "io.spring.dependency-management",
+            'kotlin("plugin.spring")', 'kotlin("plugin.jpa")',
+            "kotlin('plugin.spring')", "kotlin('plugin.jpa')",
+        )):
+            return True
+        for line in text.splitlines():
+            if not _GRADLE_DEP_CONFIG_RE.search(line):
+                continue
+            if (
+                _GRADLE_EXTERNAL_COORD_RE.search(line)
+                or "libs." in line
+                or "platform(" in line
+                or 'kotlin("reflect")' in line
+                or "kotlin('reflect')" in line
+            ):
+                return True
+    pom_path = os.path.join(module_dir, "pom.xml")
+    try:
+        with open(pom_path, encoding="utf-8", errors="replace") as fh:
+            pom = fh.read()
+    except OSError:
+        return False
+    for dep in _re.findall(r"<dependency\b.*?</dependency>", pom, _re.S):
+        if "<groupId>" in dep and "kotlin-stdlib" not in dep:
+            return True
+    return False
+
+
+def _kotlin_external_import_tokens(kt_files: list[str]) -> set[str]:
+    """External package segments and imported symbols referenced by ``kt_files``."""
+    declared: set[str] = set()
+    imports: list[str] = []
+    for path in kt_files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        pkg = _KOTLIN_PACKAGE_RE.search(text)
+        if pkg:
+            parts = pkg.group("package").split(".")
+            for i in range(1, len(parts) + 1):
+                declared.add(".".join(parts[:i]))
+        for match in _KOTLIN_IMPORT_RE.finditer(text):
+            imports.append(match.group("path"))
+
+    tokens = set(_KOTLIN_EXTERNAL_ROOTS)
+    for imp in imports:
+        if imp.startswith(("kotlin.", "java.")):
+            continue
+        if any(imp == d or imp.startswith(d + ".") for d in declared):
+            continue
+        for seg in imp.split("."):
+            if seg and seg != "*":
+                tokens.add(seg)
+    return tokens
+
+
 def _collect_kotlinc_issues(output_dir: str) -> list[str]:
     """Run ``kotlinc`` against ``.kt`` sources in the workspace.
 
-    Kotlin / Spring projects from Phase 0.5 ship with a Gradle
-    build, but invoking the Gradle wrapper would pull the network
+    Kotlin / Spring projects from Phase 0.5 ship with a Gradle or Maven
+    build, but invoking the Gradle/Maven wrapper would pull the network
     on first run and is far too slow for an inner-loop check. We
     instead run the standalone ``kotlinc`` compiler on the
-    ``src/main/kotlin`` tree with no class-path (Spring annotations
-    and missing imports still surface as compile errors).
+    ``src/main/kotlin`` tree with no class-path.
 
-    Limitations (documented for the caller, not bugs):
-      - Type references to external Maven deps will show up as
-        unresolved-reference errors. That's the right call here —
-        it tells the LLM the import / dep listing is wrong, and
-        the project will fail Gradle in the same way.
-      - We only walk one source root per Kotlin module to keep
-        the invocation cheap. Multi-module projects compile one
-        module at a time.
+    When the build file declares external dependencies and bare ``kotlinc``
+    fails on unresolved external references because it has no dependency
+    classpath, it emits ``validation unverified:`` (honest, non-blocking)
+    instead of false ``kotlinc [...]`` blockers, mirroring ``_collect_javac_issues``.
+    Syntax/type errors in standalone Kotlin files with no external deps
+    still surface as blockers.
 
     When a Kotlin module exists but ``kotlinc`` is not on PATH it reports
     the check as not run, like tsc.
@@ -849,31 +936,31 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
     )
 
     # Locate Kotlin source roots. We look for ``src/main/kotlin``
-    # under any directory containing a Gradle build file, which is
-    # the convention every Phase 0.5 Kotlin template lands in.
-    modules: list[str] = []
+    # under any directory containing a Gradle or Maven build file.
+    modules: list[tuple[str, str]] = []
     android_modules: list[str] = []
     for root, dirs, files in walk_plain(output_dir):
         rel_root = os.path.relpath(root, output_dir).replace("\\", "/")
         if rel_root.startswith(_SNAPSHOT_DIR):
             continue
         parts = rel_root.split("/")
-        if "build" in parts or ".gradle" in parts:
-            # Don't recurse into build output / Gradle caches.
+        if "build" in parts or ".gradle" in parts or "target" in parts:
+            # Don't recurse into build output / Gradle / Maven caches.
             dirs[:] = []
             continue
-        has_gradle = (
+        has_build = (
             "build.gradle.kts" in files
             or "build.gradle" in files
+            or "pom.xml" in files
         )
-        if not has_gradle:
+        if not has_build:
             continue
         src_main_kotlin = os.path.join(root, "src", "main", "kotlin")
         if os.path.isdir(src_main_kotlin):
             if _is_android_module(root):
                 android_modules.append(rel_root)
             else:
-                modules.append(src_main_kotlin)
+                modules.append((root, src_main_kotlin))
 
     issues: list[str] = [
         _check_did_not_run(f"kotlinc [{rel}]", "Android module: the build server has no Android SDK")
@@ -884,7 +971,7 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
     if not kotlinc_bin:
         return issues + [_check_did_not_run("kotlinc", "kotlinc is not installed on this host")]
 
-    for src_root in modules:
+    for module_dir, src_root in modules:
         module_rel = (
             os.path.relpath(src_root, output_dir).replace("\\", "/") or "."
         )
@@ -940,6 +1027,25 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
             summary = tail[-1] if tail else "kotlinc failed with no output"
             issues.append(f"kotlinc [{module_rel}]: {summary[:200]}")
             continue
+        if _kotlin_module_has_external_deps(module_dir):
+            syntax_errors = [ln for ln in err_lines if _KOTLIN_SYNTAX_RE.search(ln)]
+            if syntax_errors:
+                err_lines = syntax_errors
+            else:
+                external_tokens = _kotlin_external_import_tokens(kt_files)
+                missing_ext = [
+                    m.group("name")
+                    for ln in err_lines
+                    if (m := _KOTLIN_UNRESOLVED_RE.search(ln))
+                    and m.group("name").split(".", 1)[0] in external_tokens
+                ]
+                if missing_ext:
+                    issues.append(uncompiled_sources(
+                        "Kotlin",
+                        f"{KOTLINC_DEPENDENCIES_UNSEEN} (unresolved reference {missing_ext[0]}); "
+                        f"{len(kt_files)} file(s) were not compiled",
+                    ))
+                    continue
         for line in err_lines[:10]:
             issues.append(f"kotlinc [{module_rel}]: {line}")
         if len(err_lines) > 10:
@@ -1071,3 +1177,108 @@ def _collect_javac_issues(output_dir: str) -> list[str]:
         return [uncompiled_sources("Java", f"the build server has no Java toolchain; {count} file(s) were not compiled")]
     return [issue for rel, sources in sorted(modules.items())
             for issue in _javac_module_issues(output_dir, javac_bin, rel, sources)]
+
+
+_GO_VET_TIMEOUT_SECONDS = 120
+_GO_MAX_REPORTED = 10
+_GO_FETCH_FAILED_RE = _re.compile(
+    r"missing go\.sum entry"
+    r"|no required module provides package"
+    r"|cannot find module providing package"
+    r"|module lookup disabled by GOPROXY=off"
+    r"|dial tcp|no such host|connection refused|network is unreachable"
+    r"|Temporary failure in name resolution|TLS handshake timeout",
+    _re.IGNORECASE,
+)
+_GO_DIAGNOSTIC_RE = _re.compile(r"^(?:\./)?[^\s:]+\.go:\d+(?::\d+)?: ")
+
+
+def _collect_go_issues(output_dir: str) -> list[str]:
+    """Run bounded ``go vet ./...`` for any Go module (``go.mod``) in the workspace.
+
+    Runs inside ``run_confined`` with ``GOPROXY=off`` and a per-run cache under
+    ``sandbox_home``. Missing/unfetched external modules emit
+    ``validation unverified:`` instead of false blockers; real Go compile/vet
+    errors emit ``go [<project>]:`` blockers.
+    """
+    import shutil as _shutil
+    import subprocess
+
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable, run_confined, sandbox_home,
+    )
+
+    go_modules: list[str] = []
+    for root, dirs, files in walk_plain(output_dir):
+        rel_root = os.path.relpath(root, output_dir).replace("\\", "/")
+        if rel_root.startswith(_SNAPSHOT_DIR):
+            dirs[:] = []
+            continue
+        dirs[:] = [
+            d for d in dirs
+            if d not in WORKSPACE_SKIP_DIRS and d != "vendor" and not d.startswith(".")
+        ]
+        if "go.mod" in files:
+            go_modules.append(root)
+
+    if not go_modules:
+        return []
+
+    go_bin = _shutil.which("go") or _shutil.which("go.exe")
+    if not go_bin:
+        return [uncompiled_sources("Go", "the build server has no Go toolchain")]
+
+    go_home = os.path.join(sandbox_home(output_dir), "go")
+    go_env = {**_safe_subprocess_env()}
+    go_env.setdefault("GOPATH", go_home)
+    go_env.setdefault("GOCACHE", os.path.join(go_home, "cache"))
+    go_env.setdefault("GOMODCACHE", os.path.join(go_home, "pkg", "mod"))
+    go_env.setdefault("GOPROXY", "off")
+
+    issues: list[str] = []
+    for mod_dir in go_modules:
+        rel = os.path.relpath(mod_dir, output_dir).replace("\\", "/") or "."
+        try:
+            result = run_confined(
+                [go_bin, "vet", "./..."],
+                workspace=output_dir, cwd=mod_dir,
+                timeout=_GO_VET_TIMEOUT_SECONDS, env=go_env,
+            )
+        except SandboxUnavailable as exc:
+            issues.append(required_check_unverified(f"go [{rel}]", str(exc)))
+            continue
+        except subprocess.TimeoutExpired as exc:
+            issues.append(required_check_unverified(
+                f"go [{rel}]", timeout_cause(exc, f"timed out after {_GO_VET_TIMEOUT_SECONDS}s"),
+            ))
+            continue
+        except OSError as exc:
+            issues.append(required_check_unverified(f"go [{rel}]", f"could not be launched: {exc}"))
+            continue
+
+        if result.returncode == 0:
+            continue
+
+        combined = "\n".join(part for part in (result.stderr, result.stdout) if part)
+        if _GO_FETCH_FAILED_RE.search(combined):
+            issues.append(required_check_unverified(
+                f"go [{rel}]", "external Go modules could not be resolved offline",
+            ))
+            continue
+
+        raw_lines = [
+            ln.strip() for ln in combined.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+        diag_lines = [ln for ln in raw_lines if _GO_DIAGNOSTIC_RE.match(ln)]
+        err_lines = diag_lines or [ln for ln in raw_lines if not ln.startswith("exit status ")] or raw_lines
+        if not err_lines:
+            issues.append(f"go [{rel}]: go vet failed with exit code {result.returncode}")
+            continue
+        for line in err_lines[:_GO_MAX_REPORTED]:
+            issues.append(f"go [{rel}]: {line}")
+        if len(err_lines) > _GO_MAX_REPORTED:
+            issues.append(
+                f"go [{rel}]: (+{len(err_lines) - _GO_MAX_REPORTED} more errors truncated)"
+            )
+    return issues

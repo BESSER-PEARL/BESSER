@@ -170,6 +170,32 @@ def _saved_by_a_button(content: str, onsubmit_at: int) -> bool:
     return False
 
 
+def _has_form_action_binding(code: _CodeFiles) -> bool:
+    """Whether any JSX ``<form>`` or ``<Form>`` binds an expression ``action={...}`` in code."""
+    for rel, text in code.files:
+        for tag in ("form", "Form"):
+            for start, attrs, _ in _jsx_tags(text, tag):
+                if not code.in_code(rel, text, start):
+                    continue
+                expr = _attr(attrs, "action")
+                if expr is None:
+                    continue
+                # Plain string literals (action="/submit" or action={"/submit"}) are plain HTML actions.
+                if _re.fullmatch(r"\s*(['\"`]).*\1\s*", expr, _re.S):
+                    continue
+                stripped = expr.strip()
+                if not stripped or _re.fullmatch(r"(?:async\s*)?\(?\s*\w*\s*\)?\s*=>\s*\{\s*\}", stripped):
+                    continue
+                return True
+    return False
+
+
+_USE_SERVER_DIRECTIVE = _re.compile(
+    r"""(?:^|[;\n{])\s*(['"])use server\1\s*(?:;|$)""",
+    _re.MULTILINE,
+)
+
+
 def collect_frontend_contract_issues(output_dir: str) -> list[str]:
     """High-precision correctness checks on the (LLM-authored) frontend.
 
@@ -216,6 +242,7 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
                 or "/src/" in rel_low
                 or "react" in low
                 or "<" in content
+                or bool(_USE_SERVER_DIRECTIVE.search(content))
             )
             if not is_frontend:
                 continue
@@ -287,7 +314,12 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
         or _re.search(r"""method\s*:\s*['"](post|put|patch)['"]""", blob, _re.IGNORECASE)
         or "xmlhttprequest" in blob.lower()
     )
-    if has_form and not has_http_write:
+    has_server_action = bool(
+        _has_form_action_binding(code)
+        or any(_USE_SERVER_DIRECTIVE.search(c) for _, c in frontend_files)
+        or code.search(r"\b(?:useActionState|useFormState)\s*\(")
+    )
+    if has_form and not has_http_write and not has_server_action:
         issues.append(
             "frontend contract: the frontend renders forms but makes no HTTP "
             "write calls (no fetch/axios POST/PUT anywhere), so nothing can be "

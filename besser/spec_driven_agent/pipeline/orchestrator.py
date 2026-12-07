@@ -2159,6 +2159,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
                 call["outcome"] = "failed" if gap_tasks is None else "ok"
                 call["tasks"] = len(gap_tasks or [])
+                if self._modify_mode:  # the carried requirements handed over as delivered, not as work
+                    call["delivered_requirements"] = [
+                        item["id"] for item in self._split_delivered(self._requirements_for_validation())[1]]
             # The planner list carries the derived-enum initial-state items as text;
             # no other check covers them (see _collect_task_issues).
             enum_items = set(_note_derived_enum_initial_state(
@@ -4850,8 +4853,31 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return (
             f"{instructions}\n\n"
             "## Requirements the user stated (each is verified after generation)\n\n"
-            f"{_requirements_ledger.render_requirements(requirements)}"
+            f"{self._rendered_requirements(requirements)}"
         )
+
+    def _rendered_requirements(self, requirements: list[dict]) -> str:
+        """``R<n>.`` lines for the planner and the Phase 2 prompt; in an edit, those the previous
+        run delivered come last, introduced as work done rather than work to do."""
+        to_do, delivered = self._split_delivered(requirements)
+        if not delivered:
+            return _requirements_ledger.render_requirements(requirements)
+        return "\n\n".join(filter(None, [
+            _requirements_ledger.render_requirements(to_do),
+            "Delivered by the previous run (verified then and checked again after this edit): keep them "
+            "working and plan no task for them unless the new request changes them.\n\n"
+            + _requirements_ledger.render_requirements(delivered),
+        ]))
+
+    def _split_delivered(self, requirements: list[dict]) -> tuple[list[dict], list[dict]]:
+        """``requirements`` split into those to plan and those the previous run delivered: in an
+        edit, its "implemented" verdicts whose cited files, and the files they rest on, are
+        unchanged since, and that no newer message changes. Phase 3 still judges them all."""
+        delivered_ids = {item["id"] for item in self._previous_verdicts or []
+                         if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids
+                         and item["status"] == "implemented" and self._fingerprint_unchanged(item)}
+        return ([item for item in requirements if item["id"] not in delivered_ids],
+                [item for item in requirements if item["id"] in delivered_ids])
 
     def _requirements_for_validation(self) -> list[dict]:
         """Keep rejected model rules as obligations, independent of LLM extraction.
@@ -5947,7 +5973,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             primary_kind=self.primary_kind,
             scaffold_snapshot=scaffold_snapshot,
             endpoint_manifest=endpoint_manifest,
-            requirements=_requirements_ledger.render_requirements(requirements),
+            requirements=self._rendered_requirements(requirements),
             # ``_modify_mode`` is False on the run()/resume() paths, so the
             # from-scratch prompt stays byte-identical; only ``modify()``
             # flips it to prepend the "preserve what works" directive.

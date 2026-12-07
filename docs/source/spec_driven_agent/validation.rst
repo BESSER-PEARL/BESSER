@@ -1207,6 +1207,17 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   its counts, with its warning: the request retired it, and the requirement in its
   new form, if any, is judged and reported on its own.
 
+The same verdicts scope what a modify run plans. A carried requirement the previous run
+delivered (its verdict "implemented", its cited files and the files they rest on unchanged
+when planning starts, and no new message changing it) is shown to the planner and to the
+Phase 2 prompt after the others, as delivered work to keep, with no task planned for it. The
+new messages' requirements, and the carried ones left partial, missing or unverified, changed
+by a new message, whose citation no longer matches the tree, or whose files changed (by the
+regeneration, for one), are planned as work.
+A base without recorded verdicts plans the whole ledger. All of them are still judged as
+above. The ``gap_analysis`` call of the run log records the ids handed over as delivered
+(``delivered_requirements``).
+
 The judge gives a ``partial`` or ``missing`` verdict a ``counterexample``
 (``operation``: a route or a file; ``outcome``: what it does wrong or lacks). A
 ``partial`` whose counterexample names a route is kept only when the app declares that

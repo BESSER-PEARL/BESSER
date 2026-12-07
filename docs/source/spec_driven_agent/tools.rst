@@ -244,7 +244,8 @@ resolved as ``{{0.todolist.id}}``; ``expected_fields`` paths are matched exactly
 Assertions specify expected statuses and dotted JSON fields;
 an expected field value accepts the same references, so a check can name an id
 an earlier request returned. Braces that resolve to no earlier value are text,
-compared and reported as written.
+compared as written; a failing check says why they did not resolve (the path is
+missing, that response had no JSON, or it is the request's own or a later one).
 
 A request body is ``json``, or ``form``: urlencoded fields (an OAuth2 password
 login, a form post), whose values accept the same references. With ``files`` the

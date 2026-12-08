@@ -4014,14 +4014,20 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return self._retire_api_scenario(scenario_id, args.get("correction_reason"))
         if action == "list":
             revision = self._workspace_revision()
+            # A modify run's previous-version workflows too, until this run runs or retires one under its id.
+            seeds = [record for record in map(self._previous_version_workflow,
+                                              [workflow["scenario_id"] for workflow in self._seed_workflows])
+                     if record is not None]
             return {"scenarios": [{"scenario_id": record.get("scenario_id"),
                                    "backend": record["scenario"].get("backend"),
                                    "request_count": len(record["scenario"]["requests"]),
                                    "last_status": record["report"].get("status"),
-                                   "current_revision": record["revision"] == revision}
-                                  for record in self._api_scenarios.values()],
+                                   "current_revision": record["revision"] == revision,
+                                   **({"previous_version": True} if record.get("previous_version") else {})}
+                                  for record in [*self._api_scenarios.values(), *seeds]],
                     "next_step": "Use action=get with scenario_id to inspect exact expectations before a repair."}
-        previous = self._api_scenarios.get("named:" + scenario_id) if scenario_id else None
+        previous = (self._api_scenarios.get("named:" + scenario_id) or self._previous_version_workflow(scenario_id)
+                    if scenario_id else None)
         if action == "get":
             if previous is None:
                 return {"error": "Unknown scenario_id; use action=list to find retained workflows."}
@@ -4035,6 +4041,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "last_report": previous["report"],
                 "current_revision": previous["revision"] == self._workspace_revision(),
                 "correction_history": previous.get("correction_history", []),
+                **({"previous_version": (
+                    "A workflow that passed on the previous version. If this run's request changed what it "
+                    "tests, run the corrected workflow under this scenario_id with correction_reason: it "
+                    "replaces this one. Otherwise fix the app.")} if previous.get("previous_version") else {}),
                 "authority": "Original user specification. A generated assertion can be wrong; explain any correction against that specification.",
             }))
         if not self.enable_import_smoke_check:
@@ -4058,7 +4068,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return {"error": "Scenario arguments must be finite JSON values."}
         scenario_id = scenario_id or "scenario-" + hashlib.sha256(json.dumps(scenario, sort_keys=True).encode()).hexdigest()[:16]
         key = "named:" + scenario_id
-        previous = self._api_scenarios.get(key)
+        previous = self._api_scenarios.get(key) or self._previous_version_workflow(scenario_id)
         if (previous is not None and previous.get("submitted_requests") == scenario["requests"]
                 and previous["scenario"].get("backend") == scenario["backend"]):
             # The model's own list again after a restore: the same scenario, restored checks kept.
@@ -4083,7 +4093,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if requests is None or len(requests) > _MAX_SCENARIO_REQUESTS:
                 return {"error": refused}
             scenario["requests"] = requests
-        if key not in self._api_scenarios and len(self._api_scenarios) >= 10:
+        # A previous-version workflow's replacement takes that one's place: no cap.
+        if key not in self._api_scenarios and previous is None and len(self._api_scenarios) >= 10:
             return {"error": "Ten workflow scenarios are already retained. Rerun an existing scenario or use validate_app."}
         revision = self._workspace_revision()
         report = probe_api_scenario(self.output_dir, scenario["requests"], backend=scenario["backend"])
@@ -4099,8 +4110,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # drop it as failing. Keep the saved scenario, as before the restore existed.
             return {"error": f"{refused} Re-added at the end they failed, so the correction was not saved.",
                     "report": report}
-        # Invalid tool arguments must not become impossible-to-repair app failures.
-        if ran:
+        # Invalid tool arguments must not become impossible-to-repair app failures. A previous-version
+        # workflow replayed as it is stays the previous version's: only a correction replaces it.
+        if ran and not (previous is not None and previous.get("previous_version") and not changed):
             history = list(previous.get("correction_history", [])) if previous else []
             if changed:
                 report["correction"] = {"reason": reason[:1000], "previous_status": previous["report"].get("status")}
@@ -4125,13 +4137,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _retire_api_scenario(self, scenario_id: str | None, reason: Any) -> dict:
         """Stop replaying a workflow another one replaced; the report still lists it, with the reason."""
-        record = self._api_scenarios.get("named:" + scenario_id) if scenario_id else None
+        record = (self._api_scenarios.get("named:" + scenario_id) or self._previous_version_workflow(scenario_id)
+                  if scenario_id else None)
         if record is None:
             return {"error": "Unknown scenario_id; use action=list to find retained workflows."}
         if not isinstance(reason, str) or not reason.strip():
             return {"error": "Retiring a workflow requires correction_reason: why it no longer tests the "
                              "specification, e.g. the scenario that replaced it."}
-        del self._api_scenarios["named:" + scenario_id]
+        self._api_scenarios.pop("named:" + scenario_id, None)
         self._retired_api_scenarios.append({"scenario_id": scenario_id, "reason": reason.strip()[:1000],
                                             "last_status": record["report"].get("status")})
         self._app_validation_cache = None

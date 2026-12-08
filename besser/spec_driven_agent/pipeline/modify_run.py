@@ -705,7 +705,8 @@ class ModifyRunMixin:
             return []
         from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
 
-        own = {record.get("scenario_id") for record in self._api_scenarios.values()}
+        # Those this run ran or retired under their id: a retired one no longer runs.
+        own = {record.get("scenario_id") for record in [*self._api_scenarios.values(), *self._retired_api_scenarios]}
         runnable = self.enable_import_smoke_check and ("runtime", "") not in hidden_families(issues)
         revision = self._workspace_revision() if runnable else None
         replays = []
@@ -757,8 +758,27 @@ class ModifyRunMixin:
         return (f"{SEED_REGRESSION}api scenario {scenario_id} passed on the previous version and fails now: "
                 f"{detail[:_SEED_REGRESSION_DETAIL_CHARS]}. Its requests: "
                 f"{requests[:_SEED_REGRESSION_REQUESTS_CHARS]}. Restore that behaviour; if this run's request "
-                f"changed it, run the corrected workflow with test_api under scenario_id {scenario_id!r}, "
-                "which replaces this one.")
+                f"changed it, run the corrected workflow with test_api under scenario_id {scenario_id!r} and a "
+                "correction_reason, which replaces this one (action='get' with that scenario_id shows it).")
+
+    def _previous_version_workflow(self, scenario_id: str) -> dict | None:
+        """The previous version's workflow ``scenario_id`` as a ``test_api`` record, so the agent can read,
+        replay, correct (with ``correction_reason``) or retire it like its own; None once this run ran or
+        retired one under that id (a replay as it is does not count). Its report is its replay on the tree
+        as it is, else its latest, else its status on the previous version."""
+        if ("named:" + scenario_id in self._api_scenarios
+                or any(entry["scenario_id"] == scenario_id for entry in self._retired_api_scenarios)):
+            return None
+        workflow = next((item for item in self._seed_workflows if item["scenario_id"] == scenario_id), None)
+        if workflow is None:
+            return None
+        replays = [(revision, report) for (revision, replayed), report in self._seed_replay_reports.items()
+                   if replayed == scenario_id]
+        current = self._workspace_revision()
+        revision, report = next((replay for replay in replays if replay[0] == current),
+                                replays[-1] if replays else (None, {"status": workflow["status"]}))
+        return {"scenario": workflow["scenario"], "scenario_id": scenario_id, "report": report,
+                "revision": revision, "correction_history": [], "previous_version": True}
 
     def _seed_regression_issues(self, issues: list) -> list[str]:
         """The Phase 3 sweep's replay of the previous version's workflows on the tree ``issues``

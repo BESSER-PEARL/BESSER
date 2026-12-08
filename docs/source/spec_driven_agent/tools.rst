@@ -345,7 +345,9 @@ independent proof of specification coverage.
 
 Use ``test_api(action="list")`` to discover retained workflows and
 ``test_api(action="get", scenario_id="...")`` to inspect their exact inputs,
-expectations and last report without executing them. ``action="run"`` with
+expectations and last report without executing them. In a modify run these
+include the previous version's workflows (marked ``previous_version``), until
+the run runs or retires one under the same ID. ``action="run"`` with
 only a scenario ID replays its saved definition. ``action="retire"`` with a
 scenario ID and ``correction_reason`` drops a workflow another one replaced: it
 is no longer replayed and no longer blocks the run, and the run report lists it

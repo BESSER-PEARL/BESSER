@@ -813,3 +813,67 @@ def test_a_link_workflow_refused_for_another_reason_stays_a_regression(tmp_path,
     [issue] = orch._validation_issues
     assert issue.message.startswith("regression: api scenario relationship-link-unlink-paths")
     assert orch._retired_api_scenarios == []
+
+
+def _link_unlink_regression(tmp_path, monkeypatch):
+    """Run c71d5fbe (1999a327): the previous version's link workflow fails on this run's tree, unexplained by
+    the request. A corrected workflow (``ticketType`` in the link body) passes."""
+    orch = _orch(tmp_path, enable_requirements_ledger=False)
+    orch._modify_mode = True
+    orch._seed_workflows = [{"scenario_id": "relationship-link-unlink-paths",
+                             "scenario": {"requests": _LINK_UNLINK, "backend": None}, "status": "passed"}]
+    monkeypatch.setattr(api_probe, "probe_api_scenario", lambda output_dir, requests, backend=None: (
+        {"status": "passed", "boot": "ok", "responses": []} if requests == _WITH_TICKET else _link_unlink_replay()))
+    [regression] = [i.message for i in orch._collect_validation_issues() if i.message.startswith("regression:")]
+    return orch, regression
+
+
+def test_the_agent_can_read_and_replace_a_previous_versions_workflow_the_regression_names(tmp_path, monkeypatch):
+    """Run c71d5fbe: the regression told the agent to restore or replace the workflow, and three
+    ``test_api(action='get')`` calls on its id failed with "Unknown scenario_id": get, list and a
+    correction knew only the workflows of this run."""
+    orch, regression = _link_unlink_regression(tmp_path, monkeypatch)
+
+    got = orch._test_api({"action": "get", "scenario_id": "relationship-link-unlink-paths"})
+    assert "error" not in got, got
+    assert "scenario_id 'relationship-link-unlink-paths' and a correction_reason" in regression
+    assert "action='get'" in regression
+    assert got["requests"] == _LINK_UNLINK and got["last_report"] == _link_unlink_replay()
+    assert got["current_revision"] is True and "previous version" in got["previous_version"]
+    [listed] = orch._test_api({"action": "list"})["scenarios"]
+    assert listed["scenario_id"] == "relationship-link-unlink-paths" and listed["previous_version"] is True
+
+    # A changed definition needs the reason, as for a workflow of this run.
+    refused = orch._test_api({"scenario_id": "relationship-link-unlink-paths", "requests": _WITH_TICKET})
+    assert "correction_reason" in refused["error"]
+    report = orch._test_api({"scenario_id": "relationship-link-unlink-paths", "requests": _WITH_TICKET,
+                             "correction_reason": "The model change made Registration.ticketType required."})
+    assert report["status"] == "passed"
+    assert orch._api_scenarios["named:relationship-link-unlink-paths"]["correction_history"][0][
+        "previous_status"] == "failed"
+
+    assert not any(i.message.startswith("regression:") for i in orch._collect_validation_issues())
+
+
+def test_a_previous_versions_workflow_replayed_as_it_is_stays_a_regression(tmp_path, monkeypatch):
+    """Run c71d5fbe replayed workflows by id alone (turn 79): a replay that still fails is no correction,
+    so the workflow stays the previous version's and its failure a regression."""
+    orch, _ = _link_unlink_regression(tmp_path, monkeypatch)
+
+    report = orch._test_api({"action": "run", "scenario_id": "relationship-link-unlink-paths"})
+
+    assert report["status"] == "failed" and orch._api_scenarios == {}
+    assert any(i.message.startswith("regression: api scenario relationship-link-unlink-paths")
+               for i in orch._collect_validation_issues())
+
+
+def test_a_previous_versions_workflow_the_agent_retired_is_no_regression(tmp_path, monkeypatch):
+    orch, _ = _link_unlink_regression(tmp_path, monkeypatch)
+
+    retired = orch._test_api({"action": "retire", "scenario_id": "relationship-link-unlink-paths",
+                              "correction_reason": "Replaced by registration-ticket-type-flow."})
+
+    assert retired["retired"] == "relationship-link-unlink-paths"
+    assert not any(i.message.startswith("regression:") for i in orch._collect_validation_issues())
+    assert orch._test_api({"action": "list"})["scenarios"] == []
+    assert "error" in orch._test_api({"action": "get", "scenario_id": "relationship-link-unlink-paths"})

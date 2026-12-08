@@ -1074,7 +1074,15 @@ blocker, ``regression: api scenario <id> passed on the previous version and fail
 now: ...``, with its failure, its requests (header values hidden) and what to do: the fix attempts work
 on it like any blocker, and an attempt that breaks such a workflow is not kept.
 If the request meant that change, the agent runs the corrected workflow with
-``test_api`` under the same ``scenario_id``, which replaces it. One the repair
+``test_api`` under the same ``scenario_id`` and a ``correction_reason``, which
+replaces it. Until the run runs or retires one under its id, a workflow of the
+previous version is one of ``test_api``'s own: ``list`` shows it
+(``previous_version``), ``get`` returns its requests and its latest replay
+report, ``run`` with its id alone replays it (it stays the previous version's
+workflow, so one that still fails is still a regression), a changed definition needs a
+``correction_reason`` (and keeps the requests that passed in that replay), and
+``retire`` stops its replay. A replacement does not count against the ten
+workflows a run keeps. One the repair
 does not remove ends the run ``completed_with_blockers``. When Phase 3 did not
 check the delivered tree (it was skipped), the workflows are run on it after
 Phase 3, with the same result.

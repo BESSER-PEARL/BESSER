@@ -49,3 +49,5 @@
 /pyproject.toml                                         @ArmenSl @ivan-alfonso
 /requirements.txt                                       @ArmenSl @ivan-alfonso
 /Dockerfile                                             @ArmenSl @ivan-alfonso
+# The all-in-one image (9.0.0): its nginx, entrypoint and publish workflow.
+/docker/                                                @ArmenSl @ivan-alfonso

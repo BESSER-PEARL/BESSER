@@ -95,6 +95,17 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   default. The study-mode variables (``BESSER_TELEMETRY_ENABLED``,
   ``BESSER_TELEMETRY_DIR``, ``BESSER_TELEMETRY_ADMIN_TOKEN``) are listed in
   :doc:`../web_editor_backend`.
+- ``BESSER_ENABLE_CLAUDE_CODE_PROVIDER`` (**off**) / ``BESSER_LLM_PROVIDER`` /
+  ``BESSER_LLM_CLI_PATH`` / ``BESSER_LLM_MODEL`` / ``BESSER_LLM_CLI_TIMEOUT`` --
+  The user's installed Claude Code CLI as the engine of a desktop app's own
+  backend (see :ref:`spec-driven-claude-code-cli`). ``1`` exactly enables the
+  ``claude-code`` provider; ``BESSER_LLM_PROVIDER=claude-code`` also offers it
+  to the editor (``local_engine`` in the config). The executable is
+  ``BESSER_LLM_CLI_PATH`` (a path or a name), else ``claude`` on ``PATH``; the
+  model is the request's ``llm_model``, else ``BESSER_LLM_MODEL``, else the
+  CLI's default; each call may take ``BESSER_LLM_CLI_TIMEOUT`` seconds (300).
+  ``BESSER_CLI_ENV_<NAME>`` reaches the CLI, and only the CLI, as ``<NAME>``.
+  Never set these on a shared server.
 - ``BESSER_LLM_PLANNING_MODEL`` -- Override the small model used for the
   planning calls (a new run's generator selection, gap analysis, requirement
   extraction and judging, a modify run's model sync), on every provider, the free tier included. Set it to ``primary`` (any

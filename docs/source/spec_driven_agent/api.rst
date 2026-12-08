@@ -34,7 +34,9 @@ Endpoints
      - Caps, the workspace and download lifetimes (``download_ttl_seconds``,
        ``archive_ttl_seconds``), cost-tick interval, concurrency, feature flags,
        the model catalog's providers and models (``providers``), provider
-       default models, and free-tier availability. ``features.finish_now_enabled``
+       default models, free-tier availability, and ``local_engine``
+       (``{available, provider, label}``: the user's installed Claude Code CLI,
+       offered only by a desktop app's own backend). ``features.finish_now_enabled``
        is true when the server serves ``/spec-driven/finish/{run_id}``: a client
        shows its "Finish now" control only then.
    * - ``/spec-driven/runs/{run_id}``
@@ -208,11 +210,13 @@ Request body
        logged or persisted.
    * - ``provider``
      - ``anthropic`` | ``openai`` | ``mistral`` | ``nebius`` | ``free`` |
-       ``sponsored`` | ``pia`` | ``gateway``
+       ``sponsored`` | ``pia`` | ``gateway`` | ``claude-code``
      - Which provider serves the run. Default ``anthropic``; the editor
        selects ``free`` when the deployment configures a free tier. ``pia``
-       and ``gateway`` are gateways the server's model catalog must define. See
-       :doc:`models`.
+       and ``gateway`` are gateways the server's model catalog must define.
+       ``claude-code`` (keyless) is the user's installed Claude Code CLI, accepted
+       only where the config reports ``local_engine.available``; elsewhere the
+       request is refused with 422. See :doc:`models`.
    * - ``base_url``
      - string (optional)
      - An ``http(s)://`` OpenAI-compatible endpoint: the editor's Local

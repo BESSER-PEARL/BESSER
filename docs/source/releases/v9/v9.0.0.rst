@@ -60,10 +60,11 @@ Breaking changes and upgrading
   when the new editor loads is **signed out once** (the old per-tab sign-in is
   not carried over) and signs in again.
 * **Regenerated backends refuse more writes.** OCL invariants that navigate
-  associations, and ``C.allInstances()->isUnique(attr)`` rules, are now
-  enforced by the generated backend: a write that breaks one is answered with
-  HTTP **422**, also an edit of an old row that already breaks it. Several
-  external ids on one class become one composite unique key.
+  associations are checked before each commit: a write that breaks one is
+  answered with HTTP **422**, also an edit of an old row that already breaks
+  it. A ``C.allInstances()->isUnique(attr)`` rule becomes a unique column, and
+  several external ids on one class become one composite unique key: a
+  duplicate is answered with HTTP **409**.
 * **Python API.** The metamodel gains BPMN, reply actions and richer GUI
   inputs. The editor library ``@besser/wme`` (3.0.0) is the React Flow
   library and replaces the old ``packages/editor`` engine.
@@ -95,7 +96,8 @@ Highlights
   has a BPMN section.
 * **Test links.** *Deploy → Get a test link* puts the project's web app, or
   the app a Spec-Driven run wrote, on the BESSER app host at
-  ``https://<name>.apps.besser-pearl.org`` for a week, with a preview panel
+  ``https://<name>.<apps domain>`` (for a week by default,
+  ``BESSER_APP_HOST_LIFETIME_HOURS``), with a preview panel
   beside the editor that updates after the next run. There is no account: the
   editor keeps the app's name and key with the project in this browser. The
   feature is off until the backend has ``BESSER_APP_HOST_URL`` and
@@ -227,13 +229,8 @@ Known limitations
   old editor let a transition start at an intent; the generator never read it,
   and v4 intents live on the Components page, not on the canvas. The migrated
   agent generates the same code; only the line is gone.
-* **Test links, before opening them to everyone:** set
-  ``FORWARDED_ALLOW_IPS`` on the backend and pass ``X-Forwarded-For`` from the
-  proxy, or every user shares one deploy limit; the apps are served under
-  ``besser-pearl.org``, the editor's own registrable domain; the app host has
-  no cap on awake apps; a redeploy resets the expiry, and a redeploy that
-  changes the backend starts the app's data afresh; an app is tied to the
-  project in one browser, not to a user.
+* **Test links** are tied to the project in one browser, not to a user, and a
+  redeploy that changes the app's backend starts its data afresh.
 * **The browser backup is best effort**, see
   `Breaking changes and upgrading`_.
 

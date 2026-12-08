@@ -28,7 +28,7 @@ from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
-from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, regenerate
+from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, generate_new_screens, regenerate
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
@@ -275,6 +275,7 @@ class ModifyRunMixin:
         self._mark_rules_broken_by_model_change()
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
+        self._generate_new_screens()
         self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
@@ -293,7 +294,7 @@ class ModifyRunMixin:
         if notes:
             self._inventory = f"{self._inventory}\n\n{notes}"
         model_note = self._render_model_change()
-        regeneration_note = self._regeneration.note() if self._regeneration else ""
+        regeneration_note = self._regeneration_note()
         if model_note:
             self._inventory = (
                 f"{self._inventory}\n\n## Model change since the last run\n{model_note}")
@@ -410,7 +411,7 @@ class ModifyRunMixin:
         # The model change leads the issues, after the reported failure's
         # headline in a fix run. A resume has no regeneration note: the
         # restored inventory carries it.
-        regeneration_note = self._regeneration.note() if self._regeneration else ""
+        regeneration_note = self._regeneration_note()
         leading = [note for note in (self._render_model_change(), regeneration_note) if note]
         if leading and fix_seed_issues:
             leading = fix_seed_issues[:1] + leading
@@ -714,6 +715,7 @@ class ModifyRunMixin:
             self._trace.write(EVENT_REGENERATION, generator=generator, skipped=reason)
             return
         self._regeneration = regeneration
+        self._left_to_agent = regeneration.left_to_agent()
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -730,6 +732,8 @@ class ModifyRunMixin:
             replaced=regeneration.replaced, added=regeneration.added, merged=regeneration.merged,
             moved=[list(pair) for pair in regeneration.moved], removed=regeneration.removed,
             kept_in_use=regeneration.kept_in_use, to_update=[u.path for u in regeneration.to_update],
+            left_to_agent=self._left_to_agent, caught_up=regeneration.caught_up,
+            overwritten=[u.path for u in regeneration.overwritten],
             not_restored=regeneration.not_restored, not_checked=regeneration.not_checked,
             upgraded_from=regeneration.upgraded_from, base_rebuilt=regeneration.base_rebuilt,
             merge_warning=regeneration.merge_warning or None)
@@ -739,6 +743,38 @@ class ModifyRunMixin:
         if regenerated:
             self._record_generator_output(generator_output_record(
                 self.output_dir, self.output_dir, regenerated, {}, generator, started))
+
+    def _regeneration_note(self) -> str:
+        """The agent's view of what this run's regeneration and new screens wrote (none on a resume,
+        whose restored inventory carries it)."""
+        notes = [item.note() for item in (self._regeneration, self._screens) if item]
+        return "\n".join(note for note in notes if note)
+
+    def _generate_new_screens(self) -> None:
+        """Generate the pages of the screens the GUI model gained since the previous run (web app only)."""
+        if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
+            return
+        started = time.time()
+        try:
+            screens, reason = generate_new_screens(self.output_dir, self.domain_model, self.gui_model,
+                                                   self._seed_output_files, self.executor.app_name)
+        except Exception as exc:
+            logger.warning("Generating the pages of new screens failed", exc_info=True)
+            screens, reason = None, f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
+        if screens is None:
+            logger.info("No new screen pages generated: %s", reason)
+            self._trace.write(EVENT_REGENERATION, generator="generate_web_app", screens=[], skipped=reason)
+            return
+        self._screens = screens
+        routed = ["web_app/frontend/src/App.tsx"] if screens.routed else []
+        self._regenerated_files = sorted({*self._regenerated_files, *screens.written, *routed})
+        self._left_to_agent = self._left_to_agent + screens.left_to_agent()
+        self.executor.update_generator_files(screens.written, [])
+        self._trace.write(EVENT_REGENERATION, generator="generate_web_app", screens=screens.pages,
+                          components=screens.components, routed=screens.routed,
+                          left_to_agent=screens.left_to_agent())
+        self._record_generator_output(generator_output_record(
+            self.output_dir, self.output_dir, screens.written + routed, {}, "generate_web_app", started))
 
     def _render_seed_history(self) -> str:
         """Format the seed recipe's session history for the inventory."""
@@ -1003,6 +1039,7 @@ class ModifyRunMixin:
             "model_sync": self._model_sync,
             "seed_source_hashes": self._seed_source_hashes,
             "regenerated_files": self._regenerated_files,
+            "left_to_agent": self._left_to_agent,
             "previous_verdicts": self._previous_verdicts,
             "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
@@ -1054,6 +1091,9 @@ class ModifyRunMixin:
         self._seed_source_hashes = hashes if isinstance(hashes, dict) else None
         self._regenerated_files = [
             p for p in state.get("regenerated_files") or [] if isinstance(p, str)]
+        self._left_to_agent = [
+            e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
+            and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True

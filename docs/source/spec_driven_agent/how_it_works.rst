@@ -181,7 +181,8 @@ The three phases
    holds the generated typed client (``src/api/generated/client.ts``, from the
    web app generator), the section leads with it instead: where it is, that
    frontend code calls the backend only through it (``apiRequest`` for a route
-   the agent adds), and its functions per class, read from the
+   the agent adds; the write tools refuse to edit the generated client), and its
+   functions per class, read from the
    ``api_contract.json`` it was rendered from and capped at 4,000 characters,
    then its ``apiSystem`` functions for the contract's system routes. Only the
    served routes the client does not cover are then listed as raw

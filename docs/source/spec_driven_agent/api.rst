@@ -455,7 +455,12 @@ SSE event types
        differs from the one the base app was built from, then what model sync added to
        it (``class Category added from the request``, ``Recommendation.rating added
        from the request``, ``enumeration Status: Paused added from the request``)
-       (modify runs).
+       (modify runs). ``leftToAgent`` (additive, modify runs, capped like
+       ``changedFiles``) lists the generated files the regeneration could not bring
+       up to the model change, so the agent applied it by hand: ``{path, reason}``,
+       ``reason`` one of ``edits_conflict``, ``edited_without_stored_output``,
+       ``no_longer_generated``, ``class_renamed``, ``still_in_use`` and
+       ``not_checked`` (the recipe's ``left_to_agent``; see :doc:`regeneration`).
        ``updatedModel`` (additive) is set only when model sync changed the
        model: ``url``, where to ``GET`` it (``/spec-driven/download/{run_id}/model``),
        and ``changes``, what it adds (the ``modelChanges`` lines model sync

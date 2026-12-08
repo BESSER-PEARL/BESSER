@@ -317,6 +317,16 @@ def is_regenerated(generator: str, rel_path: str) -> bool:
     prefixes = REGENERATED_PATHS.get(generator)
     return prefixes is None or rel_path.startswith(prefixes)
 
+
+# The React generator's typed API client (client.ts, types.ts): rendered from the backend's
+# contract, owned by the generator. Code calls a route it lacks with its ``apiRequest``.
+GENERATED_CLIENT_DIR = "src/api/generated/"
+
+
+def is_generated_client(rel_path: str) -> bool:
+    """Whether a workspace path (``/``-separated) lies in a generated API client folder."""
+    return f"/{GENERATED_CLIENT_DIR}" in "/" + rel_path.strip().lstrip("./")
+
 # Sub-generator tools that a chosen PRIMARY generator already bundles (e.g. a
 # FastAPI backend already contains SQLAlchemy models, Pydantic schemas and REST
 # routers). Removed from the Phase-2 toolset so the agent CANNOT emit duplicate

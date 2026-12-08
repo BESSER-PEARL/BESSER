@@ -86,6 +86,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
     REGENERABLE_GENERATORS,
     WORKSPACE_SKIP_DIRS,
+    is_generated_client,
     is_regenerated,
 )
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
@@ -3239,6 +3240,13 @@ class ToolExecutor:
         self._frozen_paths[self._rel_key(path)] = reason
 
     def _frozen(self, rel_path: str) -> dict | None:
+        """The refusal of an edit to ``rel_path``, or None when it may be edited."""
+        if is_generated_client(rel_path) and self._rel_key(rel_path) in self._generator_files:
+            return {"error": (
+                f"{rel_path} is the generated API client: a regeneration writes it from the model, so it "
+                "is not edited by hand. Call a route it lacks with its apiRequest(method, path, { query, "
+                "body }) from your own module or page, and declare a type it lacks there too."
+            ), "rejection_kind": "generated_client"}
         reason = self._frozen_paths.get(rel_path.strip())
         if reason is None:
             return None
@@ -3696,6 +3704,9 @@ class ToolExecutor:
         path = self._safe_path(args["path"])
         if not os.path.exists(path):
             return {"error": f"File not found: {args['path']}"}
+        frozen = self._frozen(args["path"])
+        if frozen:
+            return frozen
         if os.path.isdir(path):
             return {
                 "error": (

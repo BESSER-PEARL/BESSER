@@ -414,3 +414,21 @@ def test_the_seed_edit_flags_survive_a_resume(orchestrator, app):
     resumed._restore_modify_state(json.loads(json.dumps(state)))
 
     assert resumed._seed_llm_modified == {"backend/main_api.py"}
+
+
+def test_the_files_left_to_the_agent_are_recorded_with_why(orchestrator, app):
+    """library_loans, 2026-12-08: the recipe listed only ``regenerated_files``; which generated files
+    the agent was handed, and why, was in the server's run log alone, so the run card could not say it."""
+    _append(app / "backend" / "pydantic_classes.py", "# validated by hand")
+    orchestrator._modify_mode = True
+    orchestrator._model_change = _change("Book.isbn added (str)")
+
+    orchestrator._regenerate_generated_files()
+
+    left = {"path": "backend/pydantic_classes.py", "reason": "edited_without_stored_output"}
+    assert left in orchestrator._left_to_agent
+    assert any(left in event.get("left_to_agent", []) for event in _trace_events(app, "regeneration"))
+    resumed = LLMOrchestrator(llm_client=_Client(), domain_model=shelf_model(isbn=True),
+                              output_dir=str(app), enable_checkpointing=False)
+    resumed._restore_modify_state(json.loads(json.dumps(orchestrator._modify_checkpoint_state())))
+    assert left in resumed._left_to_agent

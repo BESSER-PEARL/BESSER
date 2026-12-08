@@ -329,7 +329,7 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
-from besser.spec_driven_agent.pipeline.regeneration import Regeneration
+from besser.spec_driven_agent.pipeline.regeneration import Regeneration, ScreenGeneration
 from besser.spec_driven_agent.pipeline.run_progress import (
     PLANNING_STEP,
     STARTING_STEP,
@@ -854,8 +854,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._model_sync_deltas: dict = {}
         # The modify run's regeneration of the generated files (#659).
         self._regeneration: Regeneration | None = None
+        # Modify runs: the pages of the GUI model's new screens, generated (web app only).
+        self._screens: ScreenGeneration | None = None
         # The files the regeneration wrote, merged, moved (new path) or removed; kept across a resume.
         self._regenerated_files: list[str] = []
+        # Modify runs: the generated files the model change was left to the agent for, and why.
+        self._left_to_agent: list[dict] = []
         # The model the app's stored generator output came from (modify runs), to
         # rebuild the merge base after a BESSER upgrade (#659).
         self._previous_domain_model = previous_domain_model
@@ -6931,6 +6935,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             recipe["model_change"] = model_change.to_dict()
         if self._modify_mode and self._regenerated_files:
             recipe["regenerated_files"] = list(self._regenerated_files)
+        if self._modify_mode and self._left_to_agent:
+            recipe["left_to_agent"] = list(self._left_to_agent)
         if self._modify_mode and self._seed_regressions:
             recipe["seed_regressions"] = list(self._seed_regressions)
         # Fix/modify success-gate outcome. Present ONLY on a fix run so the

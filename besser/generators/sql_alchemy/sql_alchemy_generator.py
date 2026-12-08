@@ -60,7 +60,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
     KEY_STRING_TYPE = "String_(255)"
 
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
-    
+
     # Reserved names that conflict with template imports and definitions.
     # These names cannot be used for classes, enumerations, attributes, or associations.
     RESERVED_NAMES = {
@@ -75,7 +75,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         "Column_",          # sqlalchemy.Column
         "ForeignKey_",      # sqlalchemy.ForeignKey
         "Mapped_",          # sqlalchemy.orm.Mapped
-        
+
         # SQLAlchemy type aliases (underscore suffix)
         "Boolean_",         # sqlalchemy.Boolean
         "String_",          # sqlalchemy.String
@@ -229,34 +229,34 @@ class SQLAlchemyGenerator(GeneratorInterface):
     def validate_model(self):
         """
         Validates that the model doesn't use reserved names for classes, enumerations, or attributes.
-        
+
         Raises:
             ValueError: If any reserved names are found in the model.
         """
         conflicts = []
-        
+
         # Check class names
         for cls in self.model.get_classes():
             if cls.name in self.RESERVED_NAMES:
                 conflicts.append(f"Class name '{cls.name}' is reserved and cannot be used.")
-            
+
             # Check attribute names within classes
             for attr in cls.attributes:
                 if attr.name in self.RESERVED_NAMES:
                     conflicts.append(
                         f"Attribute name '{attr.name}' in class '{cls.name}' is reserved and cannot be used."
                     )
-        
+
         # Check enumeration names
         for enum in self.model.get_enumerations():
             if enum.name in self.RESERVED_NAMES:
                 conflicts.append(f"Enumeration name '{enum.name}' is reserved and cannot be used.")
-        
+
         # Check association names
         for association in self.model.associations:
             if association.name in self.RESERVED_NAMES:
                 conflicts.append(f"Association name '{association.name}' is reserved and cannot be used.")
-        
+
         if conflicts:
             error_message = "SQLAlchemy code generation failed due to reserved name conflicts:\n" + "\n".join(
                 f"  - {conflict}" for conflict in conflicts
@@ -315,7 +315,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             ocl_check_constraints = self.ocl_check_constraints
         if dbms not in self.VALID_DBMS:
             raise ValueError(f"Invalid DBMS. Valid options are {', '.join(self.VALID_DBMS)}.")
-        
+
         # Validate the model for reserved name conflicts
         self.validate_model()
 

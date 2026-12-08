@@ -231,6 +231,15 @@ def test_a_lenient_reply_is_still_read(fake):
     assert (call.name, call.input) == ("write_file", {"path": "a.txt", "content": "x"})
 
 
+def test_raw_newlines_inside_a_string_are_accepted(fake):
+    # A model writing file content often puts literal line breaks in the JSON string.
+    fake.script({"reply": '{"tool_calls": [{"name": "write_file", "input": {"path": "a.py", '
+                          '"content": "line 1\nline 2\n"}}]}'})  # \n: real line breaks in the reply
+    result = _ask(fake.client())
+    assert result["content"][0].input == {"path": "a.py", "content": "line 1\nline 2\n"}
+    assert len(fake.calls()) == 1
+
+
 def test_a_stringified_array_argument_is_decoded_against_the_schema(fake):
     fake.script({"reply": json.dumps({"tool_calls": [{"name": "submit_tasks", "input": {"tasks": '["a", "b"]'}}]})})
     result = _ask(fake.client(), tools=(TASKS,), force_tool="submit_tasks")

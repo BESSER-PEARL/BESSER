@@ -317,7 +317,7 @@ class _Reply:
 def _first_json_object(text: str) -> dict | None:
     """The first JSON object in ``text``: inside a code fence or after prose too; text after it is ignored."""
     candidates = [match.group(1) for match in _FENCED.finditer(text)] + [text]
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(strict=False)  # a raw newline inside a string (file content) is common
     for candidate in candidates:
         starts = (i for i, char in enumerate(candidate) if char == "{")
         for _, start in zip(range(_MAX_JSON_STARTS), starts, strict=False):
@@ -340,7 +340,7 @@ def _call_input(raw: Any) -> dict:
         return {}
     if isinstance(raw, str):
         try:
-            raw = json.loads(raw)
+            raw = json.loads(raw, strict=False)
         except ValueError as exc:
             return {INVALID_ARGUMENTS_KEY: f"{type(exc).__name__}: {exc}"}
     return raw if isinstance(raw, dict) else {INVALID_ARGUMENTS_KEY: "the input is not a JSON object"}

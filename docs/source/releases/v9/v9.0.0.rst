@@ -8,8 +8,10 @@ it answers **HTTP 400** (``LegacyDiagramFormatError``) to a diagram in the old
 v3 format, which breaks API clients that still send v3 JSON. The release also
 brings Spec-Driven runs you can finish early, with the agent's checklist on the
 run card, an offer of the model a run changed, resuming an interrupted run and
-a "Changes go to" target for the assistant, plus BPMN, Component and Deployment
-diagrams in the v4 format and many converter and generator fixes. Read
+a "Changes go to" target for the assistant, **test links** that put a
+project's web app online for a week, a **one-container image** of the whole
+editor, BPMN, Component and Deployment diagrams in the v4 format and many
+converter and generator fixes. Read
 `Breaking changes and upgrading`_ before you deploy: the modeling agent goes
 first, then the backend and the editor together.
 
@@ -53,6 +55,15 @@ Breaking changes and upgrading
   them: the file you imported is the original. A project whose diagram cannot
   be migrated is imported with that diagram read-only instead of being
   rejected.
+* **The GitHub sign-in moves to local storage.** It is now shared by every tab
+  of the browser until the backend's 24-hour session ends. A user signed in
+  when the new editor loads is **signed out once** (the old per-tab sign-in is
+  not carried over) and signs in again.
+* **Regenerated backends refuse more writes.** OCL invariants that navigate
+  associations, and ``C.allInstances()->isUnique(attr)`` rules, are now
+  enforced by the generated backend: a write that breaks one is answered with
+  HTTP **422**, also an edit of an old row that already breaks it. Several
+  external ids on one class become one composite unique key.
 * **Python API.** The metamodel gains BPMN, reply actions and richer GUI
   inputs. The editor library ``@besser/wme`` (3.0.0) is the React Flow
   library and replaces the old ``packages/editor`` engine.
@@ -82,6 +93,22 @@ Highlights
   export. Component and Deployment diagrams are read and written as v4, with
   interface bindings, role edits and reconnect checks. A project's B-UML export
   has a BPMN section.
+* **Test links.** *Deploy → Get a test link* puts the project's web app, or
+  the app a Spec-Driven run wrote, on the BESSER app host at
+  ``https://<name>.apps.besser-pearl.org`` for a week, with a preview panel
+  beside the editor that updates after the next run. There is no account: the
+  editor keeps the app's name and key with the project in this browser. The
+  feature is off until the backend has ``BESSER_APP_HOST_URL`` and
+  ``BESSER_APP_HOST_TOKEN`` (see *Test Links* in
+  :doc:`../../web_editor_backend`). Test links are for invented test data
+  only, and the dialog says so.
+* **The whole editor in one container.** ``docker run -p 8080:80 -v
+  besser-data:/data ghcr.io/besser-pearl/besser`` runs the editor, its backend
+  and the modeling assistant behind one port, for an on-prem demo, a classroom
+  or a laptop without internet access (:doc:`../../web_editor_all_in_one`).
+* **Open models from private GitHub repositories.** A ``?buml=`` link to a
+  file in a private repository asks for the GitHub sign-in and then opens the
+  model.
 * **Spec-Driven: finish a run early.** The running run card has a **Finish
   now** button. The run stops its work, makes no repair turn and keeps the
   result of what it has. A request that does not reach the run says so.
@@ -169,6 +196,20 @@ Fixes
   the requirement ledger of a cancelled edit, installs an edit run's
   requirements inside the sandbox only, lists files that shell commands change
   and keeps a gitignored file the repository already tracks.
+* **Generated apps.** Tables show each value by its attribute's type, OCL
+  enumeration literals (``Enumeration::LITERAL``) parse, and a class is keyed
+  by its own external ids, never a subset of them.
+* **Spec-Driven runs.** API test expectations sent as JSON text are accepted
+  and compared strictly, an edit run does not plan again what the previous run
+  delivered, checklist items the agent added are reported apart from the
+  planned ones, and a command killed by a signal says so.
+* **Modeling assistant.** It flags an identifier only where the user states
+  one, respells enumeration literals only in an empty project, fits a grid
+  nested in a card, and reads a one-way association as directed.
+* **Agent personalization.** An agent is adapted to a user profile's content
+  only when the profile asks for it (*Adapt content to this user profile*);
+  content adaptation no longer changes the language, tone or style of a reply,
+  and agent components added after personalizing reach every variant.
 * **Security.** Model icons render as images, never as markup.
 * **Editor.** Undo after a load, fit on load, Escape and paste on the canvas,
   connecting from selected borders, library-wide production builds that keep
@@ -182,6 +223,17 @@ Known limitations
   could hold ``ObjectMethod`` rows, which UML does not allow on an instance.
   The migration drops them (the editor logs a warning) and the v4 object node
   does not carry them. Define such behaviour on the class.
+* **Agent transitions drawn from an intent box are dropped on migration.** The
+  old editor let a transition start at an intent; the generator never read it,
+  and v4 intents live on the Components page, not on the canvas. The migrated
+  agent generates the same code; only the line is gone.
+* **Test links, before opening them to everyone:** set
+  ``FORWARDED_ALLOW_IPS`` on the backend and pass ``X-Forwarded-For`` from the
+  proxy, or every user shares one deploy limit; the apps are served under
+  ``besser-pearl.org``, the editor's own registrable domain; the app host has
+  no cap on awake apps; a redeploy resets the expiry, and a redeploy that
+  changes the backend starts the app's data afresh; an app is tied to the
+  project in one browser, not to a user.
 * **The browser backup is best effort**, see
   `Breaking changes and upgrading`_.
 

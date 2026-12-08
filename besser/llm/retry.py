@@ -88,6 +88,19 @@ def is_quota_exhausted(error: Exception) -> bool:
     ))
 
 
+def is_account_quota_exhausted(error: Exception) -> bool:
+    """True when a spent quota belongs to the key's account or plan, not to one model.
+
+    Only Command Code's plan window ("usage limit for your plan") and its prepaid
+    balance ("insufficient credits"), which every billed model on that gateway
+    answered. Any other quota, or one whose text names a model, may be per model.
+    """
+    s = str(error).lower()
+    return (is_quota_exhausted(error) and "model" not in s and any(marker in s for marker in (
+        "usage limit for your plan", "insufficient credits", "purchase more credits",
+    )))
+
+
 def retry_after_seconds(error: Exception) -> float | None:
     """Extract a server-provided ``Retry-After`` hint (seconds), if any.
 

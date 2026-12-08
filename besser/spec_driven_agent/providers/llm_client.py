@@ -32,9 +32,16 @@ from urllib.parse import urlparse
 
 from besser.llm import anthropic_client, openai_client
 from besser.llm.catalog import load_model_catalog
-from besser.llm.pricing import is_free_local_model, price_basis, price_table_sha256, resolve_route_kind
+from besser.llm.pricing import (
+    has_free_marker,
+    is_free_local_model,
+    price_basis,
+    price_table_sha256,
+    resolve_route_kind,
+)
 from besser.llm.retry import (
     backoff_seconds as _backoff_seconds,
+    is_account_quota_exhausted as _is_account_quota_exhausted,
     is_quota_exhausted as _is_quota_exhausted,
     is_rate_limit as _is_rate_limit,  # noqa: F401 - imported from here by tests
     is_retryable_status as _is_retryable_status,
@@ -2025,6 +2032,10 @@ class OpenAIProvider(LLMProvider):
         # Each fallback step sends its own token.
         self._secrets = (api_key, *(step[1] for step in self._fallback_chain if step[1]))
         self._fallback_step = 0
+        # The bearer the current endpoint gets, and the (base URL, bearer) pairs whose plan is spent.
+        auth = (default_headers or {}).get("Authorization", "")
+        self._bearer = auth.removeprefix("Bearer ") if auth else api_key
+        self._spent_accounts: set[tuple[str | None, str]] = set()
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
@@ -2100,6 +2111,16 @@ class OpenAIProvider(LLMProvider):
             while (self._fallback_step < len(self._fallback_chain)
                    and self._fallback_chain[self._fallback_step][0] == past_endpoint):
                 self._fallback_step += 1
+        # A spent plan refuses every billed model on its account; a ``:free`` id may still serve.
+        if _is_account_quota_exhausted(error):
+            self._spent_accounts.add((self._base_url, self._bearer))
+        while self._fallback_step < len(self._fallback_chain):
+            url, token, skipped = self._fallback_chain[self._fallback_step]
+            if (url, token or "fallback") not in self._spent_accounts or has_free_marker(skipped.lower()):
+                break
+            self._usage.model_hops.append({"model": skipped, "reason": "skipped_same_gateway_quota",
+                                           "from_api_call": self._usage.api_calls + 1})
+            self._fallback_step += 1
         if self._fallback_step >= len(self._fallback_chain):
             return False
         base_url, token, fb_model = self._fallback_chain[self._fallback_step]
@@ -2121,6 +2142,7 @@ class OpenAIProvider(LLMProvider):
         _guard_requests(self._client)
         self._timeout = _DEFAULT_SDK_TIMEOUT_SECONDS
         self._base_url = base_url
+        self._bearer = token or "fallback"
         self._model = fb_model
         # Why we fell back — lets the runner/UI say "free daily quota exhausted"
         # instead of a generic "primary unavailable" (the daily quota is the

@@ -980,7 +980,9 @@ model), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
 ``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
 "reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
-``key_rejected`` or ``unavailable``; and ``provider_reported_cost_usd`` with
+``key_rejected`` or ``unavailable``, plus a ``skipped_same_gateway_quota``
+entry for each chain model passed over without a request because its gateway
+account's plan was spent; and ``provider_reported_cost_usd`` with
 ``provider_reported_api_calls``, the sum of the costs the provider's responses
 carried (an aggregator's ``usage.cost``); and ``estimated_token_api_calls``,
 the calls the endpoint reported no usage for, whose tokens were guessed from

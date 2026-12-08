@@ -148,6 +148,11 @@ daily quota doesn't end the run. It is ordered cloud-first:
    ``_MODEL`` / ``_TOKEN``) — a single shared box that serves one request at a
    time, so it is a genuine last resort rather than a peer.
 
+When a model answers that the account's plan limit or prepaid balance is spent
+(not a quota of that model), the rest of the run skips every other billed model
+on the same base URL and token: they would answer the same. Models marked
+``:free`` / ``-free`` are still tried.
+
 The switch is sticky for the rest of the run and is surfaced to the client as a
 ``model_update`` SSE event, so the run card shows the model actually serving it
 rather than the one the run started with. Only the server-configured tiers

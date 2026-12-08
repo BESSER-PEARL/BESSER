@@ -576,7 +576,7 @@ def sandboxed_command(
 def run_confined(
     argv: list[str], *, workspace: str, cwd: str, timeout: float,
     env: "dict[str, str] | None" = None, input: "str | None" = None,
-    writable: "list[str] | None" = None, network: bool = False,
+    writable: "list[str] | None" = None, network: bool = False, require_sandbox: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run a validator's command over generated code: sandboxed, no network
     unless the check cannot work without it (``network=True``).
@@ -584,11 +584,14 @@ def run_confined(
     Same policy as ``run_command``: where the sandbox is mandatory (Linux,
     unless :data:`SANDBOX_POLICY_ENV` is ``off``) and cannot start, this raises
     :class:`SandboxUnavailable` and the caller skips the check - it never runs
-    unconfined. On a platform with no namespaces it runs with a warning.
-    Raises ``subprocess.TimeoutExpired`` like :func:`run_bounded`.
+    unconfined. On a platform with no namespaces it runs with a warning, unless
+    ``require_sandbox``: then it raises :class:`SandboxUnavailable` there too,
+    and with the policy ``off``. Raises ``subprocess.TimeoutExpired`` like :func:`run_bounded`.
     """
     plan = sandboxed_command(argv, workspace=workspace, cwd=cwd,
                              network=network, writable=writable)
+    if require_sandbox and not plan.sandboxed:
+        raise SandboxUnavailable(f"no sandbox confines the command here ({plan.mode})")
     # Never inherit the worker's environment (provider keys, tokens).
     if env is None:
         env = _safe_subprocess_env()

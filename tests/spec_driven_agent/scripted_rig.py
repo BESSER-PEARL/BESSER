@@ -107,7 +107,7 @@ class ScriptedAgent(ScriptedModel):
 
 def run_scripted(workspace, agent: ScriptedAgent, *, max_turns: int | None = None,
                  max_runtime_seconds: int = 1200, auto_fix: bool = True,
-                 on_findings=None) -> LLMOrchestrator:
+                 on_findings=None, should_finish=None) -> LLMOrchestrator:
     """One whole run of the shelf app (FastAPI scaffold) driven by ``agent``."""
     client, fake = claude_run_client(MODEL_ID, agent, with_thinking=False)
     agent.transport = fake
@@ -115,6 +115,7 @@ def run_scripted(workspace, agent: ScriptedAgent, *, max_turns: int | None = Non
         llm_client=client, domain_model=shelf_model(), output_dir=str(workspace),
         max_turns=max_turns, max_runtime_seconds=max_runtime_seconds, use_streaming=False,
         enable_requirements_ledger=False, auto_fix_issues=auto_fix, on_findings=on_findings,
+        should_finish=should_finish,
     )
     agent.orchestrator = orchestrator
     orchestrator.run(REQUEST)

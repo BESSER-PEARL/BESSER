@@ -69,6 +69,16 @@ class ProjectExportResponse(ResponseModel):
     warnings: Optional[List[Dict[str, Any]]] = None
 
 
+class ValidationFinding(ResponseModel):
+    """One message of a validation response, with the diagram elements it is about."""
+    message: str
+    # ``errors`` and ``invalid_constraints`` are errors, ``warnings`` warnings, ``valid_constraints`` info.
+    severity: Literal["error", "warning", "info"]
+    # Ids of nodes, edges or node rows (attributes, methods, ...) of the submitted diagram, most specific
+    # first; empty when the check does not know the element or it is not on that diagram.
+    elementIds: List[str]
+
+
 class ValidationResponse(ResponseModel):
     """Response for validation endpoints."""
     isValid: bool
@@ -79,6 +89,8 @@ class ValidationResponse(ResponseModel):
     invalid_constraints: List[str] = []
     ocl_message: str = ""
     missing_user_name_fields: List[str] = []
+    # Every message of ``errors``, ``invalid_constraints``, ``warnings`` and ``valid_constraints``, in that order.
+    findings: List[ValidationFinding] = []
 
 
 class SemanticCheckEvent(BaseModel):
@@ -148,6 +160,29 @@ class SimulationLimitsResponse(ResponseModel):
     diskMb: Optional[int] = None
     sessionLifetimeSeconds: Optional[int] = None
     editorQuotaEnabled: bool = False
+
+
+class AppHostDeployResponse(ResponseModel):
+    """A test-link deploy the app host accepted; the editor keeps ``name`` and ``key`` with the project."""
+    name: str
+    key: str
+    url: str
+    status: Literal["deploying"]
+    lifetime_hours: int
+    # What may not work behind the test link; the app is deployed anyway. Only a run's app has any.
+    warnings: List[str] = Field(default_factory=list)
+
+
+class AppHostStatusResponse(ResponseModel):
+    """A test app's state on the app host; ``not_found`` once it expired or was removed."""
+    name: str
+    status: Literal["deploying", "ready", "failed", "not_found"]
+    url: Optional[str] = None
+    # Unix times (seconds) of the app host's removal and of the deploy; set when ready.
+    expires: Optional[int] = None
+    deployed_at: Optional[int] = None
+    # Why the deploy failed (the app host cuts it to 500 characters).
+    error: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -249,3 +284,10 @@ class KGRefinementResponse(ResponseModel):
     pendingOrphanClassification: Optional[KGPendingOrphanClassification] = None
     exportedAt: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     version: str = "1.0.0"
+
+
+class GitHubFileContentResponse(ResponseModel):
+    """Response of ``GET /github/file``: a repository file read with the user's GitHub sign-in."""
+    path: str = Field(description="The file's path in the repository.")
+    ref: str = Field(description="The branch, tag or commit the file was read at.")
+    content: str = Field(description="The file's text.")

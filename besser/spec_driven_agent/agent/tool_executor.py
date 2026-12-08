@@ -21,6 +21,7 @@ import os
 import posixpath
 import re
 import shlex
+import signal
 import stat
 import sys
 import threading
@@ -133,6 +134,13 @@ ToolExecutionStatus = Literal["ok", "error", "skipped"]
 _TASK_LABEL_CHARS = 80
 
 
+# An ``add`` result when the list already held items; only then, so it costs nothing otherwise.
+_ADD_TO_LISTED_NOTE = (
+    "add is for work no listed item covers, not a restatement of one or a note to yourself. "
+    "Drop an added item that repeats a listed one: task_list(drop=[{id, reason}])."
+)
+
+
 def _task_label(text: str) -> str:
     """A task's text cut to ``_TASK_LABEL_CHARS`` at a word boundary."""
     if len(text) <= _TASK_LABEL_CHARS:
@@ -142,6 +150,15 @@ def _task_label(text: str) -> str:
     if space > _TASK_LABEL_CHARS // 2:
         cut = cut[:space]
     return cut.rstrip(" ,;:.") + "..."
+
+
+def _checked(task: dict) -> str:
+    """A passing check's verification: ``verified`` unless the item's evidence is still missing."""
+    evidence = task.get("evidence")
+    try:
+        return "verified" if evidence is None or evidence() else "unverified"
+    except Exception:
+        return "unverified"  # The evidence could not be read: not verified.
 
 
 def _task_id(value) -> int | None:
@@ -478,6 +495,24 @@ def _joins_commands_unconditionally(command: str) -> bool:
     except ValueError:
         return False  # unbalanced quotes: the shell reports that itself
     return commands + bool(words) >= 2
+
+
+# `pkill -f` / `pgrep -f` (or --full): matched against full command lines, the shell's own included.
+_FULL_LINE_MATCH_RE = re.compile(r"\b(?:pkill|pgrep)\b[^;&|\n]*\s(?:-[a-zA-Z]*f|--full)\b")
+
+
+def _signal_note(command: str, signal_number: int) -> str:
+    """Why a command's shell exited on ``signal_number``, for the model."""
+    try:
+        name = signal.Signals(signal_number).name
+    except ValueError:
+        name = f"signal {signal_number}"
+    note = f"The shell running this command was ended by {name} before it finished."
+    if _FULL_LINE_MATCH_RE.search(command):
+        note += (" pkill -f matches full command lines, and this command's shell has the pattern in its own "
+                 "command line, so it stopped itself. Write the pattern so it does not match its own text "
+                 "('[s]erver.py' matches server.py).")
+    return note
 
 
 def ends_shell_session(method):
@@ -1142,7 +1177,9 @@ class ToolExecutor:
 
         An entry may be a plain string, or a dict ``{"text": ...,
         "verify": callable}``. A deterministic verifier must pass before the
-        item closes. Without one, the item closes on the model's word.
+        item closes. Without one, the item closes on the model's word. An
+        ``"evidence"`` callable is what the verifier cannot show (a test that
+        ran): until it passes, a closed item is implemented, not verified.
         """
         self._tasks = []
         for i, t in enumerate(tasks or []):
@@ -1152,8 +1189,9 @@ class ToolExecutor:
                 kind = t.get("kind")
                 planning_notes = [note for note in (t.get("planning_notes") or []) if isinstance(note, str)]
                 action = t.get("_action_contract")
+                evidence = t.get("evidence")
             else:
-                text, verify = str(t).strip(), None
+                text, verify, evidence = str(t).strip(), None, None
                 kind = None
                 planning_notes = []
                 action = None
@@ -1161,6 +1199,7 @@ class ToolExecutor:
                 self._tasks.append(
                     {"id": len(self._tasks) + 1, "text": text,
                      "done": False, "verify": verify,
+                     **({"evidence": evidence} if evidence is not None else {}),
                      "verification": "unverified",
                      "files": task_paths(text),
                      **({"kind": kind} if isinstance(kind, str) and kind else {}),
@@ -1195,19 +1234,50 @@ class ToolExecutor:
             with self._autoclose_lock:
                 if task.get("done") or task.get("dropped"):
                     continue
-                task.update(done=True, verification="verified", blocked=False)
+                task.update(done=True, verification=_checked(task), blocked=False)
                 task.pop("blocked_reason", None)
             closed.append({"id": task["id"], "label": _task_label(task["text"])})
         return closed
 
-    def _note_task_write(self, rel_path: str) -> None:
-        """Record an edit that changed ``rel_path`` on every open item whose text
-        names it: reported with the item, never a reason to close it."""
+    def close_finished_blocked_tasks(self) -> list[dict]:
+        """Close blocked items without a check whose every named file has been written, one of them
+        deleted after the block and still gone: the deletion it was blocked on is done. An edit
+        after the block shows nothing (another item's work writes the same file). Nothing checked it,
+        so it stays ``unverified`` and keeps its ``blocked_reason`` for the report."""
+        closed = []
         with self._autoclose_lock:
             for task in self._tasks:
-                if (not task["done"] and rel_path in (task.get("files") or ())
-                        and rel_path not in task.setdefault("written", [])):
-                    task["written"].append(rel_path)
+                files, deleted = task.get("files") or (), task.get("deleted") or ()
+                after_block = deleted[task.get("blocked_at_deleted", len(deleted)):]
+                if (task.get("blocked") and task.get("verify") is None and files
+                        and all(rel in (task.get("written") or ()) for rel in files)
+                        and any(not os.path.lexists(os.path.join(self.workspace, rel)) for rel in after_block)):
+                    task.update(done=True, blocked=False, verification="unverified")
+                    closed.append(task)
+        return closed
+
+    def settle_evidence(self) -> list[dict]:
+        """Set each closed item's verification from its evidence now; return those it does not verify."""
+        missing = []
+        for task in self._tasks:
+            if task.get("evidence") is None or not task["done"] or task.get("dropped"):
+                continue
+            task["verification"] = _checked(task)
+            if task["verification"] != "verified":
+                missing.append(task)
+        return missing
+
+    def _note_task_write(self, rel_path: str, *, deleted: bool = False) -> None:
+        """Record an edit that changed ``rel_path`` on every open item whose text
+        names it: reported with the item, never a reason to close it. A deletion
+        is also recorded under ``deleted``: what a request that removes a file did."""
+        with self._autoclose_lock:
+            for task in self._tasks:
+                if not task["done"] and rel_path in (task.get("files") or ()):
+                    if rel_path not in task.setdefault("written", []):
+                        task["written"].append(rel_path)
+                    if deleted and rel_path not in task.setdefault("deleted", []):
+                        task["deleted"].append(rel_path)
 
     def task_writes(self) -> dict[int, list[str]]:
         """Each item's recorded edits, for :meth:`restore_task_writes` after a rollback."""
@@ -1256,7 +1326,7 @@ class ToolExecutor:
             {"id": t["id"], "text": t["text"], "done": bool(t["done"]),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "_action_contract", "unchecked") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in t}}
             for t in self._tasks
         ]
 
@@ -1266,8 +1336,8 @@ class ToolExecutor:
         verification_tasks: list[dict] | None = None,
     ) -> None:
         """Restore a checkpointed checklist without reopening completed work."""
-        verifiers = {
-            str(item.get("text", "")).strip(): item.get("verify")
+        seeded = {
+            str(item.get("text", "")).strip(): item
             for item in (verification_tasks or [])
             if isinstance(item, dict) and str(item.get("text", "")).strip()
         }
@@ -1288,11 +1358,12 @@ class ToolExecutor:
                 "id": task_id,
                 "text": text,
                 "done": item.get("done") is True,
-                "verify": verifiers.get(text),
+                "verify": seeded.get(text, {}).get("verify"),
+                **({"evidence": seeded[text]["evidence"]} if seeded.get(text, {}).get("evidence") else {}),
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "_action_contract", "unchecked") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in item},
             })
         self._tasks = restored
 
@@ -1452,7 +1523,7 @@ class ToolExecutor:
                 if not verified:
                     refused.append({"id": task_id, "reason": reason})
                     continue
-                t["verification"] = "verified"
+                t["verification"] = _checked(t)
             t["done"] = True
             t["blocked"] = False
             t.pop("blocked_reason", None)
@@ -1502,7 +1573,8 @@ class ToolExecutor:
         for task_id in ids:
             task = by_id[task_id]
             task.pop("dropped", None)
-            task.update(done=False, blocked=True, blocked_reason=reason[:2000], verification="unverified")
+            task.update(done=False, blocked=True, blocked_reason=reason[:2000], verification="unverified",
+                        blocked_at_deleted=len(task.get("deleted", ())))
         return {"status": "blocked", "blocked_ids": ids, "reason": reason[:2000], "open": len(self.open_tasks())}
 
     def _do_drop(self, args: dict) -> dict:
@@ -1521,7 +1593,8 @@ class ToolExecutor:
         for t in self._tasks:
             if t["id"] != task_id:
                 continue
-            if t["done"]:
+            # An item the harness's own check closed may still be one the user did not ask for.
+            if t["done"] and (t.get("dropped") or t.get("verify") is None):
                 return {"error": f"Task {task_id} is already closed."}
             t["done"] = True
             t["dropped"] = reason
@@ -1549,6 +1622,7 @@ class ToolExecutor:
             )}
         ids: list[int] = []
         appended: set[int] = set()
+        listed = bool(self._tasks)
         for text in items:
             # Same item already listed (case, whitespace, trailing period
             # aside): hand back its id rather than a second copy the model
@@ -1563,11 +1637,14 @@ class ToolExecutor:
                 ids.append(existing["id"])
                 continue
             new_id = max((t["id"] for t in self._tasks), default=0) + 1
-            self._tasks.append({"id": new_id, "text": text, "done": False, "files": task_paths(text)})
+            # ``added``: the model's item, reported apart from the planned ones.
+            self._tasks.append({"id": new_id, "text": text, "done": False, "files": task_paths(text),
+                                "added": True})
             ids.append(new_id)
             appended.add(new_id)
+        note = {"note": _ADD_TO_LISTED_NOTE} if listed and appended else {}
         if batched:
-            return {"status": "added", "ids": ids, "open": len(self.open_tasks())}
+            return {"status": "added", "ids": ids, "open": len(self.open_tasks()), **note}
         # Single-item shape unchanged, including the "exists" status a
         # caller may branch on.
         only = ids[0]
@@ -1575,6 +1652,7 @@ class ToolExecutor:
             "status": "added" if only in appended else "exists",
             "id": only,
             "open": len(self.open_tasks()),
+            **note,
         }
 
     def _do_mixed(self, args: dict) -> dict:
@@ -3630,6 +3708,7 @@ class ToolExecutor:
             remove_plain(path, root=self.workspace)
         except OSError as exc:
             return {"error": f"Failed to delete {args['path']}: {exc}"}
+        self._note_task_write(args["path"], deleted=True)
         result = {"status": "deleted", "path": args["path"]}
         still_imported = [finding for finding in self._import_findings() if finding not in unresolved_before]
         if still_imported:
@@ -3902,6 +3981,9 @@ class ToolExecutor:
                 "environment, so the command did not run. Treat its check as "
                 "failed, not as passing."
             )
+        # A negative exit code is the signal that ended the shell; it prints nothing of its own.
+        if result.returncode is not None and result.returncode < 0:
+            payload["note"] = _signal_note(command, -result.returncode)
         spilled = self._spill_command_output(command, raw_stdout, raw_stderr)
         if spilled:
             payload["full_output_path"] = spilled

@@ -157,7 +157,7 @@ def test_importing_a_non_besser_repo_proposes_a_model_the_editor_can_load(monkey
     assert body["analysis"]["entities"] == ["Booking", "Room"]
     diagram = body["proposed_diagram"]
     assert diagram["diagramType"] == "ClassDiagram" and diagram["model"]["type"] == "ClassDiagram"
-    names = {e.get("name") for e in diagram["model"]["elements"].values() if e.get("type") == "Class"}
+    names = {n["data"]["name"] for n in diagram["model"]["nodes"] if n["type"] == "class"}
     assert names == {"Booking", "Room"}
 
 
@@ -198,6 +198,16 @@ def test_a_finished_run_counts_only_the_files_it_changed():
     changes = run_changes(recipe)
     assert changes["changedFiles"] == ["app/main.py", "app/models.py", "app/schemas.py"]
     assert changes["changedFileCount"] == 3
+
+
+def test_the_files_a_shell_command_changed_are_changes_of_the_run():
+    """A repair edited routers through shell scripts after the agent's last message; the done event
+    listed only the files the edit tools wrote."""
+    recipe = {"history": [{"mode": "modify"}],
+              "tool_calls": [{"tool": "modify_file", "input": {"path": "app/main.py"}, "success": True}],
+              "shell_edited_files": ["app/security.py", "app/main.py"]}
+
+    assert run_changes(recipe)["changedFiles"] == ["app/main.py", "app/security.py"]
 
 
 def test_a_run_whose_changes_all_come_from_the_regeneration_counts_them():

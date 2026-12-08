@@ -169,11 +169,14 @@ item. The earlier ``action=...`` shape (``list``, ``done``, ``add``, ``drop``,
 ``blocked``, ``mixed``) is still accepted. ``done`` runs an attached verifier
 and refuses the item while it fails; a verifier exception is a failed check,
 not success. An item without a verifier closes on the model's word, with no
-code to quote.
+code to quote. ``add`` is for work no listed item covers: when the list already
+held items, its result says so and asks the model to drop an added item that
+repeats one.
 
 After every successful edit the harness re-runs the verifiers and closes the
 items whose check now passes. Nothing else closes an item: an edit to a file
-an item names is recorded with the item (as ``written``) and quoted in its
+an item names is recorded with the item (as ``written``, and a ``delete_file`` of
+it also as ``deleted``) and quoted in its
 "not confirmed" finding, but it does not show the item is done. An item names
 a file only by a path written in its text (``backend/routers/order.py``),
 matched exactly against the edited path; the planner's paths are first
@@ -188,7 +191,8 @@ backend folder, so its finding says no workspace file is there.
 ``blocked`` requires a reason and records required work the model
 could not finish; the item stops holding the end-turn gate. A later passing
 check can clear the block. ``drop`` is only for work outside the user's
-request. Task outcomes are retained in the recipe.
+request; it also applies to an item the harness's own check already closed.
+Task outcomes are retained in the recipe.
 
 Application checks during editing
 ---------------------------------
@@ -210,7 +214,9 @@ which starts a dev server, becomes ``"vite build"``) is not run but listed as
 not run, naming the rewrite. It lists at most 40 findings, blockers
 first, and counts the rest (``remaining_issue_count``); a finding longer than 1,200
 characters is cut as in the Phase 3 fix prompt, keeping its head and tail. Validation runs after writes in the same tool batch.
-A warning is marked ``advisory, not a blocker``. The acceptance-matrix findings
+A warning is marked ``advisory, not a blocker``. Inside a Phase 3 fix attempt it
+lists blockers only (and a requirement blocker the judge re-reads when the attempt
+ends); once none remains it tells the model to end the attempt. The acceptance-matrix findings
 wait for frontend files and are left out with a GUI model. tsc and the frontend
 build reuse their last verdict while no file they can read changes (any file but
 Python sources and the rest of a Python project's folder) and the installed
@@ -240,7 +246,8 @@ resolved as ``{{0.todolist.id}}``; ``expected_fields`` paths are matched exactly
 Assertions specify expected statuses and dotted JSON fields;
 an expected field value accepts the same references, so a check can name an id
 an earlier request returned. Braces that resolve to no earlier value are text,
-compared and reported as written.
+compared as written; a failing check says why they did not resolve (the path is
+missing, that response had no JSON, or it is the request's own or a later one).
 
 A request body is ``json``, or ``form``: urlencoded fields (an OAuth2 password
 login, a form post), whose values accept the same references. With ``files`` the
@@ -654,7 +661,11 @@ Two more lists are advisory, never a blocker, and change nothing in the output.
 that now hold content no write tool gave them and that they did not have before
 the run's first command (debugging lines patched in from the shell, say). Lock
 files and dependency manifests, which an install changes, and files over 1 MB
-are left out. In a modify run, ``unreferenced_new_files`` names the new files
+are left out. ``shell_added_or_removed_files`` names those a command created
+(a rename's new name included) and that hold content no write tool gave them, and
+those a command deleted after a write tool or the start of the run gave them
+content; both lists count among the run's changed files (the ``done`` event's
+``changedFiles``). In a modify run, ``unreferenced_new_files`` names the new files
 (not there at the start, not a generator's, no dot-file, ``__init__.py`` or
 ``conftest.py``) that no checklist item names and no other delivered file
 names, by file name or by name without its suffix as an import does (a Python

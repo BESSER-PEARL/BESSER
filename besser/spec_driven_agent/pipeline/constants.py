@@ -342,3 +342,7 @@ _REDUNDANT_GENERATOR_TOOLS_BY_PRIMARY = {
 # recipe. Untruncated write-tool inputs go to TOOL_INPUTS_FILENAME.
 _LOG_VALUE_BUDGET = 500
 _WRITE_TOOLS_ON_RECORD = frozenset({"modify_file", "replace_file_lines", "write_file", "delete_file"})
+
+# The stop detail of a Phase 2 the user ended with "Finish now" (``should_finish``).
+# Phase 3 then checks and packages; it makes no repair turn.
+FINISH_NOW_DETAIL = "finished early at the user's request"

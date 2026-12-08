@@ -109,9 +109,9 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
     """
     attributes = component.get("attributes") if isinstance(component.get("attributes"), dict) else {}
 
-    # Extract label from multiple sources
-    label = None
-    if isinstance(attributes, dict):
+    # Extract label from multiple sources; the editor draws the component's ``button-label`` trait
+    label = component.get("button-label")
+    if not label and isinstance(attributes, dict):
         label = attributes.get("button-label") or attributes.get("label")
     if not label:
         label = extract_text_content(component)

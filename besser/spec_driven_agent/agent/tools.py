@@ -349,7 +349,7 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
         "name": "task_list",
         "description": (
             "Your checklist for this run. Every field is optional and one call may combine "
-            "them: done marks items complete, add appends items you found, drop closes an "
+            "them: done marks items complete, add appends items for work no listed item covers, drop closes an "
             "item the user did not ask for, blocked records required work you cannot finish. "
             "A call with no fields lists every item. Every result lists the open items. The "
             "run does not finish while items are open. An item with a machine check closes "

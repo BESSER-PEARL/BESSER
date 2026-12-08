@@ -118,8 +118,9 @@ def test_model_sync_survives_resume(tmp_path, monkeypatch):
     """Review of #705: the classes model sync added (an LLM answer) and the
     updated project export the GitHub push writes were lost on resume."""
     monkeypatch.setattr(_NoLLM, "_client", object(), raising=False)  # a "real" provider
-    monkeypatch.setattr(LLMOrchestrator, "_request_model_deltas", lambda self, instructions: [
-        {"name": "User", "attributes": [{"name": "email", "type": "str"}]}])
+    monkeypatch.setattr(LLMOrchestrator, "_request_model_deltas", lambda self, instructions: {
+        "new_classes": [{"name": "User", "attributes": [{"name": "email", "type": "str"}]}],
+        "new_attributes": [{"class": "Book", "name": "pages", "type": "int"}], "new_literals": []})
     export = {"diagrams": {"ClassDiagram": [{"id": "c1", "title": "Library", "model": {}}]}}
     monkeypatch.setattr(LLMOrchestrator, "_build_updated_project_export",
                         lambda self, class_json: {"synced": True, "base": self._source_project_export})
@@ -144,4 +145,5 @@ def test_model_sync_survives_resume(tmp_path, monkeypatch):
     resumed.resume(_INSTRUCTIONS)
 
     assert "User" in {c.name for c in resumed.domain_model.get_classes()}
+    assert "pages" in {a.name for a in resumed.domain_model.get_class_by_name("Book").attributes}
     assert resumed._updated_project_export == {"synced": True, "base": export}

@@ -83,7 +83,8 @@ def _judge(monkeypatch, *answers):
     return digests
 
 
-PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE}
+PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE,
+           "counterexample": {"operation": "backend/routers/message.py", "outcome": "stores every message unflagged"}}
 IMPLEMENTED = {"status": "implemented", "evidence": [{"path": "backend/risk_service.py", "line": LOGIC}],
                "note": "detect() filters messages with AGGRESSIVE_RE"}
 
@@ -115,7 +116,9 @@ def test_a_second_partial_keeps_the_blocker(orch, monkeypatch):
 
 def test_a_partial_naming_no_omitted_file_gets_no_extra_call(orch, monkeypatch):
     digests = _judge(monkeypatch, {"status": "partial", "evidence": "",
-                                   "note": "the detection ignores replies; backend/routers/message.py"})
+                                   "note": "the detection ignores replies; backend/routers/message.py",
+                                   "counterexample": {"operation": "backend/routers/message.py",
+                                                      "outcome": "ignores replies"}})
     issues = orch._collect_requirement_issues()
     assert len(digests) == 1
     assert any(issue.startswith("requirement partial:") for issue in issues)

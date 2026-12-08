@@ -33,6 +33,16 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% endtrace %}
 
 {% endfor %}
+{% for machine in machines %}
+{% trace machine.element, "state" %}
+    public enum {{ machine.enum_name }} { {{ machine.constants | join(", ") }} }
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "{{ machine.column }}")
+    private {{ machine.enum_name }} {{ machine.field }} = {{ machine.enum_name }}.{{ machine.initial }};
+{% endtrace %}
+
+{% endfor %}
 {% for rel in relations %}
 {% trace rel.element, "relationship" %}
 {% for annotation in rel.annotations %}
@@ -55,9 +65,48 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% endif %}
 {% endif %}
 {% for method in methods %}
+{% if method.unsupported or method.machine %}
+    @JsonIgnore
+{% endif %}
 {% trace method.element, "method" %}
     {{ method.visibility }} {{ method.return_type }} {{ method.name }}({% for parameter in method.parameters %}{{ parameter.type }} {{ parameter.name }}{% if not loop.last %}, {% endif %}{% endfor %}) {
-{% if method.code %}
+{% if method.unsupported %}
+        // TODO: implement {{ method.name }}(): {{ method.unsupported }}.
+        throw new UnsupportedOperationException("{{ method.name }}() is not implemented: {{ method.unsupported }}");
+{% elif method.machine %}
+{% set machine = method.machine %}
+        switch (this.{{ machine.field }}) {
+{% for case in machine.cases %}
+            case {{ case.constant }}:
+{% for branch in case.branches %}
+{% set indent = "                    " if branch.test else "                " %}
+{% if branch.test %}
+                if ({{ branch.test }}) {
+{% endif %}
+{% if branch.guard %}
+{{ indent }}// TODO: check the guard {{ branch.guard }}; it is Python code in the model, not translated to Java.
+{{ indent }}throw new UnsupportedOperationException("{{ method.name }}(): the guard of the transition from {{ branch.source }} to {{ branch.dest }} is not translated to Java");
+{% else %}
+{% if branch.body_todo %}
+{{ indent }}// TODO: run the body of state {{ branch.dest }}; it is Python code in the model, not translated to Java.
+{% endif %}
+{{ indent }}this.{{ machine.field }} = {{ machine.enum_name }}.{{ branch.dest }};
+{{ indent }}break;
+{% endif %}
+{% if branch.test %}
+                }
+{% endif %}
+{% endfor %}
+{% if case.exhausted %}
+                throw new IllegalStateException("{{ method.name }}(): no transition out of state {{ case.constant }}{% if machine.event_parameter %} for event " + {{ machine.event_parameter }}{% else %}"{% endif %});
+{% endif %}
+{% endfor %}
+        }
+{% if method.return_type != "void" %}
+        // TODO: return a value; the state machine computes none.
+        return null;
+{% endif %}
+{% elif method.code %}
         {{ method.code }}
 {% elif method.return_type != "void" %}
         return null;
@@ -74,6 +123,14 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 
     public void set{{ attribute.accessor }}({{ attribute.type }} {{ attribute.name }}) {
         this.{{ attribute.name }} = {{ attribute.name }};
+    }
+{% endtrace %}
+
+{% endfor %}
+{% for machine in machines %}
+{% trace machine.element, "state_accessor" %}
+    public {{ machine.enum_name }} get{{ machine.accessor }}() {
+        return this.{{ machine.field }};
     }
 {% endtrace %}
 

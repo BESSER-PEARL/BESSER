@@ -1,4 +1,5 @@
 import datetime
+import re
 from typing import Union
 from besser.BUML.metamodel.structural import (
     NamedElement,
@@ -8,6 +9,7 @@ from besser.BUML.metamodel.structural import (
     PrimitiveDataType,
     Enumeration,
     UNLIMITED_MAX_MULTIPLICITY,
+    ValidationIssue,
 )
 
 class AttributeLink():
@@ -214,7 +216,7 @@ class Object(Instance):
 
     def _is_internal_attr(self, key: str) -> bool:
         """Check if the key is an internal attribute of the Object class."""
-        return key in {"name_", "classifier", "slots", "_Object__links", "_Object__slots"}
+        return key in {"name_", "classifier", "slots", "_Object__links", "_Object__slots", "_Element__id"}
 
     def _is_fully_initialized(self) -> bool:
         """Check if the Object instance is fully initialized."""
@@ -267,9 +269,15 @@ class Object(Instance):
         return False
 
     def _create_link(self, src_end, tgt_end, target, association):
-        """Create a link between the source end and the target object."""
+        """Create a link between the source end and the target object.
+
+        The link is named after the two objects. Object names may contain
+        spaces or hyphens (the editor allows them) but a link name may not,
+        so they become underscores in the link name only.
+        """
+        link_name = re.sub(r"[\s-]", "_", f"{self.name_}_to_{target.name_}")
         Link(
-            name=f"{self.name_}_to_{target.name}",
+            name=link_name,
             association=association,
             connections=[
                 LinkEnd(name=src_end.name, association_end=src_end, object=self),
@@ -518,9 +526,10 @@ class ObjectModel(NamedElement):
             # Use name_ property to get the object's identifier, not any "name" attribute
             obj_name = obj.name_
             if obj_name in seen_names:
-                errors.append(
-                    f"Duplicate object name '{obj_name}' found in object model '{self.name}'."
-                )
+                errors.append(ValidationIssue(
+                    f"Duplicate object name '{obj_name}' found in object model '{self.name}'.",
+                    obj, seen_names[obj_name],
+                ))
             else:
                 seen_names[obj_name] = obj
 
@@ -529,40 +538,45 @@ class ObjectModel(NamedElement):
         for link in self.links:
             association = link.association
             if association is None:
-                errors.append(f"Link '{link.name}' is missing an association.")
+                errors.append(ValidationIssue(f"Link '{link.name}' is missing an association.", link))
                 continue
 
             if len(link.connections) != len(association.ends):
-                errors.append(
+                errors.append(ValidationIssue(
                     f"Link '{link.name}' must instantiate all ends of association '{association.name}' "
-                    f"(expected {len(association.ends)}, got {len(link.connections)})."
-                )
+                    f"(expected {len(association.ends)}, got {len(link.connections)}).",
+                    link,
+                ))
 
             seen_ends: set[Property] = set()
             for conn in link.connections:
                 if conn.association_end not in association.ends:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Link '{link.name}' references end '{conn.association_end.name}' "
-                        f"that does not belong to association '{association.name}'."
-                    )
+                        f"that does not belong to association '{association.name}'.",
+                        link,
+                    ))
                     continue
 
                 if conn.association_end in seen_ends:
-                    errors.append(
-                        f"Link '{link.name}' has multiple instances of association end '{conn.association_end.name}'."
-                    )
+                    errors.append(ValidationIssue(
+                        f"Link '{link.name}' has multiple instances of association end '{conn.association_end.name}'.",
+                        link,
+                    ))
                 seen_ends.add(conn.association_end)
 
                 if conn.object not in self.__objects:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Link '{link.name}' references object '{conn.object.name}' "
-                        f"which is not part of object model '{self.name}'."
-                    )
+                        f"which is not part of object model '{self.name}'.",
+                        link,
+                    ))
                 elif not self._conforms_to_type(conn.object.classifier, conn.association_end.type):
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Object '{conn.object.name}' does not conform to type '{conn.association_end.type.name}' "
-                        f"required by association end '{conn.association_end.name}'."
-                    )
+                        f"required by association end '{conn.association_end.name}'.",
+                        conn.object, link,
+                    ))
 
     def _validate_multiplicities(self, errors: list[str]):
         """Verify that each object satisfies multiplicity constraints for every navigable association end."""
@@ -579,12 +593,13 @@ class ObjectModel(NamedElement):
                 min_mult = assoc_end.multiplicity.min
                 max_mult = assoc_end.multiplicity.max
                 if current < min_mult or current > max_mult:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Object '{obj.name}' violates multiplicity "
                         f"{self._format_multiplicity(assoc_end)} for association end '{assoc_end.name}' "
                         f"of association '{assoc_end.owner.name}' (found {current} link"
-                        f"{'s' if current != 1 else ''})."
-                    )
+                        f"{'s' if current != 1 else ''}).",
+                        obj,
+                    ))
 
     def _validate_object_completeness(self, warnings: list[str]):
         """Warn about objects with no attribute values defined."""
@@ -593,9 +608,10 @@ class ObjectModel(NamedElement):
             all_attributes = classifier.attributes | classifier.inherited_attributes()
 
             if all_attributes and not obj.slots:
-                warnings.append(
-                    f"Object '{obj.name_}' of class '{obj.classifier.name}' has no attribute values defined."
-                )
+                warnings.append(ValidationIssue(
+                    f"Object '{obj.name_}' of class '{obj.classifier.name}' has no attribute values defined.",
+                    obj,
+                ))
 
     def _validate_enum_values(self, errors: list[str]):
         """Validate that enumeration attribute values are valid literals of their enumeration."""
@@ -609,11 +625,12 @@ class ObjectModel(NamedElement):
                 value = data_value.value
                 value_name = value.name if hasattr(value, 'name') else str(value)
                 if value_name not in valid_names:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Object '{obj.name_}' has invalid value '{value_name}' "
                         f"for attribute '{slot.attribute.name}' of enumeration '{enum.name}'. "
-                        f"Valid values are: {', '.join(sorted(valid_names))}."
-                    )
+                        f"Valid values are: {', '.join(sorted(valid_names))}.",
+                        obj,
+                    ))
 
     @staticmethod
     def _conforms_to_type(classifier: Type, expected_type: Type) -> bool:

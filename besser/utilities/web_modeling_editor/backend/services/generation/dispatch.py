@@ -90,6 +90,9 @@ from besser.utilities.web_modeling_editor.backend.services.governance.swarm_bind
     attach_governance_to_agents,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
+    agent_diagram_without_states,
+    agent_without_states_message,
+    require_agent_when_gui_needs_one,
     collect_agents_from_diagrams,
     normalize_personalization_mapping,
 )
@@ -362,6 +365,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
                     logger.debug("[WebApp agent] resolved config for %s: %s",
                                  name,
                                  json.dumps(sanitize_config(cfg), indent=2, default=str) if cfg else 'None')
+                require_agent_when_gui_needs_one(agent_models, input_data.diagrams.get("AgentDiagram", []))
                 if not agent_models:
                     logger.warning(
                         "GUI contains agent components but no AgentDiagram was found. "
@@ -412,10 +416,17 @@ async def _handle_deployment_project_generation(
         agent_models_by_id: dict = {}
         agent_configs_by_id: dict = {}
         agent_config_yamls_by_id: dict = {}
+        stateless_titles: dict = {}  # agent diagram id -> title, for the agents skipped below
         for entry in input_data.diagrams.get("AgentDiagram", []):
             entry_dict = entry.model_dump()
             model = entry_dict.get("model")
-            if not entry_dict.get("id") or not (isinstance(model, dict) and model.get("elements")):
+            if agent_diagram_without_states(model):
+                # One agent still being drawn must not block Docker Compose for the project.
+                logger.warning("Skipping agent diagram '%s': it has no states.", entry_dict.get("title") or "Agent")
+                if entry_dict.get("id"):
+                    stateless_titles[entry_dict["id"]] = entry_dict.get("title")
+                continue
+            if not entry_dict.get("id") or not (isinstance(model, dict) and model.get("nodes")):
                 continue
             agent_config = entry_dict.get("config")
             if isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list):
@@ -436,6 +447,12 @@ async def _handle_deployment_project_generation(
             reads.append(DiagramRead.of(bpmn_diagram.id, bpmn_diagram.title, bpmn_model))
             attach_governance_to_agents(bpmn_model, agent_models_by_id)
             attach_entry_role_to_agents(bpmn_model, agent_models_by_id)
+
+        # An agent skipped above is only harmless while no artifact runs it: its build
+        # folder would never be written, so say why instead of "no Agent diagram found".
+        for artifact in deployment_model.all_artifacts():
+            if artifact.agent_model_ref in stateless_titles:
+                raise ValidationError(agent_without_states_message(stateless_titles[artifact.agent_model_ref]))
 
         generator_instance = generator_info.generator_class(
             deployment_model, output_dir=temp_dir,
@@ -552,7 +569,10 @@ def _extract_reference_class_diagram(json_data: dict):
         model_payload = reference_data
         title = reference_data.get("title")
 
-    if not isinstance(model_payload, dict) or "elements" not in model_payload:
+    # The reference diagram arrives in the v4 wire shape (``{nodes, edges}``)
+    # — the same gate validation_router applies before calling
+    # ``process_class_diagram``.
+    if not isinstance(model_payload, dict) or "nodes" not in model_payload:
         return None
 
     return {

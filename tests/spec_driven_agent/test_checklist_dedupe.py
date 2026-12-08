@@ -91,3 +91,33 @@ class TestPlanOnce:
         section = section[:section.index("## Rules")]
         assert "Before making any edits" not in section
         assert "ONCE" in section
+
+
+class TestAddSaysWhatAddIsFor:
+    """A model restated every listed item in its own words with ``add``: the list held each task twice."""
+
+    def test_adding_to_a_listed_checklist_says_add_is_for_unlisted_work(self, tmp_path):
+        executor = ToolExecutor(workspace=str(tmp_path))
+        executor.set_tasks(["Implement Order.cancel in order_methods.py", "Add a /orders/{id}/total endpoint"])
+
+        result = executor._task_list({"add": ["Order cancel method", "Order total endpoint"]})
+
+        added = result["results"]["add"]
+        assert added["ids"] == [3, 4]
+        assert "not a restatement" in added["note"] and "drop" in added["note"]
+
+    def test_a_model_planning_its_own_list_gets_no_note(self, tmp_path):
+        executor = ToolExecutor(workspace=str(tmp_path))
+        executor.set_tasks([])
+
+        result = executor._task_list({"add": ["Implement Order.cancel", "Add the order total"]})
+
+        assert "note" not in result["results"]["add"]
+
+    def test_an_existing_item_adds_nothing_and_gets_no_note(self, tmp_path):
+        executor = ToolExecutor(workspace=str(tmp_path))
+        executor.set_tasks(["Implement Order.cancel"])
+
+        result = executor._task_list({"action": "add", "text": "implement order.cancel."})
+
+        assert result["status"] == "exists" and "note" not in result

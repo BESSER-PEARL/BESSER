@@ -165,7 +165,9 @@ def test_a_model_close_needs_no_evidence_quotes(orchestrator):
 
     assert result.status == "ok" and result.payload["done_ids"] == [task_id]
     assert orchestrator.executor.open_tasks() == []
-    assert _task_findings(orchestrator) == []
+    # Closed on its word: no check confirmed it, so it is listed, never a blocker.
+    [finding] = _task_findings(orchestrator)
+    assert finding.severity == "warning" and "closed with no check" in finding.message
 
 
 def test_a_word_close_of_an_item_nothing_else_checks_is_reported(orchestrator):
@@ -174,8 +176,9 @@ def test_a_word_close_of_an_item_nothing_else_checks_is_reported(orchestrator):
     orchestrator.executor.set_tasks([{"text": rule, "unchecked": True}, "Make the order list easier to scan"])
     orchestrator.executor.execute_typed("task_list", {"action": "done", "ids": [1, 2]})
 
-    [finding] = _task_findings(orchestrator)
+    finding, word_only = _task_findings(orchestrator)
 
+    assert word_only.message.startswith("task unverified: 1 checklist item was closed with no check: 2.")
     assert finding.severity == "warning"
     assert finding.message.startswith("task unverified: task 1 was closed by the agent, not checked:")
     assert user_sentence(finding.message) == ("A planned change could not be confirmed as done: "
@@ -189,9 +192,11 @@ def test_the_mark_survives_a_resume_and_an_old_checkpoint_has_none(orchestrator)
     assert snapshot[0]["unchecked"] is True
 
     orchestrator.executor.restore_tasks(snapshot)
-    assert len(_task_findings(orchestrator)) == 1
+    [finding] = _task_findings(orchestrator)
+    assert finding.message.startswith("task unverified: task 1 was closed by the agent, not checked:")
     orchestrator.executor.restore_tasks([{k: v for k, v in snapshot[0].items() if k != "unchecked"}])
-    assert _task_findings(orchestrator) == []
+    [finding] = _task_findings(orchestrator)
+    assert finding.message.startswith("task unverified: 1 checklist item was closed with no check")
 
 
 def test_the_rule_and_derived_attribute_items_are_seeded_unchecked(orchestrator, monkeypatch):
@@ -273,3 +278,116 @@ def test_the_user_reads_both_states_and_only_the_known_gap_is_unenforced():
     assert user_sentence(not_done) == ("A planned change is not done: Add the requested endpoint GET /stats")
     assert [i.what for i in report.notVerified if "planned change" in i.what] == [user_sentence(not_confirmed)]
     assert [i.what for i in report.shippedUnenforced] == [user_sentence(not_done)]
+
+
+STUB_METHODS = "".join(f'''
+@router.post("/order/{{order_id}}/methods/{action}/")
+async def execute_order_{action}(order_id: int):
+    raise HTTPException(status_code=501)
+''' for action in ("cancel", "remove"))
+
+
+def _passed_scenario(orchestrator, *paths):
+    orchestrator._api_scenarios["named:flow"] = {
+        "scenario": {}, "scenario_id": "flow", "revision": orchestrator._workspace_revision(),
+        "report": {"status": "passed", "backend": "backend", "responses": [
+            {"method": "POST", "path": path, "status": 200, "json": {"id": 1}} for path in paths]},
+    }
+
+
+def test_an_action_item_is_verified_only_by_a_test_that_called_its_route(orchestrator, tmp_path):
+    """Live run (new_year_resolution_tracker, 8.10.1): every action item read "done,
+    verified" with attempts 0 once its handler was no longer a 501 stub. Each item asks
+    for a test_api scenario; no request ever reached POST .../methods/remove/, whose
+    handler deleted nothing."""
+    methods = tmp_path / "backend" / "routers" / "order_methods.py"
+    methods.write_text(STUB_METHODS, encoding="utf-8")
+    seeded = [task for task in orchestrator._deterministic_gap_tasks()
+              if isinstance(task, dict) and task.get("_action_contract")]
+    orchestrator.executor.set_tasks(seeded)
+    assert orchestrator.executor.autoclose_verified_tasks() == []
+
+    methods.write_text(STUB_METHODS.replace("raise HTTPException(status_code=501)", "return {}"), encoding="utf-8")
+    assert len(orchestrator.executor.autoclose_verified_tasks()) == 2
+    _passed_scenario(orchestrator, "/order/7/methods/cancel/")
+
+    [finding] = _task_findings(orchestrator)
+
+    cancel, remove = orchestrator.executor.task_snapshot()
+    assert cancel["done"] and cancel["verification"] == "verified"
+    assert remove["done"] and remove["verification"] == "unverified"
+    assert finding.severity == "warning"
+    assert finding.message.startswith("task unverified: task 2 was implemented, not tested: Implement POST")
+    assert "No passing test_api scenario called POST /order/{order_id}/methods/remove/" in finding.message
+    assert user_sentence(finding.message).endswith("(implemented; no test called it)")
+
+    _passed_scenario(orchestrator, "/order/7/methods/cancel/", "/order/7/methods/remove/")
+    assert _task_findings(orchestrator) == []
+    assert orchestrator.executor.task_snapshot()[1]["verification"] == "verified"
+
+
+def test_a_model_close_of_an_action_item_is_not_verified_without_a_test(orchestrator, tmp_path):
+    methods = tmp_path / "backend" / "routers" / "order_methods.py"
+    methods.write_text(STUB_METHODS, encoding="utf-8")
+    seeded = [task for task in orchestrator._deterministic_gap_tasks()
+              if isinstance(task, dict) and task.get("_action_contract")]
+    orchestrator.executor.set_tasks(seeded)
+    methods.write_text(STUB_METHODS.replace("raise HTTPException(status_code=501)", "return {}"), encoding="utf-8")
+
+    result = orchestrator.executor.execute_typed("task_list", {"action": "done", "ids": [1, 2]})
+
+    assert result.payload["done_ids"] == [1, 2] and result.payload["unverified_ids"] == [1, 2]
+    orchestrator.executor.restore_tasks(orchestrator.executor.task_snapshot(), seeded)  # a resume keeps the rule
+    assert len(_task_findings(orchestrator)) == 2
+
+
+def test_items_closed_on_the_agents_word_alone_are_listed_once_as_not_confirmed(orchestrator):
+    """Planner items the agent closed without any check (one it deliberately left undone among them)
+    were not reported: only the seeded rule and derived items were."""
+    orchestrator.executor.set_tasks(["Enforce the minimum in the create handler", "Show totals on the list",
+                                     {"text": "Add GET /order/", "verify": lambda: True},
+                                     "Rename the page title"])
+    orchestrator.executor.execute_typed("task_list", {"done": [1, 2, 3]})
+    orchestrator.executor.execute_typed("task_list", {"drop": [{"id": 4, "reason": "not asked"}]})
+
+    [finding] = _task_findings(orchestrator)
+
+    assert finding.severity == "warning" and not is_completion_issue(finding)
+    assert finding.message.startswith("task unverified: 2 checklist items were closed with no check: 1, 2.")
+    assert user_sentence(finding.message) == ("2 planned changes were marked done and confirmed by no check "
+                                              "(items 1, 2).")
+    # Never merged into the count of single items not confirmed, which would hide those.
+    from besser.spec_driven_agent.validation.user_wording import user_finding
+    assert user_finding(finding.message).group == ""
+
+
+def test_items_the_agent_added_are_not_counted_as_planned_changes(orchestrator):
+    """The model re-added the planned items in its own words and closed all of them with no check:
+    the report counted twice as many unconfirmed planned changes as had been planned."""
+    orchestrator.executor.set_tasks(["Show totals on the list", "Rename the page title"])
+    orchestrator.executor.execute_typed("task_list", {"add": ["Totals on list", "Page title"]})
+    orchestrator.executor.execute_typed("task_list", {"done": [1, 2, 3, 4]})
+
+    planned, added = _task_findings(orchestrator)
+
+    assert planned.message.startswith("task unverified: 2 checklist items were closed with no check: 1, 2.")
+    assert user_sentence(planned.message) == ("2 planned changes were marked done and confirmed by no check "
+                                              "(items 1, 2).")
+    assert added.severity == "warning" and not is_completion_issue(added)
+    assert added.message.startswith(
+        "task unverified: 2 checklist items the agent added were closed with no check: 3, 4.")
+    assert user_sentence(added.message) == ("2 items the agent added to its own checklist were marked done and "
+                                            "confirmed by no check (items 3, 4).")
+
+
+def test_an_added_item_stays_the_agents_across_a_resume(orchestrator):
+    orchestrator.executor.set_tasks(["Show totals on the list"])
+    orchestrator.executor.execute_typed("task_list", {"add": ["Totals on list"], "done": [1]})
+    orchestrator.executor.execute_typed("task_list", {"done": [2]})
+
+    orchestrator.executor.restore_tasks(orchestrator.executor.task_snapshot())
+
+    planned, added = _task_findings(orchestrator)
+    assert planned.message.startswith("task unverified: 1 checklist item was closed with no check: 1.")
+    assert added.message.startswith(
+        "task unverified: 1 checklist item the agent added was closed with no check: 2.")

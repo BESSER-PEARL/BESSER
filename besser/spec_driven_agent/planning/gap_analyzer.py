@@ -842,6 +842,17 @@ def _note_derived_enum_initial_state(domain_model, instructions: str) -> list[st
     return tasks
 
 
+def derived_attributes(domain_model) -> list[tuple]:
+    """``(class, attribute)`` of each derived attribute the scaffold leaves at its default
+    (:func:`derived_attribute_tasks`), by class and attribute name."""
+    if domain_model is None:
+        return []
+    enums = {enum.name for enum in domain_model.get_enumerations()}
+    return [(cls, attr) for cls in sorted(domain_model.get_classes(), key=lambda c: c.name)
+            for attr in sorted(cls.attributes, key=lambda a: a.name)
+            if attr.is_derived and not attr.is_id and attr.type.name not in enums]
+
+
 def derived_attribute_tasks(domain_model) -> list[str]:
     """The one task that names every derived attribute the scaffold does not compute.
 
@@ -851,13 +862,7 @@ def derived_attribute_tasks(domain_model) -> list[str]:
     is a state the app moves, not a value to compute:
     ``_note_derived_enum_initial_state`` covers it.
     """
-    if domain_model is None:
-        return []
-    enums = {enum.name for enum in domain_model.get_enumerations()}
-    derived = [f"{cls.name}.{attr.name}"
-               for cls in sorted(domain_model.get_classes(), key=lambda c: c.name)
-               for attr in sorted(cls.attributes, key=lambda a: a.name)
-               if attr.is_derived and not attr.is_id and attr.type.name not in enums]
+    derived = [f"{cls.name}.{attr.name}" for cls, attr in derived_attributes(domain_model)]
     if not derived:
         return []
     many = len(derived) > 1
@@ -872,9 +877,10 @@ def derived_attribute_tasks(domain_model) -> list[str]:
 # File paths named inside a task: a dotted basename, optionally preceded
 # by directory segments. Restricted to extensions the generators actually
 # emit so prose like ``domain_model.get_classes`` or a bare ``Booking.`` is
-# not mistaken for a file.
+# not mistaken for a file. A name after ``*`` is the tail of a glob
+# (``routers/*_methods.py``), not a file.
 _TASK_PATH_RE = re.compile(
-    r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w.\-]+"
+    r"(?<![\w/\\.*])((?:[\w.\-]+[/\\])*[\w.\-]+"
     r"\.(?:py|tsx|ts|jsx|js|css|scss|html|json|ya?ml|md|sql|txt|toml|cfg|ini|sh))"
     r"(?![\w/\\])",
     re.IGNORECASE,

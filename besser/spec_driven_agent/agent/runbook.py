@@ -264,8 +264,40 @@ def remove_app_runtime_files(output_dir: str, keep: Iterable[str],
     worker around each shell command) are removed by the same rules. Never raises.
     """
     root = os.path.realpath(output_dir)
+    removable, rejected, note = app_runtime_files(root, keep, command_files)
+    removed: list[str] = []
+    not_removed: list[str] = []
+    for rel in removable:
+        try:
+            remove_plain(os.path.join(root, *rel.split("/")), root=root)
+        except OSError as exc:
+            logger.warning("runbook: could not remove %s, which the app wrote in its test run: %s",
+                           rel, exc.strerror or type(exc).__name__)
+            not_removed.append(rel)
+        else:
+            removed.append(rel)
+    if rejected:
+        logger.warning("runbook: ignored %d entr(ies) of %s that do not name a file the app wrote "
+                       "under the backend: %s", len(rejected), RUNTIME_FILES_FILENAME,
+                       ", ".join(rejected[:10]))
+    if note:
+        logger.warning("runbook: %s; such files may remain in the output", note)
+    try:
+        remove_plain(os.path.join(root, RUNTIME_FILES_FILENAME), root=root)
+    except OSError:
+        logger.debug("runbook: could not remove the runtime-file record", exc_info=True)
+    return RuntimeFileRemoval(tuple(removed), tuple(not_removed), note)
+
+
+def app_runtime_files(output_dir: str, keep: Iterable[str],
+                      command_files: dict[str, list[int]] | None = None) -> tuple[list[str], list[str], str]:
+    """The files :func:`remove_app_runtime_files` deletes, by its rules, with the record
+    entries it rejects and why the record could not be used in full. Never raises."""
+    root = os.path.realpath(output_dir)
     files, note = _read_runtime_record(root)
     files = {**files, **(command_files or {})}
+    if not files:
+        return [], [], note
     backend = _find_backend(root)
     if files and backend is None:
         files, note = {}, "no backend folder was found, so the record of files the app wrote was not used"
@@ -277,8 +309,7 @@ def remove_app_runtime_files(output_dir: str, keep: Iterable[str],
     if len(files) > _MAX_RUNTIME_RECORD_ENTRIES:
         note = note or f"the record names {len(files)} files; only the first {_MAX_RUNTIME_RECORD_ENTRIES} were read"
     kept = {os.path.normcase(os.path.realpath(os.path.join(root, rel))) for rel in keep}
-    removed: list[str] = []
-    not_removed: list[str] = []
+    removable: list[str] = []
     rejected: list[str] = []
     for rel in sorted(files, key=str)[:_MAX_RUNTIME_RECORD_ENTRIES]:
         if not _is_app_file_path(rel, backend):
@@ -300,25 +331,8 @@ def remove_app_runtime_files(output_dir: str, keep: Iterable[str],
         if resolved in kept or [info.st_size, info.st_mtime_ns] != files[rel]:
             # Written on purpose, or edited since the app wrote it: it ships.
             continue
-        try:
-            remove_plain(path, root=root)
-        except OSError as exc:
-            logger.warning("runbook: could not remove %s, which the app wrote in its test run: %s",
-                           rel, exc.strerror or type(exc).__name__)
-            not_removed.append(rel)
-        else:
-            removed.append(rel)
-    if rejected:
-        logger.warning("runbook: ignored %d entr(ies) of %s that do not name a file the app wrote "
-                       "under %s: %s", len(rejected), RUNTIME_FILES_FILENAME, backend,
-                       ", ".join(rejected[:10]))
-    if note:
-        logger.warning("runbook: %s; such files may remain in the output", note)
-    try:
-        remove_plain(os.path.join(root, RUNTIME_FILES_FILENAME), root=root)
-    except OSError:
-        logger.debug("runbook: could not remove the runtime-file record", exc_info=True)
-    return RuntimeFileRemoval(tuple(removed), tuple(not_removed), note)
+        removable.append(rel)
+    return removable, rejected, note
 
 
 def _read_small_text(root: str, rel: str) -> str | None:
@@ -434,6 +448,7 @@ class ShellEdits:
         self.root = os.path.realpath(workspace)
         self._known: dict[str, set[str]] | None = None
         self._changed: list[str] = []  # each command's changed files, in order
+        self._added_or_removed: set[str] = set()  # paths a command created or deleted
 
     def before_command(self) -> dict[str, list[int]] | None:
         listing = _source_files(self.root)
@@ -445,6 +460,7 @@ class ShellEdits:
         after = _source_files(self.root)
         if before is not None and after is not None:
             self._changed.extend(sorted(rel for rel, seen in after.items() if rel in before and before[rel] != seen))
+            self._added_or_removed.update(before.keys() ^ after.keys())
 
     def change_count(self) -> int:
         """How many file changes the commands so far made; ``edited(since=...)`` takes it."""
@@ -455,6 +471,14 @@ class ShellEdits:
         digest = _file_digest(self.root, rel)
         if self._known is not None and digest:
             self._known.setdefault(rel, set()).add(digest)
+
+    def added_or_removed(self) -> list[str]:
+        """Created by a command and holding content no recorded writer gave it, or deleted by one
+        after a recorded writer gave it content (a file a command made and removed is neither)."""
+        known = self._known or {}
+        return sorted(rel for rel in self._added_or_removed
+                      if ((digest := _file_digest(self.root, rel)) and digest not in known.get(rel, ()))
+                      or (not os.path.lexists(os.path.join(self.root, *rel.split("/"))) and rel in known))
 
     def edited(self, since: int = 0) -> list[str]:
         """Changed by a command (one after the first ``since`` changes) and now holding content

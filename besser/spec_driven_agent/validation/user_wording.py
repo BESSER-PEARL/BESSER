@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    MODEL_CONTRACT_UNCONFIRMED,
     OPEN_SINCE_PREVIOUS,
     REGRESSION_TO_CONFIRM,
     _TRUNCATION_NOTE_RE,
@@ -53,7 +54,11 @@ GROUP_SENTENCES = {
     "task_unconfirmed": "{n} planned changes could not be confirmed as done.",
     "task_incomplete": "{n} planned changes are not done.",
     "workflow_failed": "{n} test workflows ran and failed: {subjects}.",
+    "screens_unchecked": "Part of the app's screens could not be checked in a browser ({n} findings); the run's "
+                         "detailed report says what was not covered.",
     "no_create_screen": "The user interface offers no way to create: {subjects}.",
+    "create_unresolved": "Whether the user interface can create these could not be resolved, because their pages "
+                         "create through a shared component the check could not trace: {subjects}.",
     "operation_missing": "{n} operations of the model are not implemented: {subjects}.",
     "record_not_shown": "For {n} kinds of record created through the app's API, the record's text was not found "
                         "in the page text or form fields of any screen that was opened: {subjects}.",
@@ -71,7 +76,8 @@ _CHECK_NAMES = (
 _PATH_PARAM = re.compile(r"^\{.*\}$")
 _REQUIREMENT = re.compile(r"^R(?P<id>\d+) — (?P<rest>.*)$", re.S)
 # What ``requirements_ledger.ledger_issues`` puts after a requirement's text; its note comes last, as " (...)".
-_REQUIREMENT_ENDS = (" — the cited evidence ", " is not implemented", "; inspect and complete the missing behaviour")
+_REQUIREMENT_ENDS = (" — the cited evidence ", " is not implemented", "; inspect and complete the missing behaviour",
+                     " — counterexample: ", " — judged partial, but ")
 # An absolute path in a check's reason: a server's workspace, never the user's.
 _ABSOLUTE_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/](?:[^\s'\"\\/]+[\\/])+[^\s'\")]*")
 _ROUTE = re.compile(r"\b(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>/\S*)")
@@ -83,13 +89,30 @@ _ACTION_CALLING = re.compile(r"failure calling (?P<action>\w+) on a (?P<entity>\
 _ACTION_ENTITY = re.compile(r"the (?P<entity>\w+) created one request earlier")
 _SCENARIO = re.compile(r"^api scenario: (?P<id>.+?) failed:")
 _SEED_WORKFLOW = re.compile(re.escape(REGRESSION_TO_CONFIRM) + r"api scenario (?P<id>.+?) passed on the previous version")
-_TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked): "
+_TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked"
+                   r"|was implemented, not tested): "
                    r"(?P<text>.*?)\.(?: |$)", re.S)
+# ``LLMOrchestrator._collect_task_issues``'s one line for the items closed with no check.
+_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items?(?P<added> the agent added)? "
+                              r"(?:was|were) closed with no check: (?P<ids>[\d, ]+)\.")
 # What an unconfirmed item's message says about it, said for the user.
 _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it done)"),
+               ("was implemented, not tested", " (implemented; no test called it)"),
                ("Every file it names was edited", " (its files were edited)"),
                ("Some of the files it names were edited", " (some of its files were edited)"),
                ("The files it names were not touched", " (its files were not touched)"))
+# What the authorization check saw, after its backend folder: already said for the user.
+_AUTHORIZATION = re.compile(r"^authorization: [^:]*: (?P<detail>.+)$", re.S)
+# What the access checks saw on accounts (credentials shown, login fields changed, an account deleted
+# or locked out) or on anyone's writes, as opposed to one record's field changed by another account.
+_ACCOUNT_EXPOSURE = re.compile(r"^(?:open account writes:|authorization: .*(?:an account's|identif(?:y|ies) the "
+                               r"account| account through |its own record|not logged in could successfully send"
+                               r"|the token of an account))")
+# What ``LLMOrchestrator._collect_task_issues`` adds to an item the agent recorded as blocked.
+_TASK_BLOCKED = "The agent recorded it as blocked:"
+# Its line for a blocked item closed once a file it names was deleted.
+_TASK_DELETED_AFTER_BLOCK = re.compile(r"A file it names was deleted after the agent recorded the item as blocked "
+                                       r"\((?P<reason>.*)\)\. No check confirmed the rest\.", re.S)
 _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not run(?: completely)?"
                           r"(?: \((?P<reason>.*?)\))?(?: - |$)")
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
@@ -296,14 +319,29 @@ def user_finding(message: str) -> Finding:
     for prefix in ("requirement unverified:", "requirement unsupported:", "requirement partial:", "requirement:"):
         if lower.startswith(prefix):
             return _requirement(text, prefix)
+    if word_only := _TASKS_WORD_ONLY.match(text):
+        count = int(word_only.group("count"))
+        what = (f"item{'s' if count > 1 else ''} the agent added to its own checklist" if word_only.group("added")
+                else f"planned change{'s' if count > 1 else ''}")
+        # Already one line for its items: merged with no other.
+        return Finding(f"{count} {what} {'were' if count > 1 else 'was'} marked done and confirmed by "
+                       f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).")
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
-        unverified = lower.startswith("task unverified:")
-        note = next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified else ""
+        # An item the agent recorded as blocked is, by its own account, not done.
+        unverified = lower.startswith("task unverified:") and _TASK_BLOCKED not in text
+        note = (next((said for marker, said in _TASK_NOTES if marker in text), "") if unverified
+                else " (the agent recorded it as blocked)" if _TASK_BLOCKED in text else "")
+        if deleted := _TASK_DELETED_AFTER_BLOCK.search(text):
+            note = (" (a file it names was deleted after the agent recorded it as blocked: "
+                    f"{_cut(deleted.group('reason'), _MAX_REQUIREMENT)})")
         return Finding(("A planned change could not be confirmed as done" if unverified
                         else "A planned change is not done")
                        + (f": {_cut(task.group('text'), _MAX_REQUIREMENT)}{note}" if task else "."),
                        "task_unconfirmed" if unverified else "task_incomplete")
+    if authorization := _AUTHORIZATION.match(text):
+        return Finding("The access check saw: "
+                       + " ".join(authorization.group("detail").replace("`", "").split()).rstrip(".") + ".")
     if scenario := _SCENARIO.match(text):
         name = scenario.group("id")
         return Finding(f"The test workflow '{name}' ran and failed.", "workflow_failed", name)
@@ -320,12 +358,16 @@ def user_finding(message: str) -> Finding:
                        "page text or form fields of any screen that was opened.", "record_not_shown", entity)
     if _SCREEN_COVERAGE.match(text):
         return Finding("Part of the app's screens could not be checked in a browser; the run's detailed report "
-                       "says what was not covered.")
+                       "says what was not covered.", "screens_unchecked")
     if screens := _SCREENS_NOT_RUN.match(text):
         return Finding(f"Not run: opening the app's screens in a browser ({plain_reason(screens.group('reason'))}), "
                        "so they are not covered.")
     if acceptance := _ACCEPTANCE.match(text):
         entity = acceptance.group("entity")
+        if acceptance.group("detail").startswith("create path not resolved"):
+            return Finding(f"Whether the user interface can create a {entity} could not be resolved: its page "
+                           "creates through a shared component the check could not trace.", "create_unresolved",
+                           entity)
         if "create" in acceptance.group("detail"):
             return Finding(f"The user interface offers no way to create a {entity}.", "no_create_screen", entity)
         return Finding(f"{entity} has no screen or route of its own in the app.")
@@ -334,6 +376,10 @@ def user_finding(message: str) -> Finding:
         operation = f"{route.group('method')} {route.group('path')}" if route else "an operation"
         return Finding(f"The operation {operation} of the model is not implemented.", "operation_missing",
                        operation)
+    if lower.startswith(MODEL_CONTRACT_UNCONFIRMED):
+        return Finding("The class diagram has a problem the generated code had; that code was changed and nothing "
+                       "started the app, so it is not known whether it still does: "
+                       + _cut(text[len(MODEL_CONTRACT_UNCONFIRMED):], _MAX_REQUIREMENT))
     if lower.startswith("model contract:"):
         return Finding("The class diagram has a problem the generated code cannot resolve: "
                        + _cut(text[len("model contract:"):], _MAX_REQUIREMENT))
@@ -358,7 +404,14 @@ def user_finding(message: str) -> Finding:
 def not_checked(message: str) -> bool:
     """A screen-check note saying what it could not look at, as opposed to what it saw."""
     text = " ".join(str(message or "").split())
-    return bool(_SCREEN_COVERAGE.match(text) or _SCREENS_NOT_RUN.match(text))
+    acceptance = _ACCEPTANCE.match(text)
+    return bool(_SCREEN_COVERAGE.match(text) or _SCREENS_NOT_RUN.match(text)
+                or acceptance and acceptance.group("detail").startswith("create path not resolved"))
+
+
+def exposes_accounts(message: str) -> bool:
+    """An access finding on accounts or on anyone's writes: listed before the other findings seen."""
+    return bool(_ACCOUNT_EXPOSURE.match(" ".join(str(message or "").split())))
 
 
 def user_sentence(message: str) -> str:

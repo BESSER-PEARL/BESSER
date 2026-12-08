@@ -235,8 +235,20 @@ class RequirementChecksMixin:
     _followup_states_nothing_new: bool
     _seed_source_hashes: dict[str, str] | None
     _previous_instructions: str | None
+    _unsupported_stack: str
+    _api_scenarios: dict[str, dict]
+    _replayed_seed_workflows: list[dict]
+    _COMMIT_CHECKING_GENERATORS: tuple[str, ...]
+    _previous_verdicts_on_seed: bool
+    _model_sync_deltas: dict
 
     if TYPE_CHECKING:
+        def _workspace_revision(self) -> str: ...
+
+        def _action_route_tested(self, contract) -> bool: ...
+
+        def _seed_verified_tasks(self) -> frozenset[str]: ...
+
         def _scaffold_family(self) -> str | None: ...
 
         def _frontend_task_text(self) -> str: ...

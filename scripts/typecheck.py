@@ -26,7 +26,11 @@ from pathlib import Path
 # modules and its additions to the orchestrator mixins most of the rest). Raised again, to 4407, by
 # the merge of 2026-12-02 (development's run records, personalization and Component profile code:
 # runner.py +20, state/agent_trace.py +14, generators/gui/tts/openai.py +10, component_legacy.py +5, ...).
-BASELINE = 4407
+# Raised again, to 4494, by the merge of development 9.0.0 (2026-12-08): upstream's own v4 ports replaced
+# this branch's typed ones (user_profile_utils.py +18, component_diagram_processor.py +10), and its
+# Spec-Driven and OCL work (modify_run.py +15, runner.py +11, django_generator.py +5, phase3_repair.py +4,
+# ocl/visitor.py +4, method_parameters.py +3, ...).
+BASELINE = 4494
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

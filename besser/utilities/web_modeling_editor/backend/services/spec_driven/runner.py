@@ -531,8 +531,13 @@ def run_changes(recipe: dict, unchanged: Iterable[str] = ()) -> dict:
                      | set(shell_moved if isinstance(shell_moved, list) else [])
                      if isinstance(path, str) and path not in unchanged)
     model_change = recipe.get("model_change") or {}
+    left = recipe.get("left_to_agent")
+    left_to_agent = [{"path": e["path"], "reason": e["reason"]} for e in left if isinstance(e, dict)
+                     and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)
+                     ] if isinstance(left, list) else []
     return {
         "mode": "modify" if mode == "modify" else "create",
+        "leftToAgent": left_to_agent[:_MAX_CHANGED_FILES],
         "changedFiles": changed[:_MAX_CHANGED_FILES],
         "changedFileCount": len(changed),
         "modelChanges": [c for c in model_change.get("changes") or [] if isinstance(c, str)]

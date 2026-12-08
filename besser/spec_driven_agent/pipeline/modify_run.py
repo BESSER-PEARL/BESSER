@@ -28,7 +28,7 @@ from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
 from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
-from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, regenerate
+from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, generate_new_screens, regenerate
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
@@ -454,6 +454,7 @@ class ModifyRunMixin:
         self._mark_rules_broken_by_model_change()
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
+        self._generate_new_screens()
         self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
@@ -894,10 +895,11 @@ class ModifyRunMixin:
     def _regeneration_note(self) -> str:
         """The agent's view of this run's regeneration (none on a resume, whose restored inventory
         carries it): what model sync put in the class model, whose code regeneration wrote, then the
-        regeneration's own note of the files."""
-        if not self._regeneration:
-            return ""
-        return "\n".join(note for note in (self._model_sync_note(), self._regeneration.note()) if note)
+        regeneration's own note of the files, then the pages it generated for new screens."""
+        notes = [self._model_sync_note(), self._regeneration.note()] if self._regeneration else []
+        if self._screens:
+            notes.append(self._screens.note())
+        return "\n".join(note for note in notes if note)
 
     def _model_sync_note(self) -> str:
         """Each element model sync added or changed (``model_sync``), with its flags, literals or ends,
@@ -994,6 +996,7 @@ class ModifyRunMixin:
             self._trace.write(EVENT_REGENERATION, generator=generator, skipped=reason)
             return
         self._regeneration = regeneration
+        self._left_to_agent = regeneration.left_to_agent()
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -1010,6 +1013,8 @@ class ModifyRunMixin:
             replaced=regeneration.replaced, added=regeneration.added, merged=regeneration.merged,
             moved=[list(pair) for pair in regeneration.moved], removed=regeneration.removed,
             kept_in_use=regeneration.kept_in_use, to_update=[u.path for u in regeneration.to_update],
+            left_to_agent=self._left_to_agent, caught_up=regeneration.caught_up,
+            overwritten=[u.path for u in regeneration.overwritten],
             not_restored=regeneration.not_restored, not_checked=regeneration.not_checked,
             upgraded_from=regeneration.upgraded_from, base_rebuilt=regeneration.base_rebuilt,
             merge_warning=regeneration.merge_warning or None)
@@ -1019,6 +1024,32 @@ class ModifyRunMixin:
         if regenerated:
             self._record_generator_output(generator_output_record(
                 self.output_dir, self.output_dir, regenerated, {}, generator, started))
+
+    def _generate_new_screens(self) -> None:
+        """Generate the pages of the screens the GUI model gained since the previous run (web app only)."""
+        if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
+            return
+        started = time.time()
+        try:
+            screens, reason = generate_new_screens(self.output_dir, self.domain_model, self.gui_model,
+                                                   self._seed_output_files, self.executor.app_name)
+        except Exception as exc:
+            logger.warning("Generating the pages of new screens failed", exc_info=True)
+            screens, reason = None, f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
+        if screens is None:
+            logger.info("No new screen pages generated: %s", reason)
+            self._trace.write(EVENT_REGENERATION, generator="generate_web_app", screens=[], skipped=reason)
+            return
+        self._screens = screens
+        routed = ["web_app/frontend/src/App.tsx"] if screens.routed else []
+        self._regenerated_files = sorted({*self._regenerated_files, *screens.written, *routed})
+        self._left_to_agent = self._left_to_agent + screens.left_to_agent()
+        self.executor.update_generator_files(screens.written, [])
+        self._trace.write(EVENT_REGENERATION, generator="generate_web_app", screens=screens.pages,
+                          components=screens.components, routed=screens.routed,
+                          left_to_agent=screens.left_to_agent())
+        self._record_generator_output(generator_output_record(
+            self.output_dir, self.output_dir, screens.written + routed, {}, "generate_web_app", started))
 
     def _render_seed_history(self) -> str:
         """Format the seed recipe's session history for the inventory."""
@@ -1289,6 +1320,7 @@ class ModifyRunMixin:
             "model_sync": self._model_sync,
             "seed_source_hashes": self._seed_source_hashes,
             "regenerated_files": self._regenerated_files,
+            "left_to_agent": self._left_to_agent,
             "previous_verdicts": self._previous_verdicts,
             "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
@@ -1345,6 +1377,9 @@ class ModifyRunMixin:
         self._seed_source_hashes = hashes if isinstance(hashes, dict) else None
         self._regenerated_files = [
             p for p in state.get("regenerated_files") or [] if isinstance(p, str)]
+        self._left_to_agent = [
+            e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
+            and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True

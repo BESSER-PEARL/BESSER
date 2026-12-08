@@ -162,10 +162,12 @@ def test_language_complexity_is_the_final_transformation(grouped):
         "agentLanguage": "french", "conversationalTone": "informal",
         "sentenceLength": "concise", "userProfileModel": {"User": {}},
         "explanationStyle": "narrative", "languageComplexity": "simple",
+        "adaptContentToUserProfile": True,
     }
     if grouped:
         profile = config.pop("userProfileModel")
-        config = {"presentation": config, "userProfileModel": profile}
+        adapt = config.pop("adaptContentToUserProfile")
+        config = {"presentation": config, "content": {"adaptContentToUserProfile": adapt}, "userProfileModel": profile}
     calls = []
 
     def transform(stage):
@@ -182,3 +184,37 @@ def test_language_complexity_is_the_final_transformation(grouped):
     assert [stage for stage, _ in calls] == stages
     assert calls[-1][1] == ["Original", *stages[:-1]]
     assert result == ["Original", *stages]
+
+
+PROFILE = {"User": {"Language": {"name": "French", "level": "C2"}}}
+
+
+@patch("besser.generators.agents.agent_personalization.replace_content_profile_batch")
+def test_the_profile_alone_does_not_adapt_or_translate_the_replies(mock_content):
+    """A French-speaking profile without the Adapt content rule keeps the agent as it is."""
+    result = replace_reply_batch(["Welcome!"], {"userProfileModel": PROFILE}, openai_api_key="k")
+
+    assert result == ["Welcome!"]
+    mock_content.assert_not_called()
+
+
+@patch("besser.generators.agents.agent_personalization.replace_content_profile_batch")
+def test_the_adapt_content_rule_adapts_the_replies(mock_content):
+    mock_content.return_value = ["Welcome, chef!"]
+    for config in (
+        {"adaptContentToUserProfile": True, "userProfileModel": PROFILE},
+        {"content": {"adaptContentToUserProfile": True}, "userProfileModel": PROFILE},
+    ):
+        assert replace_reply_batch(["Welcome!"], config, openai_api_key="k") == ["Welcome, chef!"]
+    assert mock_content.call_count == 2
+
+
+@patch("besser.generators.agents.agent_personalization.call_openai_chat")
+def test_content_adaptation_keeps_the_language_of_the_replies(mock_chat):
+    from besser.generators.agents.agent_personalization import replace_content_profile_batch
+
+    mock_chat.return_value = "1. Welcome!"
+    replace_content_profile_batch(["Welcome!"], {"userProfileModel": PROFILE}, openai_api_key="k")
+
+    system_prompt = mock_chat.call_args.args[0]
+    assert "Never change the language of a reply" in system_prompt

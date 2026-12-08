@@ -54,6 +54,9 @@ EVENT_TURN_START = "turn_start"
 # judge, a runtime gate's checks) is not the turn's.
 EVENT_TURN_END = "turn_end"
 EVENT_TOOL_CALL = "tool_call"
+# A reply wrote a tool call as text (``tool``, ``phase``) and the model was asked
+# to send it again (``resend``: the run's count so far).
+EVENT_TEXT_TOOL_CALL = "text_tool_call"
 EVENT_COST_UPDATE = "cost_update"
 # One LLM call outside the Phase 2 tool loop (planner, requirements judge,
 # repair, ...). Payload: ``purpose``, ``outcome``, the call's ``*_tokens``

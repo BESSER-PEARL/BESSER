@@ -148,17 +148,20 @@ def _sample_object_document():
 
 def test_profile_rules_are_scoped_per_user_and_include_shared_boxes():
     def box(identifier, class_name, rules):
-        return {'id': identifier, 'name': identifier, 'type': 'UserModelName', 'className': class_name,
-                'attributes': [], 'personalization': rules}
+        return {'id': identifier, 'type': 'UserModelName', 'position': {'x': 0, 'y': 0},
+                'width': 200, 'height': 100,
+                'data': {'name': identifier, 'className': class_name, 'attributes': [],
+                         'personalization': rules}}
 
-    model = {'elements': {
-        'alice': box('alice', 'User', {'presentation': {'language': 'english'}}),
-        'bob': box('bob', 'User', {'presentation': {'language': 'french'}}),
-        'shared': box('shared', 'Culture', {'gui': {'modality': {'readAloud': True}}}),
-    }, 'relationships': {
-        'a': {'source': {'element': 'alice'}, 'target': {'element': 'shared'}},
-        'b': {'source': {'element': 'bob'}, 'target': {'element': 'shared'}},
-    }}
+    def link(identifier, source, target):
+        return {'id': identifier, 'type': 'UserModelLink', 'source': source, 'target': target,
+                'data': {'points': []}}
+
+    model = {'version': '4.0.0', 'type': 'UserDiagram', 'nodes': [
+        box('alice', 'User', {'presentation': {'language': 'english'}}),
+        box('bob', 'User', {'presentation': {'language': 'french'}}),
+        box('shared', 'Culture', {'gui': {'modality': {'readAloud': True}}}),
+    ], 'edges': [link('a', 'alice', 'shared'), link('b', 'bob', 'shared')]}
     result = user_profile_utils.extract_profile_personalization_rules({'model': model})
     assert {entry['elementId'] for entry in result['alice']} == {'alice', 'shared'}
     assert {entry['elementId'] for entry in result['bob']} == {'bob', 'shared'}

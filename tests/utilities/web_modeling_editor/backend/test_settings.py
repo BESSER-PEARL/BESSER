@@ -118,6 +118,14 @@ ROWS = [
      lambda: _sim_env_bool("BESSER_ENABLE_DOCKER_DEPLOY", None), lambda s: s.docker_deploy_enabled),
     ("ocl_evaluation_enabled", "BESSER_ENABLE_OCL_EVALUATION", False,
      lambda: _env_bool("BESSER_ENABLE_OCL_EVALUATION", False), lambda s: s.ocl_evaluation_enabled),
+    # Test links (new with the settings class): the url and token as given, a
+    # lifetime that is not a positive whole number gives the default.
+    ("app_host_url", "BESSER_APP_HOST_URL", "",
+     lambda: _get("BESSER_APP_HOST_URL", ""), lambda s: s.app_host_url),
+    ("app_host_token", "BESSER_APP_HOST_TOKEN", "",
+     lambda: _get("BESSER_APP_HOST_TOKEN", ""), lambda s: _secret(s.app_host_token)),
+    ("app_host_lifetime_hours", "BESSER_APP_HOST_LIFETIME_HOURS", 168,
+     lambda: _env_int("BESSER_APP_HOST_LIFETIME_HOURS", 168), lambda s: s.app_host_lifetime_hours),
     ("llm_max_cost_usd_hard_cap", "BESSER_LLM_MAX_COST_USD_HARD_CAP", 5.0,
      lambda: _env_float("BESSER_LLM_MAX_COST_USD_HARD_CAP", 5.0), lambda s: s.llm_max_cost_usd_hard_cap),
     ("llm_max_runtime_seconds_hard_cap", "BESSER_LLM_MAX_RUNTIME_SECONDS_HARD_CAP", 2400,

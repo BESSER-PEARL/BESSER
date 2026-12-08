@@ -61,6 +61,7 @@ from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
 from besser.spec_driven_agent.run_recap import (
     CARRIED_REQUIREMENTS,
+    COMMITS_SINCE_RUN,
     NO_REQUEST,
     load_recipe,
     MAX_RUNS,
@@ -1069,6 +1070,9 @@ class ModifyRunMixin:
         Best-effort: the recipe can come from a repository anyone edited."""
         recipe = load_recipe(self.output_dir)
         carried = recipe.get(CARRIED_REQUIREMENTS) if isinstance(recipe, dict) else None
+        # Judged on the tree seeded here: not a cancelled edit's ledger, nor a repository's with commits since.
+        self._previous_verdicts_on_seed = isinstance(recipe, dict) and not isinstance(carried, dict) and not (
+            recipe.get(COMMITS_SINCE_RUN))
         recipe = carried if isinstance(carried, dict) else recipe  # a cancelled seed: the ledger before it
         recorded = recipe.get("requirements") if isinstance(recipe, dict) else None
         if not self.enable_requirements_ledger or not isinstance(recorded, list) or not recorded:
@@ -1286,6 +1290,7 @@ class ModifyRunMixin:
             "seed_source_hashes": self._seed_source_hashes,
             "regenerated_files": self._regenerated_files,
             "previous_verdicts": self._previous_verdicts,
+            "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
             "previous_scope_authority": self._previous_scope_authority,
             "previous_ids": sorted(self._previous_ids),
@@ -1342,6 +1347,7 @@ class ModifyRunMixin:
             p for p in state.get("regenerated_files") or [] if isinstance(p, str)]
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
+        self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True
         previous = state.get("previous_instructions")
         self._previous_instructions = previous if isinstance(previous, str) else None
         authority = state.get("previous_scope_authority")  # absent from an older checkpoint

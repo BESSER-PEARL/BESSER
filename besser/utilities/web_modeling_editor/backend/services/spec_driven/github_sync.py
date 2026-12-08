@@ -333,8 +333,8 @@ async def push_run_to_github(
         # That new README says what the project is and when it was generated (#750).
         model_source = f"{repo_model.MODEL_DIR}/{repo_model.DOMAIN_SOURCE}"
         project = repo_model.project_of(effective_export) if isinstance(effective_export, dict) else {}
-        # The editor's ?buml= link reads the file without a token, so it fails for a private repo. Only a
-        # new repo's visibility is known here; an existing repo keeps the link.
+        # The editor's ?buml= link opens a private repo's model through the user's GitHub sign-in, and
+        # the block says so. Only a new repo's visibility is known here; an existing repo gets no such line.
         with _push_writes(workdir):
             add_readme_block(workdir, readme_besser_block(
                 owner, repo_name, target_branch,

@@ -629,6 +629,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A modify run's verdicts of the previous run on the tree it delivered
         # (requirements_ledger.previous_run_verdicts); None in a create run.
         self._previous_verdicts: list[dict] | None = None
+        self._previous_verdicts_on_seed = False  # given on the tree the run starts from (see _split_delivered)
         self._previous_instructions: str | None = None  # the previous run's request, from its recipe
         # The previous run's judge scope authority (its recipe's, else its request): _judge_scope_authority.
         self._previous_scope_authority: str | None = None
@@ -2254,6 +2255,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             planner_instructions = self._planner_instructions(instructions)
             with self._traced_llm_call("gap_analysis") as call:
+                if self._modify_mode:  # the carried requirements the planner was handed as delivered, not as work
+                    call["delivered_requirements"] = [
+                        item["id"] for item in self._split_delivered(self._requirements_for_validation())[1]]
                 gap_tasks = analyze_gaps_via_llm(
                     # The user's words; the notes go apart, as the ledger reads them.
                     instructions=_requirements_ledger.original_request(planner_instructions),
@@ -4455,7 +4459,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "generate_django": "django",
     }
 
-    #: Scaffolds whose database.py checks the OCL rules the schemas cannot (ocl_invariants.py).
+    #: Scaffolds whose database.py checks the OCL rules the schemas cannot (ocl_invariants.py),
+    #: and whose tables enforce the ``allInstances()->isUnique`` ones as unique columns.
     _COMMIT_CHECKING_GENERATORS = ("generate_fastapi_backend", "generate_web_app")
 
     def _scaffold_family(self) -> str | None:
@@ -4930,8 +4935,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
                     f"{task['text']}. No passing workflow showed it."
                 )
-        # Any other item closed on the model's word, with no check and no evidence: said once.
-        word_only = []
+        # Any other item closed on the model's word, with no check and no evidence: said once,
+        # the items the model added itself apart from the planned ones.
+        word_only, added_word_only = [], []
         for task in self.executor.unverified_tasks():
             if (task.get("unchecked") or task.get("verify") is not None or task.get("evidence") is not None
                     or task.get("verification", "unverified") != "unverified"):
@@ -4943,12 +4949,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     "No check confirmed the rest."
                 )
             else:
-                word_only.append(task["id"])
-        if word_only:
-            issues.append(
-                f"task unverified: {len(word_only)} checklist item{'s were' if len(word_only) > 1 else ' was'} "
-                f"closed with no check: {', '.join(map(str, word_only))}. No check showed their work."
-            )
+                (added_word_only if task.get("added") else word_only).append(task["id"])
+        for ids, whose in ((word_only, ""), (added_word_only, " the agent added")):
+            if ids:
+                issues.append(
+                    f"task unverified: {len(ids)} checklist item{'s' if len(ids) > 1 else ''}{whose} "
+                    f"{'were' if len(ids) > 1 else 'was'} closed with no check: {', '.join(map(str, ids))}. "
+                    "No check showed their work."
+                )
         return issues
 
     def _passing_workflows(self) -> list[dict]:
@@ -4994,10 +5002,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
         from besser.generators.backend.ocl_invariants import collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
         from besser.spec_driven_agent.planning.model_rules import deferred_collection_minimum
-        # The modular backend's database.py checks these before each commit.
-        checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
-                             if self._generator_used in self._COMMIT_CHECKING_GENERATORS else set())
+        # The modular backend's database.py checks these, and its unique columns refuse a
+        # duplicate, before each commit.
+        checked_at_commit = set()
+        if self._generator_used in self._COMMIT_CHECKING_GENERATORS:
+            checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
+                                 | {constraint.name for constraint, _ in
+                                    SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
@@ -5141,8 +5154,40 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return (
             f"{instructions}\n\n"
             "## Requirements the user stated (each is verified after generation)\n\n"
-            f"{_requirements_ledger.render_requirements(requirements)}"
+            f"{self._rendered_requirements(requirements)}"
         )
+
+    def _rendered_requirements(self, requirements: list[dict]) -> str:
+        """``R<n>.`` lines for the planner and the Phase 2 prompt; in an edit, those the previous
+        run delivered come last, introduced as work done rather than work to do."""
+        to_do, delivered = self._split_delivered(requirements)
+        if not delivered:
+            return _requirements_ledger.render_requirements(requirements)
+        return "\n\n".join(filter(None, [
+            _requirements_ledger.render_requirements(to_do),
+            "Delivered by the previous run: keep them working, and plan no task for them unless the new "
+            "request changes them.\n\n"
+            + _requirements_ledger.render_requirements(delivered),
+        ]))
+
+    def _split_delivered(self, requirements: list[dict]) -> tuple[list[dict], list[dict]]:
+        """``requirements`` split into those to plan and those the previous run delivered: in an
+        edit, its "implemented" verdicts whose cited files, and the files they rest on, are
+        unchanged since, and that no message changed. Phase 3 still judges them all.
+
+        None is delivered when the verdicts were not given on the seeded tree, or when the model
+        changed: a file the code depends on outside the cited files' imports (the backend under a
+        frontend citation) can then have changed without the fingerprint showing it."""
+        change = getattr(self, "_model_change", None)
+        if not self._previous_verdicts_on_seed or self._model_sync_deltas or (
+                change is not None and (change.changes or change.removed or change.added or change.renamed)):
+            return list(requirements), []
+        delivered_ids = {item["id"] for item in self._previous_verdicts or []
+                         if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids
+                         and not item.get(_requirements_ledger.RETIRED_IN_RUN)
+                         and item["status"] == "implemented" and self._fingerprint_unchanged(item)}
+        return ([item for item in requirements if item["id"] not in delivered_ids],
+                [item for item in requirements if item["id"] in delivered_ids])
 
     def _requirements_for_validation(self) -> list[dict]:
         """Keep rejected model rules as obligations, independent of LLM extraction.
@@ -6320,7 +6365,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             primary_kind=self.primary_kind,
             scaffold_snapshot=scaffold_snapshot,
             endpoint_manifest=endpoint_manifest,
-            requirements=_requirements_ledger.render_requirements(requirements),
+            requirements=self._rendered_requirements(requirements),
             # ``_modify_mode`` is False on the run()/resume() paths, so the
             # from-scratch prompt stays byte-identical; only ``modify()``
             # flips it to prepend the "preserve what works" directive.

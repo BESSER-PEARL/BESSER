@@ -17,7 +17,7 @@ from besser.BUML.metamodel.structural import (
 import besser.spec_driven_agent.pipeline.orchestrator as orchestrator_module
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.target import WEB_APP, Target
-from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.agent.tool_executor import _ADD_TO_LISTED_NOTE, ToolExecutor
 from besser.spec_driven_agent.validation.user_wording import user_sentence
 
 
@@ -98,7 +98,7 @@ def test_task_list_tool_crud(tmp_path):
     assert done["open_items"] == [{"id": 2, "label": "Style the pages"}]
 
     added = json.loads(executor.execute("task_list", {"action": "add", "text": "Wire delete"}))
-    assert added == {"status": "added", "id": 3, "open": 2}
+    assert added == {"status": "added", "id": 3, "open": 2, "note": _ADD_TO_LISTED_NOTE}
 
     bad = json.loads(executor.execute("task_list", {"action": "done", "id": 99}))
     assert "No task with id 99" in bad["error"]

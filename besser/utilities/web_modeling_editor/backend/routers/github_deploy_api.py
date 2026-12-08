@@ -13,6 +13,7 @@ import re
 import tempfile
 import uuid
 from typing import Dict, Literal, Optional, List
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
@@ -22,6 +23,7 @@ from besser.utilities.path_utils import is_repo_json_path, safe_join
 from besser.utilities.secret_redaction import redact_credentials, sanitize_config
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.app_host import is_configured as app_host_configured
 from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import attribution_records
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     create_github_service,
@@ -49,20 +51,28 @@ from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
 from besser.utilities.web_modeling_editor.backend.services.generation.agents import has_agent_components
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
+    agent_diagram_without_states,
+    agent_without_states_message,
     collect_agents_from_diagrams,
     extract_openai_api_key,
     normalize_personalization_mapping,
+    require_agent_when_gui_needs_one,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     generate_user_profile_document,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
+    ConversionError,
     GenerationError,
     ValidationError,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+    ensure_project_not_legacy,
 )
 from besser.utilities.web_modeling_editor.backend.models.responses import (
     CommitStatus,
     DeployToGitHubResponse,
+    GitHubFileContentResponse,
     ResponseModel,
 )
 
@@ -140,6 +150,10 @@ async def deploy_webapp_to_github(
                 detail="GitHub session expired. Please sign in again."
             )
 
+        # Refuse legacy v3 diagrams before touching GitHub: the converters read
+        # only the v4 shape, so a v3 project would deploy an empty app.
+        ensure_project_not_legacy(body.get("diagrams") if isinstance(body, dict) else None)
+
         # Create GitHub service
         github = create_github_service(access_token)
 
@@ -194,7 +208,12 @@ async def deploy_webapp_to_github(
                 )
 
             agent_model_payload = agent_diagram_data.get("model")
-            if isinstance(agent_model_payload, dict) and not agent_model_payload.get("elements"):
+            if agent_diagram_without_states(agent_model_payload):
+                raise HTTPException(
+                    status_code=400,
+                    detail=agent_without_states_message(agent_diagram_data.get("title")),
+                )
+            if isinstance(agent_model_payload, dict) and not agent_model_payload.get("nodes"):
                 raise HTTPException(
                     status_code=400,
                     detail="AgentDiagram must contain at least one element for standalone chatbot deployment",
@@ -397,6 +416,7 @@ async def deploy_webapp_to_github(
                 _get_all("AgentDiagram"),
                 default_config=settings_config,
             )
+            require_agent_when_gui_needs_one(agent_models, _get_all("AgentDiagram"))
             for name, cfg in agent_configs.items():
                 logger.debug(
                     "Resolved agent_config for %s: %s",
@@ -567,8 +587,9 @@ async def deploy_webapp_to_github(
 
     except HTTPException:
         raise
-    except ValidationError as e:
-        # Service-layer validation failures map to HTTP 400 with the original message.
+    except (ValidationError, ConversionError) as e:
+        # Service-layer validation/conversion failures (including a legacy v3
+        # diagram) map to HTTP 400 with the original message.
         raise HTTPException(status_code=400, detail=str(e)) from e
     except GenerationError as e:
         # Service-layer generation/deployment failures map to HTTP 500 with the
@@ -1400,6 +1421,71 @@ async def check_file_exists(
         raise HTTPException(status_code=500, detail="An internal error occurred while checking file existence.")
 
 
+# Hosts of the file links ``GET /github/file`` reads: a page ``/blob/`` URL and a raw file URL.
+GITHUB_WEB_HOSTS = frozenset({"github.com", "www.github.com"})
+GITHUB_RAW_HOST = "raw.githubusercontent.com"
+# Most ref/path splits of a link ``GET /github/file`` tries (one GitHub request each).
+MAX_FILE_REF_SPLITS = 8
+_GITHUB_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _github_file_link(url: str) -> tuple[str, str, list[str]]:
+    """``(owner, repo, segments)`` of a GitHub file link, ``segments`` being ``<ref...>/<path...>``.
+
+    Only github.com ``/blob/`` and raw.githubusercontent.com links are read, so
+    the backend only ever asks the GitHub API, never the user's URL.
+    """
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username or parts.password:
+        raise HTTPException(status_code=400, detail="Only https GitHub file links can be opened.")
+    segments = [unquote(s) for s in parts.path.split("/") if s]
+    if host in GITHUB_WEB_HOSTS:
+        if len(segments) < 5 or segments[2] != "blob":
+            raise HTTPException(status_code=400, detail="A github.com link must point to a file (/<owner>/<repo>/blob/<ref>/<path>).")
+        owner, repo, rest = segments[0], segments[1], segments[3:]
+    elif host == GITHUB_RAW_HOST:
+        if len(segments) < 4:
+            raise HTTPException(status_code=400, detail="A raw.githubusercontent.com link must point to a file.")
+        owner, repo, rest = segments[0], segments[1], segments[2:]
+    else:
+        raise HTTPException(status_code=400, detail="Only github.com and raw.githubusercontent.com file links can be opened.")
+    if not (_GITHUB_NAME.match(owner) and _GITHUB_NAME.match(repo)) or any(s in (".", "..") for s in rest):
+        raise HTTPException(status_code=400, detail="The link does not name a GitHub repository file.")
+    return owner, repo, rest
+
+
+@router.get("/file", response_model=GitHubFileContentResponse)
+async def read_github_file(
+    github_sessions: GitHubSessionsDep,
+    url: str = Query(..., max_length=2048, description="A github.com /blob/ or raw.githubusercontent.com file link"),
+    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+):
+    """A repository file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repo's model.
+
+    A branch name may hold slashes, so the link's ``<ref>/<path>`` is split
+    from the shortest ref on, up to ``MAX_FILE_REF_SPLITS`` tries. 404 when no
+    split names a file the user can read.
+    """
+    owner, repo, rest = _github_file_link(url)
+    github = _github_for(github_sessions, github_session)
+    try:
+        for split in range(1, min(len(rest), MAX_FILE_REF_SPLITS + 1)):
+            ref, path = "/".join(rest[:split]), "/".join(rest[split:])
+            file_data = await github.get_file_content(owner, repo, path, ref=ref)
+            if file_data is not None:
+                return GitHubFileContentResponse(path=path, ref=ref, content=file_data.get("content") or "")
+    except httpx.HTTPStatusError as exc:
+        raise _github_status_error(exc, "read_github_file") from exc
+    except (UnicodeDecodeError, AttributeError):
+        # Not UTF-8 text, or a directory (the contents API answers a list).
+        raise HTTPException(status_code=422, detail="The link does not point to a text file.")
+    except Exception:
+        logger.exception("Unexpected error reading a file from GitHub")
+        raise HTTPException(status_code=500, detail="An internal error occurred while reading the file.")
+    raise HTTPException(status_code=404, detail="File not found, or your GitHub account has no access to it.")
+
+
 
 class GitHubContentItem(ResponseModel):
     """Item in a repository directory."""
@@ -1813,6 +1899,16 @@ class RepoSummaryResponse(ResponseModel):
     # Every file in the repo holding a BESSER project, ``model_path`` first
     # when it was found first; more than one lets the user pick.
     model_paths: List[str] = []
+    # True when the model was pushed by an editor that predates the v4 format: the counts
+    # above are empty, and opening the repo in the editor upgrades it (push again to keep it).
+    legacy_format: bool = False
+    message: Optional[str] = None
+
+
+_LEGACY_REPO_MESSAGE = (
+    "This repository's model was saved by an older BESSER editor (legacy v3 format). "
+    "Open it in the BESSER web editor, which upgrades it to the current format, then push again."
+)
 
 
 @router.get("/repo-summary", response_model=RepoSummaryResponse)
@@ -1843,11 +1939,14 @@ async def get_repo_summary(
         found = next((m for m in models if m[0] == model_path), None) if model_path else (models[0] if models else None)
         if found is None:
             return RepoSummaryResponse(has_model=False, branch=branch, head_sha=head, last_commit=last_commit)
-        return RepoSummaryResponse(
+        summary = RepoSummaryResponse(
             has_model=True, branch=branch, head_sha=head, last_commit=last_commit,
             model_path=found[0], model_paths=[path for path, _ in models],
             **repo_model.summarize(found[1]),
         )
+        if summary.legacy_format:
+            summary.message = _LEGACY_REPO_MESSAGE
+        return summary
     except httpx.HTTPStatusError as exc:
         raise _github_status_error(exc, "get_repo_summary") from exc
     except Exception:
@@ -2071,11 +2170,13 @@ async def _pull_request_body(github, owner: str, repo: str, base: str, head: str
 class AppCapabilitiesResponse(ResponseModel):
     """Server features the editor switches on; read once per page load."""
     go_live: bool
+    # Test links on the app host (``routers/app_host_router.py``).
+    app_host: bool
 
 
 @router.get("/app/capabilities", response_model=AppCapabilitiesResponse)
 async def get_app_capabilities(settings: SettingsDep):
-    return AppCapabilitiesResponse(go_live=settings.deploy_from_repo)
+    return AppCapabilitiesResponse(go_live=settings.deploy_from_repo, app_host=app_host_configured(settings))
 
 
 class GoLiveRequest(BaseModel):

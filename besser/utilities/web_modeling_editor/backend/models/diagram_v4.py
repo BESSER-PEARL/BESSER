@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 # Version of the schema file, not of the model format (that is ``version`` = "4.x.y" on a model).
 # Bump the major on a change that rejects JSON the previous schema accepted, else the minor.
-DIAGRAM_SCHEMA_VERSION = "1.3.0"
+DIAGRAM_SCHEMA_VERSION = "1.4.0"
 
 V4_MODEL_VERSION_PATTERN = r"^4\."
 
@@ -74,6 +74,11 @@ class _Node(_Open):
     height: float | None = None
     measured: Measured | None = None
     parentId: str | None = None
+    locked: bool | None = Field(
+        default=None,
+        description="Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. "
+                    "The backend neither reads nor writes it.",
+    )
 
 
 class _Edge(_Open):
@@ -84,6 +89,11 @@ class _Edge(_Open):
     target: str
     sourceHandle: str | None = None
     targetHandle: str | None = None
+    locked: bool | None = Field(
+        default=None,
+        description="Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. "
+                    "The backend neither reads nor writes it.",
+    )
 
 
 class _Data(_Open):
@@ -250,6 +260,11 @@ class _Diagram(_Open):
     size: Size | None = None
     interactive: dict[str, Any] | None = None
     assessments: dict[str, Any] | None = None
+    locked: bool | None = Field(
+        default=None,
+        description="Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. "
+                    "The backend neither reads nor writes it.",
+    )
 
 
 class ClassDiagram(_Diagram):

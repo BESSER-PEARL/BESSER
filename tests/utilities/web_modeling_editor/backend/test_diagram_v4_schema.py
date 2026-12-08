@@ -136,6 +136,9 @@ def test_what_buml_to_json_writes_is_valid(client, schema_validator):
     (("nodes", 0, "id"), 7),
     (("nodes", 0, "data", "attributes"), "x"),
     (("edges", 0, "data", "sourceNavigable"), "false"),
+    (("locked",), "yes"),
+    (("nodes", 0, "locked"), 1),
+    (("edges", 0, "locked"), "true"),
 ])
 def test_a_malformed_model_is_refused_by_both(path, value, schema_validator):
     from pydantic import ValidationError
@@ -148,3 +151,12 @@ def test_a_malformed_model_is_refused_by_both(path, value, schema_validator):
     with pytest.raises(ValidationError):
         DiagramModelV4.model_validate_json(json.dumps(model))
     assert not schema_validator.is_valid(model)
+
+
+def test_the_editor_s_locks_are_valid(schema_validator):
+    """``locked: true`` on the model, a node and an edge (editor state; the backend ignores it)."""
+    model = copy.deepcopy(json.loads((FIXTURES / "class_diagram_basic.json").read_text(encoding="utf-8"))["model"])
+    model["locked"] = True
+    model["nodes"][0]["locked"] = True
+    model["edges"][0]["locked"] = True
+    _assert_valid(model, schema_validator)

@@ -918,6 +918,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -1225,6 +1238,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -1394,6 +1420,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -1611,6 +1650,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "source": {
           "title": "Source",
           "type": "string"
@@ -1796,6 +1848,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -1908,6 +1973,19 @@
           ],
           "default": null,
           "title": "Interactive"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "nodes": {
           "items": {
@@ -2105,6 +2183,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -2234,6 +2325,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -2458,6 +2562,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -2532,6 +2649,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -2761,6 +2891,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -3009,6 +3152,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -3285,6 +3441,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -3371,6 +3540,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "source": {
           "title": "Source",
           "type": "string"
@@ -3444,6 +3626,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -3717,6 +3912,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -3992,6 +4200,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -4065,6 +4286,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -4218,6 +4452,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -4327,6 +4574,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -4439,6 +4699,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -4512,6 +4785,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -4700,6 +4986,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -4848,6 +5147,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -4927,6 +5239,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -4998,6 +5323,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -5252,6 +5590,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -5360,6 +5711,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -5433,6 +5797,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -5598,6 +5975,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -5790,6 +6180,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -5956,6 +6359,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -6191,6 +6607,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -6550,6 +6979,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -6742,6 +7184,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "source": {
           "title": "Source",
           "type": "string"
@@ -6814,6 +7269,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -6986,6 +7454,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -7430,6 +7911,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -7674,6 +8168,19 @@
           "default": null,
           "title": "Interactive"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "nodes": {
           "items": {
             "oneOf": [
@@ -7864,6 +8371,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -7945,6 +8465,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "measured": {
           "anyOf": [
@@ -8092,6 +8625,19 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be reconnected, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "source": {
           "title": "Source",
@@ -8335,6 +8881,19 @@
           "title": "Id",
           "type": "string"
         },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: cannot be moved, resized, edited or deleted; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
+        },
         "measured": {
           "anyOf": [
             {
@@ -8442,6 +9001,19 @@
           ],
           "default": null,
           "title": "Interactive"
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor state, not B-UML: the whole diagram is read-only; absent when unlocked. The backend neither reads nor writes it.",
+          "title": "Locked"
         },
         "nodes": {
           "items": {
@@ -8614,7 +9186,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One v4 UML diagram model, as ``ProjectDiagram.model`` / ``DiagramInput.model`` holds it.",
-  "diagramSchemaVersion": "1.3.0",
+  "diagramSchemaVersion": "1.4.0",
   "oneOf": [
     {
       "$ref": "#/$defs/ClassDiagram"

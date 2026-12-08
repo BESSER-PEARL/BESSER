@@ -72,7 +72,11 @@ from besser.spec_driven_agent.providers.cli_client import (
     failure,
     rate_limited,
 )
-from besser.spec_driven_agent.providers.llm_client import _TextBlock, _ToolUseBlock
+from besser.spec_driven_agent.providers.llm_client import (
+    _CONTEXT_WINDOW_STOP,
+    _TextBlock,
+    _ToolUseBlock,
+)
 from besser.spec_driven_agent.providers.tool_input import normalize_tool_blocks
 
 logger = logging.getLogger(__name__)
@@ -529,6 +533,8 @@ class ClaudeCodeSession:
             raise failure(error, None, self._stderr_tail())
         text = event.get("result") if isinstance(event.get("result"), str) else ""
         stop = event.get("stop_reason")
+        if stop == _CONTEXT_WINDOW_STOP:  # the window cut the reply: re-seed from the harness's copy
+            raise _ContextFull(f"stopped: {stop}")
         stop_reason = stop if stop in ("max_tokens", "refusal") else "end_turn"
         content = [_TextBlock(text)] if text else []
         # After a cut or refused reply the harness does not continue this turn as sent: re-seed next call.

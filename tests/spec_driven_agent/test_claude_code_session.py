@@ -532,6 +532,16 @@ def test_a_session_still_too_long_after_its_re_seed_is_the_context_window_error(
     assert len(fake.processes()) == 2
 
 
+def test_a_reply_the_context_window_cut_re_seeds_then_is_the_context_window_error(fake):
+    fake.script([{"text": "partial", "stop": "model_context_window_exceeded"}], [{"text": "Fits again."}])
+    result = fake.client().chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
+    assert result["content"][0].text == "Fits again." and len(fake.processes()) == 2
+
+    fake.script([{"text": "partial", "stop": "model_context_window_exceeded"}])
+    with pytest.raises(ContextWindowExceeded):
+        fake.client().chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
+
+
 def test_a_rejected_rate_limit_is_the_quota_path(fake):
     fake.script([{"rate_reject": True}])
     with pytest.raises(UpstreamLLMError) as exc:

@@ -387,6 +387,14 @@ def test_a_conversation_too_long_is_the_context_window_error(fake):
     assert len(fake.calls()) == 1
 
 
+def test_a_reply_the_context_window_cut_is_the_context_window_error(fake):
+    """The CLI passes on the API's ``model_context_window_exceeded`` stop: as a stop reason it read
+    as a finished answer; the harness's recovery (#886) acts on ``ContextWindowExceeded``."""
+    fake.script({"reply": '{"text": "partial', "stop_reason": "model_context_window_exceeded"})
+    with pytest.raises(ContextWindowExceeded, match="context window"):
+        _ask(fake.client())
+
+
 def test_a_run_without_a_result_line_fails(fake):
     fake.script({"garbage": True})
     with pytest.raises(UpstreamLLMError, match="no result line"):

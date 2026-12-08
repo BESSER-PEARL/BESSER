@@ -61,6 +61,7 @@ from besser.spec_driven_agent.providers.llm_client import (
     _canonical_tool_name,
     _EstimatedUsage,
     _price_record,
+    _raise_if_context_window_stop,
     _TextBlock,
     _tool_name_index,
     _ToolUseBlock,
@@ -608,6 +609,7 @@ class ClaudeCodeCLIProvider(LLMProvider):
         if outcome.text is None or outcome.error or proc.returncode != 0:
             raise self._error(outcome, proc)
         self._record_usage(outcome, system, prompt)
+        _raise_if_context_window_stop(outcome.stop_reason, LABEL)  # a reply the window cut
         return outcome
 
     def _record_usage(self, outcome: _Outcome, system: str, prompt: str) -> None:

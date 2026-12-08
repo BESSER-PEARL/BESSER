@@ -90,6 +90,10 @@ _HOST_SESSION_VARIABLES = (
     "ELECTRON_RUN_AS_NODE",
 )
 
+# The user's CLAUDE.md files and auto-memory are instructions for their own sessions, not for
+# BESSER's agent (a live run answered with a user's "Decisions I made" section): the CLI loads none.
+_NO_USER_MEMORY = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
 # A model name as the CLI takes it; never starting with "-", which the CLI would read as an option.
 _MODEL_RE = re.compile(r"[A-Za-z0-9][\w.:/@\[\]-]{0,99}")
 
@@ -171,12 +175,12 @@ def create_cli_client(model: str | None = None, max_tokens: int | None = None,
 def child_environment(environ: dict[str, str] | os._Environ) -> dict[str, str]:
     """The CLI's environment: this process's, without a host Claude Code session's
     variables and without the backend's own ``BESSER_*`` configuration and secrets,
-    plus each ``BESSER_CLI_ENV_<NAME>`` as ``<NAME>``."""
+    plus each ``BESSER_CLI_ENV_<NAME>`` as ``<NAME>``, with the user's memory off."""
     env = {k: v for k, v in environ.items() if not k.startswith("BESSER_") and k not in _HOST_SESSION_VARIABLES}
     for key, value in environ.items():
         if key.startswith(FORWARD_PREFIX) and len(key) > len(FORWARD_PREFIX):
             env[key[len(FORWARD_PREFIX):]] = value
-    return env
+    return env | _NO_USER_MEMORY
 
 
 # ======================================================================

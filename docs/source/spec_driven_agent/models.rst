@@ -49,7 +49,8 @@ user installed and signed in to, instead of an API key: ``provider:
 "claude-code"``, no key. The backend starts the CLI with its built-in tools,
 the user's MCP servers, slash commands and session saving off, the agent's own
 system prompt and an empty scratch directory, and the CLI signs in however the
-user set it up. BESSER never reads a Claude credential file, never
+user set it up. The user's ``CLAUDE.md`` files and auto-memory are not loaded:
+they are instructions for the user's own sessions, not for the agent. BESSER never reads a Claude credential file, never
 runs ``claude auth login`` and never offers a claude.ai login of its own. A CLI
 that is not signed in fails the run with ``INVALID_KEY`` and the message
 "Claude Code (your installed CLI) is not signed in. Run ``claude auth login``
@@ -64,11 +65,13 @@ released to the waiting call. Each agent turn sends only what is new (the tool
 results, or the next message), so the CLI's prompt cache carries the history.
 The session is restarted with the history given once as text (a *re-seed*,
 counted as ``cli_session_reseeds`` in the run's usage) when the agent's history
-shrinks or changes shape (compaction, eviction, a resumed run), for each
-Phase 3 fix attempt (its own instructions and tools), after a reply cut at the
-output limit, when the process dies (once per call; a second death fails the
-call) and after 15 idle minutes. A session keeps what the agent later hides
-from the model, such as a refused edit draft, until its next re-seed.
+shrinks or changes shape (compaction, a resumed run), for each Phase 3 fix
+attempt (its own instructions and tools), after a reply cut at the output
+limit, when the process dies or the session outgrows the model's context (once
+per call; a second failure fails the call) and after 15 idle minutes. A
+session keeps what the agent later hides from the model in place, such as a
+refused edit draft or a file body that history eviction stubbed, until its
+next re-seed. A run's end closes its session.
 
 Calls that force a tool (the planning calls) and plain completions run one
 process each, with the tools emulated: the system prompt lists them and asks

@@ -94,6 +94,9 @@ for number, step in enumerate(steps):
                                                              "resetsAt": 1796882400, "utilization": 1.0}})
         out({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached"})
         wait_user(); continue
+    if step.get("context_full"):
+        out({"type": "result", "subtype": "success", "is_error": True, "result": "Prompt is too long"})
+        wait_user(); continue
     if step.get("auth"):
         out({"type": "assistant", "message": {"content": []}, "error": "authentication_failed"})
         out({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login"})
@@ -266,6 +269,7 @@ def test_the_session_runs_with_native_tools_and_the_harness_prompt(fake):
     assert (env["DISABLE_AUTO_COMPACT"], env["MAX_MCP_OUTPUT_TOKENS"], env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]) == (
         "1", "100000", "32768")
     assert int(env["MCP_TOOL_TIMEOUT"]) >= 3600 * 1000
+    assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     assert not any(k.startswith("BESSER_") for k in env)  # the relay token goes to the relay only
 
 
@@ -443,21 +447,51 @@ def test_cancelling_the_run_kills_the_session(fake):
     fake.wait_for(lambda: not _alive(fake.processes()[0]["pid"]))
 
 
+def _live_session_pid(fake) -> int:
+    (proc,) = fake.processes()
+    assert "--mcp-config" in proc["argv"] and _alive(proc["pid"])
+    return proc["pid"]
+
+
 def test_finish_now_closes_the_session_and_its_relay(fake):
     # The harness stops calling after a tool_use reply (finish-now, a budget): close() ends it all.
     fake.script([{"tool_calls": [_call("write_file", path="a.py")]}])
     client = fake.client()
     client.chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
-    fake.wait_for(lambda: len(fake.processes()) == 1)
+    pid = _live_session_pid(fake)  # blocked in a relayed tool call
     client.close()
-    fake.wait_for(lambda: not _alive(fake.processes()[0]["pid"]))
+    fake.wait_for(lambda: not _alive(pid))
+
+
+def test_the_end_of_a_run_closes_the_session(fake):
+    from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
+
+    class _Run:
+        def __init__(self, client):
+            self.client, self.executor = client, type("Executor", (), {"close": lambda self: None})()
+
+        @ends_shell_session
+        def run(self):
+            return self.client.chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
+
+    fake.script([{"tool_calls": [_call("write_file", path="a.py")]}])
+    run = _Run(fake.client())
+    run.run()
+    fake.wait_for(lambda: len(fake.processes()) == 1 and not _alive(fake.processes()[0]["pid"]))
 
 
 def test_an_idle_session_is_stopped(fake, monkeypatch):
-    monkeypatch.setattr(cli_session, "IDLE_SECONDS", 0.5)
+    monkeypatch.setattr(cli_session, "IDLE_SECONDS", 1.0)
     fake.script([{"text": "Done."}])
     fake.client().chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
-    fake.wait_for(lambda: not _alive(fake.processes()[0]["pid"]))
+    pid = _live_session_pid(fake)
+    fake.wait_for(lambda: not _alive(pid))
+
+
+def test_a_session_that_outgrew_the_context_is_re_seeded(fake):
+    fake.script([{"context_full": True}], [{"text": "Fits again."}])
+    result = fake.client().chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
+    assert result["content"][0].text == "Fits again." and len(fake.processes()) == 2
 
 
 def test_a_rejected_rate_limit_is_the_quota_path(fake):
@@ -547,3 +581,31 @@ def test_the_phase2_loop_runs_its_tools_through_the_session(fake, tmp_path, monk
     assert "# Library" in results[2]["text"]  # the executor's real read_file result went back by id
     assert {"write_file", "read_file", "task_list"} <= set(proc[0]["tools"])
     assert orch._phase2_stop_reason == "completed"
+
+
+def test_the_phase2_nudges_and_reminders_stay_in_one_session(fake, tmp_path, monkeypatch):
+    """An end of turn with an open checklist item gets the harness's nudge as a new message, not a re-seed."""
+    import besser.spec_driven_agent.pipeline.orchestrator as orchestrator_module
+    from besser.BUML.metamodel.structural import Class, DomainModel, PrimitiveDataType, Property
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+
+    monkeypatch.setattr(orchestrator_module, "analyze_gaps_via_llm", lambda **kwargs: ["Write NOTES.md"])
+    fake.script([{"text": "I think we are done."},  # open item: the harness nudges
+                 {"tool_calls": [_call("write_file", path="NOTES.md", content="# Notes\n")]},
+                 {"tool_calls": [_call("task_list", action="done", id=1)]},
+                 {"text": "All items are done."}])
+    book = Class(name="Book")
+    book.attributes = {Property(name="title", type=PrimitiveDataType("str"), is_id=True)}
+    workspace = tmp_path / "out"
+    workspace.mkdir()
+    client = fake.client()
+    orch = LLMOrchestrator(llm_client=client, domain_model=DomainModel(name="Library", types={book}),
+                           output_dir=str(workspace), enable_tracing=False, enable_checkpointing=False,
+                           enable_toolchain_validation=False)
+    orch._run_phase2("Write a NOTES.md for the library", extra_issues=[])
+
+    sessions = [p for p in fake.processes() if "--mcp-config" in p["argv"]]
+    assert len(sessions) == 1 and client.usage.session_reseeds == 0
+    assert len(sessions[0]["inputs"]) == 2  # the task, then the nudge after the early end of turn
+    assert "Write NOTES.md" in sessions[0]["inputs"][1]
+    assert orch._phase2_stop_reason == "completed" and not orch.executor.open_tasks()

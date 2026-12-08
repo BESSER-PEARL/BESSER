@@ -19,14 +19,16 @@ How a ``chat()`` maps onto the session:
   event. A message that called tools returns ``tool_use`` with the CLI's own
   tool-use ids as block ids; a ``result`` returns the end of the turn.
 * Anything else is a re-seed: a new process given the history once, rendered as
-  text. That is a list that shrank or changed shape (compaction, eviction, a resume),
-  another system prompt or tool set (each Phase 3 fix attempt), a reply cut at the
-  output limit, events the harness did not ask for, a process that died (once per
-  call; twice fails the call) and an idle session (stopped after ``IDLE_SECONDS``).
+  text. That is a list that shrank or changed shape (compaction, a resume), another
+  system prompt or tool set (each Phase 3 fix attempt), a reply cut at the output
+  limit, events the harness did not ask for, a process that died or a session that
+  outgrew the context (once per call; twice fails the call) and an idle session
+  (stopped after ``IDLE_SECONDS``).
 
 Trade-off: the session keeps what the harness hides from the model afterwards (a
-refused edit draft stays in the CLI's history although the harness's copy shows a
-stub), until the next re-seed.
+refused edit draft, a file body history eviction stubbed in place: edits that keep
+the list's shape), until the next re-seed. With the CLI's own compaction off, a
+session that grows past the context is re-seeded from the harness's smaller copy.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ import json
 import logging
 import os
 import queue
+import re
 import secrets
 import shutil
 import signal
@@ -103,6 +106,13 @@ _RESEED_INTRO = (
 
 class _SessionDied(Exception):
     """The CLI exited (or closed its output) in the middle of a call."""
+
+
+class _ContextFull(_SessionDied):
+    """The session outgrew the model's context (it keeps what the harness evicted): re-seed."""
+
+
+_CONTEXT_FULL = re.compile(r"prompt is too long|context (?:length|window)|maximum context", re.IGNORECASE)
 
 
 def _render_history(messages: list[dict]) -> str:
@@ -270,7 +280,8 @@ class ClaudeCodeSession:
                 self.close()
                 if attempt:
                     raise UpstreamLLMError(f"{LABEL} session ended unexpectedly twice: {exc}. {stderr}") from None
-                logger.warning("%s session ended (%s); re-seeding once. %s", LABEL, exc, stderr[-300:])
+                logger.warning("%s session %s (%s); re-seeding once. %s", LABEL,
+                               "is full" if isinstance(exc, _ContextFull) else "ended", exc, stderr[-300:])
                 continue
             return result
         raise AssertionError("unreachable")
@@ -508,6 +519,8 @@ class ClaudeCodeSession:
     def _on_result(self, event: dict) -> dict[str, Any]:
         if event.get("is_error") or event.get("subtype", "success") != "success":
             error = str(event.get("result") or event.get("subtype") or "error")
+            if _CONTEXT_FULL.search(error):
+                raise _ContextFull(error)
             self.close()
             raise failure(error, None, self._stderr_tail())
         text = event.get("result") if isinstance(event.get("result"), str) else ""

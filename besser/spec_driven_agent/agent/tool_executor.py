@@ -521,14 +521,15 @@ def _signal_note(command: str, signal_number: int) -> str:
 
 
 def ends_shell_session(method):
-    """Close ``self.executor``'s shell session when a run entry point returns
-    or raises: its servers must not outlive the run."""
+    """Close ``self.executor``'s shell session, and the LLM client's live session (its ``close()``, if
+    any), when a run entry point returns or raises: their processes must not outlive the run."""
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         try:
             return method(self, *args, **kwargs)
         finally:
             self.executor.close()
+            getattr(getattr(self, "client", None), "close", lambda: None)()
     return wrapper
 
 

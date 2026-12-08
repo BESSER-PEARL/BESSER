@@ -180,6 +180,8 @@ def test_the_cli_environment_drops_the_host_session_and_besser_secrets(fake, mon
         assert gone not in env
     assert env["ANTHROPIC_API_KEY"] == "users-own-key"
     assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32768"
+    # The user's CLAUDE.md and auto-memory are not BESSER's instructions.
+    assert (env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]) == ("1", "1")
     assert env["HOME"] == os.environ["HOME"]
 
 

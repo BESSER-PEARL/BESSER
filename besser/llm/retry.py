@@ -84,7 +84,7 @@ def is_quota_exhausted(error: Exception) -> bool:
     return any(marker in s for marker in (
         "used all", "requests for today", "quota resets", "daily limit",
         "daily quota", "per day", "insufficient_quota", "quota exceeded",
-        "exceeded your current quota",
+        "exceeded your current quota", "usage limit for your plan",
     ))
 
 

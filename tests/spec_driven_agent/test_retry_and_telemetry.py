@@ -30,6 +30,9 @@ class TestStructured429QuotaExhausted:
             "Requests for today have been exhausted",
             "Allowance exceeded: 100 requests per day",
             "Daily quota exhausted; quota resets at 00:00Z",
+            # Command Code's plan window (run c71d5fbe, 2026-12-08): 11 chain models x 5 attempts.
+            "You've reached your 5-hour usage limit for your plan. Your limit resets at "
+            "2026-12-08T20:40:13.191Z. Please wait for the window to reset or upgrade your plan to continue.",
         ],
     )
     def test_status_code_429_without_429_in_text_is_quota_exhausted(self, message):

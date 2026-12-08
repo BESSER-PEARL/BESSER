@@ -309,7 +309,8 @@ model id found in no table is billed at the ``gpt-4o`` rate, a deliberately
 middle-tier fallback. After a fallback-chain switch, tokens from then on are
 billed at the fallback model's rate; spend so far is kept.
 
-A call that waited out the provider timeout is not retried at length: when the
+A call that waited out the provider timeout, or that a gateway answered with a
+timeout status (408, 504, 522, 524) after waiting, is not retried at length: when the
 tier has a fallback chain the run switches to the next model at once, and
 without one it is retried twice before the run fails. A connection that fails
 within seconds gets the normal retries.

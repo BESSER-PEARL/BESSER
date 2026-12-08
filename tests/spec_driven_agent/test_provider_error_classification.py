@@ -166,6 +166,41 @@ class TestOpenAIChatPaths:
             _chat(p)
         assert p._client.chat.completions.calls == llm_client._MAX_TRANSPORT_RETRIES + 1 == 3
 
+    # Run c71d5fbe (2026-12-08): the free gateway answered 524 "Upstream model provider is
+    # temporarily unavailable" after ~126 s, five times, with two fallbacks left: one call 10.5 min.
+    GATEWAY_TIMEOUT = "Upstream model provider is temporarily unavailable. Please try again in a moment."
+
+    @pytest.mark.parametrize("status", [504, 524])
+    def test_a_slow_gateway_timeout_goes_straight_to_the_fallback(self, monkeypatch, status):
+        p, sleeps, fallbacks = _provider(
+            _status_error(openai.InternalServerError, status, self.GATEWAY_TIMEOUT), monkeypatch)
+        _each_attempt_takes(monkeypatch, 126)
+        with pytest.raises(UpstreamLLMError):
+            _chat(p)
+        assert p._client.chat.completions.calls == 1
+        assert sleeps == []
+        assert len(fallbacks) == 1
+
+    def test_without_a_fallback_a_slow_gateway_timeout_is_retried_twice(self, monkeypatch):
+        p = OpenAIProvider(api_key="sk-test", model="gpt-4o")
+        p._client = _FakeClient(_status_error(openai.InternalServerError, 524, self.GATEWAY_TIMEOUT))
+        monkeypatch.setattr(llm_client.time, "sleep", lambda s: None)
+        _each_attempt_takes(monkeypatch, 126)
+        with pytest.raises(UpstreamLLMError):
+            _chat(p)
+        assert p._client.chat.completions.calls == llm_client._MAX_TRANSPORT_RETRIES + 1 == 3
+
+    @pytest.mark.parametrize("status", [503, 524])
+    def test_a_fast_5xx_and_a_slow_overload_get_the_full_retry_budget(self, monkeypatch, status):
+        """Only a slow timeout status moves on at once: a fast 524 or a slow 503 is a blip."""
+        p, sleeps, fallbacks = _provider(
+            _status_error(openai.InternalServerError, status, "unavailable"), monkeypatch)
+        _each_attempt_takes(monkeypatch, 126 if status == 503 else 1)
+        with pytest.raises(UpstreamLLMError):
+            _chat(p)
+        assert p._client.chat.completions.calls == p._max_retries + 1 == 5
+        assert len(fallbacks) == 1
+
     @pytest.mark.parametrize("stream", [False, True])
     def test_anthropic_window_error_reaches_compaction(self, stream):
         from besser.spec_driven_agent.errors import ContextWindowExceeded

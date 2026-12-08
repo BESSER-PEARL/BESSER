@@ -852,6 +852,9 @@ _MAX_TRANSPORT_RETRIES = 2
 # A transport failure faster than this (refused, reset, DNS) cost almost
 # nothing, so it gets the normal retries.
 _FAST_TRANSPORT_FAILURE_SECONDS = 10.0
+# A gateway that gave up waiting for the model (Cloudflare's 524 comes after ~125 s):
+# a slow one cost what a timeout costs.
+_TIMEOUT_STATUSES = {408, 504, 522, 524}
 
 
 def _is_transport_error(error: Exception) -> bool:
@@ -864,14 +867,15 @@ def _is_transport_error(error: Exception) -> bool:
 
 def _stop_retrying_transport(error: Exception, attempt: int, has_fallback: bool,
                              elapsed: float) -> bool:
-    """True when a transport failure that took ``elapsed`` seconds should not
-    be retried again on this endpoint.
+    """True when a transport failure or a gateway timeout status that took
+    ``elapsed`` seconds should not be retried again on this endpoint.
 
     A fast one is retried like any transient error. A slow one (a timeout can
     take the full SDK timeout) goes to the fallback at once; without one it
     gets ``_MAX_TRANSPORT_RETRIES`` retries, not the full budget (~25 min worst case).
     """
-    if not _is_transport_error(error) or elapsed < _FAST_TRANSPORT_FAILURE_SECONDS:
+    timed_out = _is_transport_error(error) or _status_code(error) in _TIMEOUT_STATUSES
+    if not timed_out or elapsed < _FAST_TRANSPORT_FAILURE_SECONDS:
         return False
     return has_fallback or attempt >= _MAX_TRANSPORT_RETRIES
 

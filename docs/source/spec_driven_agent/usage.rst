@@ -126,7 +126,8 @@ Troubleshooting a run
        returned; the ``done`` event sets ``incomplete`` so the client can say so.
    * - ``UPSTREAM_LLM`` error
      - The provider failed before the run wrote any file (rate limit,
-       overload, timeout). Usually transient — retry. A timeout switches
+       overload, timeout). Usually transient — retry. A timeout (or a
+       gateway's slow 504 / 524) switches
        straight to the fallback model when the tier has a fallback chain;
        otherwise it is retried twice before the run fails. A connection that
        fails within seconds is retried on the same model first.

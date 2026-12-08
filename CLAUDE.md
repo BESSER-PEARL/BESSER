@@ -103,7 +103,7 @@ optionally followed by the Spec-Driven Agent's LLM customization + validation.
 | `besser/generators/` | Deterministic generators, all `GeneratorInterface`; Jinja2 templates in `generators/<name>/templates/`; `registry.py` is the one list of generators (web editor + agent tools) |
 | `besser/spec_driven_agent/` | Spec-Driven Agent engine (see below) |
 | `…/web_modeling_editor/backend/` | FastAPI app (`backend.py`: middleware, routers, lifespan tasks; per-app state on `app.state` — spec-driven runs, GitHub sign-in stores, agent-simulator limits, KG/SDMX slots — handed to routes by `dependencies.py`) |
-| `…/backend/routers/` | One thin router per concern (generation, conversion, validation, deployment, kg, spec_driven, telemetry, agent_simulator, github_oauth, github_deploy_api, traceability): parse the request, call a service, map the result/exception to HTTP; `error_handler.py` has `@handle_endpoint_errors` |
+| `…/backend/routers/` | One thin router per concern (generation, conversion, validation, deployment, kg, spec_driven, telemetry, agent_simulator, github_oauth, github_deploy_api, traceability, app_host): parse the request, call a service, map the result/exception to HTTP; `error_handler.py` has `@handle_endpoint_errors` |
 | `…/backend/config/generators.py` | `SUPPORTED_GENERATORS` (`GeneratorInfo`, derived from `besser/generators/registry.py`) + `get_filename_for_generator` |
 | `…/backend/constants/constants.py` | API version, temp prefixes, CORS origins. Deploy-time configuration (the `BESSER_LLM_*` caps and flags, SDMX, agent simulation) is `BackendSettings` in `…/backend/settings.py` |
 | `…/backend/models/` | Pydantic request/response models (`diagram.py`, `project.py`, `responses.py`, `spec_driven.py`, `kg.py`, `traceability.py`) |
@@ -126,8 +126,9 @@ variables are documented in `docs/source/web_editor_backend.rst`. Backend facts 
   that. A v3 model (`elements` / `relationships`) is refused with HTTP 400 (`services/validators/legacy_format.py`),
   never converted to an empty model. GUI and quantum models keep their own formats. The per-type wire contract
   is `docs/source/migrations/uml-v4-shape.md`; update it with any converter field change.
-- No per-client rate limiting; the only throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on
-  spec-driven runs (429 when full, 409 when that run id is already active).
+- Per-client rate limits only on the agent simulator and test-link deploys (`app_host_router`); otherwise
+  the throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on spec-driven runs (429 when full, 409 when
+  that run id is already active).
 
 ### Multi-diagram projects
 Some generators need several diagrams (e.g. `WebAppGenerator` = `ClassDiagram` + `GUINoCodeDiagram` + optional

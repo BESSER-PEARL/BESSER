@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
+import { humanize } from "../runtime/humanize";
 
 interface ColumnFilterProps {
   column: {
@@ -256,8 +257,8 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     autoFocus
                   >
                     <option value="">Select...</option>
-                    <option value="true">True</option>
-                    <option value="false">False</option>
+                    <option value="true">Yes</option>
+                    <option value="false">No</option>
                   </select>
                 ) : dataType === "enum" ? (
                   <select
@@ -277,7 +278,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     <option value="">Select...</option>
                     {column.options!.map((option) => (
                       <option key={option} value={option}>
-                        {option}
+                        {humanize(option)}
                       </option>
                     ))}
                   </select>

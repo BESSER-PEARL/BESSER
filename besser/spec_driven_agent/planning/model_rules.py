@@ -113,13 +113,12 @@ def _minimum(condition: str) -> tuple[str, str | None] | None:
 
 def deferred_collection_minimum(constraint):
     """``(end, other conditions)`` when ``constraint`` sets a minimum on an association end
-    whose records each belong to one context record and need it to exist first; ``None``
+    whose records each need a context record (one, or one or more) to exist first; ``None``
     for any other rule. ``other conditions`` are what the rule joins to it with ``and``,
     and the upper bound of an exact size.
 
-    Such a minimum cannot hold while the context record is created: no record at that end
-    can exist yet, and the generated create schemas nest only many-to-many records. A
-    record of a many-to-many end can exist first, so the create can link it.
+    Such a minimum cannot hold while the first context record is created: no record at that
+    end can exist yet, and the generated create only links records that exist.
     """
     body = _unwrapped(_INVARIANT_HEADER.sub("", str(constraint.expression or ""), count=1))
     conditions = _conditions(body)
@@ -127,7 +126,7 @@ def deferred_collection_minimum(constraint):
         name, upper = _minimum(condition) or (None, None)
         end = next((e for e in constraint.context.all_association_ends() if e.name == name), None)
         opposite = end.opposite_end() if end is not None else None
-        if opposite is not None and opposite.multiplicity.min >= 1 and opposite.multiplicity.max == 1:
+        if opposite is not None and opposite.multiplicity.min >= 1:
             return end, conditions[:index] + ([upper] if upper else []) + conditions[index + 1:]
     return None
 

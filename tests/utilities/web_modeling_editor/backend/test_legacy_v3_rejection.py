@@ -551,3 +551,43 @@ def test_malformed_class_content_is_a_400(diagram_type, case):
         response = _post(url, json={**body, **extra})
         assert response.status_code == 400, (url, response.status_code, response.text[:200])
         assert message in response.json()["detail"]
+
+
+def _empty_v3_stub() -> Dict[str, Any]:
+    return {"version": "3.0.0", "type": "ClassDiagram", "elements": {}, "relationships": {}}
+
+
+def test_an_empty_v3_stub_is_not_legacy():
+    assert not is_legacy_v3_model(_empty_v3_stub())
+    assert not is_legacy_v3_model({**_empty_v3_stub(), "nodes": []})
+
+
+@pytest.mark.parametrize("bucket", ["ClassDiagram", "StateMachineDiagram", "ObjectDiagram"])
+def test_a_project_with_an_empty_v3_stub_diagram_is_not_rejected(bucket):
+    diagrams = {
+        "ClassDiagram": [{"title": "Domain", "model": _v4_class_model()}],
+        bucket: [{"title": "Stub", "model": _empty_v3_stub()}] if bucket != "ClassDiagram"
+        else [{"title": "Domain", "model": _v4_class_model()}, {"title": "Stub", "model": _empty_v3_stub()}],
+    }
+    ensure_project_not_legacy(diagrams)  # does not raise
+
+
+def test_a_populated_v3_diagram_beside_an_empty_stub_is_still_rejected():
+    diagrams = {"ClassDiagram": [{"title": "S", "model": _empty_v3_stub()},
+                                 {"title": "Old", "model": _v3_model("ClassDiagram")}]}
+    with pytest.raises(LegacyDiagramFormatError):
+        ensure_project_not_legacy(diagrams)
+
+
+def test_a_single_empty_v3_stub_diagram_is_not_rejected_as_legacy():
+    response = _post("/besser_api/export-buml", json={"title": "T", "model": _empty_v3_stub()})
+    assert LEGACY_MARKER not in response.text
+
+
+@pytest.mark.parametrize("diagram_type", ["ClassDiagram", "StateMachineDiagram", "AgentDiagram"])
+@pytest.mark.parametrize("parts", [{"nodes": None}, {"edges": None}, {"nodes": None, "edges": None}])
+def test_null_nodes_or_edges_are_treated_as_empty(diagram_type, parts):
+    from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import ensure_v4_shape
+    ensure_v4_shape({"version": "4.0.0", "type": diagram_type, **parts}, diagram_type)
+    response = _post("/besser_api/export-buml", json={"title": "T", "model": _v4(diagram_type, **parts)})
+    assert response.status_code != 400 or "must be a list" not in response.text

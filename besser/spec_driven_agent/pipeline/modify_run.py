@@ -59,6 +59,7 @@ from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
 from besser.spec_driven_agent.run_recap import (
     CARRIED_REQUIREMENTS,
+    COMMITS_SINCE_RUN,
     NO_REQUEST,
     load_recipe,
     MAX_RUNS,
@@ -108,6 +109,10 @@ MODEL_SYNC_ERRORS = {
     "provider_error": "The provider failed to answer.",
     "failed": "The model-sync call failed.",
 }
+
+
+# A create the probe could not try (Phase 3 re-prefixes it): its backend and route.
+_CREATE_NOT_TRIED = re.compile(r"(?:runtime unverified: )?create unverified: (.+?): POST (\S+) -")
 
 
 # What model sync never changes: it only adds the classes, the attributes of existing classes
@@ -271,6 +276,7 @@ class ModifyRunMixin:
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
         self._install_backend_requirements()
+        self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
         self._inventory = build_inventory(
             self.output_dir,
@@ -490,7 +496,8 @@ class ModifyRunMixin:
 
     def _replay_seed_workflows(self) -> None:
         """Run each workflow that passed on the previous version once on the delivered tree,
-        unless this run kept one under its id. One that fails now is a regression to confirm,
+        unless this run kept one under its id. One that passes is evidence for the requirements its
+        calls check, like this run's own (``_checks_that_ran``). One that fails now is a regression to confirm,
         never a blocker: the change may have meant it. Those that pass, and those no check
         could run, are kept for the next run (``_carried_seed_workflows``): none runs when the
         delivered tree's backend does not start, which is reported on its own. One whose
@@ -519,6 +526,10 @@ class ModifyRunMixin:
             # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
             if report.get("status") == "passed" or report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
                 self._carried_seed_workflows.append(workflow)
+                if report.get("status") == "passed":
+                    # It ran on the delivered tree: what it checked holds for this version.
+                    self._replayed_seed_workflows.append({"scenario": scenario, "report": report,
+                                                          "revision": self._workspace_revision()})
                 continue
             removed = self._removed_by_request(scenario["requests"], report)
             if removed:
@@ -539,12 +550,32 @@ class ModifyRunMixin:
             logger.warning("Modify run: %s", message[:300])
             self._validation_issues.append(ValidationIssue("warning", message))
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+        self._settle_creates_replayed()
+
+    def _settle_creates_replayed(self) -> None:
+        """Drop each create the probe could not try that a replayed workflow created and read back
+        on the delivered tree, as a ``test_api`` workflow of this run settles it."""
+        from besser.spec_driven_agent.planning.mutation_inventory import route_serves
+        from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
+
+        confirmed = {(record["report"].get("backend"), path) for record in self._replayed_seed_workflows
+                     for path in confirmed_create_paths(record["report"])}
+        if not confirmed:
+            return
+
+        def settled(issue) -> bool:
+            match = _CREATE_NOT_TRIED.match(issue.message)
+            return bool(match) and any(backend == match.group(1) and route_serves(match.group(2), path)
+                                       for backend, path in confirmed)
+
+        self._validation_issues = [issue for issue in self._validation_issues if not settled(issue)]
 
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
         of its path, an attribute by a key of its body on its class's path, or a file the run removed, cited by a
-        requirement the request replaces, named by a segment of its path."""
+        requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
+        path."""
         failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
         failing += [item.get("index") for item in report.get("responses") or []
                     if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
@@ -564,6 +595,8 @@ class ModifyRunMixin:
                 return name
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
+        cited |= {path for task in self.executor.task_snapshot() if task["done"] and not task.get("dropped")
+                  for path in task.get("deleted", ())}
         for rel in sorted(cited & self._files_at_start):
             stem = os.path.splitext(os.path.basename(rel))[0].lower()
             if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):
@@ -739,12 +772,27 @@ class ModifyRunMixin:
             lines.append(notes)
         return "\n".join(lines)
 
+    def _seed_verified_tasks(self) -> frozenset[str]:
+        """The texts of the previous run's checklist items a check verified, and of those it
+        carried as verified by an earlier run. An item of the same text describes the same
+        rule of an unchanged model, so an edit need not do it again."""
+        recipe = load_recipe(self.output_dir)
+        recipe = recipe if isinstance(recipe, dict) else {}
+        carried = recipe.get("settled_checklist_items")
+        return frozenset([task["text"] for task in recipe.get("tasks") or [] if isinstance(task, dict)
+                          and isinstance(task.get("text"), str) and task.get("done") is True
+                          and not task.get("dropped") and task.get("verification") == "verified"]
+                         + [text for text in carried or [] if isinstance(text, str)])
+
     def _load_previous_verdicts(self) -> list[dict] | None:
         """The seed recipe's requirement verdicts on the seeded tree (see
         ``previous_run_verdicts``), and its request; None without a ledger or a recorded one.
         Best-effort: the recipe can come from a repository anyone edited."""
         recipe = load_recipe(self.output_dir)
         carried = recipe.get(CARRIED_REQUIREMENTS) if isinstance(recipe, dict) else None
+        # Judged on the tree seeded here: not a cancelled edit's ledger, nor a repository's with commits since.
+        self._previous_verdicts_on_seed = isinstance(recipe, dict) and not isinstance(carried, dict) and not (
+            recipe.get(COMMITS_SINCE_RUN))
         recipe = carried if isinstance(carried, dict) else recipe  # a cancelled seed: the ledger before it
         recorded = recipe.get("requirements") if isinstance(recipe, dict) else None
         if not self.enable_requirements_ledger or not isinstance(recorded, list) or not recorded:
@@ -956,6 +1004,7 @@ class ModifyRunMixin:
             "seed_source_hashes": self._seed_source_hashes,
             "regenerated_files": self._regenerated_files,
             "previous_verdicts": self._previous_verdicts,
+            "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
             "previous_ids": sorted(self._previous_ids),
             "follow_up_continues": self._follow_up_continues,
@@ -1007,6 +1056,7 @@ class ModifyRunMixin:
             p for p in state.get("regenerated_files") or [] if isinstance(p, str)]
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
+        self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True
         previous = state.get("previous_instructions")
         self._previous_instructions = previous if isinstance(previous, str) else None
         self._previous_ids = {rid for rid in state.get("previous_ids") or [] if type(rid) is int}

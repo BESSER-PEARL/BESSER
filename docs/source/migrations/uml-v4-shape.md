@@ -82,6 +82,7 @@ type V4UMLModel = {
   edges: BesserEdge[];
   interactive?: { elements: Record<string, boolean>; relationships: Record<string, boolean> };
   assessments: { [id: string]: Assessment };
+  locked?: boolean;            // the whole diagram is read-only (editor state, see "Locks")
 };
 
 type BesserNode = {
@@ -93,6 +94,7 @@ type BesserNode = {
   measured: { width: number; height: number };
   data: Record<string, unknown>;
   parentId?: string;           // replaces v3 owner
+  locked?: boolean;            // cannot be moved, resized, edited or deleted
 };
 
 type BesserEdge = {
@@ -103,8 +105,27 @@ type BesserEdge = {
   sourceHandle: string;        // direction encoded as handle id
   targetHandle: string;
   data: { points: IPoint[]; [key: string]: unknown };
+  locked?: boolean;            // cannot be reconnected, edited or deleted
 };
 ```
+
+### Locks
+
+`locked: true` can appear on a node, on an edge and on the model itself
+(`packages/library/lib/typings.ts`, guards in `lib/utils/locks.ts`). It is
+**editor state, not B-UML**: an unlocked element has no `locked` key, the
+backend never reads it and no converter emits it, so a lock does not survive a
+B-UML round trip. The editor enforces it on every edit it applies:
+
+- a locked node keeps its position, size, parent, content and existence;
+- the content of a locked container keeps its geometry and existence;
+- a locked edge keeps its ends and content and cannot be removed;
+- a node that a kept node or a locked edge depends on (its container, an end
+  of a locked edge) cannot be removed;
+- a locked diagram (`model.locked`) accepts selection and measurement only.
+
+Loading a model bypasses the guards. The diagram lock is stored in its own Yjs
+map, so it syncs to collaborators and is an undoable step.
 
 Loading a project runs `ensureProjectMigrated` (`shared/types/project.ts`,
 called by `ProjectStorageRepository.ts`), whose `migrateProjectToV5` step lifts

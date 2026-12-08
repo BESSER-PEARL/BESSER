@@ -82,6 +82,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     create_run_workspace,
     run_changes,
     run_download_dir,
+    run_updated_project_export,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
     read_run_json,
@@ -275,7 +276,7 @@ async def push_run_to_github(
         # instruction added domain entities stores it on the registry
         # entry) so the pushed buml/ matches the code. Fall back to the
         # request's projectExport for every other run.
-        synced_export = getattr(entry, "updated_project_export", None)
+        synced_export = run_updated_project_export(entry)
         # The run's export is the bare generation payload: put it in the editor's envelope
         # (trace, versions, assistant chat and usage; BESSER#853).
         run_export = repo_model.in_editor_envelope(synced_export, req.projectExport) if synced_export else None
@@ -331,8 +332,8 @@ async def push_run_to_github(
         # That new README says what the project is and when it was generated (#750).
         model_source = f"{repo_model.MODEL_DIR}/{repo_model.DOMAIN_SOURCE}"
         project = repo_model.project_of(effective_export) if isinstance(effective_export, dict) else {}
-        # The editor's ?buml= link reads the file without a token, so it fails for a private repo. Only a
-        # new repo's visibility is known here; an existing repo keeps the link.
+        # The editor's ?buml= link opens a private repo's model through the user's GitHub sign-in, and
+        # the block says so. Only a new repo's visibility is known here; an existing repo gets no such line.
         with _push_writes(workdir):
             add_readme_block(workdir, readme_besser_block(
                 owner, repo_name, target_branch,

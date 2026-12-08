@@ -127,3 +127,30 @@ def test_single_diagram_agent_generation_reports_an_agent_without_states():
     response = _post("/besser_api/generate-output", json=body)
     assert response.status_code == 400, response.text
     assert "'Helper' has no states" in response.json()["detail"]
+
+
+def _deployment_with_agent_artifact(agent_diagram_id):
+    def node(node_id, node_type, name, parent=None, **data):
+        item = {"id": node_id, "type": node_type, "position": {"x": 0, "y": 0}, "width": 200,
+                "height": 100, "data": {"name": name, **data}}
+        return {**item, "parentId": parent} if parent else item
+    return {"version": "4.0.0", "type": "DeploymentDiagram", "edges": [], "nodes": [
+        node("host", "deploymentNode", "Host", stereotype="node"),
+        node("bot", "deploymentArtifact", "helperbot", "host", agentModelRef=agent_diagram_id),
+    ]}
+
+
+def test_docker_compose_refuses_an_artifact_bound_to_an_agent_without_states():
+    """Skipping the agent is fine while nothing uses it; an artifact that points at it would
+    otherwise get a compose entry whose build folder is never written."""
+    project = {
+        "id": "p", "type": "Project", "name": "P", "createdAt": "2026-01-01T00:00:00Z",
+        "currentDiagramType": "DeploymentDiagram", "currentDiagramIndices": {},
+        "settings": {"generator": "docker_compose"},
+        "diagrams": {"DeploymentDiagram": [
+            {"id": "d", "title": "Infra", "model": _deployment_with_agent_artifact("agent-1")}],
+            "AgentDiagram": [_entry(_COMPONENTS_ONLY)]},
+    }
+    response = _post("/besser_api/generate-output-from-project", json=project)
+    assert response.status_code == 400, response.text
+    assert "'Helper' has no states" in response.json()["detail"]

@@ -42,6 +42,17 @@ def _is_non_uml(model: Mapping[str, Any], diagram_type: Optional[str]) -> bool:
     return model.get("type") in NON_UML_DIAGRAM_TYPES
 
 
+def _is_empty_v3_stub(model: Mapping[str, Any]) -> bool:
+    """A v3 model that declares ``elements`` / ``relationships`` maps (version ``3.x``) but
+    holds neither: an empty diagram, which the project converter drops."""
+    version = model.get("version")
+    if not (isinstance(version, str) and version.strip().startswith("3.")):
+        return False
+    if "elements" not in model and "relationships" not in model:
+        return False
+    return not model.get("elements") and not model.get("relationships")
+
+
 def is_legacy_v3_model(model: Any, diagram_type: Optional[str] = None) -> bool:
     """Return True when ``model`` is a UML diagram in the legacy v3 shape.
 
@@ -63,6 +74,9 @@ def is_legacy_v3_model(model: Any, diagram_type: Optional[str] = None) -> bool:
         return False
     if model.get("elements") or model.get("relationships"):
         return True
+    if _is_empty_v3_stub(model):
+        # No content to convert: the converters drop an empty diagram anyway.
+        return False
     model_type = model.get("type")
     version = model.get("version")
     if (
@@ -93,6 +107,8 @@ def ensure_v4_shape(
         if key not in model:
             continue
         items = model[key]
+        if items is None:
+            continue  # null is an empty list (the processors read ``or []``)
         if not isinstance(items, list):
             raise ConversionError(f"{what} is malformed: '{key}' must be a list.")
         for item in items:
@@ -204,3 +220,23 @@ def ensure_not_legacy_reference(reference: Any, title: Optional[str] = None) -> 
     if ref_title is None and title:
         ref_title = f"reference of {title}"
     ensure_not_legacy_model(model, None, ref_title)
+
+
+def project_holds_legacy_diagrams(document: Any) -> bool:
+    """True when a stored model file (a V2 export envelope ``{project: {...}}`` or a bare
+    project) holds a UML diagram in the legacy v3 format, e.g. a ``buml/diagrams.json``
+    pushed by an editor release before the React Flow one.
+
+    The check never raises: a document that is not a project, or is malformed, is not legacy.
+    """
+    if not isinstance(document, Mapping):
+        return False
+    inner = document.get("project")
+    project = inner if isinstance(inner, Mapping) else document
+    try:
+        ensure_project_not_legacy(project.get("diagrams"))
+    except LegacyDiagramFormatError:
+        return True
+    except Exception:  # malformed v4 (ConversionError) or anything unexpected: not legacy
+        return False
+    return False

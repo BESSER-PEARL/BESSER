@@ -171,7 +171,7 @@ def empty_model(diagram_type: str) -> Dict[str, Any]:
     """
     if diagram_type == "GUINoCodeDiagram":
         return {
-            "version": "3.0.0",
+            "version": "0.21.13",
             "type": diagram_type,
             "size": {"width": 1400, "height": 740},
             "pages": [],

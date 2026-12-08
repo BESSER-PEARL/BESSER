@@ -1,5 +1,6 @@
 """Writes the JPA entity and enumeration classes of a generated Spring Boot project."""
 
+import re
 from collections import defaultdict
 from typing import Any, List, Tuple
 
@@ -39,6 +40,10 @@ AssociationView = Tuple[BinaryAssociation, Property, Property]
 #: Java types Hibernate can auto-generate an identity value for.
 GENERATED_ID_TYPES = ("Integer", "Long")
 
+
+
+# The editor stores a method's Python code with its header: "def name(self, ...):".
+_PYTHON_DEF = re.compile(r"\s*(async\s+)?def\s+\w+\s*\(")
 
 class SpringEntityGenerator(SpringSubGenerator):
     """Generates the ``entity`` package of a Spring Boot project (internal helper)."""
@@ -315,6 +320,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "return_type": java_type_for(method.type, self.model_type_names) if method.type else "void",
                 "unsupported": unsupported,
                 "machine": machine,
+                "code": None if unsupported or machine else (method.code or "").strip() or None,
                 "parameters": parameters,
             })
 
@@ -323,8 +329,8 @@ class SpringEntityGenerator(SpringSubGenerator):
     def _untranslated_body(self, method: Method) -> str | None:
         """str | None: Why the method's body in the model cannot become Java, or None when it can.
 
-        A body written in the model (Python or BAL) has no translation to Java, so it is never copied into the
-        Java source.
+        A body written in Python (the editor's method code, a ``def`` header) or BAL has no translation to Java,
+        so it is never copied into the Java source. Any other body is taken as Java and copied as before.
         """
         if method.implementation_type == MethodImplementationType.STATE_MACHINE:
             if method.state_machine is None:
@@ -336,7 +342,9 @@ class SpringEntityGenerator(SpringSubGenerator):
             return None
         if method.implementation_type == MethodImplementationType.BAL:
             return "its body in the model is BESSER Action Language (BAL) code, which is not translated to Java"
-        return "its body in the model is Python code, which is not translated to Java"
+        if _PYTHON_DEF.match(method.code):
+            return "its body in the model is Python code, which is not translated to Java"
+        return None
 
     # ------------------------------------------------------------------
     # Enumerations

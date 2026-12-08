@@ -64,6 +64,15 @@ def test_python_body_is_not_pasted_into_java(tmp_path):
     ) in java
 
 
+def test_a_java_body_is_still_written_as_it_was(tmp_path):
+    """A body that is not Python (no ``def`` header) or BAL is Java the user wrote: copied as before 9.0."""
+    generator, java = generate(order_model(Method("label", type=StringType, code="return this.ref;")), tmp_path)
+
+    assert "    public String label() {\n        return this.ref;\n    }\n" in java
+    assert "UnsupportedOperationException" not in java
+    assert not generator.warnings
+
+
 def test_bal_body_is_named_as_bal(tmp_path):
     method = Method("total", type=IntegerType, code="return 42;", implementation_type=MethodImplementationType.BAL)
     _, java = generate(order_model(method), tmp_path)

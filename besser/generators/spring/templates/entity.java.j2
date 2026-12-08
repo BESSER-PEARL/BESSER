@@ -106,6 +106,8 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
         // TODO: return a value; the state machine computes none.
         return null;
 {% endif %}
+{% elif method.code %}
+        {{ method.code }}
 {% elif method.return_type != "void" %}
         return null;
 {% endif %}

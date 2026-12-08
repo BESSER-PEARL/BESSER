@@ -131,7 +131,8 @@ def is_free_local_model(model_lower: str) -> bool:
 _VENDORED_PRICES_PATH = Path(__file__).with_name("data") / "model_prices.json"
 
 # Where a rate comes from, in :func:`price_basis` order. ``default`` is the gpt-4o rate of an unpriced model.
-PRICE_SOURCES = ("route_prices", "free_local", "catalog", "published", "builtin_table", "default")
+# ``user_cli_plan`` is not from price_basis: a call through the user's own installed CLI is $0 to BESSER.
+PRICE_SOURCES = ("route_prices", "free_local", "catalog", "published", "builtin_table", "default", "user_cli_plan")
 
 # Order is the tie-break, not a preference: one bare id can appear under
 # several vendors at wildly different rates (``mistral-large-latest`` is

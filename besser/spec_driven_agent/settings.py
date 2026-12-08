@@ -125,6 +125,25 @@ class AgentSettings(LLMSettings):
         SecretStr(""), validation_alias="BESSER_SPONSORED_LLM_TOKEN",
         description="Bearer token of the sponsored tier endpoint. Read per call.")
 
+    # -- The user's installed Claude Code CLI (desktop only; providers/cli_client.py) --
+    llm_provider: str = Field(
+        "", validation_alias="BESSER_LLM_PROVIDER",
+        description="'claude-code' offers the user's installed Claude Code CLI as the local engine "
+                    "(with BESSER_ENABLE_CLAUDE_CODE_PROVIDER=1). Read per call.")
+    enable_claude_code_provider: _ExactlyOne = Field(
+        False, validation_alias="BESSER_ENABLE_CLAUDE_CODE_PROVIDER",
+        description="Allow the claude-code provider; on only for exactly '1'. A desktop app's own "
+                    "backend only, never a shared server. Read per call.")
+    llm_cli_path: str = Field(
+        "", validation_alias="BESSER_LLM_CLI_PATH",
+        description="Path or name of the claude executable (unset: claude on PATH). Read per call.")
+    llm_model: str = Field(
+        "", validation_alias="BESSER_LLM_MODEL",
+        description="Model the CLI uses when the request names none (unset: the CLI's default). Read per call.")
+    llm_cli_timeout: str = Field(
+        "", validation_alias="BESSER_LLM_CLI_TIMEOUT",
+        description="Seconds per CLI call (unset, malformed or not positive: 300). Read per call.")
+
     # -- Provider calls (read at import; a malformed number fails the import) ------
     llm_call_timeout_seconds: _Float = Field(
         300.0, validation_alias="BESSER_LLM_CALL_TIMEOUT_SECONDS",

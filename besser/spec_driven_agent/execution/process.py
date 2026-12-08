@@ -75,14 +75,14 @@ def _dropped_marker(size: int) -> bytes:
     return f"\n\n... [{size - 2 * (MAX_CAPTURE_BYTES // 2)} bytes of output dropped] ...\n\n".encode()
 
 
-def _text(data: bytes) -> str:
+def _text(data: bytes, encoding: str | None = None) -> str:
     # What text=True would produce, minus its strict decode errors.
     return io.TextIOWrapper(io.BytesIO(data),
-                            encoding=locale.getpreferredencoding(False),
+                            encoding=encoding or locale.getpreferredencoding(False),
                             errors="replace").read()
 
 
-def _decode(handle) -> str:
+def _decode(handle, encoding: str | None = None) -> str:
     size = _captured_size(handle)
     handle.seek(0)
     if size > MAX_CAPTURE_BYTES:
@@ -92,7 +92,7 @@ def _decode(handle) -> str:
         data = head + _dropped_marker(size) + handle.read(half)
     else:
         data = handle.read()
-    return _text(data)
+    return _text(data, encoding)
 
 
 def decode_output(data: bytes) -> str:
@@ -106,7 +106,8 @@ def decode_output(data: bytes) -> str:
 def run_bounded(args, *, timeout: float, cwd: str | None = None,
                 env: dict[str, str] | None = None,
                 shell: bool = False,
-                input: str | None = None) -> subprocess.CompletedProcess:
+                input: str | None = None,
+                encoding: str | None = None) -> subprocess.CompletedProcess:
     """``subprocess.run(..., capture_output=True, text=True, timeout=...)``
     whose timeout holds when the command leaves a child running.
 
@@ -119,6 +120,7 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
     A stream past :data:`MAX_CAPTURE_BYTES` also kills the tree; only its
     head and tail are read back. ``input`` is fed on stdin, from a temp file for the same reason;
     without it stdin is empty, never the worker's own (a read would block until the timeout).
+    ``encoding`` is that of stdin and the output (default: the locale's, as ``text=True``).
 
     Inside a run the timeout is cut to the time left before its cap, and a
     cancel kills the tree within a poll interval; either raises
@@ -137,7 +139,7 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
             tempfile.TemporaryFile() as stdin:
         if input is not None:
-            stdin.write(input.encode(locale.getpreferredencoding(False)))
+            stdin.write(input.encode(encoding or locale.getpreferredencoding(False)))
             stdin.seek(0)
         proc = subprocess.Popen(args, cwd=cwd, env=env, shell=shell,
                                 stdin=stdin if input is not None else subprocess.DEVNULL,
@@ -163,12 +165,12 @@ def run_bounded(args, *, timeout: float, cwd: str | None = None,
                     if not reason and cut_by_run:
                         reason = OUT_OF_TIME
                     if reason:
-                        raise CommandStopped(args, timeout, reason, output=_decode(out),
-                                             stderr=_decode(err)) from None
-                    raise subprocess.TimeoutExpired(args, timeout, output=_decode(out),
-                                                    stderr=_decode(err)) from None
+                        raise CommandStopped(args, timeout, reason, output=_decode(out, encoding),
+                                             stderr=_decode(err, encoding)) from None
+                    raise subprocess.TimeoutExpired(args, timeout, output=_decode(out, encoding),
+                                                    stderr=_decode(err, encoding)) from None
                 break
-        stderr = _decode(err)
+        stderr = _decode(err, encoding)
         if flooded:
             stderr += FLOOD_NOTE
-        return subprocess.CompletedProcess(args, proc.returncode, _decode(out), stderr)
+        return subprocess.CompletedProcess(args, proc.returncode, _decode(out, encoding), stderr)

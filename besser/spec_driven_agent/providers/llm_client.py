@@ -2676,6 +2676,9 @@ def create_llm_client(
             or the ``"free"`` provider is selected but not configured.
         ImportError: If the required SDK package is not installed.
     """
+    if provider == "claude-code":  # the user's own installed CLI, gated (cli_client.py); no key
+        from besser.spec_driven_agent.providers.cli_client import create_cli_client
+        return create_cli_client(model=model, **kwargs)
     if provider == SPONSORED_PROVIDER:
         # Endpoint + token come from SERVER env (org-paid credits); the
         # model may be chosen per request from the aggregator's catalog,

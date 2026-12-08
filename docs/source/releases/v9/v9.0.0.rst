@@ -146,7 +146,7 @@ More in this release
 .. admonition:: Spec-Driven Agent
    :collapsible:
 
-   * **An edit run changes the model itself** (#886): its model sync adds
+   * **An edit run changes the model itself** (#886, #902): its model sync adds
      enumerations, classes, attributes, associations and optionality changes,
      regenerates, and tells the agent which code is already written (on live
      CRM edit chains, 43% cheaper and without the merge conflicts hand-edits

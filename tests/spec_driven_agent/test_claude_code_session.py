@@ -24,7 +24,12 @@ from pathlib import Path
 import pytest
 
 from besser.llm.retry import is_quota_exhausted
-from besser.spec_driven_agent.errors import DeadlineReached, InvalidApiKeyError, UpstreamLLMError
+from besser.spec_driven_agent.errors import (
+    ContextWindowExceeded,
+    DeadlineReached,
+    InvalidApiKeyError,
+    UpstreamLLMError,
+)
 from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers import cli_session
 from besser.spec_driven_agent.providers.cli_client import NOT_SIGNED_IN, ClaudeCodeCLIProvider
@@ -319,6 +324,31 @@ def test_a_message_after_the_end_of_the_turn_continues_the_same_session(fake):
     assert proc["inputs"] == ["go", "Ending the turn ran validate_app: fix it."]
 
 
+def test_a_tool_call_written_as_text_is_resent_in_the_same_session(fake):
+    """#901's resend on the session engine: the orchestrator detects ``<invoke>`` markup in a
+    session reply and appends the reply and its request, which the session sends on as one
+    user message in the same process (no re-seed) before the real call comes back."""
+    from types import SimpleNamespace
+
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+    from besser.spec_driven_agent.state.tracing import NullTraceWriter
+
+    fake.script([{"text": 'Testing now. <invoke name="read_file"><parameter name="path">a.py</parameter></invoke>'},
+                 {"tool_calls": [_call("read_file", path="a.py")]}])
+    client = fake.client()
+    messages = [{"role": "user", "content": "go"}]
+    first = client.chat(SYSTEM, messages, TOOLS)
+    orchestrator = SimpleNamespace(_text_tool_call_resends=0, _MAX_TEXT_TOOL_CALL_RESENDS=3,
+                                   _trace=NullTraceWriter())
+    assert LLMOrchestrator._resend_written_tool_call(orchestrator, first, messages, "phase2")
+    second = client.chat(SYSTEM, messages, TOOLS)
+
+    assert second["stop_reason"] == "tool_use" and second["content"][-1].name == "read_file"
+    (proc,) = fake.processes()
+    assert proc["inputs"][0] == "go" and "`read_file` as text" in proc["inputs"][1]
+    assert client.usage.summary()["cli_session_reseeds"] == 0
+
+
 def test_an_empty_end_of_turn_the_harness_does_not_keep_is_followed(fake):
     fake.script([{"text": ""}, {"text": "Now done."}])
     client = fake.client()
@@ -492,6 +522,14 @@ def test_a_session_that_outgrew_the_context_is_re_seeded(fake):
     fake.script([{"context_full": True}], [{"text": "Fits again."}])
     result = fake.client().chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
     assert result["content"][0].text == "Fits again." and len(fake.processes()) == 2
+
+
+def test_a_session_still_too_long_after_its_re_seed_is_the_context_window_error(fake):
+    """Twice full is the harness's to shorten (``_infer_with_recovery``, #886), not a provider failure."""
+    fake.script([{"context_full": True}])
+    with pytest.raises(ContextWindowExceeded, match="outgrew the context window twice"):
+        fake.client().chat(SYSTEM, [{"role": "user", "content": "go"}], TOOLS)
+    assert len(fake.processes()) == 2
 
 
 def test_a_rejected_rate_limit_is_the_quota_path(fake):

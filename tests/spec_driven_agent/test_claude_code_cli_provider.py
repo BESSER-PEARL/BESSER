@@ -21,7 +21,12 @@ import pytest
 
 from besser.llm.pricing import PRICE_SOURCES
 from besser.llm.retry import is_quota_exhausted, is_rate_limit
-from besser.spec_driven_agent.errors import DeadlineReached, InvalidApiKeyError, UpstreamLLMError
+from besser.spec_driven_agent.errors import (
+    ContextWindowExceeded,
+    DeadlineReached,
+    InvalidApiKeyError,
+    UpstreamLLMError,
+)
 from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers import cli_client
 from besser.spec_driven_agent.providers.cli_client import (
@@ -57,6 +62,9 @@ if step.get("auth"):
 if step.get("rate"):
     out({"type": "assistant", "message": {"content": []}, "error": "rate_limit"})
     out({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|1796882400"})
+    sys.exit(1)
+if step.get("too_long"):
+    out({"type": "result", "subtype": "success", "is_error": True, "result": "Prompt is too long"})
     sys.exit(1)
 if step.get("garbage"):
     print("Segmentation fault")
@@ -196,6 +204,8 @@ def test_usage_counts_the_cli_tokens_at_no_cost(fake):
     assert usage.estimated_cost == 0  # the result line's total_cost_usd is not BESSER's spend
     summary = usage.summary()
     assert summary["pricing"]["source"] == "user_cli_plan" in PRICE_SOURCES
+    # A process on the user's machine (pricing.ROUTE_KINDS); the source says the user's plan pays.
+    assert summary["pricing"]["route_kind"] == "self_hosted"
     assert summary["model"] == "claude-code"
     assert usage.served_model == "claude-sonnet-5-5"
     assert "provider_reported_cost_usd" not in summary
@@ -365,6 +375,15 @@ def test_a_usage_limit_is_the_quota_path_and_not_retried(fake):
         _ask(fake.client())
     assert not isinstance(exc.value, InvalidApiKeyError)
     assert is_rate_limit(exc.value) and is_quota_exhausted(exc.value)
+    assert len(fake.calls()) == 1
+
+
+def test_a_conversation_too_long_is_the_context_window_error(fake):
+    """The harness's overflow recovery (``_infer_with_recovery``, #886) acts on
+    ``ContextWindowExceeded`` only: as a plain provider failure, it ended the run as an API error."""
+    fake.script({"too_long": True})
+    with pytest.raises(ContextWindowExceeded, match="longer than the context window"):
+        _ask(fake.client())
     assert len(fake.calls()) == 1
 
 

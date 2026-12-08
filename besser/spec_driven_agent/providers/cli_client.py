@@ -44,6 +44,7 @@ from besser.llm.pricing import ZERO_PRICING
 from besser.spec_driven_agent.agent.history_eviction import _THINKING_BLOCK_TYPES
 from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY, dumps_for_model
 from besser.spec_driven_agent.errors import (
+    ContextWindowExceeded,
     InvalidApiKeyError,
     RequestRejectedError,
     UpstreamLLMError,
@@ -110,6 +111,8 @@ _RATE = re.compile(
     r"rate_limit|rate limit|usage limit|limit reached|\b429\b|too many requests|quota|credit balance is too low",
     re.IGNORECASE,
 )
+# The CLI's error for a conversation longer than the model's context window.
+CONTEXT_FULL = re.compile(r"prompt is too long|context (?:length|window)|maximum context", re.IGNORECASE)
 
 
 # ======================================================================
@@ -198,7 +201,7 @@ class _PlanUsageTracker(UsageTracker):
         super().__init__(self._ZERO_PRICED_ID)
         self.model = self._billing_model = model
         self.pricing = dict(ZERO_PRICING)
-        self._price = self._primary_price = _price_record(self.pricing, PRICE_SOURCE)
+        self._price = self._primary_price = _price_record(self.pricing, PRICE_SOURCE, self.route_kind)
         # Session engine (cli_session.py): processes started, and how many of them were re-seeds.
         self.session_starts = 0
         self.session_reseeds = 0
@@ -621,7 +624,8 @@ class ClaudeCodeCLIProvider(LLMProvider):
 
 def failure(error: str, error_kind: str | None, stderr: str) -> Exception:
     """The harness's error for a failed CLI call: the auth path when not signed in, the
-    spent-quota path for a usage limit, else a provider failure."""
+    spent-quota path for a usage limit, the context-window path for a conversation too long,
+    else a provider failure."""
     stderr = stderr.strip()
     detail = redact_text(" | ".join(part for part in (error, stderr[-1500:]) if part), env_style=False)[0]
     logger.warning("%s failed: %s", LABEL, detail[:500])
@@ -630,6 +634,9 @@ def failure(error: str, error_kind: str | None, stderr: str) -> Exception:
         return InvalidApiKeyError(NOT_SIGNED_IN)
     if _RATE.search(evidence):
         return rate_limited(detail)
+    if CONTEXT_FULL.search(error):
+        # The harness shortens the history and asks once more, or stops on the window (_infer_with_recovery).
+        return ContextWindowExceeded(f"{LABEL} refused the conversation as longer than the context window: {detail}")
     return UpstreamLLMError(f"{LABEL} failed: {detail}")
 
 

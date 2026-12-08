@@ -39,7 +39,6 @@ import json
 import logging
 import os
 import queue
-import re
 import secrets
 import shutil
 import signal
@@ -55,13 +54,15 @@ from typing import Any
 
 from besser.spec_driven_agent.agent.history_eviction import _THINKING_BLOCK_TYPES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
-from besser.spec_driven_agent.errors import UpstreamLLMError
+from besser.spec_driven_agent.errors import ContextWindowExceeded, UpstreamLLMError
 from besser.spec_driven_agent.execution.deadline import (
     CANCELLED,
     OUT_OF_TIME,
     current_deadline,
 )
+from besser.spec_driven_agent.execution.process import apply_child_limits
 from besser.spec_driven_agent.providers.cli_client import (
+    CONTEXT_FULL,
     LABEL,
     _get,
     _PlanUsageTracker,
@@ -112,7 +113,6 @@ class _ContextFull(_SessionDied):
     """The session outgrew the model's context (it keeps what the harness evicted): re-seed."""
 
 
-_CONTEXT_FULL = re.compile(r"prompt is too long|context (?:length|window)|maximum context", re.IGNORECASE)
 
 
 def _render_history(messages: list[dict]) -> str:
@@ -278,6 +278,9 @@ class ClaudeCodeSession:
             except _SessionDied as exc:
                 stderr = self._stderr_tail()
                 self.close()
+                if attempt and isinstance(exc, _ContextFull):
+                    # Re-seeded from the harness's copy and still too long: the harness shortens it.
+                    raise ContextWindowExceeded(f"{LABEL} session outgrew the context window twice: {exc}") from None
                 if attempt:
                     raise UpstreamLLMError(f"{LABEL} session ended unexpectedly twice: {exc}. {stderr}") from None
                 logger.warning("%s session %s (%s); re-seeding once. %s", LABEL,
@@ -366,8 +369,9 @@ class ClaudeCodeSession:
         stderr = open(Path(workdir) / "stderr.txt", "wb")  # noqa: SIM115 - the process owns it until close()
         try:
             self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                                          cwd=workdir, env=env, start_new_session=os.name == "posix")
-        except OSError as exc:
+                                          cwd=workdir, env=env, start_new_session=os.name == "posix",
+                                          preexec_fn=None if os.name == "nt" else apply_child_limits)
+        except (OSError, subprocess.SubprocessError) as exc:  # SubprocessError: apply_child_limits failed
             self.close()
             raise failure(f"{LABEL} could not be started ({self._executable}): {exc}", None, "") from None
         finally:
@@ -519,7 +523,7 @@ class ClaudeCodeSession:
     def _on_result(self, event: dict) -> dict[str, Any]:
         if event.get("is_error") or event.get("subtype", "success") != "success":
             error = str(event.get("result") or event.get("subtype") or "error")
-            if _CONTEXT_FULL.search(error):
+            if CONTEXT_FULL.search(error):
                 raise _ContextFull(error)
             self.close()
             raise failure(error, None, self._stderr_tail())

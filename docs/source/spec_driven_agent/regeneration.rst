@@ -35,7 +35,7 @@ When it runs
 Before Phase 2 of a modify run, when all of these hold:
 
 - the class model changed since the previous run, or the
-  :ref:`model sync <spec-driven-modify-mode>` added elements; with the same
+  :ref:`model sync <spec-driven-modify-mode>` added or changed elements; with the same
   model there is nothing to bring in;
 - the app came from ``generate_fastapi_backend`` or ``generate_web_app``. Of a
   web app only the part derived from the domain model alone is regenerated:
@@ -96,7 +96,7 @@ The stored generator output (format 1)::
 ``files`` is the generator's text, exactly as written. ``pending`` lists the
 files an earlier run left to the agent: they keep an older base on purpose
 (see below). ``model`` is the class diagram the files came from: the diagram
-the run received, or the model-synced one when model sync added elements. Only a
+the run received, or the model-synced one when model sync changed it. Only a
 store written in that run gets one. A store over 1.5 MB is not written, and a
 larger one is not read.
 
@@ -158,11 +158,24 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
    its diagram, its files must be what the generator writes for that diagram;
    files an earlier run left to the agent (``pending``) are exempt, since they
    keep an older base. This relies on the generator writing the same bytes for
-   the same model in every process, BAL method bodies included. A store edited
+   the same model in every process, BAL method bodies included, and on the
+   model-synced diagram listing each class's attributes, and each enumeration's
+   literals, in the order the generators read them (an element the sync added
+   comes last), so that it generates what the run's model generated. A store
+   written before that held (a synced diagram listing attributes by name, or
+   lacking a literal the sync added) fails the check once: that run falls back
+   to the line attribution, and the store it writes passes. A synced diagram
+   with an OCL constraint the converter rejected, or with a class whose
+   several parents were not drawn in name order, still fails it after each
+   such run (the export does not keep them). A store edited
    by hand fails the check and is not used (see
    :ref:`spec-driven-regeneration-fallback`); the warning names the first
    generated file that differs. After a BESSER upgrade the check cannot run,
-   and the store is taken as it is.
+   and a store this server's runs wrote is taken as it is. A store the run
+   neither wrote nor inherited from a run that trusted it (one from a GitHub
+   import or from an expired run's download) is used only when this check
+   passes, so never after an upgrade; otherwise the run falls back to the line
+   attribution.
 #. **Merge each file.** Each generated file is merged three ways with
    `pygit2 <https://www.pygit2.org/>`_, the library behind libgit2:
 
@@ -410,12 +423,22 @@ Safety
   - The version string, the paths and the quoted lines in the agent's note
     are bounded or quoted.
   - The work is linear in the size of the app and of the store, which is capped.
-- **The records are trusted like the code beside them.** The base check above
-  catches a store that was edited by accident. It does not stop a forged one:
-  a store crafted by someone who can push to the repository (for example, one
-  claiming another BESSER version) can make an edited file look untouched, so
-  the next run replaces it. Review changes to the ``.besser_*`` files like any
-  other change; GitHub folds their diffs, but lists them.
+- **During a run the records are sealed.** Each time the harness writes the
+  store, the line attribution or its start state, it keeps the sha256 of what
+  it wrote beside the workspace, where the run's shell cannot write. A record a
+  command changed, added or removed is refused by its readers; at packaging a
+  changed store is removed and a changed attribution ships no record. A
+  snapshot keeps the seal it was taken with in the same place, so a rollback
+  restores the records with their seal, also in a run that was resumed.
+- **Between runs the line attribution is trusted like the code beside it.** A
+  store that came with the app is used only once the base check above passes:
+  its files must be what this BESSER generates for its diagram, so a forged one
+  (for example, one claiming another BESSER version) is not used as the merge
+  base. A forged ``.besser_attribution.json``
+  can: someone who can push to the repository can mark an edited line as the
+  generator's, so the next run's fallback replaces it. Review changes to the
+  ``.besser_*`` files like any other change; GitHub folds their diffs, but
+  lists them.
 - **A push keeps the records current.** A run seeded from the repository
   deletes a carried ``.besser_*`` file the run no longer has, so a stale base
   does not outlive it. A run that did not start from the repository only adds
@@ -485,5 +508,6 @@ Limits
 - Only what the model comparison sees starts a regeneration: classes,
   attributes, enumerations and associations. A change to methods, ``is_id`` or
   OCL constraints alone does not.
-- The fallback trusts the line attribution the way the merge checks its base;
-  an edited ``.besser_attribution.json`` is not detected yet.
+- The fallback trusts the line attribution the way the merge checks its base:
+  one a command edits during a run is detected (the records are sealed), one
+  edited in the repository between runs is not.

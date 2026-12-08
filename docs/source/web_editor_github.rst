@@ -127,9 +127,11 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   (``input=…, cached=…, output=…, cache_write=…, api_calls=…``, the pushed run's;
   ``input`` excludes the cache reads in ``cached`` and the cache writes in
   ``cache_write``), then ``BESSER-Run`` (the
-  pushed run's id) and ``BESSER-Base-Run`` (the run it edited). A push that adds
+  pushed run's public id, never the run id itself; see
+  :ref:`spec-driven-run-access`) and ``BESSER-Base-Run`` (the public id of the
+  run it edited). A push that adds
   the Agent Trace records of several runs (runs made one after the other and
-  pushed once) has one ``BESSER-Runs: <run id>`` line per added run, oldest
+  pushed once) has one ``BESSER-Runs: <public id>`` line per added run, oldest
   first; each run's tokens and cost are in its record (see
   :ref:`spec-driven-agent-trace`). A trailer the run has no value for is
   left out. The request's text is not written, since the repository may be
@@ -148,9 +150,9 @@ Sign-in and the session
 a token, keeps the token server-side and returns to the editor with a session
 id in the URL fragment, which browsers never send to a server. The editor keeps
 that id in ``sessionStorage`` and sends it in the ``X-GitHub-Session`` header,
-never in a URL. For one release, ``/github/auth/status``, the star endpoints and
-logout still accept the old ``session_id`` query parameter when the header (or
-logout's body) is absent, and log a deprecation warning. Sessions live in the
+never in a URL, where proxy and access logs would record it (logout takes it in
+its JSON body). The backend ignores a ``session_id`` query parameter: a request
+carrying only that is unauthenticated. Sessions live in the
 app's sign-in stores (``GitHubSessions``, built in the backend's lifespan): an
 encrypted file (``USER_TOKENS_PATH``, else ``SESSION_STORE_PATH``, else the
 temp directory) that outlives a restart, or memory, which does not, when the

@@ -13,6 +13,7 @@ them intelligently — e.g., read the error, fix the code, retry.
 """
 
 import ast
+import copy
 import fnmatch
 import functools
 import hashlib
@@ -21,9 +22,11 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import signal
 import stat
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -36,10 +39,12 @@ from typing import Any, Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators.registry import GENERATORS, GeneratorSpec
 from besser.utilities.provenance import get_besser_version
 # The canonical set, shared with get_tools_for() so the advertised list and the
 # dispatch gate can never disagree about which tools are shell tools.
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
+from besser.spec_driven_agent.agent.model_inspection import inspect_model
 from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
@@ -60,13 +65,16 @@ from besser.spec_driven_agent.execution.sandbox import (
 )
 from besser.spec_driven_agent.execution.shell_session import ShellSession
 from besser.utilities.workspace_fs import (
-    makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain, write_atomic_plain_bytes,
+    copytree_plain, is_link, makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain,
+    write_atomic_plain, write_atomic_plain_bytes,
 )
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.agent.edit_apply import (
-    AmbiguousEdit,
+    TYPOGRAPHIC_TRANSLATION,
     _OMISSION_PHRASES,
     _strip_line_numbers,
+    anchored_occurrences,
+    apply_edit,
     describe_escape_mismatch,
     elided_lines,
     find_elision,
@@ -74,11 +82,11 @@ from besser.spec_driven_agent.agent.edit_apply import (
     gutter_line,
     locate_anchored_span,
     locate_chunk,
-    replace_most_similar_chunk,
-    replacement_spans,
+    occurrence_locations,
     stray_gutter_line,
     strip_read_display,
 )
+from besser.spec_driven_agent.model_serializer import serialize_domain_model
 from besser.spec_driven_agent.planning.agent_wiring import gui_uses_agent
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.providers.tool_input import coerce_to_schema
@@ -107,6 +115,25 @@ _INPUT_SCHEMAS = {
 
 # The folder of each regenerable generator, to its generator.
 _REGENERABLE_OUTPUT_DIRS = {_APPLICATION_OUTPUT_DIRS[name]: name for name in REGENERABLE_GENERATORS}
+
+# Each model kind a generator tool ``requires``: the executor attribute holding it,
+# and how the refusal names it when the project has none. Checked in this order.
+_GENERATOR_MODELS = {
+    "domain": ("domain_model", "a domain model (ClassDiagram)"),
+    "gui": ("gui_model", "a GUI model (GUINoCodeDiagram)"),
+    "quantum": ("quantum_circuit", "a quantum circuit model (QuantumCircuitDiagram)"),
+    "object": ("object_model", "an object model (ObjectDiagram)"),
+    "agent": ("agent_model", "an agent model (AgentDiagram)"),
+    "bpmn": ("bpmn_model", "a BPMN model (BPMNDiagram)"),
+    "nn": ("nn_model", "a neural-network model (NNDiagram)"),
+}
+
+
+def _generator_handler(spec: GeneratorSpec) -> Callable[[Any, dict], dict]:
+    """The ``_handlers`` entry of a generator tool."""
+    def handler(executor: "ToolExecutor", args: dict) -> dict:
+        return executor._run_generator(spec, args)
+    return handler
 
 
 # OpenCode edit.ts serializes the complete read/validate/write transaction by
@@ -159,6 +186,11 @@ def _checked(task: dict) -> str:
         return "verified" if evidence is None or evidence() else "unverified"
     except Exception:
         return "unverified"  # The evidence could not be read: not verified.
+
+
+def _closes_on_word(task: dict) -> bool:
+    """An item with no check of its own: neither a verifier nor evidence, nor seeded unchecked."""
+    return task.get("verify") is None and task.get("evidence") is None and not task.get("unchecked")
 
 
 def _task_id(value) -> int | None:
@@ -221,7 +253,9 @@ def _coerce_argument(value, declared: str):
     return value
 
 
-def _normalize_arguments(schema: dict, arguments: dict) -> tuple[dict, list[str]]:
+def _normalize_arguments(
+    schema: dict, arguments: dict, *, required_override: set[str] | None = None
+) -> tuple[dict, list[str]]:
     """Arguments checked against the top-level properties of ``schema``.
 
     Returns the coerced arguments and one problem per offending argument.
@@ -229,7 +263,7 @@ def _normalize_arguments(schema: dict, arguments: dict) -> tuple[dict, list[str]
     Nested items are left to the handlers.
     """
     properties = schema.get("properties") or {}
-    required = set(schema.get("required") or ())
+    required = set(schema.get("required") or ()) if required_override is None else required_override
     normalized, problems = {}, []
     for name, value in arguments.items():
         spec = properties.get(name)
@@ -279,6 +313,47 @@ class ToolExecutionResult:
     def to_json(self) -> str:
         return dumps_for_model(self.payload)
 
+
+# The bulk bodies a non-read result may carry, which end of each a clip keeps,
+# and how to get the rest. read_file clips itself (``result_chars_cap``) so its
+# read_id never authorizes unseen lines.
+_BULK_BODIES = {
+    "stdout": ("head", "full_output_path, when present, holds all of it; read it with offset/limit"),
+    "stderr": ("tail", "full_output_path, when present, holds all of it; read it with offset/limit"),
+    "files": ("head", "use search_in_files, or read_file on a path"),
+    "matches": ("head", "narrow the pattern or set file_glob"),
+}
+
+
+def clip_bulk_body(payload: dict[str, Any], limit: int) -> None:
+    """Clip ``payload``'s bulk bodies to ``limit`` characters in all, in place.
+
+    Status fields (status, error, exit_code, paths, ids) are never touched.
+    Each clipped body gets a ``<key>_clipped`` note: how much was shown of how
+    much, and how to get the rest.
+    """
+    for key, (end, rest) in _BULK_BODIES.items():
+        body = payload.get(key)
+        size = len(body) if isinstance(body, str) else len(dumps_for_model(body)) if isinstance(body, list) else 0
+        if size <= limit:
+            limit -= size
+            continue
+        if isinstance(body, str):
+            payload[key] = body[:limit] if end == "head" else body[len(body) - limit:]
+        else:
+            kept: list = []
+            for item in body:
+                if len(dumps_for_model(kept + [item])) > limit:
+                    break
+                kept.append(item)
+            payload[key] = kept
+        shown = len(payload[key]) if isinstance(body, str) else len(kept)
+        unit = "characters" if isinstance(body, str) else "entries"
+        payload[f"{key}_clipped"] = (f"showing the {'first' if end == 'head' else 'last'} {shown:,} of "
+                                     f"{len(body):,} {unit} (what the model's context window has room "
+                                     f"for now); for the rest, {rest}")
+        limit = 0
+
 # The file tools' arguments that carry code or text to match.
 _EDIT_BODY_KEYS = ("content", "old_text", "new_text")
 # task_list's earlier shape, still accepted: action=list|done|add|drop|blocked|mixed.
@@ -296,18 +371,16 @@ MAX_COMMAND_TIMEOUT = 600
 _SANDBOX_REFUSAL = (
     "Refused: the shell sandbox is unavailable on this server, so this command was not run."
 )
+# ``cause`` of a refusal the server, not the model, is responsible for (no sandbox, a required
+# toolchain not installed). The loop guards step over it; a refusal without ``cause`` is the model's.
+HARNESS_CAUSE = "harness"
 
 # 1:1 typographic → ASCII map used by modify_file's fallback matching.
 # Models routinely type an ASCII apostrophe/quote/dash where the file has
 # the typographic variant (’ etc.); the exact match then fails on
 # every retry. Every mapping is same-length so match
 # indices in the normalized text are valid in the original.
-_TYPOGRAPHIC_TRANSLATION = str.maketrans({
-    "‘": "'", "’": "'", "‚": "'", "‛": "'",
-    "“": '"', "”": '"', "„": '"',
-    "–": "-", "—": "-", "−": "-", "‐": "-", "‑": "-",
-    " ": " ",
-})
+_TYPOGRAPHIC_TRANSLATION = TYPOGRAPHIC_TRANSLATION
 
 # Obvious destructive / exfiltration patterns we refuse to run. This is
 # NOT a full sandbox — a committed attacker with prompt injection on the
@@ -376,6 +449,8 @@ _UNDEFINED_FIELD_SCHEMA_RE = re.compile(r"\bbut (\w+) does not define\b")
 # list_files shows at most this many files. A scaffold has ~150; an uncapped
 # listing of a stray dependency tree was 232k chars in one result.
 _LIST_FILES_MAX = 300
+# search_in_files caps files_with_matches and count outputs at the same ceiling.
+_SEARCH_FILES_MAX = _LIST_FILES_MAX
 # Directories named in a capped listing's "more files" line; the rest are counted.
 _LIST_FILES_MAX_DIRS = 20
 
@@ -393,15 +468,20 @@ _RUN_RECORD_PREFIX = ".besser_"
 
 
 def _is_run_record(rel_path: str) -> bool:
-    """True for a workspace-relative path at or under a run record."""
-    top = rel_path.replace("\\", "/").split("/", 1)[0]
-    return top.startswith(_RUN_RECORD_PREFIX) or top == TRACE_DIRNAME
+    """True for a workspace-relative path at or under a run record.
+
+    Compared case-insensitively: on a case-insensitive filesystem (macOS,
+    Windows) ``.BESSER_CHECKPOINT.JSON`` is the checkpoint itself.
+    """
+    top = rel_path.replace("\\", "/").split("/", 1)[0].casefold()
+    return top.startswith(_RUN_RECORD_PREFIX) or top == TRACE_DIRNAME.casefold()
 
 
 # Run records a shell command must leave as they were: replayed on resume, and
 # written only between tool batches, so any change during a command is the
 # command's. The trace, attribution and probe files are written while commands
-# run (other tool calls, the probe itself) and cannot be restored this way.
+# run (other tool calls, the probe itself) and cannot be restored this way; the
+# attribution and the generator store are sealed instead (``state.record_seal``).
 _COMMAND_GUARDED_RECORDS = (CHECKPOINT_FILENAME, RECIPE_FILENAME)
 # Above this a record is judged by its stat and never copied: a command could
 # plant a file of any size there. A long run's checkpoint passes 30 MB.
@@ -560,35 +640,8 @@ def _missing_definition(old_text: str, content: str) -> str:
     return f"There is no `{keyword} {name}` in this file. "
 
 
-def _occurrence_locations(content: str, old_text: str, limit: int = 10) -> list[str]:
-    """``"line N (in <def>)"`` for each occurrence of ``old_text``."""
-    lines = content.split("\n")
-    starts = [i for i, ln in enumerate(lines) if re.match(r"\s*(?:async\s+def|def|class)\s+\w+", ln)]
-    out: list[str] = []
-    pos = content.find(old_text)
-    while pos != -1 and len(out) < limit:
-        line_no = content.count("\n", 0, pos)
-        owner = next((lines[i].strip() for i in reversed(starts) if i <= line_no), None)
-        out.append(f"line {line_no + 1}" + (f" (in {owner})" if owner else ""))
-        pos = content.find(old_text, pos + max(1, len(old_text)))
-    return out
-
-
-def _anchored_occurrences(content: str, old_text: str) -> list[int]:
-    """Start offsets of ``old_text`` that do not begin inside a line's
-    indentation. A quote whose first line is under-indented still matches as
-    a substring a few characters into the file's line; replacing that span
-    keeps the file's leading spaces and writes the rest at the quote's indent
-    (e.g. a second ``try:`` at the enclosing level). A hit at column 0, or
-    after real text (a partial-line edit), is fine."""
-    out: list[int] = []
-    pos = content.find(old_text)
-    while pos != -1:
-        line_start = content.rfind("\n", 0, pos) + 1
-        if pos == line_start or content[line_start:pos].strip():
-            out.append(pos)
-        pos = content.find(old_text, pos + max(1, len(old_text)))
-    return out
+_occurrence_locations = occurrence_locations
+_anchored_occurrences = anchored_occurrences
 
 
 # A column-0 TS/JS declaration and its name (none for `export default class extends X`).
@@ -758,6 +811,33 @@ def _new_syntax_error(rel_path: str, before: str, after: str) -> tuple[str, int]
 # edits it often; a rollback catches that, but wastes the whole attempt.
 _STRUCTURAL_MODULES = ("sql_alchemy.py", "pydantic_classes.py")
 _IMPORT_SMOKE_TIMEOUT = 20
+# Not copied into the import probe's scratch copy: nothing a module import reads.
+_IMPORT_PROBE_SKIP = ("node_modules", "__pycache__", ".git", "venv", ".venv", ".besser_*", "*.db")
+# A file an edit tool creates: what open() gives under the usual 022 umask, so
+# a container's non-root user can still read it (an atomic write's temp file is 0600).
+_NEW_FILE_MODE = 0o644
+
+
+def _commit_source(path: str, text: str, workspace: str) -> None:
+    """Replace ``path`` with ``text`` in one rename, ``\\n`` line endings.
+
+    A reader sees the old file or the new one, never a prefix; a failure on
+    the way (disk full, the worker killed) leaves the old file whole. An
+    existing file keeps its permission bits (an executable script stays one).
+    A link at ``path`` is replaced, never followed; a directory or special
+    file there raises ``PermissionError``.
+    """
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        info = None
+    if info is not None and not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise PermissionError(f"not a regular file: {path}")
+    mode = stat.S_IMODE(info.st_mode) if info is not None and stat.S_ISREG(info.st_mode) else _NEW_FILE_MODE
+    # newline="\n": the default translates "\n" to os.linesep, which on a
+    # Windows host re-encodes the whole file as CRLF - and the React
+    # generator copies some templates verbatim out of a CRLF checkout.
+    write_atomic_plain(path, text, root=workspace, newline="\n", mode=mode)
 
 
 def _breaks_module_import(path: str, before: str, after: str,
@@ -769,8 +849,10 @@ def _breaks_module_import(path: str, before: str, after: str,
     definition, a relationship naming a property that no longer exists) is
     refused rather than written. Only judged when the module imported BEFORE
     the edit, so a file that was already broken can still be repaired.
-    The probe runs sandboxed with no network; when it cannot be confined it
-    is skipped and the edit is allowed.
+    The probe imports a scratch copy of the module's folder, never the
+    workspace, so nothing reading the workspace sees a candidate that is then
+    refused. It runs sandboxed with no network; when it cannot be confined or
+    the copy fails, it is skipped and the edit is allowed.
     """
     name = os.path.basename(path)
     if name not in _STRUCTURAL_MODULES:
@@ -781,17 +863,23 @@ def _breaks_module_import(path: str, before: str, after: str,
              "    from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
              "except ImportError:\n"
              "    pass\n")
+    try:
+        work = tempfile.mkdtemp(prefix="besser_import_probe_")
+    except OSError as exc:  # e.g. the system temp folder is full; the workspace may not be
+        logger.warning("write-time import check skipped, no scratch folder: %s", exc)
+        return None
+    scratch = os.path.join(work, "app")
 
     def imports(source: str) -> tuple[bool, str]:
-        original = None
         try:
-            with open_plain(path, "r", root=workspace, encoding="utf-8") as handle:
-                original = handle.read()
-            with open_plain_write(path, "w", root=workspace, encoding="utf-8", newline="\n") as handle:
+            # Through open_plain_write: the probed code ran with this folder
+            # writable and may have left a link where the module was.
+            with open_plain_write(os.path.join(scratch, name), "w", root=work,
+                                  encoding="utf-8", newline="\n") as handle:
                 handle.write(source)
             result = run_confined(
-                [sys.executable, "-c", probe], workspace=workspace or folder,
-                cwd=folder, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
+                [sys.executable, "-c", probe], workspace=workspace or folder, writable=[work],
+                cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
             )
             return result.returncode == 0, (result.stderr or "").strip().splitlines()[-1:] and \
                 (result.stderr or "").strip().splitlines()[-1] or ""
@@ -801,26 +889,30 @@ def _breaks_module_import(path: str, before: str, after: str,
         except Exception:
             # The probe itself failed; never turn that into a refusal.
             return True, ""
-        finally:
-            if original is not None:
-                with open_plain_write(path, "w", root=workspace, encoding="utf-8", newline="\n") as handle:
-                    handle.write(original)
 
-    was_ok, _ = imports(before)
-    if not was_ok:
-        return None
-    # Judge what will actually land. A write finishes by repairing a
-    # forgotten framework import, so an edit that only needs `Table` adding
-    # to the sqlalchemy line must not be refused here - the two guards would
-    # otherwise cancel out, the import one winning because it runs first.
     try:
-        from besser.spec_driven_agent.repair.import_repair import repair_missing_imports
+        try:
+            copytree_plain(folder, scratch, _IMPORT_PROBE_SKIP)
+        except OSError as exc:  # shutil.Error included
+            logger.warning("write-time import check skipped, %s could not be copied: %s", folder, exc)
+            return None
+        was_ok, _ = imports(before)
+        if not was_ok:
+            return None
+        # Judge what will actually land. A write finishes by repairing a
+        # forgotten framework import, so an edit that only needs `Table` adding
+        # to the sqlalchemy line must not be refused here - the two guards would
+        # otherwise cancel out, the import one winning because it runs first.
+        try:
+            from besser.spec_driven_agent.repair.import_repair import repair_missing_imports
 
-        repaired, _notes = repair_missing_imports(path, after, root=workspace)
-    except Exception:
-        repaired = after
-    now_ok, reason = imports(repaired)
-    return None if now_ok else (reason or "the module no longer imports")
+            repaired, _notes = repair_missing_imports(path, after, root=workspace)
+        except Exception:
+            repaired = after
+        now_ok, reason = imports(repaired)
+        return None if now_ok else (reason or "the module no longer imports")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # Above this (old x new lines between the common head and tail) a whole line
@@ -1036,6 +1128,10 @@ class ToolExecutor:
         self.app_validator = None  # supplied by the orchestrator; no arbitrary command input
         self.requirement_citer = None  # validate_app citations; supplied by the orchestrator
         self.api_tester = None
+        # The hash of the current source, supplied by the orchestrator, and the hashes a passing
+        # validate_app or test_api ran on: what credits an item closed on the model's word.
+        self.source_revision = None
+        self._passed_check_revisions: set[str] = set()
         self._per_write_diagnostics = per_write_diagnostics
         # Data contract from the domain model (id types, server-owned
         # fields). Every write_file/modify_file result carries the lint
@@ -1063,10 +1159,13 @@ class ToolExecutor:
         # attached to a write. See _cross_file_findings.
         self._reported_findings: dict[str, set[tuple]] = {}
         # (path, offset, limit) -> (content digest, read_id, start, end) of a read
-        # whose result is still in the conversation, and the requests last
-        # answered with a stub. See _read_file_once; forget_shown_results.
+        # whose result is still in the conversation, and the request the last
+        # read call answered with a stub. See _read_file_once; forget_shown_results.
         self._shown_reads: dict[tuple, tuple[str, str, int, int]] = {}
-        self._stubbed_reads: set[tuple] = set()
+        self._last_stubbed_read: tuple | None = None
+        # Characters of a read_file body the conversation has room for now, set
+        # by the orchestrator per batch on a known served window (None: MAX_FILE_READ).
+        self.result_chars_cap: int | None = None
         # The files a Phase 3 fix attempt may write (None: any), and the writes
         # outside them a call justified with ``needed_for``, for the trace.
         self._edit_scope: set[str] | None = None
@@ -1103,7 +1202,7 @@ class ToolExecutor:
         """The conversation no longer holds earlier tool results (compaction,
         eviction, a fresh repair conversation, a resume): show them in full."""
         self._shown_reads.clear()
-        self._stubbed_reads.clear()
+        self._last_stubbed_read = None
         self._reported_findings.clear()
 
     def forget_full_views(self, paths) -> None:
@@ -1278,6 +1377,7 @@ class ToolExecutor:
                         task["written"].append(rel_path)
                     if deleted and rel_path not in task.setdefault("deleted", []):
                         task["deleted"].append(rel_path)
+        self.drop_stale_check_credits()
 
     def task_writes(self) -> dict[int, list[str]]:
         """Each item's recorded edits, for :meth:`restore_task_writes` after a rollback."""
@@ -1291,6 +1391,17 @@ class ToolExecutor:
                     task["written"] = list(marks[task["id"]])
                 else:
                     task.pop("written", None)
+
+    def check_credits(self) -> set[int]:
+        """The items the agent's own passing check verified, for :meth:`restore_check_credits`."""
+        return {t["id"] for t in self._tasks if t.get("check_credit")}
+
+    def restore_check_credits(self, marks: set[int]) -> None:
+        """Take back what a check of a tree a rollback discarded verified: that tree does not ship."""
+        for task in self._tasks:
+            if task.get("check_credit") and task["id"] not in marks:
+                task.pop("check_credit")
+                task["verification"] = "unverified"
 
     def reopen_unverifiable_tasks(self) -> list[int]:
         """Re-run verifiers on completed items and reopen those that now fail.
@@ -1324,9 +1435,10 @@ class ToolExecutor:
         """
         return [
             {"id": t["id"], "text": t["text"], "done": bool(t["done"]),
+             **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in t}}
             for t in self._tasks
         ]
 
@@ -1363,7 +1475,7 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in item},
             })
         self._tasks = restored
 
@@ -1502,6 +1614,8 @@ class ToolExecutor:
         done: list[int] = []
         refused: list[dict] = []
         unknown: list[int] = []
+        unchecked: list[int] = []  # closed here on the model's word, with no passing check of this source
+        checked_revision: str | None = None  # hashed once, when a close on the model's word needs it
         by_id = {t["id"]: t for t in self._tasks}
 
         for task_id in ids:
@@ -1524,6 +1638,14 @@ class ToolExecutor:
                     refused.append({"id": task_id, "reason": reason})
                     continue
                 t["verification"] = _checked(t)
+            elif _closes_on_word(t):
+                if checked_revision is None:
+                    checked_revision = self._checked_source_revision() or ""
+                if checked_revision:
+                    # A passing check ran on this source: after the item's edits.
+                    t.update(verification="verified", check_credit=checked_revision)
+                else:
+                    unchecked.append(task_id)
             t["done"] = True
             t["blocked"] = False
             t.pop("blocked_reason", None)
@@ -1549,6 +1671,13 @@ class ToolExecutor:
             )
         if unknown:
             result["unknown_ids"] = unknown
+        if unchecked and self.source_revision is not None and (self.app_validator or self.api_tester):
+            # Said once per item: only a close changes an item from open to done.
+            result["check_needed"] = (
+                f"No passing check ran on the source as it is now, so item(s) {', '.join(map(str, unchecked))} "
+                "are closed with no check. Call validate_app or rerun a test_api workflow now: a pass marks "
+                "them verified. Without one, the run report lists them as closed with no check."
+            )
 
         if not done:
             # ``_result_status`` treats an outcome as an error ONLY when the
@@ -1916,7 +2045,7 @@ class ToolExecutor:
         return "ok"
 
     def execute_typed(
-        self, tool_name: str, arguments: dict
+        self, tool_name: str, arguments: dict, *, offered_tools: list[dict] | None = None
     ) -> ToolExecutionResult:
         """Execute a tool and return a machine-readable harness outcome.
 
@@ -1959,6 +2088,10 @@ class ToolExecutor:
         if not handler:
             payload = {"error": f"Unknown tool: {tool_name}"}
             return ToolExecutionResult("error", payload)
+        if offered_tools is not None and not any(tool["name"] == tool_name for tool in offered_tools):
+            return ToolExecutionResult("error", {"error": (
+                f"{tool_name} is not available in this phase. Choose a tool from the current menu."
+            )})
         if isinstance(arguments, dict) and INVALID_ARGUMENTS_KEY in arguments:
             return ToolExecutionResult("error", {"error": (
                 f"{tool_name} was not run: its arguments were not valid JSON "
@@ -1981,7 +2114,13 @@ class ToolExecutor:
         ignored = [name for name in arguments if name not in declared and name != "needed_for"
                    and not (tool_name == "task_list" and "action" in arguments
                             and name in _TASK_LIST_ACTION_ARGUMENTS)]
-        arguments, problems = _normalize_arguments(schema, arguments)
+        required_override = None
+        if tool_name == "modify_file" and arguments.get("edits") is None:
+            # Keep single-edit null-rejection behavior when edits[] is absent.
+            required_override = {"path", "old_text", "new_text"}
+        arguments, problems = _normalize_arguments(
+            schema, arguments, required_override=required_override,
+        )
         if problems:
             return ToolExecutionResult("error", {"error": (
                 f"{tool_name} was not run: {'; '.join(problems)}. "
@@ -2006,6 +2145,18 @@ class ToolExecutor:
                     placeholder = next((key for key in _EDIT_BODY_KEYS if any(
                         marker in str(arguments.get(key) or "")
                         for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY))), None)
+                    if not placeholder and tool_name == "modify_file" and isinstance(arguments.get("edits"), list):
+                        for item in arguments["edits"]:
+                            if (isinstance(item, dict) and any(
+                                marker in str(item.get(field) or "")
+                                for field in ("old_text", "new_text")
+                                for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY)
+                            )) or (isinstance(item, str) and any(
+                                marker in item
+                                for marker in (REJECTED_DRAFT_PLACEHOLDER, EVICTED_EDIT_BODY)
+                            )):
+                                placeholder = "edits"
+                                break
                     if placeholder:
                         return ToolExecutionResult("error", {"error": (
                             f"{tool_name} refused: {placeholder} holds a placeholder the "
@@ -2292,318 +2443,172 @@ class ToolExecutor:
             "To add DRF: create a NEW serializers.py and viewsets.py, then modify urls.py to add router. "
             "To customize admin: use modify_file on admin.py to add list_display etc."
         ),
-        "generate_react": (
-            "To add theming: modify App.tsx to wrap with ThemeProvider. "
-            "To add new pages: create new component files and modify the router."
-        ),
-        "generate_web_app": (
-            "This generated frontend/ + backend/ + docker-compose.yml. "
-            "Modify each subdirectory's files separately. Never rewrite generated files."
-        ),
     }
 
-    def _gen_pydantic(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_pydantic")
-        if err:
-            return err
-        from besser.generators.pydantic_classes import PydanticGenerator
-        out = self._gen_dir("pydantic")
-        generator = PydanticGenerator(
-            model=self.domain_model, output_dir=out,
-            backend=args.get("backend", False),
-            nested_creations=args.get("nested_creations", False),
-        )
-        generator.generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_pydantic", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_pydantic", ""),
-        }
+    def _run_generator(self, spec: GeneratorSpec, args: dict) -> dict:
+        """Run a ``generate_*`` tool: the one path every generator tool takes.
 
-    def _gen_sqlalchemy(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_sqlalchemy")
-        if err:
-            return err
-        from besser.generators.sql_alchemy import SQLAlchemyGenerator
-        out = self._gen_dir("sqlalchemy")
-        generator = SQLAlchemyGenerator(model=self.domain_model, output_dir=out)
-        generator.generate(
-            dbms=args.get("dbms", "sqlite")
-        )
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_sqlalchemy", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_sqlalchemy", ""),
-        }
-
-    def _gen_fastapi_backend(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_fastapi_backend")
-        if err:
-            return err
-        from besser.generators.backend import BackendGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_fastapi_backend"])
-        generator = BackendGenerator(
-            model=self.domain_model, output_dir=out,
-            http_methods=args.get("http_methods", ["GET", "POST", "PUT", "DELETE"]),
-        )
-        generator.generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_fastapi_backend", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_fastapi_backend", ""),
-        }
-
-    def _gen_django(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_django")
-        if err:
-            return err
-        from besser.generators.django import DjangoGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_django"])
-        generator = DjangoGenerator(
-            model=self.domain_model,
-            project_name=args.get("project_name", "myproject"),
-            app_name=args.get("app_name", "myapp"),
-            gui_model=self.gui_model, output_dir=out,
-        )
-        generator.generate()
-        return {
-            "status": "ok",
-            "files": self._track_generated_files(out, "generate_django", generator),
-            "guide": self._MODIFICATION_GUIDES.get("generate_django", ""),
-        }
-
-    def _gen_python_classes(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_python_classes")
-        if err:
-            return err
-        from besser.generators.python_classes import PythonGenerator
-        out = self._gen_dir("python")
-        generator = PythonGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_python_classes", generator)}
-
-    def _gen_qiskit(self, args: dict) -> dict:
-        if self.quantum_circuit is None:
-            return {
-                "error": (
-                    "generate_qiskit requires a quantum circuit model but this "
-                    "project does not include one. Skip this tool and use "
-                    "write_file / run_command instead."
-                ),
-            }
-        from besser.generators.qiskit.qiskit_generator import QiskitGenerator
-        out = self._gen_dir("qiskit")
-        generator = QiskitGenerator(
-            model=self.quantum_circuit, output_dir=out,
-            backend_type=args.get("backend_type", "aer_simulator"),
-            shots=int(args.get("shots", 1024)),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_qiskit", generator)}
-
-    def _gen_supabase(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_supabase")
-        if err:
-            return err
-        from besser.generators.supabase.supabase_generator import SupabaseGenerator
-        out = self._gen_dir("supabase")
-        generator = SupabaseGenerator(
-            model=self.domain_model, output_dir=out,
-            user_root=args.get("user_root", "User"),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_supabase", generator)}
-
-    def _gen_json_object(self, args: dict) -> dict:
-        if self.object_model is None:
-            return {
-                "error": (
-                    "generate_json_object requires an object model (ObjectDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        from besser.generators.json.json_object_generator import JSONObjectGenerator
-        out = self._gen_dir("json_object")
-        generator = JSONObjectGenerator(model=self.object_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_json_object", generator)}
-
-    def _gen_baf(self, args: dict) -> dict:
-        if self.agent_model is None:
-            return {
-                "error": (
-                    "generate_baf requires an agent model (AgentDiagram) but this "
-                    "project does not include one. Skip this tool and use write_file "
-                    "instead."
-                ),
-            }
-        # Pure templated generation (GenerationMode.FULL without a config emits the
-        # templated agent code); personalization needs a provider key we don't hold
-        # here, so we deliberately skip it. Wrapped so a generator error surfaces as
-        # a tool error rather than aborting the run.
+        The class, folder, model, options and run inputs come from the registry
+        entry. A generator that raises leaves its folder as it was before the
+        call; a missing library is the harness's fault, not the model's.
+        """
+        tool = spec.agent_tool
+        for kind, (attribute, described) in _GENERATOR_MODELS.items():
+            if kind in tool.requires and getattr(self, attribute) is None:
+                return {"error": (
+                    f"{tool.name} requires {described} but this project does not include one. "
+                    "Skip this tool and use write_file / run_command instead."
+                )}
+        model_kind = "domain" if "domain" in tool.requires else next(iter(tool.requires))
+        kwargs = {"model": getattr(self, _GENERATOR_MODELS[model_kind][0]), **self._generator_inputs(tool)}
+        for name, schema in tool.parameters.items():
+            if name in args:
+                kwargs[name] = args[name]
+            elif "default" in schema:
+                kwargs[name] = copy.deepcopy(schema["default"])
         try:
-            from besser.generators.agents.baf_generator import BAFGenerator
-            out = self._gen_dir("baf")
-            generator = BAFGenerator(model=self.agent_model, output_dir=out)
-            generator.generate()
-        except Exception as exc:
-            return {"status": "error", "error": f"BAF generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_baf", generator)}
-
-    def _gen_bpmn(self, args: dict) -> dict:
-        if self.bpmn_model is None:
-            return {
-                "error": (
-                    "generate_bpmn requires a BPMN model (BPMNDiagram) but this "
-                    "project does not include one. Skip this tool and use write_file "
-                    "instead."
-                ),
-            }
-        from besser.generators.bpmn.bpmn_generator import BPMNGenerator
-        out = self._gen_dir("bpmn")
-        generator = BPMNGenerator(model=self.bpmn_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_bpmn", generator)}
-
-    def _gen_pytorch(self, args: dict) -> dict:
-        if self.nn_model is None:
-            return {
-                "error": (
-                    "generate_pytorch requires a neural-network model (NNDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        # torch is an OPTIONAL dependency, not installed in the hosted image —
-        # import lazily and degrade to a clear tool error rather than crashing.
-        try:
-            from besser.generators.nn.pytorch.pytorch_code_generator import PytorchGenerator
-            out = self._gen_dir("pytorch")
-            generator = PytorchGenerator(
-                model=self.nn_model, output_dir=out,
-                generation_type=args.get("generation_type", "subclassing"),
-            )
-            generator.generate()
+            generator_class = spec.load_class()
         except ImportError as exc:
-            return {"status": "error", "error": f"PyTorch is not installed in this environment ({exc})."}
-        except Exception as exc:
-            return {"status": "error", "error": f"PyTorch generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_pytorch", generator)}
-
-    def _gen_tensorflow(self, args: dict) -> dict:
-        if self.nn_model is None:
-            return {
-                "error": (
-                    "generate_tensorflow requires a neural-network model (NNDiagram) "
-                    "but this project does not include one. Skip this tool and use "
-                    "write_file instead."
-                ),
-            }
-        # tensorflow is an OPTIONAL dependency — import lazily and degrade cleanly.
+            return self._missing_library(tool.name, exc)
+        refusal = self._generator_folder_refusal(tool.output_dir)
+        if refusal:
+            logger.warning("%s refused: %s", tool.name, refusal)
+            return {"error": f"{tool.name} refused: {refusal} A generator writes only into a real folder "
+                             "inside the workspace. Remove the link (run_command) and call the tool again."}
+        created = not os.path.isdir(os.path.join(self.workspace, tool.output_dir))
+        out = self._gen_dir(tool.output_dir)
+        kept = {} if created else self._folder_bytes(out)
         try:
-            from besser.generators.nn.tf.tf_code_generator import TFGenerator
-            out = self._gen_dir("tensorflow")
-            generator = TFGenerator(
-                model=self.nn_model, output_dir=out,
-                generation_type=args.get("generation_type", "subclassing"),
-            )
+            generator = generator_class(output_dir=out, **kwargs)
             generator.generate()
-        except ImportError as exc:
-            return {"status": "error", "error": f"TensorFlow is not installed in this environment ({exc})."}
-        except Exception as exc:
-            return {"status": "error", "error": f"TensorFlow generation failed: {exc}"}
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_tensorflow", generator)}
+        except BaseException as exc:
+            self._undo_generation(out, created, kept)
+            if isinstance(exc, ImportError):
+                return self._missing_library(tool.name, exc)
+            raise
+        result = {"status": "ok", "files": self._track_generated_files(out, tool.name, generator)}
+        if tool.name in self._MODIFICATION_GUIDES:
+            result["guide"] = self._MODIFICATION_GUIDES[tool.name]
+        return result
 
-    def _gen_java_classes(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_java_classes")
-        if err:
-            return err
-        from besser.generators.java_classes import JavaGenerator
-        out = self._gen_dir("java")
-        generator = JavaGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_java_classes", generator)}
+    def _generator_folder_refusal(self, name: str) -> str | None:
+        """Why no generator may write into the workspace folder ``name``, or None when it may.
 
-    def _gen_sql(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_sql")
-        if err:
-            return err
-        from besser.generators.sql import SQLGenerator
-        out = self._gen_dir("sql")
-        generator = SQLGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_sql", generator)}
+        A generator class opens its files itself, with plain ``open``, so a link in its way
+        (``run_command`` can plant one) would take its output out of the workspace. Refused
+        before anything is created: a link at the folder or at a folder above it, wherever it
+        points, and a link that resolves outside the workspace anywhere inside the existing
+        folder. A link there that stays inside (as in ``node_modules/.bin``) is left alone and
+        the folder it leads to is checked the same way, so two links cannot do what one may not.
+        The interpreter links of a virtualenv (``.venv/bin/python3``) are let through.
+        A folder that cannot be listed is refused, since a link in it could not be seen.
+        Checked once, before the run: a link swapped in while the generator runs is not seen.
+        """
+        current = self.workspace
+        for part in os.path.normpath(name).split(os.sep):
+            current = os.path.join(current, part)
+            rel = os.path.relpath(current, self.workspace).replace("\\", "/")
+            if is_link(current):
+                return f"{rel} is a symbolic link, not a folder."
+            if os.path.lexists(current) and not os.path.isdir(current):
+                return f"{rel} is not a folder."
+        seen, pending = set(), [current]
+        while pending:
+            folder = pending.pop()
+            if os.path.normcase(folder) in seen:
+                continue
+            seen.add(os.path.normcase(folder))
+            try:
+                entries = os.listdir(folder)
+            except FileNotFoundError:  # not there yet (a first run), or gone since
+                continue
+            except OSError:  # chmod 311: the generator can still write through a link in it
+                rel = os.path.relpath(folder, self.workspace).replace("\\", "/")
+                return f"{rel} cannot be listed (chmod u+rx it), so a link in it cannot be ruled out."
+            for entry in entries:
+                path = os.path.join(folder, entry)
+                if not is_link(path):
+                    if os.path.isdir(path):
+                        pending.append(path)
+                elif self._is_virtualenv_interpreter(path):
+                    continue
+                elif not self._resolves_inside(path):
+                    rel = os.path.relpath(path, self.workspace).replace("\\", "/")
+                    return f"{rel} is a symbolic link that leads outside the workspace."
+                elif os.path.isdir(path):
+                    pending.append(self._safe_path(os.path.relpath(path, self.workspace)))
+        return None
 
-    def _gen_json_schema(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_json_schema")
-        if err:
-            return err
-        from besser.generators.json import JSONSchemaGenerator
-        out = self._gen_dir("jsonschema")
-        generator = JSONSchemaGenerator(
-            model=self.domain_model, output_dir=out,
-            mode=args.get("mode", "regular"),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_json_schema", generator)}
+    @staticmethod
+    def _is_virtualenv_interpreter(link: str) -> bool:
+        """True for ``<venv>/bin/python``, ``python3`` or ``python3.12`` linking to a file: what
+        ``python -m venv`` leaves, and no name a generator writes."""
+        bin_dir = os.path.dirname(link)
+        return (re.fullmatch(r"python[\d.]*", os.path.basename(link)) is not None
+                and os.path.basename(bin_dir) == "bin"
+                and os.path.isfile(os.path.join(os.path.dirname(bin_dir), "pyvenv.cfg"))
+                and not os.path.isdir(link))
 
-    def _gen_rest_api(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_rest_api")
-        if err:
-            return err
-        from besser.generators.rest_api import RESTAPIGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_rest_api"])
-        generator = RESTAPIGenerator(
-            model=self.domain_model, output_dir=out,
-            http_methods=args.get("http_methods", ["GET", "POST", "PUT", "DELETE"]),
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_rest_api", generator)}
+    def _generator_inputs(self, tool) -> dict:
+        """The run values ``tool.inputs`` names, by constructor argument."""
+        inputs = {name: getattr(self, name) for name in tool.inputs}
+        if "agent_model" in inputs:
+            # An agent no screen uses stays out of the web app, as on /generate-output.
+            ships_agent = gui_uses_agent(self.gui_model)
+            if self.agent_model is not None and not ships_agent:
+                logger.warning("%s: agent %s left out, no screen uses it", tool.name, self.agent_model.name)
+            inputs["agent_model"] = self.agent_model if ships_agent else None
+            inputs["agent_config"] = self.agent_config if ships_agent else None
+        return inputs
 
-    def _gen_react(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_react")
-        if err:
-            return err
-        if not self.gui_model:
-            return {"error": "No GUI model available. The React generator requires a GUI model."}
-        from besser.generators.react import ReactGenerator
-        out = self._gen_dir("react")
-        generator = ReactGenerator(model=self.domain_model, gui_model=self.gui_model, output_dir=out,
-                                   app_name=self.app_name)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_react", generator)}
+    @staticmethod
+    def _missing_library(tool_name: str, error: ImportError) -> dict:
+        logger.warning("%s cannot run: %s", tool_name, error)
+        return {"status": "error",
+                "error": f"{tool_name} cannot run here: a library it needs is not installed ({error}).",
+                "cause": HARNESS_CAUSE}
 
-    def _gen_web_app(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_web_app")
-        if err:
-            return err
-        if not self.gui_model:
-            return {"error": "No GUI model available. The WebApp generator requires a GUI model."}
-        from besser.generators.web_app import WebAppGenerator
-        out = self._gen_dir(_APPLICATION_OUTPUT_DIRS["generate_web_app"])
-        # An agent no screen uses stays out of the web app, as on /generate-output.
-        ships_agent = gui_uses_agent(self.gui_model)
-        if self.agent_model is not None and not ships_agent:
-            logger.warning("generate_web_app: agent %s left out, no screen uses it", self.agent_model.name)
-        generator = WebAppGenerator(
-            model=self.domain_model, gui_model=self.gui_model, output_dir=out,
-            agent_model=self.agent_model if ships_agent else None,
-            agent_config=self.agent_config if ships_agent else None,
-            app_name=self.app_name,
-        )
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_web_app", generator)}
+    def _folder_bytes(self, directory: str) -> dict[str, bytes]:
+        """Each file's bytes in a generator folder that already exists, by workspace path.
+        A link or special file is left out: it cannot be read plainly, so it is not restored."""
+        kept = {}
+        for rel in self._pre_generation[os.path.normpath(directory)]:
+            try:
+                with open_plain(os.path.join(self.workspace, rel), "rb", root=self.workspace) as handle:
+                    kept[rel] = handle.read()
+            except OSError:
+                continue
+        return kept
 
-    def _gen_rdf(self, args: dict) -> dict:
-        err = self._require_domain_model("generate_rdf")
-        if err:
-            return err
-        from besser.generators.rdf import RDFGenerator
-        out = self._gen_dir("rdf")
-        generator = RDFGenerator(model=self.domain_model, output_dir=out)
-        generator.generate()
-        return {"status": "ok", "files": self._track_generated_files(out, "generate_rdf", generator)}
+    def _undo_generation(self, directory: str, created: bool, kept: dict[str, bytes]) -> None:
+        """Put a generator folder back as it was before a call that raised: a folder the
+        call created goes, a file it created goes, a file it changed or deleted comes back.
+        Nothing it wrote stays outside ``_generator_files``."""
+        key = os.path.normpath(directory)
+        before = self._pre_generation.pop(key, {})
+        self._generation_started.pop(key, None)
+        if created:
+            shutil.rmtree(directory, ignore_errors=True)
+            return
+        after = self._file_stamps(directory)
+        for rel in set(before) | set(after):
+            path = os.path.join(self.workspace, rel)
+            # Best effort, file by file: a failed step (a full disk) must not hide the
+            # generator's own error or leave the other files as the generator left them.
+            try:
+                if rel not in before:
+                    remove_plain(path, root=self.workspace)
+                    parent = os.path.dirname(path)
+                    while os.path.normpath(parent) != key and not os.listdir(parent):
+                        os.rmdir(parent)
+                        parent = os.path.dirname(parent)
+                elif rel in kept and after.get(rel) != before[rel]:
+                    makedirs_plain(os.path.dirname(path), root=self.workspace)
+                    write_atomic_plain_bytes(path, kept[rel], root=self.workspace)
+            except OSError:
+                logger.warning("Could not put back %s after a failed generator call", rel, exc_info=True)
+        logger.warning("A generator failed in %s; the folder was put back as it was",
+                       os.path.relpath(directory, self.workspace))
 
     # ------------------------------------------------------------------
     # File tools
@@ -2612,14 +2617,47 @@ class ToolExecutor:
     def _list_files(self, args: dict) -> dict:
         """One ``path size`` line per file, at most ``_LIST_FILES_MAX`` of them.
 
-        Past the cap, source files are kept first and the rest are counted
-        per directory, so the model knows what exists without paying for it.
+        Supports optional ``path`` (relative subdirectory inside workspace) and
+        ``glob`` (fnmatch pattern). Past the cap, source files are kept first
+        and the rest are counted per directory.
         """
         from besser.spec_driven_agent.agent.prompt_builder import _SYMBOL_PATTERNS
 
+        sub_path = (args.get("path") or "").strip()
+        glob_pattern = (args.get("glob") or "").strip()
+        if sub_path and sub_path != ".":
+            if _is_run_record(sub_path):
+                return {"error": f"Cannot access internal run record: {sub_path}"}
+            try:
+                target_dir = self._safe_path(sub_path)
+            except ValueError as exc:
+                return {"error": str(exc)}
+            if not os.path.exists(target_dir):
+                return {"error": f"Directory not found: {sub_path}"}
+            if not os.path.isdir(target_dir):
+                return {"error": f"Not a directory: {sub_path}"}
+        else:
+            target_dir = self.workspace
+
         virtualenvs: list[str] = []
-        files = [f for f in self._list_dir(self.workspace, virtualenvs)
+        files = [f for f in self._list_dir(target_dir, virtualenvs)
                  if not f["path"].startswith(".besser_")]
+        if glob_pattern:
+            norm_glob = glob_pattern.replace("\\", "/")
+            has_sep = "/" in norm_glob
+            filtered = []
+            for f in files:
+                rel_to_scope = (
+                    os.path.relpath(os.path.join(self.workspace, f["path"]), target_dir).replace("\\", "/")
+                    if target_dir != self.workspace else f["path"]
+                )
+                target_name = rel_to_scope if has_sep else posixpath.basename(rel_to_scope)
+                matched = fnmatch.fnmatch(target_name, norm_glob) or (
+                    has_sep and norm_glob.startswith("**/") and fnmatch.fnmatch(rel_to_scope, norm_glob[3:])
+                )
+                if matched:
+                    filtered.append(f)
+            files = filtered
         shown = files
         if len(files) > _LIST_FILES_MAX:
             ranked = sorted(files, key=lambda f: (
@@ -2689,32 +2727,31 @@ class ToolExecutor:
                          if view[:2] == (key, digest) and view[2] == 1 and view[3] >= last), None)
 
     def _read_file_once(self, args: dict) -> dict:
-        """read_file, except for an identical re-read of unchanged content.
+        """read_file, except for a re-read of lines an earlier result still shows.
 
-        Same path, offset and limit, same content, and the earlier result
-        still in the conversation (until forget_shown_results): a short stub
-        instead of the text again. A recorded edit loop re-read one unchanged
-        3,167-token file 16 times. The same request right after a stub gets
-        the full text: the model insisted.
+        An earlier read still in the conversation (until forget_shown_results)
+        of the same content whose lines cover the requested ones, whatever its
+        offset and limit: a short stub naming that read instead of the text
+        again. A recorded edit loop re-read one unchanged 3,167-token file 16
+        times. The same request as the read call just before, when that call
+        got a stub, gets the full text: the model insisted.
         """
         key = (self._rel_key(args["path"]), args.get("offset") or 0, args.get("limit"))
-        shown = self._shown_reads.get(key)
+        insisted, self._last_stubbed_read = key == self._last_stubbed_read, None
         # A frozen path is not editable, so the stub's read_id would be no use.
-        if (shown and key not in self._stubbed_reads and shown[1] in self._read_views
-                and not self._frozen(key[0])
-                and shown[0] == self._named_file_digest(args["path"])):
-            self._stubbed_reads.add(key)
-            _, read_id, start, end = shown
+        covering = None if insisted or self._frozen(key[0]) else self._covering_read(key)
+        if covering:
+            self._last_stubbed_read = key
+            read_id, start, end, wanted = covering
             return {
                 "unchanged": True, "read_id": read_id, "start_line": start, "end_line": end,
                 "note": (
-                    f"{key[0]} lines {start}-{end} are unchanged since read_id {read_id}, whose "
-                    "result is still in this conversation; that read_id is still valid for "
-                    "replace_file_lines. Re-reading is not needed. To get the text again "
-                    "anyway, repeat this exact call."
+                    f"{key[0]} lines {wanted[0]}-{wanted[1]} are unchanged since read_id {read_id} "
+                    f"(lines {start}-{end}), whose result is still in this conversation; that read_id "
+                    "is still valid for replace_file_lines. Re-reading is not needed. To get the text "
+                    "again anyway, repeat this exact call next."
                 ),
             }
-        self._stubbed_reads.discard(key)
         result = self._read_file(args)
         view = self._read_views.get(result.get("read_id"))
         if view is not None:
@@ -2724,6 +2761,31 @@ class ToolExecutor:
                 if len(self._shown_reads) > _SHOWN_READS_MAX:
                     del self._shown_reads[next(iter(self._shown_reads))]
         return result
+
+    def _covering_read(self, key: tuple) -> tuple[str, int, int, tuple[int, int]] | None:
+        """(read_id, start, end, requested lines) of a shown read of the file's current
+        content whose lines cover what ``key`` (path, offset, limit) asks for; else None."""
+        rel, offset, limit = key
+        if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 1)):
+            return None  # read_file reports the bad argument
+        with self._bookkeeping_lock:
+            if not any(path == rel for path, _, _ in self._shown_reads):
+                return None
+        try:
+            with open_plain(self._safe_path(rel), "r", root=self.workspace, encoding="utf-8") as handle:
+                content = handle.read()
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+        total = len(content.split("\n"))
+        start, end = min(offset, total) + 1, total if limit is None else min(offset + limit, total)
+        if start > end:
+            return None
+        digest = self._content_digest(content)
+        with self._bookkeeping_lock:
+            shown = [value for (path, _, _), value in self._shown_reads.items() if path == rel]
+            live = set(self._read_views)
+        return next(((read_id, first, last, (start, end)) for seen, read_id, first, last in reversed(shown)
+                     if seen == digest and read_id in live and first <= start and end <= last), None)
 
     def _read_file(self, args: dict) -> dict:
         """
@@ -2766,12 +2828,15 @@ class ToolExecutor:
         )
 
         # Only complete, actually displayed lines are eligible for a range
-        # edit. Never authorize the unseen tail of a truncated read.
-        truncated = len(selected) > MAX_FILE_READ
+        # edit. Never authorize the unseen tail of a truncated read. On a known
+        # served window the cap is also what the conversation has room for.
+        cap = MAX_FILE_READ if self.result_chars_cap is None else min(MAX_FILE_READ, self.result_chars_cap)
+        requested_chars = len(selected)
+        truncated = requested_chars > cap
         clipped = False
         if truncated:
-            # A break AT the cap keeps a line of exactly MAX_FILE_READ, as _unreadable_line does.
-            boundary = selected.rfind("\n", 0, MAX_FILE_READ + 1)
+            # A break AT the cap keeps a line of exactly the cap, as _unreadable_line does.
+            boundary = selected.rfind("\n", 0, cap + 1)
             if boundary >= 0:
                 selected = selected[:boundary]
                 end = start + selected.count("\n") + 1
@@ -2779,7 +2844,7 @@ class ToolExecutor:
                 # The first line alone exceeds the cap. Show it clipped and move
                 # past it, or every read names this same offset again.
                 clipped = True
-                selected = (selected[:MAX_FILE_READ]
+                selected = (selected[:cap]
                             + f" ... [line {start + 1} clipped: {len(lines[start])} chars]")
                 end = start + 1
 
@@ -2795,7 +2860,11 @@ class ToolExecutor:
                               "whole; change it with modify_file, not a range edit or a rewrite.")
         elif truncated:
             result["truncated"] = True
-            result["content"] += "\n... [truncated; read the next range to continue]"
+            result["content"] += (
+                f"\n... [truncated: showing lines {start + 1}-{end} of {total_lines:,}, {len(selected):,} of "
+                f"{requested_chars:,} characters"
+                + (" (what the model's context window has room for now)" if cap < MAX_FILE_READ else "")
+                + f"; read_file with offset={end} continues]")
             result["hint"] = f"Read continues at offset={end}; unseen lines cannot be edited with this read_id."
         known = args["path"].replace("\\", "/").strip()
         self._known_paths.add(known)
@@ -3038,8 +3107,7 @@ class ToolExecutor:
                     "rejection_kind": "breaks_import",
                     "would_write": "PROPOSED ONLY - NOT APPLIED:\n" + _changed_region(before, after)}
         after, auto_imports = self._repair_imports(args["path"], after)
-        with open_plain_write(path, "w", root=self.workspace, encoding="utf-8", newline="\n") as target:
-            target.write(after)
+        _commit_source(path, after, self.workspace)
         self._note_task_write(args["path"])
         result = {"status": "modified", "path": args["path"], "replacements": 1,
                   "matched_by": "read_bound_range", "snippet": _changed_region(before, after)}
@@ -3170,8 +3238,7 @@ class ToolExecutor:
         repaired, auto_imports = self._repair_imports(rel_path, args["content"])
         args = {**args, "content": repaired}
         makedirs_plain(os.path.dirname(path), root=self.workspace)
-        with open_plain_write(path, "w", root=self.workspace, encoding="utf-8") as f:
-            f.write(args["content"])
+        _commit_source(path, args["content"], self.workspace)
         if before is None:
             self._created_files.add(rel_path)
         if before != args["content"]:
@@ -3289,18 +3356,425 @@ class ToolExecutor:
             self._repeat_hits.pop(key_path, None)
             self._repeat_reports.pop(key_path, None)
 
+    def _build_modify_miss_error(
+        self,
+        *,
+        args_path: str,
+        rel_path: str,
+        path: str,
+        content: str,
+        old_text: str,
+        completed: tuple[tuple[int, int], ...],
+        indent_shifted: bool,
+        misses: int,
+        resent: bool,
+        hunk_prefix: str = "",
+    ) -> dict:
+        """Build structured miss recovery (located_range / did_you_mean / replay / elision)."""
+        hint = find_similar_lines(old_text, content)
+        span = locate_anchored_span(content, old_text)
+        unread = (
+            f"You have not read {args_path} this run, so old_text cannot be a "
+            "copy of it: call read_file (offset/limit for a region) and quote from "
+            "that. "
+            if rel_path.strip() not in self._known_paths else ""
+        )
+        elision = find_elision(old_text)
+        retained_anchor = any(
+            locate_chunk(content[lo:hi], old_text)
+            for lo, hi in completed
+        )
+        if elision:
+            line_no, line = elision
+            err: dict = {
+                "error": hunk_prefix + (
+                    f"old_text abbreviates the file at line {line_no}: "
+                    f"{line.strip()!r}. old_text must be the exact literal text, "
+                    "never a shortened quote - call read_file on that region and "
+                    "copy the full lines verbatim."
+                ),
+            }
+        elif retained_anchor:
+            err = {
+                "status": "possible_replay",
+                "replacements": 0,
+                "error": hunk_prefix + (
+                    f"Refused possible duplicate insertion in {args_path}: "
+                    "the matching anchor is already inside replacement-shaped content. "
+                    "No successful-edit receipt proves this request was applied. "
+                    "The file was not changed; do not mark the task done on this basis. "
+                    "Read the region and use a distinct surrounding anchor for a different change."
+                ),
+            }
+        elif resent:
+            err = {
+                "error": hunk_prefix + (
+                    f"This exact old_text was already rejected on {args_path} and "
+                    "the file still does not contain it, so resending it cannot "
+                    "succeed. Do not send it again. " + _ANCHOR_ADVICE
+                ),
+            }
+        elif indent_shifted and (raw := content.find(old_text)) >= 0:
+            quoted = len(old_text) - len(old_text.lstrip(" \t"))
+            in_file = raw - (content.rfind("\n", 0, raw) + 1) + quoted
+            err = {
+                "error": hunk_prefix + (
+                    f"old_text's first line is indented differently from "
+                    f"{args_path}: the file's line has {in_file} leading "
+                    f"spaces, the quote has {quoted}. Copy the line's "
+                    "indentation exactly from read_file output."
+                ),
+            }
+        elif not hint and not span:
+            err = {
+                "error": hunk_prefix + (
+                    unread + f"old_text not found in {args_path}, and no region "
+                    "of the current source closely resembles it. The file was not changed. "
+                    "Read the target region and quote existing lines verbatim, "
+                    "not a proposed edit that was refused. "
+                    + _missing_definition(old_text, content) + _ANCHOR_ADVICE
+                ),
+            }
+        else:
+            err = {
+                "error": hunk_prefix + (
+                    unread + f"old_text not found in {args_path}. "
+                    f"File has {content.count(chr(10))+1} lines, {len(content)} chars. "
+                    f"Make sure old_text matches exactly including whitespace/indentation."
+                ),
+            }
+
+        escaped = describe_escape_mismatch(content, old_text)
+        if escaped:
+            err["error"] = escaped + " " + err["error"]
+
+        if span and err.get("status") != "possible_replay":
+            located = self._located_range(
+                args_path, path, content, span[0], span[1],
+                "Your old_text brackets exactly these lines.",
+            )
+            if located:
+                err["located_range"] = located
+        if hint and "located_range" not in err:
+            err["did_you_mean"] = (
+                "Closest lines actually in the file - copy old_text verbatim "
+                "from here:" + chr(10) + hint
+            )
+        if misses > self._MAX_MODIFY_MISSES:
+            err["error"] = (
+                f"modify_file has missed {misses} times in a row on {args_path}. "
+                + err["error"]
+            )
+        return err
+
+    def _validate_and_commit_modify(
+        self,
+        *,
+        args_path: str,
+        rel_path: str,
+        path: str,
+        content: str,
+        new_content: str,
+        receipt_key: Any,
+        rej_old: str,
+        rej_new: str,
+        matched_by: str,
+        replacements: int,
+        rewrites_whole: bool,
+        hunks_applied: int | None = None,
+    ) -> dict:
+        """Run final guards (no-op, rewrite-loss, syntax, import probe), repair imports, and commit once."""
+        if new_content == content:
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, rej_new)
+            return {
+                "status": "no_change", "replacements": 0,
+                "error": "This edit makes no change after normalization. Do not resend it; "
+                         "this is not evidence of completion. Read the current region for a different change.",
+            }
+
+        if rewrites_whole:
+            refusal = self._rewrite_refusal(rel_path, path, content, new_content)
+            if refusal:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, rej_new)
+                return refusal
+
+        broke = _new_syntax_error(rel_path, content, new_content)
+        if broke:
+            msg, line_no = broke
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, rej_new)
+            return {
+                "error": (
+                    f"Refused: this edit would make {args_path} unparseable "
+                    f"({msg} at line {line_no}) and the file was left unchanged. "
+                    "Check the indentation of new_text against the surrounding code "
+                    "and that every block you open is closed."
+                ),
+                "rejection_kind": "syntax_error",
+                "syntax_line": line_no,
+                "would_write": "PROPOSED ONLY - NOT APPLIED; these are not current file contents:\n"
+                + _changed_region(content, new_content),
+                "current_source": "CURRENT ON-DISK CONTENT - unchanged by this refused edit:\n"
+                + _changed_region(new_content, content),
+            }
+
+        unimportable = _breaks_module_import(path, content, new_content, self.workspace)
+        if unimportable:
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, rej_new)
+            return {
+                "error": (
+                    f"Refused: this edit leaves {args_path} parseable but no longer "
+                    f"importable ({unimportable}). Every router star-imports it, so this "
+                    "would take the whole application down. The file was left unchanged. "
+                    + _IMPORT_BREAK_ADVICE
+                ),
+                "rejection_kind": "breaks_import",
+                "would_write": "PROPOSED ONLY - NOT APPLIED:\n"
+                + _changed_region(content, new_content),
+            }
+
+        new_content, auto_imports = self._repair_imports(rel_path, new_content)
+        _commit_source(path, new_content, self.workspace)
+        digest = self._content_digest(new_content)
+        self._edit_receipts[receipt_key] = digest
+        self._note_task_write(args_path)
+        self._failed_modifies.pop(rel_path, None)
+        self._last_missed_old_text.pop(rel_path, None)
+        self._clear_rejections(rel_path)
+        self._known_paths.add(rel_path.strip())
+        result: dict[str, Any] = {
+            "status": "modified",
+            "path": args_path,
+            "replacements": replacements,
+        }
+        if hunks_applied is not None:
+            result["hunks_applied"] = hunks_applied
+        result["snippet"] = _changed_region(content, new_content)
+        if matched_by != "exact":
+            result["matched_by"] = matched_by
+        if auto_imports:
+            result["auto_imports"] = auto_imports
+        self._append_write_feedback(result, rel_path, new_content)
+        return result
+
+    def _modify_file_batch(
+        self,
+        args: dict,
+        *,
+        path: str,
+        rel_path: str,
+        replace_all: bool,
+    ) -> dict:
+        """Apply an ordered list of ``{old_text, new_text}`` hunks atomically."""
+        raw_edits = args.get("edits")
+        if not isinstance(raw_edits, list) or not raw_edits:
+            return {
+                "error": "edits must be a non-empty list of {old_text, new_text} objects.",
+            }
+        normalized_hunks: list[tuple[str, str]] = []
+        for idx, item in enumerate(raw_edits, 1):
+            if not isinstance(item, dict):
+                return {
+                    "error": (
+                        f"modify_file was not run: edits hunk {idx} must be an object "
+                        f"with 'old_text' and 'new_text', got {_json_type(item)}."
+                    ),
+                    "failed_hunk": idx,
+                }
+            old_raw = item.get("old_text")
+            new_raw = item.get("new_text")
+            if not isinstance(old_raw, str) or not isinstance(new_raw, str):
+                return {
+                    "error": (
+                        f"modify_file was not run: edits hunk {idx} must have string "
+                        "'old_text' and 'new_text'."
+                    ),
+                    "failed_hunk": idx,
+                }
+            normalized_hunks.append((
+                old_raw.replace("\r\n", "\n"),
+                new_raw.replace("\r\n", "\n"),
+            ))
+
+        batch_sig = tuple(normalized_hunks)
+        rej_old = repr(batch_sig)
+        frozen = self._frozen(rel_path)
+        if frozen:
+            self._note_rejection(rel_path, rej_old, "")
+            return frozen
+
+        with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
+            content = f.read()
+
+        receipt_key = (os.path.normcase(path), batch_sig, replace_all)
+        if self._edit_receipts.get(receipt_key) == self._content_digest(content):
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, rej_old, "")
+            return {
+                "status": "already_applied", "replacements": 0,
+                "error": (
+                    f"This exact edit batch was already applied to {args['path']} and "
+                    "the file still matches its recorded post-edit state. Do not resend it. "
+                    "This confirms the edit only, not completion of the requirement."
+                ),
+            }
+
+        if (
+            self.consecutive_modify_misses(rel_path) >= self._MAX_MODIFY_MISSES
+            and self._rejected_edits.get((rel_path.strip(), rej_old, ""), 0) > 0
+        ):
+            self._note_rejection(rel_path, rej_old, "")
+            return {
+                "error": (
+                    f"modify_file has missed {self._MAX_MODIFY_MISSES} times in a row on "
+                    f"{args['path']} and this exact call was already rejected, so it is "
+                    "refused. Do not send it again."
+                ),
+            }
+
+        buf = content
+        total_replacements = 0
+        matched_modes: list[str] = []
+        replaced_non_blank = 0
+        has_non_blank_new = False
+        total_hunks = len(normalized_hunks)
+
+        for hunk_idx, (old_text, new_text) in enumerate(normalized_hunks, 1):
+            hunk_prefix = f"Hunk {hunk_idx} of {total_hunks} failed in {args['path']} (no edits were applied): "
+            if not old_text.strip():
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + "old_text is empty or whitespace only.",
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            if old_text == new_text:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + "old_text and new_text are identical.",
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            new_elision = find_elision(new_text)
+            if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+                line_no, line = new_elision
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + (
+                        f"new_text abbreviates the code at line {line_no}: {line.strip()!r}. "
+                        "Write out every line in full."
+                    ),
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            stray = stray_gutter_line(new_text, buf, old_text)
+            if stray:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                refusal = _gutter_refusal("new_text", stray)
+                refusal["error"] = hunk_prefix + refusal["error"]
+                refusal["failed_hunk"] = hunk_idx
+                refusal["total_hunks"] = total_hunks
+                return refusal
+
+            outcome = apply_edit(buf, old_text, new_text, replace_all=replace_all)
+            if outcome.ambiguous_exact_locations:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + (
+                        f"old_text occurs {len(outcome.ambiguous_exact_locations)} times and is "
+                        "ambiguous. Include surrounding lines so it matches one place."
+                    ),
+                    "occurrences": list(outcome.ambiguous_exact_locations),
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            if outcome.ambiguous_flexible:
+                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+                self._note_rejection(rel_path, rej_old, "")
+                return {
+                    "error": hunk_prefix + (
+                        "old_text is ambiguous after whitespace normalization. "
+                        "Include surrounding lines to identify one location."
+                    ),
+                    "failed_hunk": hunk_idx,
+                    "total_hunks": total_hunks,
+                }
+            if outcome.content is None:
+                misses = self._failed_modifies.get(rel_path, 0) + 1
+                self._failed_modifies[rel_path] = misses
+                self._note_rejection(rel_path, rej_old, "")
+                resent = self._last_missed_old_text.get(rel_path) == outcome.matched_old_text
+                self._last_missed_old_text[rel_path] = outcome.matched_old_text
+                # Compute recovery hints against the untouched on-disk content so any
+                # issued read_id matches what is actually on disk. When prior hunks
+                # mutated buf, recompute completed_spans/indent_shifted against content
+                # so offsets never misalign with the untouched file.
+                disk_completed = (
+                    outcome.completed_spans if buf == content
+                    else anchored_occurrences(content, new_text)
+                )
+                disk_indent_shifted = outcome.indent_shifted if buf == content else (
+                    outcome.matched_old_text in content
+                    and not anchored_occurrences(content, outcome.matched_old_text)
+                )
+                err = self._build_modify_miss_error(
+                    args_path=args["path"],
+                    rel_path=rel_path,
+                    path=path,
+                    content=content,
+                    old_text=outcome.matched_old_text,
+                    completed=disk_completed,
+                    indent_shifted=disk_indent_shifted,
+                    misses=misses,
+                    resent=resent,
+                    hunk_prefix=hunk_prefix,
+                )
+                err["failed_hunk"] = hunk_idx
+                err["total_hunks"] = total_hunks
+                return err
+
+            buf = outcome.content
+            total_replacements += outcome.replacements
+            matched_modes.append(outcome.matched_by)
+            replaced_non_blank += _non_blank_lines(outcome.matched_old_text) * outcome.replacements
+            has_non_blank_new |= bool(new_text.strip())
+
+        batch_matched_by = (
+            "flexible" if "flexible" in matched_modes
+            else "typographic" if "typographic" in matched_modes
+            else "exact"
+        )
+        rewrites_whole = has_non_blank_new and (
+            replaced_non_blank >= _REWRITE_SPAN_SHARE * _non_blank_lines(content)
+        )
+        return self._validate_and_commit_modify(
+            args_path=args["path"],
+            rel_path=rel_path,
+            path=path,
+            content=content,
+            new_content=buf,
+            receipt_key=receipt_key,
+            rej_old=rej_old,
+            rej_new="",
+            matched_by=batch_matched_by,
+            replacements=total_replacements,
+            rewrites_whole=rewrites_whole,
+            hunks_applied=total_hunks,
+        )
+
     def _modify_file(self, args: dict) -> dict:
         """Targeted search-and-replace, with a flexible apply ladder.
 
-        Match tiers, most literal first (never similarity-scored): exact,
-        line-anchored -> typographic normalization -> ``edit_apply`` (uniform-
-        indent correction, spurious leading blank line, blank-run count,
-        line-number prefix). On a miss the error carries a "did you mean"
-        window of the closest real lines so the retry can copy them verbatim.
-        An edit that would turn a parseable Python file into an unparseable
-        one is refused and the file left untouched. Every rejection is
-        fingerprinted; a repeat of a rejected call after three misses is
-        refused outright and only a successful edit on the path clears that.
+        Supports either single-hunk ``(old_text, new_text)`` or atomic batched
+        ``edits=[{old_text, new_text}, ...]``.
         """
         path = self._safe_path(args["path"])
         if not os.path.isfile(path):
@@ -3308,6 +3782,31 @@ class ToolExecutor:
         rel_path = args["path"].replace("\\", "/")
         # This call is the path's latest; it reports again only if it repeats.
         self._repeat_reports.pop(rel_path.strip(), None)
+        replace_all = args.get("replace_all") is True
+
+        has_edits = args.get("edits") is not None
+        has_single = args.get("old_text") is not None or args.get("new_text") is not None
+        if has_edits and has_single:
+            return {
+                "error": (
+                    "modify_file was not run: ambiguous arguments. "
+                    "Pass either 'edits' or 'old_text'/'new_text', not both."
+                ),
+            }
+
+        if has_edits:
+            return self._modify_file_batch(
+                args, path=path, rel_path=rel_path, replace_all=replace_all,
+            )
+
+        if "old_text" not in args or "new_text" not in args:
+            return {
+                "error": (
+                    "missing required argument: modify_file requires either 'edits' "
+                    "(non-empty list of {old_text, new_text}) or both 'old_text' and 'new_text'."
+                ),
+            }
+
         # read() normalizes file newlines; normalize quoted text identically.
         old_text = args["old_text"].replace("\r\n", "\n")
         new_text = args["new_text"].replace("\r\n", "\n")
@@ -3317,7 +3816,6 @@ class ToolExecutor:
             return frozen
         with open_plain(path, "r", root=self.workspace, encoding="utf-8") as f:
             content = f.read()
-        replace_all = args.get("replace_all") is True
         receipt_key = (os.path.normcase(path), old_text, new_text, replace_all)
         if not old_text.strip():
             return {
@@ -3342,11 +3840,6 @@ class ToolExecutor:
             if hint:
                 result["did_you_mean"] = "Current file lines for a different edit:\n" + hint
             return result
-        # Sticky stop. After three misses a call the executor has ALREADY
-        # rejected is refused without running the ladder, and only a
-        # successful edit on this path clears it (a refusal must never reset
-        # its own counter).
-        # A NEW anchor still goes to the ladder below.
         if (
             self.consecutive_modify_misses(rel_path) >= self._MAX_MODIFY_MISSES
             and self._rejected_edits.get((rel_path.strip(), old_text, new_text), 0) > 0
@@ -3360,12 +3853,9 @@ class ToolExecutor:
                 ),
             }
         if old_text == new_text:
-            # A no-op is a rejection like any other and must reach the counters.
             self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
             seen = self._note_rejection(rel_path, old_text, new_text)
             where = ""
-            # locate_chunk, not `in`: the ladder re-indents new_text on a
-            # tier-2 apply, and a byte-exact check then misses its own output.
             line_no = locate_chunk(content, new_text) if new_text.strip() else None
             if line_no:
                 where = (
@@ -3388,12 +3878,6 @@ class ToolExecutor:
                     "new_text = the changed lines."
                 ),
             }
-        # Refuse to write an abbreviation (e.g. `contact_id:...`) into the
-        # file. Gemini CLI rejects this pre-flight for the same reason; the
-        # carve-out is theirs too -- a placeholder already present in old_text
-        # is being preserved, not introduced.
-        # Compare the lines rather than mere presence, so one ellipsis in
-        # old_text does not license new ones.
         new_elision = find_elision(new_text)
         if new_elision and new_elision[1].strip() not in elided_lines(old_text):
             line_no, line = new_elision
@@ -3412,270 +3896,61 @@ class ToolExecutor:
             self._note_rejection(rel_path, old_text, new_text)
             return _gutter_refusal("new_text", stray)
 
-        matched_by = "exact"
-        if old_text not in content:
-            # Typographic fallback: match with smart quotes/dashes/nbsp
-            # normalized on both sides, then substitute the original span
-            # so the file's own characters are what gets replaced.
-            norm_content = content.translate(_TYPOGRAPHIC_TRANSLATION)
-            norm_old = old_text.translate(_TYPOGRAPHIC_TRANSLATION)
-            idx = norm_content.find(norm_old)
-            if idx >= 0:
-                old_text = content[idx:idx + len(old_text)]
-                matched_by = "typographic"
-
-        # Only line-anchored hits (or hits after real text: a partial-line
-        # edit) count as exact. A hit inside a line's indentation is the quote
-        # under-indented - see _anchored_occurrences.
-        # Insertion edits retain their anchor inside new_text; reapplying them
-        # must not report success and grow the file forever.
-        # Exclude only anchors INSIDE completed replacement regions, not other
-        # sites that still need this edit. This guards against duplication after
-        # resume, but existing content alone must NEVER claim a successful edit.
-        completed = replacement_spans(content, new_text)
-        starts = [
-            i for i in _anchored_occurrences(content, old_text)
-            if not any(lo <= i and i + len(old_text) <= hi for lo, hi in completed)
-        ]
-        indent_shifted = not starts and old_text in content
-        occurrences = len(starts)
-        if occurrences:
-            # A short anchor appearing more than once is genuinely ambiguous:
-            # silently editing "the first one" can edit the wrong place. Refuse
-            # and ask for context instead.
-            if occurrences > 1 and not replace_all:
-                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-                self._note_rejection(rel_path, old_text, new_text)
-                return {
-                    "error": (
-                        f"old_text occurs {occurrences} times in {args['path']} and is "
-                        "ambiguous. Include surrounding lines so it matches exactly "
-                        "one place, or set replace_all=true only when every occurrence "
-                        "must change."
-                    ),
-                    # Generated routers are N identical stubs; naming the enclosing
-                    # def lets the retry pin one without guessing.
-                    "occurrences": _occurrence_locations(content, old_text),
-                }
-            new_content = content
-            for i in (reversed(starts) if replace_all else starts[:1]):
-                new_content = new_content[:i] + new_text + new_content[i + len(old_text):]
-        else:
-            try:
-                new_content = replace_most_similar_chunk(
-                    content, old_text, new_text, completed, require_unique=True,
-                )
-            except AmbiguousEdit:
-                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-                self._note_rejection(rel_path, old_text, new_text)
-                return {"error": "old_text is ambiguous after whitespace normalization. "
-                                 "Include surrounding lines to identify one location. "
-                                 "replace_all requires exact quoted occurrences."}
-            matched_by = "flexible"
-
-        if new_content is None:
+        outcome = apply_edit(content, old_text, new_text, replace_all=replace_all)
+        if outcome.ambiguous_exact_locations:
+            occurrences = len(outcome.ambiguous_exact_locations)
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, old_text, new_text)
+            return {
+                "error": (
+                    f"old_text occurs {occurrences} times in {args['path']} and is "
+                    "ambiguous. Include surrounding lines so it matches exactly "
+                    "one place, or set replace_all=true only when every occurrence "
+                    "must change."
+                ),
+                "occurrences": list(outcome.ambiguous_exact_locations),
+            }
+        if outcome.ambiguous_flexible:
+            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
+            self._note_rejection(rel_path, old_text, new_text)
+            return {"error": "old_text is ambiguous after whitespace normalization. "
+                             "Include surrounding lines to identify one location. "
+                             "replace_all requires exact quoted occurrences."}
+        if outcome.content is None:
             misses = self._failed_modifies.get(rel_path, 0) + 1
             self._failed_modifies[rel_path] = misses
-            self._note_rejection(rel_path, old_text, new_text)
-            resent = self._last_missed_old_text.get(rel_path) == old_text
-            self._last_missed_old_text[rel_path] = old_text
-            hint = find_similar_lines(old_text, content)
-            # The lines old_text brackets, if it brackets exactly one region.
-            # A LOCATOR: nothing is applied, the model still authors new_text.
-            span = locate_anchored_span(content, old_text)
-            unread = (
-                f"You have not read {args['path']} this run, so old_text cannot be a "
-                "copy of it: call read_file (offset/limit for a region) and quote from "
-                "that. "
-                if rel_path.strip() not in self._known_paths else ""
+            self._note_rejection(rel_path, outcome.matched_old_text, new_text)
+            resent = self._last_missed_old_text.get(rel_path) == outcome.matched_old_text
+            self._last_missed_old_text[rel_path] = outcome.matched_old_text
+            return self._build_modify_miss_error(
+                args_path=args["path"],
+                rel_path=rel_path,
+                path=path,
+                content=content,
+                old_text=outcome.matched_old_text,
+                completed=outcome.completed_spans,
+                indent_shifted=outcome.indent_shifted,
+                misses=misses,
+                resent=resent,
             )
-            # An elided quote can never match, and "check your whitespace" sends
-            # the model to re-read and re-elide in a loop. Name the real cause
-            # first.
-            elision = find_elision(old_text)
-            # A retained anchor inside matching replacement content warrants a
-            # safe refusal, not a success claim. Multi-line incidental matches
-            # are no stronger evidence than a single `pass` or `return True`.
-            retained_anchor = any(
-                locate_chunk(content[lo:hi], old_text)
-                for lo, hi in completed
-            )
-            if elision:
-                line_no, line = elision
-                err: dict = {
-                    "error": (
-                        f"old_text abbreviates the file at line {line_no}: "
-                        f"{line.strip()!r}. old_text must be the exact literal text, "
-                        "never a shortened quote - call read_file on that region and "
-                        "copy the full lines verbatim."
-                    ),
-                }
-            elif retained_anchor:
-                err = {
-                    "status": "possible_replay",
-                    "replacements": 0,
-                    "error": (
-                        f"Refused possible duplicate insertion in {args['path']}: "
-                        "the matching anchor is already inside replacement-shaped content. "
-                        "No successful-edit receipt proves this request was applied. "
-                        "The file was not changed; do not mark the task done on this basis. "
-                        "Read the region and use a distinct surrounding anchor for a different change."
-                    ),
-                }
-            elif resent:
-                err = {
-                    "error": (
-                        f"This exact old_text was already rejected on {args['path']} and "
-                        "the file still does not contain it, so resending it cannot "
-                        "succeed. Do not send it again. " + _ANCHOR_ADVICE
-                    ),
-                }
-            elif indent_shifted:
-                raw = content.find(old_text)
-                quoted = len(old_text) - len(old_text.lstrip(" \t"))
-                in_file = raw - (content.rfind("\n", 0, raw) + 1) + quoted
-                err = {
-                    "error": (
-                        f"old_text's first line is indented differently from "
-                        f"{args['path']}: the file's line has {in_file} leading "
-                        f"spaces, the quote has {quoted}. Copy the line's "
-                        "indentation exactly from read_file output."
-                    ),
-                }
-            elif not hint and not span:
-                # No close match, including when the model quotes a rejected
-                # draft as though it was applied. Re-read CURRENT code rather
-                # than claiming that re-reading cannot help and then asking
-                # for exactly that in the recovery advice below.
-                err = {
-                    "error": (
-                        unread + f"old_text not found in {args['path']}, and no region "
-                        "of the current source closely resembles it. The file was not changed. "
-                        "Read the target region and quote existing lines verbatim, "
-                        "not a proposed edit that was refused. "
-                        + _missing_definition(old_text, content) + _ANCHOR_ADVICE
-                    ),
-                }
-            else:
-                err = {
-                    "error": unread + f"old_text not found in {args['path']}. "
-                             f"File has {content.count(chr(10))+1} lines, {len(content)} chars. "
-                             f"Make sure old_text matches exactly including whitespace/indentation.",
-                }
-            # "old_text not found" is true but useless when the quote IS the
-            # file's line with every backslash written twice: re-reading the
-            # region shows the model text it believes it already copied. Name
-            # the actual defect first. The ladder deliberately will not apply
-            # this one - see describe_escape_mismatch.
-            escaped = describe_escape_mismatch(content, old_text)
-            if escaped:
-                err["error"] = escaped + " " + err["error"]
 
-            # A bracketed span replaces the recovery detour (miss -> miss ->
-            # read_file -> guess a range) with one pre-filled replace_file_lines.
-            # Both documented range-edit failure modes are line-number selection
-            # errors, so the numbers come from here, not from the model.
-            if span and err.get("status") != "possible_replay":
-                located = self._located_range(
-                    args["path"], path, content, span[0], span[1],
-                    "Your old_text brackets exactly these lines.",
-                )
-                if located:
-                    err["located_range"] = located
-            if hint and "located_range" not in err:
-                err["did_you_mean"] = (
-                    "Closest lines actually in the file - copy old_text verbatim "
-                    "from here:" + chr(10) + hint
-                )
-            if misses > self._MAX_MODIFY_MISSES:
-                err["error"] = (
-                    f"modify_file has missed {misses} times in a row on {args['path']}. "
-                    + err["error"]
-                )
-            return err
-
-        if new_content == content:
-            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-            self._note_rejection(rel_path, old_text, new_text)
-            return {
-                "status": "no_change", "replacements": 0,
-                "error": "This edit makes no change after normalization. Do not resend it; "
-                         "this is not evidence of completion. Read the current region for a different change.",
-            }
-
-        if _rewrites_whole_file(content, old_text, new_text, occurrences if replace_all and occurrences else 1):
-            refusal = self._rewrite_refusal(rel_path, path, content, new_content)
-            if refusal:
-                self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-                self._note_rejection(rel_path, old_text, new_text)
-                return refusal
-
-        # A valid file must never leave this tool unparseable.
-        broke = _new_syntax_error(rel_path, content, new_content)
-        if broke:
-            msg, line_no = broke
-            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-            self._note_rejection(rel_path, old_text, new_text)
-            return {
-                "error": (
-                    f"Refused: this edit would make {args['path']} unparseable "
-                    f"({msg} at line {line_no}) and the file was left unchanged. "
-                    "Check the indentation of new_text against the surrounding code "
-                    "and that every block you open is closed."
-                ),
-                "rejection_kind": "syntax_error",
-                "syntax_line": line_no,
-                "would_write": "PROPOSED ONLY - NOT APPLIED; these are not current file contents:\n"
-                + _changed_region(content, new_content),
-                "current_source": "CURRENT ON-DISK CONTENT - unchanged by this refused edit:\n"
-                + _changed_region(new_content, content),
-            }
-
-        unimportable = _breaks_module_import(path, content, new_content, self.workspace)
-        if unimportable:
-            self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
-            self._note_rejection(rel_path, old_text, new_text)
-            return {
-                "error": (
-                    f"Refused: this edit leaves {args['path']} parseable but no longer "
-                    f"importable ({unimportable}). Every router star-imports it, so this "
-                    "would take the whole application down. The file was left unchanged. "
-                    + _IMPORT_BREAK_ADVICE
-                ),
-                "rejection_kind": "breaks_import",
-                "would_write": "PROPOSED ONLY - NOT APPLIED:\n"
-                + _changed_region(content, new_content),
-            }
-
-        new_content, auto_imports = self._repair_imports(rel_path, new_content)
-        # newline="\n": a text-mode write translates "\n" to os.linesep, which
-        # on a Windows host re-encodes the whole file as CRLF - and the React
-        # generator copies some templates verbatim out of a CRLF checkout.
-        with open_plain_write(path, "w", root=self.workspace, encoding="utf-8", newline="\n") as f:
-            f.write(new_content)
-        digest = self._content_digest(new_content)
-        self._edit_receipts[receipt_key] = digest
-        self._note_task_write(args["path"])
-        self._failed_modifies.pop(rel_path, None)
-        self._last_missed_old_text.pop(rel_path, None)
-        self._clear_rejections(rel_path)
-        self._known_paths.add(rel_path.strip())
-        result = {
-            "status": "modified",
-            "path": args["path"],
-            "replacements": occurrences if replace_all and occurrences else 1,
-        }
-        # What is on disk now, numbered: the model quotes from this next time
-        # instead of from its memory of the file.
-        result["snippet"] = _changed_region(content, new_content)
-        if matched_by != "exact":
-            # Surfaced for telemetry and as a nudge: old_text did not match
-            # byte-for-byte, so the model's copy of the file is drifting.
-            result["matched_by"] = matched_by
-        if auto_imports:
-            result["auto_imports"] = auto_imports
-        self._append_write_feedback(result, rel_path, new_content)
-        return result
+        rewrites_whole = _rewrites_whole_file(
+            content, outcome.matched_old_text, new_text,
+            outcome.replacements if replace_all else 1,
+        )
+        return self._validate_and_commit_modify(
+            args_path=args["path"],
+            rel_path=rel_path,
+            path=path,
+            content=content,
+            new_content=outcome.content,
+            receipt_key=receipt_key,
+            rej_old=outcome.matched_old_text,
+            rej_new=new_text,
+            matched_by=outcome.matched_by,
+            replacements=outcome.replacements,
+            rewrites_whole=rewrites_whole,
+        )
 
     def _import_findings(self) -> list[str]:
         """The workspace's Python and frontend imports that resolve to no file."""
@@ -3716,8 +3991,18 @@ class ToolExecutor:
             result["note"] = "Other files still import what was deleted: change or remove those imports."
         return result
 
+    def _read_model(self, args: dict) -> dict:
+        """The domain model's overview, or one class or enumeration in full (``inspect_model``)."""
+        refusal = self._require_domain_model("read_model")
+        if refusal:
+            return refusal
+        name = args.get("name")
+        if name is not None and not isinstance(name, str):
+            return {"error": "name must be a string: a class or enumeration name."}
+        return inspect_model(serialize_domain_model(self.domain_model), (name or "").strip() or None)
+
     def _search_in_files(self, args: dict) -> dict:
-        """Search for a pattern across workspace files."""
+        """Search for a pattern across workspace files (or a scoped path)."""
         from besser.spec_driven_agent.agent.prompt_builder import is_bulk_file
 
         pattern = args["pattern"]
@@ -3729,6 +4014,37 @@ class ToolExecutor:
                 "against file NAMES only, so it would match nothing. Use a name pattern "
                 "such as '*.tsx', or search everything and read the 'file' of each match."
             )}
+        context_lines = args.get("context_lines", 0)
+        if isinstance(context_lines, bool) or not isinstance(context_lines, int) or not (0 <= context_lines <= 5):
+            return {"error": "context_lines must be an integer between 0 and 5."}
+        output_mode = args.get("output_mode", "content")
+        if output_mode not in ("content", "files_with_matches", "count"):
+            return {
+                "error": (
+                    f"output_mode must be one of content, files_with_matches, count; "
+                    f"got {output_mode!r}"
+                ),
+            }
+
+        scope_path = (args.get("path") or "").strip()
+        single_file: str | None = None
+        walk_root = self.workspace
+        if scope_path and scope_path != ".":
+            if _is_run_record(scope_path):
+                return {"error": f"Cannot access internal run record: {scope_path}"}
+            try:
+                target = self._safe_path(scope_path)
+            except ValueError as exc:
+                return {"error": str(exc)}
+            if not os.path.exists(target):
+                return {"error": f"Path not found: {scope_path}"}
+            if os.path.isfile(target):
+                single_file = target
+            elif os.path.isdir(target):
+                walk_root = target
+            else:
+                return {"error": f"Not a regular file or directory: {scope_path}"}
+
         skipped_bulk = False
         try:
             regex = re.compile(pattern, re.IGNORECASE)
@@ -3736,39 +4052,107 @@ class ToolExecutor:
             # Fall back to literal search
             regex = re.compile(re.escape(pattern), re.IGNORECASE)
 
-        matches = []
-        for root, dirs, filenames in walk_plain(self.workspace):
-            # Vendored and generated trees are not the model's code, and the
-            # 50-match cap below is global: once the frontend's dependencies
-            # are installed, a search that walks node_modules fills its whole
-            # budget with third-party source and reports "truncated" without
-            # ever reaching the app. Prune before the ordering below, which
-            # must still run so the spill logs stay last.
-            dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
-            # Spilled command logs are searchable, but visited last: a build
-            # log must not eat the 50-match budget before the source files.
-            dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
-            for fname in filenames:
+        def _candidate_files():
+            nonlocal skipped_bulk
+            if single_file is not None:
+                fname = os.path.basename(single_file)
                 if not fnmatch.fnmatch(fname, file_glob):
-                    continue
-                # A lock file alone filled the 50-match budget for "react".
-                # Searched only when file_glob names it exactly.
-                if fname != file_glob and is_bulk_file(fname):
-                    skipped_bulk = True
-                    continue
-                abs_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(abs_path, self.workspace).replace("\\", "/")
-                # Skip binary files and internal files. Spilled command logs
-                # are the exception: run_command hands the model their path
-                # precisely so it can grep the errors truncation dropped.
+                    return
+                rel_path = os.path.relpath(single_file, self.workspace).replace("\\", "/")
                 if rel_path.startswith(".besser_") and not rel_path.startswith(
                     COMMAND_OUTPUT_DIR + "/"
                 ):
-                    continue
-                if not self._resolves_inside(abs_path):
-                    continue
+                    return
+                if not self._resolves_inside(single_file):
+                    return
+                yield single_file, rel_path
+                return
+
+            for root, dirs, filenames in walk_plain(walk_root):
+                dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
+                dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
+                for fname in filenames:
+                    if not fnmatch.fnmatch(fname, file_glob):
+                        continue
+                    if fname != file_glob and is_bulk_file(fname):
+                        skipped_bulk = True
+                        continue
+                    abs_path = os.path.join(root, fname)
+                    rel_path = os.path.relpath(abs_path, self.workspace).replace("\\", "/")
+                    if rel_path.startswith(".besser_") and not rel_path.startswith(
+                        COMMAND_OUTPUT_DIR + "/"
+                    ):
+                        continue
+                    if not self._resolves_inside(abs_path):
+                        continue
+                    yield abs_path, rel_path
+
+        bulk_note = (
+            "lock files, minified bundles, source maps and binaries; "
+            "name one exactly in file_glob to search it"
+        )
+
+        if output_mode == "files_with_matches":
+            matched_files: list[str] = []
+            for abs_path, rel_path in _candidate_files():
                 try:
                     with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
+                        if any(regex.search(line) for line in f):
+                            matched_files.append(rel_path)
+                            if len(matched_files) >= _SEARCH_FILES_MAX:
+                                res: dict[str, Any] = {
+                                    "files": matched_files,
+                                    "total": len(matched_files),
+                                    "truncated": True,
+                                    "hint": (
+                                        f"More than {_SEARCH_FILES_MAX} matching files; "
+                                        "narrow path, pattern, or file_glob."
+                                    ),
+                                }
+                                if skipped_bulk:
+                                    res["not_searched"] = bulk_note
+                                return res
+                except (OSError, UnicodeDecodeError):
+                    continue
+            res = {"files": matched_files, "total": len(matched_files)}
+            if skipped_bulk:
+                res["not_searched"] = bulk_note
+            return res
+
+        if output_mode == "count":
+            counts: dict[str, int] = {}
+            total_hits = 0
+            matched_file_count = 0
+            truncated = False
+            for abs_path, rel_path in _candidate_files():
+                try:
+                    with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
+                        hits = sum(1 for line in f if regex.search(line))
+                    if hits > 0:
+                        matched_file_count += 1
+                        total_hits += hits
+                        if len(counts) < _SEARCH_FILES_MAX:
+                            counts[rel_path] = hits
+                        else:
+                            truncated = True
+                except (OSError, UnicodeDecodeError):
+                    continue
+            res = {"counts": counts, "total": total_hits}
+            if truncated:
+                res["truncated"] = True
+                res["hint"] = (
+                    f"Showing counts for the first {_SEARCH_FILES_MAX} of {matched_file_count} "
+                    "matching files; narrow path, pattern, or file_glob."
+                )
+            if skipped_bulk:
+                res["not_searched"] = bulk_note
+            return res
+
+        matches: list[dict[str, Any]] = []
+        for abs_path, rel_path in _candidate_files():
+            try:
+                with open_plain(abs_path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
+                    if context_lines == 0:
                         for i, line in enumerate(f, 1):
                             if regex.search(line):
                                 matches.append({
@@ -3777,16 +4161,51 @@ class ToolExecutor:
                                     "text": line.rstrip()[:200],
                                 })
                                 if len(matches) >= 50:
-                                    return {"matches": matches, "truncated": True}
-                except (OSError, UnicodeDecodeError):
-                    continue
+                                    return {"matches": matches, "truncated": True, "hint": (
+                                        f"Only the first 50 matches are shown, up to {rel_path} line {i}. "
+                                        "For the rest, narrow the pattern or set file_glob to a file name "
+                                        "pattern, or read_file the files listed.")}
+                    else:
+                        file_lines = f.read().splitlines()
+                        remaining = 50 - len(matches)
+                        hit_lines: list[int] = []
+                        for idx, line in enumerate(file_lines, 1):
+                            if regex.search(line):
+                                hit_lines.append(idx)
+                                if len(hit_lines) > remaining:
+                                    break
+                        emitted_up_to = 0
+                        for idx, line_no in enumerate(hit_lines[:remaining]):
+                            next_hit = hit_lines[idx + 1] if idx + 1 < len(hit_lines) else None
+                            before_start = max(1, line_no - context_lines, emitted_up_to + 1)
+                            before = [file_lines[n - 1].rstrip()[:200] for n in range(before_start, line_no)]
+                            after_end = min(len(file_lines), line_no + context_lines)
+                            if next_hit is not None:
+                                after_end = min(after_end, next_hit - 1)
+                            after_start = max(line_no + 1, emitted_up_to + 1)
+                            after = (
+                                [file_lines[n - 1].rstrip()[:200] for n in range(after_start, after_end + 1)]
+                                if after_end >= after_start else []
+                            )
+                            emitted_up_to = max(line_no, after_end)
+                            matches.append({
+                                "file": rel_path,
+                                "line": line_no,
+                                "text": file_lines[line_no - 1].rstrip()[:200],
+                                "before": before,
+                                "after": after,
+                            })
+                            if len(matches) >= 50:
+                                return {"matches": matches, "truncated": True, "hint": (
+                                    f"Only the first 50 matches are shown, up to {rel_path} line {line_no}. "
+                                    "For the rest, narrow the pattern or set file_glob to a file name "
+                                    "pattern, or read_file the files listed.")}
+            except (OSError, UnicodeDecodeError):
+                continue
 
-        result = {"matches": matches, "total": len(matches)}
+        result: dict[str, Any] = {"matches": matches, "total": len(matches)}
         if skipped_bulk:
-            result["not_searched"] = (
-                "lock files, minified bundles, source maps and binaries; "
-                "name one exactly in file_glob to search it"
-            )
+            result["not_searched"] = bulk_note
         return result
 
     # ------------------------------------------------------------------
@@ -3896,6 +4315,7 @@ class ToolExecutor:
             logger.error("run_command refused, sandbox unavailable: %s", exc)
             return {
                 "error": _SANDBOX_REFUSAL,
+                "cause": HARNESS_CAUSE,
                 "command": command,
                 "exit_code": None,
                 "success": False,
@@ -3909,6 +4329,7 @@ class ToolExecutor:
         self.command_app_files.update(
             files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
         self.shell_edits.after_command(sources)
+        self.drop_stale_check_credits()  # a command can edit the source as write_file does
         restored, not_restored = self._restore_guarded_records(records)
         if restored:
             extra["run_records_restored"] = restored
@@ -4063,6 +4484,8 @@ class ToolExecutor:
         result = self.app_validator()
         if cited is not None and isinstance(result, dict):
             result = {**result, "citations": cited}
+        if isinstance(result, dict) and result.get("verified") is True:
+            self._record_passing_check()
         if isinstance(result, dict) and result.get("blocker_count") == 0 and self._tasks:
             # The ids task_list(done) needs: without them the next turn was a task_list 'list' alone.
             # Not only on verified: a check this server never runs withholds that on every call.
@@ -4074,33 +4497,69 @@ class ToolExecutor:
     def _test_api(self, args: dict) -> dict:
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
-        return self.api_tester(args)
+        result = self.api_tester(args)
+        if isinstance(result, dict) and result.get("status") == "passed" and args.get("action", "run") == "run":
+            self._record_passing_check()
+        return result
+
+    def _checked_source_revision(self) -> str | None:
+        """The source as it is now when a passing validate_app or test_api ran on it, else None."""
+        if self.source_revision is None or not self._passed_check_revisions:
+            return None
+        try:
+            revision = self.source_revision()
+        except Exception:
+            logger.warning("Source revision unreadable; no check credited", exc_info=True)
+            return None
+        return revision if revision in self._passed_check_revisions else None
+
+    def _record_passing_check(self) -> None:
+        """Remember the source a passing check ran on, and verify every item already closed on the
+        model's word: the check ran after the edits it closed them on. Each credit holds that source."""
+        if self.source_revision is None:
+            return
+        try:
+            revision = self.source_revision()
+        except Exception:
+            logger.warning("Source revision unreadable; no check credited", exc_info=True)
+            return
+        self._passed_check_revisions.add(revision)
+        with self._autoclose_lock:
+            for task in self._tasks:
+                if (task["done"] and not task.get("dropped") and not task.get("blocked_reason")
+                        and _closes_on_word(task)
+                        and (task.get("check_credit") or task.get("verification", "unverified") == "unverified")):
+                    task.update(verification="verified", check_credit=revision)
+
+    def drop_stale_check_credits(self) -> list[int]:
+        """Take back each credit whose source changed after the check that gave it, when no passing check
+        ran on the source as it is now: the tree that ships was edited after its last check."""
+        credited = [t for t in self._tasks if t.get("check_credit")]
+        if not credited or self.source_revision is None:
+            return []
+        try:
+            revision = self.source_revision()
+        except Exception:
+            logger.warning("Source revision unreadable; check credits left as they are", exc_info=True)
+            return []
+        if revision in self._passed_check_revisions:
+            return []
+        dropped = []
+        with self._autoclose_lock:  # a batch's writes run in parallel
+            for task in credited:
+                if task.get("check_credit") not in (None, revision):
+                    task.pop("check_credit")
+                    task["verification"] = "unverified"
+                    dropped.append(task["id"])
+        return dropped
 
     # ------------------------------------------------------------------
     # Handler dispatch table
     # ------------------------------------------------------------------
 
     _handlers: dict[str, Any] = {
-        # Generators
-        "generate_pydantic": _gen_pydantic,
-        "generate_sqlalchemy": _gen_sqlalchemy,
-        "generate_fastapi_backend": _gen_fastapi_backend,
-        "generate_django": _gen_django,
-        "generate_python_classes": _gen_python_classes,
-        "generate_java_classes": _gen_java_classes,
-        "generate_sql": _gen_sql,
-        "generate_json_schema": _gen_json_schema,
-        "generate_rest_api": _gen_rest_api,
-        "generate_react": _gen_react,
-        "generate_web_app": _gen_web_app,
-        "generate_rdf": _gen_rdf,
-        "generate_qiskit": _gen_qiskit,
-        "generate_supabase": _gen_supabase,
-        "generate_json_object": _gen_json_object,
-        "generate_baf": _gen_baf,
-        "generate_bpmn": _gen_bpmn,
-        "generate_pytorch": _gen_pytorch,
-        "generate_tensorflow": _gen_tensorflow,
+        # Generators: one per registry entry with an agent tool, all through _run_generator
+        **{spec.agent_tool.name: _generator_handler(spec) for spec in GENERATORS if spec.agent_tool is not None},
         # Files
         "list_files": _list_files,
         "read_file": _read_file_once,
@@ -4109,6 +4568,8 @@ class ToolExecutor:
         "modify_file": _modify_file,
         "search_in_files": _search_in_files,
         "delete_file": _delete_file,
+        # Model
+        "read_model": _read_model,
         # Execution
         "run_command": _run_command,
         # Validation

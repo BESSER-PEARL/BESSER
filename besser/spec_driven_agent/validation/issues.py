@@ -1,8 +1,12 @@
 """Validation findings and severity policy shared by the agent and probes."""
 
+import logging
+import os
 import re as _re
 from dataclasses import dataclass
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -60,17 +64,23 @@ NOT_CONFIRMED_PREFIXES = (
     "runtime unverified:",
     "create unverified:",
     "action unverified:",
+    # A model invariant no request tested: the generator leaves it to the app's code, or the
+    # probe could not build or send a create that breaks it (``invariant_rules.py``).
+    "rule unverified:",
     # A required check did not run.
     "validation unverified:",
     # A checklist item no check and no ``task_list`` close settled.
     "task unverified:",
-    # A modify run's defect the previous version already had, and a workflow that passed on
-    # the previous version and fails now (``modify_run.py``): not this run's to repair.
+    # A modify run's defect the previous version already had (``modify_run.py``): not this run's to repair.
     "open since the previous version:",
+    # Before S22, a workflow that passed on the previous version and failed now. No check emits it
+    # any more; a run saved before then still holds it, and a modify run reads it from that recipe.
     "regression to confirm:",
 )
 OPEN_SINCE_PREVIOUS = "open since the previous version: "
-REGRESSION_TO_CONFIRM = "regression to confirm: "
+# A modify run's replay of a workflow that passed on the previous version and fails now, where
+# this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
+SEED_REGRESSION = "regression: "
 
 # The judge said implemented, but the code it cited is not an implementation (a
 # stub, a no-op validator, a comment or import, a declaration where behaviour is
@@ -79,8 +89,15 @@ REQUIREMENT_UNSUPPORTED = "requirement unsupported:"
 
 
 def is_not_confirmed(issue) -> bool:
-    """A finding (or its message) that says a check reached no conclusion."""
-    return str(getattr(issue, "message", issue)).strip().lower().startswith(NOT_CONFIRMED_PREFIXES)
+    """A finding (or its message) that says a check reached no conclusion.
+
+    Fail closed: a message of no known shape (``is_known_finding``) is one too, unless it was
+    stored as a blocker (then ``blockerCount`` counts it, and it is not counted twice).
+    """
+    message = str(getattr(issue, "message", issue)).strip().lower()
+    if message.startswith(NOT_CONFIRMED_PREFIXES):
+        return True
+    return getattr(issue, "severity", None) != "blocker" and not is_known_finding(message)
 
 
 # Findings that do not show the app fails to work. The not-confirmed ones are no
@@ -153,10 +170,13 @@ FINDING_FAMILIES = (
     ("create contract:", ("runtime", "dependent")),
     ("action call:", ("runtime", "dependent")),
     ("read contract:", ("runtime", "dependent")),
+    ("rule:", ("runtime", "dependent")),
     ("api scenario:", ("runtime",)),
+    ("regression:", ("runtime",)),
     ("requirement", ("judge",)),
     ("task ", ("judge",)),
     ("tsc [", ("toolchain",)),
+    ("go [", ("toolchain",)),
     ("frontend build [", ("toolchain", "build")),
     ("ruff:", ("file",)),
     ("python contract:", ("file",)),
@@ -169,6 +189,7 @@ HIDDEN_BY = (
     ("verification setup: tsc [", "toolchain"),
     ("verification setup: frontend build [", "toolchain"),
     ("validation unverified: tsc [", "toolchain"),
+    ("validation unverified: go [", "toolchain"),
     ("validation unverified: frontend build [", "toolchain"),
     ("tsc [", "build"),
     ("syntax error in ", "file"),
@@ -279,6 +300,24 @@ def required_check_unverified(check: str, reason: str) -> str:
     )
 
 
+# Compiled sources no check compiled (``toolchain.py``: a language the server has no compiler
+# for, or Java ``javac`` could not compile): not confirmed, one ``build`` gap the server sets
+# (``verification_gaps``), and no reason to keep the checkpoint (``keeps_checkpoint``): a resume
+# cannot install a compiler or a project's dependencies.
+_UNCOMPILED_RE = _re.compile(r"^validation unverified: the (?P<language>.+?) compiler did not run completely \(")
+
+
+def uncompiled_sources(language: str, reason: str) -> str:
+    """The note for ``language`` sources no check compiled; ``reason`` says why and how many."""
+    return required_check_unverified(f"the {language} compiler", reason)
+
+
+def uncompiled_language(issue) -> str | None:
+    """The language an ``uncompiled_sources`` note (or its issue) names, else None."""
+    match = _UNCOMPILED_RE.match(str(getattr(issue, "message", issue)))
+    return match["language"] if match else None
+
+
 # A runtime check (import smoke check, boot-and-create probe, test_api replay)
 # that did not run: no sandbox, a timeout, a harness dependency missing. Its
 # ``validation unverified:`` prefix keeps it out of the blocker-only fix loop;
@@ -296,6 +335,9 @@ MODEL_CONTRACT_UNCONFIRMED = "validation unverified: model contract not re-check
 RUNTIME_NOT_CHECKABLE = "no check can start this kind of backend"
 # The same for a program that is no server (a command-line tool, a desktop app).
 RUNTIME_NOT_RUNNABLE = "no check can run this kind of program"
+# The reason of a ``records`` class no check can cover: a check started the server (Django's
+# ``manage.py check`` and ``migrate``, ``django_check.py``) and none creates a record in it.
+RECORDS_NOT_CHECKABLE = "no check creates records in this kind of backend"
 # The reason of a ``runtime`` class an edit run could not set up: the backend's declared packages
 # were not installed, so a missing module says nothing about the app.
 RUNTIME_DEPENDENCIES_NOT_INSTALLED = "its dependencies could not be installed"
@@ -377,25 +419,85 @@ def is_completion_issue(issue: ValidationIssue) -> bool:
     """
     return getattr(issue, "severity", None) == "blocker" and not is_not_confirmed(issue)
 
+
+def keeps_checkpoint(issue) -> bool:
+    """A finding a resume could settle, so the run keeps its checkpoint: a blocker or a finding not
+    confirmed, except uncompiled sources (``uncompiled_language``)."""
+    return (is_completion_issue(issue) or is_not_confirmed(issue)) and uncompiled_language(issue) is None
+
+
 # F811 joins the undefined-name codes: a redefinition means the later name
 # silently wins — the ORM `User` shadowed by the Pydantic `User` and then
 # queried through the wrong one. In practice these hits are real defects.
 _RUFF_BLOCKER_CODES = frozenset({"F811", "F821", "F822", "F823"})
 _RUFF_LINE_RE = _re.compile(r"\b([EWFCNI]\d{2,4})\b")
 # ``ruff: (+N more issues truncated)``, ``tsc [<project>]: (+N more errors truncated)``,
-# and the same for cargo / kotlinc (see toolchain.py).
-_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc) \[[^\]]*\]): \(\+\d+ more ")
+# and the same for cargo / kotlinc / javac / go (see toolchain.py).
+_TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac|go) \[[^\]]*\]): \(\+\d+ more ")
+
+# Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
+_WARNING_PREFIXES = (
+    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
+    "endpoint coherence:", "entity coverage:", "frontend dependency:", "open account writes:",
+    "possibly missing module:", "reported-failure:", "requirement not provable:",
+    "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
+    # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.
+    "requirement changed by an earlier message:", "requirement changed by your newest message:",
+    "requirement still open from the previous run:",
+    # validate_app's label on a finding it shows the model but does not refuse (orchestrator.py).
+    "advisory, not a blocker:",
+)
+# Every finding shape ``_classify_issue`` has a row for (lower case). A message none opens and
+# no marker is in is unknown: counted not confirmed in production, an error under pytest, so a
+# new prefix cannot ship unclassified. Checked against the validator modules' prefixes by
+# tests/spec_driven_agent/test_finding_default.py.
+KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
+    "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
+    "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
+    "screen:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "missing module:", "mapper config:", "application startup:", "python contract:",
+    "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
+    REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
+    "read contract:", "rule:", "ruff:", "tsc [", "frontend build [", "cargo [", "kotlinc [", "javac [", "go [", "tsc ",
+) + _WARNING_PREFIXES
+_KNOWN_FINDING_MARKERS = ("but it doesn't exist",)
+
+
+class UnclassifiedFinding(ValueError):
+    """A finding of no known shape, raised under pytest (``PYTEST_CURRENT_TEST``)."""
+
+
+def is_known_finding(message: str) -> bool:
+    """Whether ``_classify_issue`` has a row for ``message`` (``KNOWN_FINDING_PREFIXES``)."""
+    lower = message.strip().lower()
+    return lower.startswith(KNOWN_FINDING_PREFIXES) or any(marker in lower for marker in _KNOWN_FINDING_MARKERS)
+
+
+def _unclassified_finding(text: str) -> ValidationIssue:
+    """Fail closed on an unknown shape: a warning ``is_not_confirmed`` counts; raises under pytest."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise UnclassifiedFinding(
+            f"unclassified finding {text[:200]!r}: add its prefix to KNOWN_FINDING_PREFIXES and a row "
+            "to _classify_issue in besser/spec_driven_agent/validation/issues.py")
+    logger.warning(
+        "unclassified finding, counted not confirmed (content suppressed; length=%d)",
+        len(text),
+    )
+    return ValidationIssue("warning", text)
 
 
 def _classify_issue(message: str) -> ValidationIssue:
     """Map a raw issue string to a ``ValidationIssue`` with severity.
 
     Heuristics keyed on the prefix our validators produce so the
-    classification is stable as new validators are added.
+    classification is stable as new validators are added. A prefix no row
+    knows is not a quiet warning: see ``_unclassified_finding``.
     """
     text = message.strip()
     lower = text.lower()
 
+    if not is_known_finding(text):
+        return _unclassified_finding(text)
     if lower.startswith(NOT_CONFIRMED_PREFIXES):
         return ValidationIssue("warning", text)
     # Could not check either, but an authorized dependency install settles it and
@@ -441,7 +543,7 @@ def _classify_issue(message: str) -> ValidationIssue:
     # declared id types / server-owned fields, or fakes success for an
     # unimplemented method. High-precision patterns only (see
     # contract_checks.py); the fuzzy ones carry an "(advisory)" prefix
-    # and fall through to the default warning below.
+    # and fall through to the plain warnings below.
     if lower.startswith("data contract:"):
         return ValidationIssue("blocker", text)
     # The backend's ORM / schemas disagree with a model change made since the
@@ -458,12 +560,13 @@ def _classify_issue(message: str) -> ValidationIssue:
 
     # The ORM module failed to import or to configure its mappers in the import
     # smoke check: every request that touches the database is a 500. A workflow
-    # that ran against the app and failed is an observed failure too, and so is
+    # that ran against the app and failed is an observed failure too (this run's,
+    # or one that passed on the previous version), and so is
     # the runtime gate's refusal (its "no runtime evidence" finding is
     # ``validation unverified:``, not confirmed, above).
     if lower.startswith((
         "mapper config:", "application startup:", "python contract:",
-        "api scenario:", "runtime gate:",
+        "api scenario:", "regression:", "runtime gate:",
     )):
         return ValidationIssue("blocker", text)
 
@@ -493,6 +596,10 @@ def _classify_issue(message: str) -> ValidationIssue:
     # a 5xx reading back a record the probe created.
     if lower.startswith(("create contract:", "action call:", "read contract:")):
         return ValidationIssue("blocker", text)
+    # A model invariant the generator enforces, observed not to hold: a create that breaks it
+    # was accepted, stored, or crashed the handler (invariant_rules.py).
+    if lower.startswith("rule:"):
+        return ValidationIssue("blocker", text)
 
     # A collector's "+N more ... truncated" note is a count, not a defect; it
     # must never inflate the blocker/warning totals the fix loop gates on.
@@ -508,7 +615,7 @@ def _classify_issue(message: str) -> ValidationIssue:
             return ValidationIssue("blocker", text)
         return ValidationIssue("warning", text)
 
-    # Per-project toolchain failures (tsc / cargo / kotlinc) are
+    # Per-project toolchain failures (tsc / cargo / kotlinc / javac / go) are
     # blockers: they mean the artifact does not compile on its own
     # toolchain, which is the per-project compile-pass criterion the
     # bench checks. The Phase 3 fix loop must drive these to zero.
@@ -519,7 +626,9 @@ def _classify_issue(message: str) -> ValidationIssue:
     if (text.startswith("tsc [")
             or text.startswith("frontend build [")
             or text.startswith("cargo [")
-            or text.startswith("kotlinc [")):
+            or text.startswith("kotlinc [")
+            or text.startswith("javac [")
+            or text.startswith("go [")):
         return ValidationIssue("blocker", text)
 
     # Legacy ``tsc `` (no bracket) prefix — kept as a soft warning so
@@ -528,5 +637,5 @@ def _classify_issue(message: str) -> ValidationIssue:
     if text.startswith("tsc "):
         return ValidationIssue("warning", text)
 
-    # Unknown shape → conservative default: warning.
+    # The plain warnings (``_WARNING_PREFIXES``); an unknown shape was handled at the top.
     return ValidationIssue("warning", text)

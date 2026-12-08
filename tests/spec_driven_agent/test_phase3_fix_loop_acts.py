@@ -37,6 +37,7 @@ from besser.spec_driven_agent.pipeline.orchestrator import (
     LLMOrchestrator,
     ValidationIssue,
 )
+from besser.spec_driven_agent.pipeline.constants import _PHASE3_STAGNANT_CALLS
 
 BLOCKER = ValidationIssue(
     "blocker",
@@ -232,9 +233,30 @@ def test_validate_app_does_not_ask_for_one_scenario_covering_every_create(tmp_pa
     assert "for every listed endpoint" not in step
 
 
-def test_reading_until_the_call_cap_ends_the_attempt(tmp_path):
+def test_rereading_one_file_ends_the_attempt_before_the_call_cap(tmp_path):
+    """The same read with the same result is no progress (Phase 2's rule): the attempt ends
+    after ``_PHASE3_STAGNANT_CALLS`` such calls, not after all ``_PHASE3_FIX_CALLS``."""
     client = _StructuredClient(_read)
     orch = _build(tmp_path, client)
+
+    assert orch._invoke_phase3_fix_loop([BLOCKER], is_first_attempt=True) == 0
+
+    assert _main_py(tmp_path) == "x = 1\n"
+    # The first read and the first "unchanged since read_id" notice are new; the next
+    # _PHASE3_STAGNANT_CALLS bring nothing.
+    assert [force for force, _ in client.calls] == [None] * (2 + _PHASE3_STAGNANT_CALLS)
+    assert orch._tool_calls_executed() == 2 + _PHASE3_STAGNANT_CALLS < _PHASE3_FIX_CALLS
+
+
+def test_reading_new_files_until_the_call_cap_ends_the_attempt(tmp_path):
+    def read_next(n):
+        return {"stop_reason": "tool_use", "content": [
+            _Block("tool_use", id=f"r{n}", name="read_file", input={"path": f"app/m{n}.py"})]}
+
+    client = _StructuredClient(read_next)
+    orch = _build(tmp_path, client)
+    for n in range(1, _PHASE3_FIX_CALLS + 2):
+        (tmp_path / "app" / f"m{n}.py").write_text(f"y = '{'ab'[n % 2] * n}'\n", encoding="utf-8")
 
     assert orch._invoke_phase3_fix_loop([BLOCKER], is_first_attempt=True) == 0
 

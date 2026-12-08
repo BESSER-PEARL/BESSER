@@ -41,8 +41,8 @@ WORKDIR /app
 #
 # CVE-2026-114938 ("Java4Shell"): JAVA_TOOL_OPTIONS reaches every JVM in both
 # images, generated apps in the worker's sandbox included (subprocess_env.py
-# lets it through). It turns off the vulnerable Base64 intrinsic and keeps the
-# JIT off AVX-512. UseAVX exists only on x86-64; IgnoreUnrecognizedVMOptions
+# gives them these same flags, never another value). It turns off the
+# vulnerable Base64 intrinsic and keeps the JIT off AVX-512. UseAVX exists only on x86-64; IgnoreUnrecognizedVMOptions
 # lets an arm64 build start. check_java.sh fails the build when Java is older
 # than the fixed release (trixie-security has it) or a flag is not applied.
 ENV JAVA_TOOL_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -XX:UseAVX=2"

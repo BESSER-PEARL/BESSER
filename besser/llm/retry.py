@@ -8,7 +8,10 @@ the response's headers, and the provider's message in ``str(error)``.
 
 from __future__ import annotations
 
+import random
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 #: Statuses retried besides every 5xx.
 RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
@@ -19,6 +22,12 @@ MAX_BACKOFF = 5.0  # seconds, cap for ordinary (5xx/timeout) retries
 # throttle hard and only recover after several seconds. The same value caps a
 # server's Retry-After.
 RATELIMIT_MAX_BACKOFF = 30.0  # seconds
+# Spread of the exponential backoff (+/-20%), so clients throttled together do not all retry
+# at the same instant and hit the provider together again. A server's Retry-After is not jittered.
+BACKOFF_JITTER = 0.2
+
+# The draw behind the jitter; a test pins it with ``monkeypatch.setattr(retry, "_uniform", ...)``.
+_uniform = random.uniform
 
 # A status in the text only counts next to a status word: a bare "401" or
 # "500" also occurs inside token counts ("140133 tokens", "205000 tokens").
@@ -70,7 +79,7 @@ def is_quota_exhausted(error: Exception) -> bool:
     # An exhausted prepaid balance (Command Code: 400 "insufficient credits").
     if "insufficient credits" in s or "purchase more credits" in s:
         return True
-    if "429" not in s and "quota" not in s and "limit" not in s:
+    if status_code(error) != 429 and "429" not in s and "quota" not in s and "limit" not in s:
         return False
     return any(marker in s for marker in (
         "used all", "requests for today", "quota resets", "daily limit",
@@ -84,13 +93,16 @@ def retry_after_seconds(error: Exception) -> float | None:
 
     The OpenAI/Mistral and Anthropic SDK error objects (and ``requests``'
     ``HTTPError``) carry the HTTP response, whose headers may include
-    ``retry-after`` (delta-seconds). Returns ``None`` when no usable hint is present.
+    ``retry-after-ms`` (milliseconds, as OpenAI and Anthropic send it) or
+    ``retry-after`` (delta-seconds or an HTTP-date). Returns ``None`` when no
+    usable hint is present.
     """
     resp = getattr(error, "response", None)
     headers = getattr(resp, "headers", None)
     if not headers:
         return None
-    for key in ("retry-after", "Retry-After", "x-ratelimit-reset-after"):
+    for key, scale in (("retry-after-ms", 0.001), ("Retry-After-Ms", 0.001), ("retry-after", 1.0),
+                       ("Retry-After", 1.0), ("x-ratelimit-reset-after", 1.0)):
         try:
             val = headers.get(key)
         except Exception:
@@ -98,24 +110,41 @@ def retry_after_seconds(error: Exception) -> float | None:
         if not val:
             continue
         try:
-            secs = float(val)
+            secs = float(val) * scale
         except (TypeError, ValueError):
-            continue
-        if secs >= 0:
+            secs = _seconds_until(val) if scale == 1.0 else None
+        if secs is not None and secs >= 0:
             return secs
     return None
+
+
+def _seconds_until(http_date: str) -> float | None:
+    """Seconds from now to an HTTP-date ``Retry-After`` (0 when it is past), or None."""
+    try:
+        when = parsedate_to_datetime(http_date)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when.tzinfo is None:  # an HTTP-date is GMT; "-0000" parses as naive
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
 
 
 def backoff_seconds(error: Exception, attempt: int) -> float:
     """Seconds to wait before the next retry.
 
-    Honors a server-provided ``Retry-After`` (capped), otherwise uses
-    exponential backoff. Rate-limit (429) responses get a higher ceiling
-    so a throttled provider isn't abandoned after a sub-second wait.
+    Honors a server-provided ``Retry-After`` above zero (capped, never
+    shortened by jitter), otherwise uses exponential backoff with
+    +/-``BACKOFF_JITTER``, never above the cap. Rate-limit (429) responses get
+    a higher ceiling so a throttled provider isn't abandoned after a
+    sub-second wait.
     """
     retry_after = retry_after_seconds(error)
     rate_limited = is_rate_limit(error)
-    if retry_after is not None:
+    # A zero hint (an HTTP-date in the past from clock skew, or "0") would send the
+    # retries back to back: back off as if there were none.
+    if retry_after:
         return min(retry_after, RATELIMIT_MAX_BACKOFF)
     cap = RATELIMIT_MAX_BACKOFF if rate_limited else MAX_BACKOFF
-    return min(INITIAL_BACKOFF * (2 ** attempt), cap)
+    # Jitter the capped value, so retries at the cap are spread too (below it, never above).
+    delay = min(INITIAL_BACKOFF * (2 ** attempt), cap)
+    return min(delay * _uniform(1 - BACKOFF_JITTER, 1 + BACKOFF_JITTER), cap)

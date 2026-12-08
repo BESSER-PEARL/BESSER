@@ -62,6 +62,7 @@ from besser.spec_driven_agent.execution.process import (
     MAX_CAPTURE_BYTES,
     CommandStopped,
     _safe_subprocess_env,
+    apply_child_limits,
     decode_output,
     run_bounded,
 )
@@ -69,6 +70,7 @@ from besser.spec_driven_agent.execution.sandbox import (
     NETWORK_WAIT_SECONDS,
     NETWORK_WAIT_SOURCE,
     SandboxUnavailable,
+    limit_sandbox_processes,
     read_child_pid,
     sandboxed_command,
     start_pasta,
@@ -365,37 +367,51 @@ class _SessionProcess:
     def __init__(self, argv: list[str], cwd: str, private_network: bool = False):
         self._stderr = tempfile.TemporaryFile()
         self.pasta: subprocess.Popen | None = None
-        info_r = info_w = None
+        info_r, info_w = os.pipe()
         if private_network:
-            info_r, info_w = os.pipe()
             # The supervisor's argv ends the plan; its extra arg is the network wait.
-            argv = [argv[0], "--info-fd", str(info_w), *argv[1:], str(NETWORK_WAIT_SECONDS)]
+            argv = [*argv, str(NETWORK_WAIT_SECONDS)]
+        argv = [argv[0], "--info-fd", str(info_w), *argv[1:]]
         try:
+            # The OOM score and rlimits set here are inherited by the supervisor and
+            # every command it starts, so the supervisor's own spawn needs no preexec.
             self.proc = _spawn(lambda: subprocess.Popen(
                 argv, cwd=cwd, env=_safe_subprocess_env(), stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=self._stderr, start_new_session=True,
-                pass_fds=() if info_w is None else (info_w,),
+                pass_fds=(info_w,), preexec_fn=apply_child_limits,
             ))
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             self._stderr.close()
-            if info_r is not None:
-                os.close(info_r)
+            os.close(info_r)
             raise SandboxUnavailable(f"bwrap could not be executed: {exc}") from None
         finally:
-            if info_w is not None:
-                os.close(info_w)
+            os.close(info_w)
         self._serial = 0
+        # The supervisor runs no command before its first request, so the limit is
+        # in place before anything the model sends.
+        try:
+            pid = read_child_pid(info_r, _START_TIMEOUT)
+        except SandboxUnavailable as exc:
+            detail = self._startup_detail()  # bwrap's own error line, once it has exited
+            if self.proc.returncode is None:
+                detail = exc.detail
+            self.close()
+            raise SandboxUnavailable(f"the shell session did not start: {detail}") from None
+        finally:
+            os.close(info_r)
+        try:
+            limit_sandbox_processes(pid)
+        except SandboxUnavailable as exc:
+            self.close()
+            raise SandboxUnavailable(f"the shell session did not start: {exc.detail}") from None
         if private_network:
             try:
-                pid = read_child_pid(info_r, _START_TIMEOUT)
                 # Also from the spawner thread; pasta is waited on by close().
                 self.pasta = _spawn(lambda: start_pasta(pid, self._stderr))
             except SandboxUnavailable as exc:
                 self.close()
                 raise SandboxUnavailable(f"the shell session's network did not start: "
                                          f"{exc.detail}") from None
-            finally:
-                os.close(info_r)
         try:
             hello = self._exchange(None, _START_TIMEOUT)
         except _SessionDied:

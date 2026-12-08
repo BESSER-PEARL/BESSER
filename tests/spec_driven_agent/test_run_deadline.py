@@ -37,6 +37,7 @@ from besser.spec_driven_agent.execution.process import CommandStopped, run_bound
 from besser.spec_driven_agent.execution.sandbox import SandboxedCommand
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient, OpenAIProvider
+from tests.spec_driven_agent.test_shell_session import bwrap_stand_in  # noqa: F401  (fixture)
 
 MARGIN = 8
 
@@ -178,10 +179,11 @@ def test_run_command_returns_a_stopped_result_on_cancel(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the session supervisor is POSIX-only")
-def test_cancel_ends_the_sandboxed_session_running_the_command(tmp_path, monkeypatch):
+def test_cancel_ends_the_sandboxed_session_running_the_command(
+        tmp_path, monkeypatch, bwrap_stand_in):  # noqa: F811
     # The supervisor runs as if it were the sandbox's init (see test_shell_session.py).
     monkeypatch.setattr(shell_session, "sandboxed_command",
-                        lambda argv, **_: SandboxedCommand(argv, False, "bwrap"))
+                        lambda argv, **_: SandboxedCommand([bwrap_stand_in, *argv], False, "bwrap"))
     session = shell_session.ShellSession(str(tmp_path))
     deadline = Deadline(_clock(1000))
     _cancel_after(deadline, 1.0)
@@ -520,6 +522,189 @@ def test_cancel_ends_a_stalled_stream(kind, sse_server):
 
     assert time.monotonic() - when["at"] < 3
     assert info.value.cancelled
+
+
+# A stalled server answers after this long, so a call the cancel cannot reach
+# fails the timing assertion instead of hanging the suite.
+_STALL_SECONDS = 20
+
+
+def _complete_reply(kind):
+    if kind == "claude":
+        return {"id": "m1", "type": "message", "role": "assistant", "model": "claude-x",
+                "content": [{"type": "text", "text": "x" * 400}], "stop_reason": "end_turn",
+                "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+    return {"id": "c1", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "x" * 400},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+
+
+@pytest.fixture
+def stalling_server():
+    """A local endpoint that takes the request, then stalls: before its response
+    headers (``"headers"``), after half of a non-streaming body (``"body"``), or
+    sends a non-streaming body a few bytes every half second (``"trickle"``, about
+    9 s). Returns the base URL and an event set once the stall (or trickle) starts.
+    With ``tls`` (an ``ssl.SSLContext``) it serves HTTPS."""
+    servers = []
+    release = threading.Event()
+
+    def serve(kind, mode, tls=None):
+        stalled = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                try:
+                    if mode == "headers":
+                        stalled.set()
+                        release.wait(_STALL_SECONDS)
+                        return
+                    body = json.dumps(_complete_reply(kind)).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    pieces = [body[:len(body) // 2]] if mode == "body" else [
+                        body[i:i + len(body) // 18 + 1] for i in range(0, len(body), len(body) // 18 + 1)]
+                    for piece in pieces:
+                        self.wfile.write(piece)
+                        self.wfile.flush()
+                        stalled.set()
+                        if mode == "trickle" and release.wait(0.5):
+                            return
+                    if mode == "body":
+                        release.wait(_STALL_SECONDS)
+                except OSError:
+                    pass
+                finally:
+                    self.close_connection = True
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"{'https' if tls else 'http'}://127.0.0.1:{server.server_address[1]}", stalled
+
+    yield serve
+    release.set()
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def _send(client, call):
+    """One call of ``client``: ``"chat"`` or a fully read ``"chat_stream"``."""
+    if call == "chat":
+        return lambda: client.chat(system="s", messages=_MESSAGES, tools=[_TOOL])
+    return lambda: list(client.chat_stream(system="s", messages=_MESSAGES, tools=[_TOOL]))
+
+
+@pytest.mark.parametrize("kind", ["claude", "openai"])
+@pytest.mark.parametrize("call,stall", [("chat_stream", "headers"), ("chat", "headers"), ("chat", "body")])
+def test_cancel_ends_a_call_waiting_on_the_server(kind, call, stall, stalling_server):
+    """Only a stream being read was stopped by a cancel: a call still waiting for
+    the response headers, or a non-streaming call reading its body, ran until the
+    server answered or the 300 s read timeout (a repair inference: minutes)."""
+    base, stalled = stalling_server(kind, stall)
+    deadline = Deadline(_clock(1000))
+    when: dict = {}
+
+    def cancel_when_stalled():
+        stalled.wait(30)
+        time.sleep(0.5)
+        when["at"] = time.monotonic()
+        deadline.cancel()
+
+    threading.Thread(target=cancel_when_stalled, daemon=True).start()
+    with pytest.raises(DeadlineReached) as info:
+        _Run(deadline).call(_send(_streaming_client(kind, base), call))
+
+    assert time.monotonic() - when["at"] < 3
+    assert info.value.cancelled
+
+
+def _self_signed_tls(tmp_path):
+    """A server TLS context for 127.0.0.1 with a throwaway self-signed certificate, and its PEM path."""
+    import datetime
+    import ipaddress
+    import ssl
+
+    pytest.importorskip("cryptography")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5)).not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path, key_path = tmp_path / "server.pem", tmp_path / "server.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert_path, key_path)
+    return context, cert_path
+
+
+@pytest.mark.parametrize("kind", ["claude", "openai"])
+def test_cancel_ends_a_call_over_tls(kind, stalling_server, tmp_path, monkeypatch):
+    """Shutting down an ``ssl.SSLSocket`` from the cancelling thread can fail the
+    reading thread with ``ValueError`` or ``ssl.SSLError`` rather than a plain
+    ``OSError``; the call must still end as the run's cancel, and nothing else."""
+    tls, cert_path = _self_signed_tls(tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert_path))  # the SDKs' HTTP client trusts it
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    base, stalled = stalling_server(kind, "body", tls=tls)
+    deadline = Deadline(_clock(1000))
+    when: dict = {}
+
+    def cancel_when_stalled():
+        stalled.wait(30)
+        time.sleep(0.5)
+        when["at"] = time.monotonic()
+        deadline.cancel()
+
+    threading.Thread(target=cancel_when_stalled, daemon=True).start()
+    with pytest.raises(Exception) as info:
+        _Run(deadline).call(_send(_streaming_client(kind, base), "chat"))
+
+    assert type(info.value) is DeadlineReached, repr(info.value)
+    assert info.value.cancelled
+    assert time.monotonic() - when["at"] < 3
+
+
+@pytest.mark.parametrize("kind", ["claude", "openai"])
+def test_the_cap_cuts_a_non_streaming_reply_that_keeps_arriving(kind, stalling_server, monkeypatch):
+    """The read timeout is cut to the time left, but it bounds each read: a body
+    that keeps arriving ran past the cap, as a stream that keeps sending did."""
+    monkeypatch.setattr(deadline_module, "MIN_CALL_SECONDS", 0.5)
+    base, _ = stalling_server(kind, "trickle")
+    deadline = Deadline(_clock(PACKAGING_RESERVE_SECONDS + 2))
+
+    started = time.monotonic()
+    with pytest.raises(DeadlineReached) as info:
+        _Run(deadline).call(_send(_streaming_client(kind, base), "chat"))
+
+    assert time.monotonic() - started < 5
+    assert not info.value.cancelled
 
 
 # --------------------------------------------------------------------------- #

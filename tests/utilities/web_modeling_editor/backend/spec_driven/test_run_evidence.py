@@ -70,11 +70,11 @@ def default_dir(tmp_path, monkeypatch):
     return path
 
 
-def _orchestrator(output_dir, evidence=None) -> LLMOrchestrator:
+def _orchestrator(output_dir, evidence=None, *, allow_shell=False) -> LLMOrchestrator:
     return LLMOrchestrator(
         llm_client=_Client(), domain_model=DomainModel(name="Shop", types={Class(name="Order")}),
         output_dir=str(output_dir), enable_checkpointing=False, enable_requirements_ledger=False,
-        enable_toolchain_validation=False, run_id=RUN, run_evidence=evidence)
+        enable_toolchain_validation=False, run_id=RUN, run_evidence=evidence, allow_shell_tools=allow_shell)
 
 
 def _records(incident_dir, run_id=RUN) -> list[dict]:
@@ -274,8 +274,8 @@ def test_the_record_redacts_what_tools_read_write_and_print(incident_dir, tool, 
 def test_the_record_redacts_secrets_in_tool_arguments_and_results(incident_dir, monkeypatch):
     monkeypatch.setitem(ToolExecutor._handlers, "run_command", lambda self, args: {
         "stdout": f'{{"access_token": "{JWT}"}}\nOPENAI={PROVIDER_KEY}\nkey {OWN_KEY}\n', "exit_code": 0})
-    orchestrator = _orchestrator(incident_dir.parent, run_evidence.for_run(RUN, secrets=(OWN_KEY,)))
-    orchestrator.executor.allow_shell = True
+    orchestrator = _orchestrator(incident_dir.parent, run_evidence.for_run(RUN, secrets=(OWN_KEY,)),
+                                 allow_shell=True)
     command = f"curl -H 'Authorization: Bearer {JWT}' -d '{OWN_KEY}' http://localhost/x"
 
     orchestrator._execute_single_tool(SimpleNamespace(id="t1", name="run_command", input={"command": command}),

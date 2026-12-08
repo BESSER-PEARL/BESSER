@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable
@@ -42,11 +43,18 @@ from besser.spec_driven_agent.agent.compaction import (
     # here as well as from compaction, and assert the two agree so the
     # orchestrator's budget cannot drift from the compactor's.
     COMPACT_TOKEN_THRESHOLD,  # noqa: F401
+    MIN_OUTPUT_TOKENS,
     _estimate_tokens,
+    _fit_margin,
     effective_threshold,
+    estimate_prefix_tokens,
+    fitted_output,
     maybe_compact,
+    output_reserve,
+    served_window,
     _summarize_messages,
 )
+from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
 from besser.spec_driven_agent.planning.model_change import model_summary
 from besser.spec_driven_agent.planning.model_rules import (
     RENAMED,
@@ -55,6 +63,7 @@ from besser.spec_driven_agent.planning.model_rules import (
 )
 from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.run_recap import request_text
+from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
     evict_superseded_file_bodies,
@@ -89,6 +98,8 @@ from besser.spec_driven_agent.state.checkpoint import (
 )
 from besser.spec_driven_agent.errors import (
     CheckpointMismatchError,
+    ContextBudgetExceeded,
+    ContextWindowExceeded,
     DeadlineReached,
     EmptyInstructionsError,
     InvalidApiKeyError,
@@ -153,9 +164,14 @@ from besser.spec_driven_agent.agent.runbook import (
     remove_run_folder_bound_files,
     unreferenced_new_files,
 )
-from besser.spec_driven_agent.agent.tool_executor import ToolExecutor, ends_shell_session
-from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS, dumps_for_model
-from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
+from besser.spec_driven_agent.agent.tool_executor import (
+    HARNESS_CAUSE,
+    ToolExecutor,
+    clip_bulk_body,
+    ends_shell_session,
+)
+from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS, _SHELL_TOOLS, dumps_for_model
+from besser.spec_driven_agent.execution.deadline import CostCapReached, Deadline, fit_max_tokens, under_deadline
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
 from besser.spec_driven_agent.validation.docker_context import (
@@ -175,6 +191,8 @@ from besser.spec_driven_agent.validation.toolchain import (
     _collapse_repeated_names,
     PYTHON_CONTRACT_REPEATED_NAME_RE,
     _collect_cargo_issues,
+    _collect_go_issues,
+    _collect_javac_issues,
     _collect_kotlinc_issues,
     _collect_ruff_issues,
     _collect_uncompiled_source_issues,
@@ -188,6 +206,7 @@ from besser.spec_driven_agent.validation.toolchain import (
     _tsc_project_arg,
     _RUFF_MAX_REPORTED as _RUFF_MAX_REPORTED,
     _TSC_PROBE_NAME,
+    JAVAC_DEPENDENCIES_UNSEEN,
 )
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.secret_redaction import redact_trace_text
@@ -205,7 +224,10 @@ from besser.spec_driven_agent.validation.issues import (
     dependency_check_issue,
     is_completion_issue,
     is_not_confirmed,
+    keeps_checkpoint,
+    uncompiled_language,
     RUNTIME_CHECK_UNVERIFIED,
+    RECORDS_NOT_CHECKABLE,
     RUNTIME_NOT_CHECKABLE,
     RUNTIME_NOT_RUNNABLE,
     RUNTIME_DEPENDENCIES_NOT_INSTALLED,
@@ -287,6 +309,7 @@ def _stopped_by(text: str) -> str:
 from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
     EXCLUDED_OUTPUT_NAMES,
     FINISH_NOW_DETAIL,
+    PROVIDER_WINDOW_REFUSAL,
     WORKSPACE_SKIP_DIRS,
     TOOL_INPUTS_FILENAME,
     _LOG_VALUE_BUDGET,
@@ -347,6 +370,30 @@ from besser.spec_driven_agent.settings import AgentSettings
 # batches, and every older body at the compaction checkpoint. Off unless
 # BESSER_LLM_HISTORY_EVICTION is set (it does not lower cost on a caching provider).
 _HISTORY_EVICTION_ENABLED = AgentSettings().llm_history_eviction
+
+# On a known served window each tool result enters the history clipped to its
+# share of what the served window has left (``_result_share``). Characters per
+# token is the estimator's own fallback ratio (code runs ~4.8, so this under-fills).
+_CHARS_PER_TOKEN = 4
+# The floor of that share: ~80 lines of code. A smaller read shows less than one
+# function; the compaction before the next request frees older history instead.
+_MIN_RESULT_CHARS = 4_000
+# Tool results at ``_MIN_RESULT_CHARS`` that customization's history must have room
+# for beside the opening message, or the prompt carries the model recap instead of the
+# whole model (``_phase2_system_prompt``). Scripted on a 32,000-token window: a prefix
+# that left room for ~3.3 of them stopped Phase 2 after 10 calls, ~4.3 ran 18 of 18.
+_PHASE2_MIN_RESULTS_IN_HISTORY = 4
+
+
+def _history_budget(model: str | None, reserve: int, prefix_tokens: int) -> tuple[int, int]:
+    """(output reserve, history limit) of a loop whose fixed prefix is ``prefix_tokens``.
+
+    With a measured prefix on a known window the reserve is fitted
+    (``output_reserve``), so history and reply share what the prefix leaves.
+    """
+    if prefix_tokens:
+        reserve = output_reserve(model, reserve, prefix_tokens)
+    return reserve, effective_threshold(model, reserve=reserve, prefix_tokens=prefix_tokens)
 
 
 # Told to a run resumed after packaging removed what it had installed.
@@ -436,6 +483,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         followup_states_nothing_new: bool = False,
         assembly_issues: list[dict] | None = None,
         gui_left_out: bool = False,
+        on_tool_activity: Callable[[int, str, str, str, str | None], None] | None = None,
     ):
         self.client = llm_client
         self.domain_model = domain_model
@@ -482,6 +530,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.max_turns = max_turns or self.MAX_TURNS
         self.max_cost_usd = max_cost_usd
         self.max_runtime_seconds = max_runtime_seconds
+        self.on_tool_activity = on_tool_activity
         self.on_progress = on_progress
         self.on_text = on_text
         self.on_phase_details = on_phase_details
@@ -519,6 +568,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the run trace is built from (state/trace_model.py).
         self.executor.on_generated = self._record_generator_output
         self.executor.api_tester = self._test_api
+        self.executor.source_revision = self._workspace_revision
         self._app_validation_cache: tuple[tuple, dict] | None = None
         self._api_scenarios: dict[str, dict] = {}
         # Workflows the agent retired as replaced (test_api action='retire'): no longer
@@ -588,6 +638,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._previous_verdicts: list[dict] | None = None
         self._previous_verdicts_on_seed = False  # given on the tree the run starts from (see _split_delivered)
         self._previous_instructions: str | None = None  # the previous run's request, from its recipe
+        # The previous run's judge scope authority (its recipe's, else its request): _judge_scope_authority.
+        self._previous_scope_authority: str | None = None
         # Ids of the previous run's requirements this run still holds, and whether the
         # newest messages only ask to retry or finish earlier work (then those are in scope).
         self._previous_ids: set[int] = set()
@@ -597,6 +649,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._import_index_cache: tuple[str, _requirements_ledger.ImportIndex] | None = None
         self._requirement_judgments: dict[str, list[dict]] = {}
         self._requirement_evidence_retries: set[str] = set()
+        # Cache keys a no-edit fix attempt's observations were already re-judged on (phase3_repair).
+        self._requirement_attempt_rejudges: set[str] = set()
         self._requirement_extraction_attempts = 0
         self._requirement_judge_failures: set[str] = set()  # cache keys whose judgment returned nothing
         self._action_endpoints = None
@@ -621,6 +675,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # ``tool_calls_log`` length at the last snapshot (None: none taken by this process).
         self._snapshot_calls: int | None = None
         self._snapshot_task_writes: dict[int, list[str]] = {}
+        self._snapshot_check_credits: set[int] = set()
         self.total_turns = 0
         # (loop key, succeeded) per non-readonly call. Success matters: counting
         # names alone flags a run of SUCCESSFUL edits as a loop.
@@ -633,6 +688,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # so the uniform-tool ``_is_stuck`` heuristic stays independent
         # of it.
         self._recent_modify_targets: list[tuple[str, str | None]] = []
+        # Tool calls in a row refused with ``cause: harness`` (_stop_phase2_if_harness_unavailable).
+        self._harness_refusals_in_a_row = 0
         # Path most recently warned about — prevents the per-file
         # reminder from firing turn after turn while the LLM is still
         # working on the SAME file. Resets when a different file or
@@ -647,6 +704,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # repeat count already acted on.
         self._repeat_escalations: dict[str, int] = {}
         self._compaction_count = 0
+        # History-budget tokens the last fitted request left for its tools' results (None: unknown window).
+        self._result_room_tokens: int | None = None
+        self._result_chars_cap: int | None = None  # this batch's per-result share (``_result_share``)
         self._generator_used: str | None = None
         # When Phase 1 selected a generator but the generator FAILED,
         # the reason ("<generator>: <error>") is stored here and woven
@@ -765,6 +825,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # blockers fixed"). Traced so a run's exit can be attributed without
         # replaying the loop by hand. Report-only.
         self._phase3_exit_reason: str = "not reached"
+        # What the gap analysis returned ("failed", "empty", "tasks"; None: it did not run) and how
+        # many items the Phase 2 checklist started with. Report-only (RunOutcome).
+        self._gap_analysis_kind: str | None = None
+        self._checklist_size = 0
         # The Phase 3 round its steps are reported under ("First check",
         # "Re-check after fix attempt 2"); see _report_round_step.
         self._validation_round: str = "Validation"
@@ -779,11 +843,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # because those are about Phase 3 quality, not run completion.
         self._phase2_exited_cleanly: bool = False
         # Why Phase 2 stopped: "completed" when the LLM signalled end_turn or
-        # the scaffold already covered the request; otherwise one of
-        # "api_error", "cost_cap", "timeout", "cancelled", "max_turns" (set
-        # only when the loop used every turn). Empty until Phase 2 ends. The
-        # runner reads this to decide whether to warn the user that the
-        # downloaded output may be incomplete.
+        # the scaffold already covered the request; otherwise another
+        # ``StopReason`` value ("cancelled", "context_window", "api_error",
+        # "validation_required", "output_limit", "max_turns", "timeout",
+        # "cost_cap", "stuck_edit_loop", "harness_unavailable"). Empty until Phase 2 ends. Callers
+        # read it through ``run_outcome()``, never directly.
         self._phase2_stop_reason: str = ""
         # Which branch produced that reason, when the reason alone is
         # ambiguous. "validation_required" is set both by the end_turn blocker
@@ -801,6 +865,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # model back to its open task_list items (bounded by
         # ``_MAX_TASK_NUDGES`` so a stubborn model can't loop the budget).
         self._end_turn_task_nudges: int = 0
+        # Phase 2's stall state as of its last checkpoint (see ``_run_phase2``), or as a
+        # resume restored it; saved with the two counters above as ``Checkpoint.loop_state``.
+        self._loop_state: dict = {}
         self._text_tool_call_resends: int = 0
         # An edit run's install of the backend's declared requirements did not complete.
         # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
@@ -843,6 +910,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._carried_seed_workflows: list[dict] = []
         # Those replayed on the delivered tree and passing, as ``_api_scenarios`` records: evidence too.
         self._replayed_seed_workflows: list[dict] = []
+        # Their replay reports in Phase 3 sweeps, by (tree revision, scenario id).
+        self._seed_replay_reports: dict[tuple[str, str], dict] = {}
         # The harness's checklist items an earlier run verified that this edit does not seed again.
         self._settled_seed_items: list[str] = []
         # Model-sync during modify (class-diagram only). When a
@@ -1037,13 +1106,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._trace.write(EVENT_PHASE_ENTER, phase="phase3")
         self._run_phase3_validation()
         self._settle_open_setup()
-        self._trace.write(
-            EVENT_PHASE_EXIT,
-            phase="phase3",
-            unresolved_blockers=sum(1 for i in self._validation_issues if is_completion_issue(i)),
-            not_confirmed=sum(1 for i in self._validation_issues if is_not_confirmed(i)),
-            exit_reason=self._phase3_exit_reason,
-        )
+        self._trace_phase3_exit()
 
         elapsed = time.monotonic() - self._start_time
         logger.info(
@@ -1063,15 +1126,32 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         self._finish_checkpoint()
 
+        self._trace_run_end(elapsed)
+
+        return self.output_dir
+
+    def _trace_phase3_exit(self) -> None:
+        """The Phase 3 exit record, the same for a fresh and a resumed run."""
+        self._trace.write(
+            EVENT_PHASE_EXIT,
+            phase="phase3",
+            unresolved_blockers=sum(1 for i in self._validation_issues if is_completion_issue(i)),
+            not_confirmed=sum(1 for i in self._validation_issues if is_not_confirmed(i)),
+            exit_reason=self._phase3_exit_reason,
+        )
+
+    def _trace_run_end(self, elapsed: float, **extra: Any) -> None:
+        """The run's last trace record, the same for a fresh and a resumed run; its blocker count is
+        the final one (a resume's end checks run after its Phase 3 exit)."""
         self._trace.write(
             EVENT_RUN_END,
+            **extra,
             elapsed_seconds=round(elapsed, 2),
             total_turns=self.total_turns,
             estimated_cost_usd=float(self.client.usage.estimated_cost),
             validation_issues=len(self._validation_issues),
+            unresolved_blockers=sum(1 for i in self._validation_issues if is_completion_issue(i)),
         )
-
-        return self.output_dir
 
     # ==================================================================
     # Resume entry point
@@ -1092,6 +1172,39 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             nn_model=self.nn_model,
         )
 
+    def check_resumable(self, instructions: str) -> Checkpoint:
+        """Load the checkpoint ``resume`` would continue, or raise why it cannot.
+
+        Reads only; callers check before starting a resume, so a refused one
+        changes nothing.
+
+        Raises
+        ------
+        EmptyInstructionsError
+            The instructions are empty.
+        FileNotFoundError
+            No readable checkpoint in the output dir — nothing to resume.
+        CheckpointMismatchError
+            The checkpoint's project fingerprint disagrees with the
+            current project/instructions. We refuse rather than silently
+            resuming against a different spec.
+        """
+        validate_specification(instructions)
+        checkpoint = load_checkpoint(self.output_dir)
+        if checkpoint is None:
+            # The message reaches the caller: the workspace path stays in the server log.
+            logger.warning("No readable checkpoint at %s; nothing to resume", self.output_dir)
+            raise FileNotFoundError("No readable checkpoint; nothing to resume")
+
+        expected = self._compute_project_fingerprint(instructions)
+        if expected != checkpoint.project_fingerprint:
+            raise CheckpointMismatchError(
+                "Checkpoint fingerprint does not match the supplied "
+                "project/instructions — refusing to resume. Start a "
+                "fresh run if you changed the model or the request."
+            )
+        return checkpoint
+
     @ends_shell_session
     @under_deadline
     def resume(self, instructions: str) -> str:
@@ -1102,30 +1215,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         checkpoints contain state, not a conversation to replay: they go
         directly to fresh validation against the current files.
 
-        Raises
-        ------
-        FileNotFoundError
-            No checkpoint in the output dir — nothing to resume.
-        ValueError
-            The checkpoint's project fingerprint disagrees with the
-            current project/instructions. We refuse rather than silently
-            resuming against a different spec.
+        Raises what ``check_resumable`` raises.
         """
-        validate_specification(instructions)
+        checkpoint = self.check_resumable(instructions)
         self._instructions = instructions
-        checkpoint = load_checkpoint(self.output_dir)
-        if checkpoint is None:
-            raise FileNotFoundError(
-                f"No checkpoint at {self.output_dir}; nothing to resume"
-            )
-
-        expected = self._compute_project_fingerprint(instructions)
-        if expected != checkpoint.project_fingerprint:
-            raise CheckpointMismatchError(
-                "Checkpoint fingerprint does not match the supplied "
-                "project/instructions — refusing to resume. Start a "
-                "fresh run if you changed the model or the request."
-            )
 
         # Re-hydrate the counters that drive Phase 2 semantics.
         self._start_time = time.monotonic()
@@ -1154,6 +1247,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._phase2_stop_reason = checkpoint.phase2_stop_reason
         self._phase2_exited_cleanly = checkpoint.phase2_exited_cleanly
         self._phase2_cut_at_share = checkpoint.phase2_cut_at_share
+        # The interrupted run's allowances continue: a resume is not a fresh stall budget.
+        self._loop_state = dict(checkpoint.loop_state)
+        self._truncation_retries = self._loop_state.pop("truncation_retries", 0)
+        self._end_turn_task_nudges = self._loop_state.pop("end_turn_task_nudges", 0)
         self._phase3_interrupted = False
         # On-disk changes survive interruption. Old scheduling history is only
         # relevant to those exact bytes; validation results are always rebuilt.
@@ -1217,6 +1314,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # Phase 1 or modify() told the executor; its per-write lint needs it.
         self.executor.set_scaffold_family(self._scaffold_family(), self._instructions)
         if checkpoint.phase == "phase2":
+            if self._generator_used is None and self._routed and not self._modify_mode:
+                self._drop_unused_generator_tools()
             # The scoped issues are in the system prompt, which is rebuilt:
             # recompute them against the workspace as it is now.
             phase1_issues = self._validate_phase1_output()
@@ -1243,17 +1342,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._trace.write(EVENT_PHASE_ENTER, phase="phase3")
         self._run_phase3_validation()
         self._settle_open_setup()
-        self._trace.write(
-            EVENT_PHASE_EXIT, phase="phase3",
-            exit_reason=self._phase3_exit_reason,
-        )
+        self._trace_phase3_exit()
         self._modify_end_checks()
 
         elapsed = time.monotonic() - self._start_time
         self._save_recipe(instructions, elapsed)
         self._remove_snapshot()
         self._finish_checkpoint()
-        self._trace.write(EVENT_RUN_END, resumed=True, elapsed_seconds=round(elapsed, 2))
+        self._trace_run_end(elapsed, resumed=True)
         return self.output_dir
 
     # ==================================================================
@@ -1403,6 +1499,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.info("Phase 1: No matching generator -- LLM will write from scratch")
             if self.on_progress:
                 self.on_progress(0, "__skipped__", "no_generator")
+            self._drop_unused_generator_tools()
             if self.target is not None and not self.target.is_web_app and self.on_phase_details:
                 self.on_phase_details(
                     "generate",
@@ -1534,7 +1631,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # with no GUI model) lets the LLM pick it, Phase 1 fails,
             # and the run silently degrades to expensive from-scratch
             # generation.
-            from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
             selectable_names = get_available_generator_names(
                 has_domain_model=self.domain_model is not None,
                 has_gui_model=self.gui_model is not None,
@@ -1701,8 +1797,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             },
         }
         if self._client_supports_structured_chat():
-            # A modify run's answer can rebuild the whole app: the primary model decides it.
-            planning_model = None if modify else getattr(self.client, "planning_model", None)
+            # Both create and modify routing try the cheap planning model first,
+            # falling back to the primary model on failure.
+            planning_model = getattr(self.client, "planning_model", None)
             for model_override in dict.fromkeys([planning_model, None]):
                 try:
                     response = self.client.chat(
@@ -2010,6 +2107,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "*.log\n.pytest_cache/\n.DS_Store\n"
     )
 
+    def _drop_unused_generator_tools(self) -> None:
+        """Drop ``generate_*`` tools when Phase 1 routes to no BESSER generator (NONE)."""
+        if self._generator_used is not None or self.target_generator_bound:
+            return
+        before = len(self.tools)
+        self.tools = [
+            t for t in self.tools
+            if (t.get("name") if isinstance(t, dict) else None) not in self._GENERATOR_NAMES
+        ]
+        if len(self.tools) != before:
+            logger.info(
+                "Phase 1: dropped %d unused generator tool(s) (no BESSER generator selected)",
+                before - len(self.tools),
+            )
+
     def _drop_redundant_generator_tools(self) -> None:
         """Remove sub-generator tools the chosen primary already bundles.
 
@@ -2065,7 +2177,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if self._test_api_tool is None:
             return
         try:
-            self._test_api_offered = bool(self._probeable_backends())
+            # Retained scenarios can still be inspected or corrected during repair
+            # when the backend has moved or temporarily cannot be discovered.
+            self._test_api_offered = bool(self._api_scenarios or self._probeable_backends())
         except Exception:
             logger.warning("Backend discovery failed; test_api stays offered", exc_info=True)
             self._test_api_offered = True
@@ -2171,6 +2285,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
                 call["outcome"] = "failed" if gap_tasks is None else "ok"
                 call["tasks"] = len(gap_tasks or [])
+            self._gap_analysis_kind = "failed" if gap_tasks is None else "tasks" if gap_tasks else "empty"
             # The planner list carries the derived-enum initial-state items as text;
             # no other check covers them (see _collect_task_issues).
             enum_items = set(_note_derived_enum_initial_state(
@@ -2246,25 +2361,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 )
             if gap_tasks:
                 self.executor.set_tasks(gap_tasks)
+        self._checklist_size = len(self.executor.task_snapshot())
         self._report_checklist()
 
-        system = self._build_system_prompt(
-            instructions=instructions,
-            scoped_issues=scoped_issues,
-            gap_tasks=gap_tasks,
-        )
-        system += (
-            "\nAfter each coherent backend change call validate_app. It returns actual "
-            "startup and data-entry failures, even when shell tools are disabled. Ending "
-            "your turn runs it by itself: call it after code changes, never just before you finish. "
-            "Fix import/DDL errors first, then schema-router contracts and business "
-            "behavior. Schema edits require updating all consumers and forms. "
-            + ("Use test_api to exercise complete workflows with persisted values and negative "
-               "cases from the original specification, not just health endpoints. Read routes "
-               "and request schemas first. " if self._test_api_offered else "")
-            + "Never announce the app is functional before verification."
-        )
-
+        system, prefix_tokens = self._phase2_system_prompt(instructions, scoped_issues, gap_tasks, messages[:1])
         _cost_warning_fired = False
         start_turn = self._resume_from_turn if resumed else 0
         # Clear resume state so a subsequent run() on the same instance
@@ -2272,18 +2372,30 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._resume_from_turn = 0
         self._resume_messages = None
 
-        last_progress_revision = self._workspace_revision()
-        no_source_progress = 0
-        no_information_progress = 0
-        inspected: set[tuple[str, str]] = set()
-        observed_plans = {self._repair_obligations_revision()}
-        observed_results: set[str] = set()
+        # A resume continues the stall state of its checkpoint; a change to the source since
+        # then (``progress_revision``) resets it on the first turn, as any source change does.
+        saved = self._loop_state if resumed else {}
+        last_progress_revision = saved.get("progress_revision") or self._workspace_revision()
+        no_source_progress = saved.get("no_source_progress", 0)
+        no_information_progress = saved.get("no_information_progress", 0)
+        inspected: set[tuple[str, str]] = {tuple(item) for item in saved.get("inspected", [])}
+        observed_plans = {self._repair_obligations_revision(), *saved.get("observed_plans", [])}
+        observed_results: set[str] = set(saved.get("observed_results", []))
         shown_blocker_report: tuple | None = None
-        inspection_nudged = False
+        inspection_nudged = saved.get("inspection_nudged", False)
         # Modify runs: calls since the last change to the app (None before the first).
-        quiet_calls: int | None = None
-        quiet_reminded = False
-        quiet_read: set[str] = set()  # files read since the last change to the app
+        quiet_calls: int | None = saved.get("quiet_calls")
+        quiet_reminded = saved.get("quiet_reminded", False)
+        quiet_read: set[str] = set(saved.get("quiet_read", []))  # files read since the last change to the app
+
+        def remember_loop_state() -> None:
+            """What the next checkpoint saves of the locals above."""
+            self._loop_state = {
+                "progress_revision": last_progress_revision, "no_source_progress": no_source_progress,
+                "no_information_progress": no_information_progress, "inspected": sorted(inspected),
+                "observed_plans": sorted(observed_plans), "observed_results": sorted(observed_results),
+                "inspection_nudged": inspection_nudged, "quiet_calls": quiet_calls,
+                "quiet_reminded": quiet_reminded, "quiet_read": sorted(quiet_read)}
         self._phase2_inspection_handoff = ""
         call_limit = self._phase2_call_limit()
         phase2_seconds = self.deadline.work_remaining()
@@ -2299,7 +2411,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The runner sets the underlying flag when a user POSTs to
             # /cancel-smart-gen/{run_id}. Bail out at the next turn
             # boundary rather than killing the worker thread.
-            if self._should_continue is not None and not self._should_continue():
+            if self.deadline.cancelled:
                 logger.warning("Cancellation requested — stopping Phase 2 loop")
                 self._phase2_stop_reason = "cancelled"
                 break
@@ -2324,25 +2436,49 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.info("LLM generation turn %d (%d of %d tool calls made)",
                         turn + 1, self._tool_calls_executed(), call_limit)
 
-            messages = self._maybe_compact(messages)
+            messages = self._maybe_compact(messages, prefix_tokens=prefix_tokens)
             if turn == start_turn:
                 self._work_steps.say(STARTING_STEP)
             else:
                 self._work_steps.flush()
 
             try:
-                response = self._chat_turn(system, messages)
+                response, messages = self._infer_with_recovery(
+                    messages,
+                    lambda history: self._send_fitted(system, self.tools, prefix_tokens, history,
+                                                      lambda: self._chat_turn(system, history),
+                                                      cost_limit=cost_limit),
+                    lambda history: self._maybe_compact(history, recover_overflow=True,
+                                                        prefix_tokens=prefix_tokens))
             except InvalidApiKeyError:
                 # Auth failures must PROPAGATE so the runner reports INVALID_KEY,
                 # not a misleading INTERNAL/api_error or a fake "incomplete
                 # success".
                 raise
+            except CostCapReached as e:
+                # Not sent: the dollars left would not pay for the smallest reply.
+                logger.warning("Phase 2 stopped before turn %d: %s", turn + 1, e)
+                self._stop_phase2_on_spend(cap_spent=e.cap_spent)
+                break
             except DeadlineReached as e:
                 logger.warning("Phase 2 stopped on turn %d: %s", turn + 1, e)
                 if e.cancelled:
                     self._phase2_stop_reason = "cancelled"
                 else:
                     self._stop_phase2_on_time()
+                break
+            except ContextBudgetExceeded as e:
+                # Not sent: the served window cannot hold it. A provider error would hide what to change.
+                logger.warning("Phase 2 stopped before turn %d: %s", turn + 1, e)
+                self._phase2_stop_reason = "context_window"
+                self._phase2_stop_detail = str(e)
+                break
+            except ContextWindowExceeded as e:
+                # Sent and refused as too long, and the one recovery inference could not shorten it
+                # enough: a retry cannot help, so it is not reported as a provider failure.
+                logger.warning("Phase 2 stopped on turn %d: %s", turn + 1, e)
+                self._phase2_stop_reason = "context_window"
+                self._phase2_stop_detail = PROVIDER_WINDOW_REFUSAL
                 break
             except Exception as e:
                 logger.error("LLM API call failed on turn %d: %s", turn + 1, e)
@@ -2361,6 +2497,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Every turn's cost, the closing end_turn reply included. The token
             # counters show a run that re-bills its history (a low cache hit rate).
             self._trace_cost_update(turn + 1)
+            if self.deadline.cancelled:
+                self._phase2_stop_reason = "cancelled"
+                break
             if not _cost_warning_fired and current_cost > cost_limit * 0.8:
                 logger.warning(
                     "Cost at 80%% of Phase 2's share: $%.4f / $%.4f",
@@ -2486,7 +2625,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     [(getattr(block, "name", ""), getattr(block, "input", None)) for block in tool_blocks],
                     self.executor.open_tasks()))
                 calls_before, shell_changes = len(self.tool_calls_log), self.executor.shell_edits.change_count()
-                tool_results = self._execute_tool_blocks(tool_blocks, turn)
+                remaining = call_limit - self._tool_calls_executed()
+                tool_results = self._execute_tool_blocks(tool_blocks, turn, remaining=remaining)
                 messages.append({"role": "user", "content": tool_results})
                 self._report_checklist()
                 revision = self._workspace_revision()
@@ -2518,6 +2658,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                 and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
                         quiet_calls += len(tool_blocks) - len(read - quiet_read)
                         quiet_read |= read
+                # After the counting above: the checkpoint keeps this turn's results, so its loop state counts them.
+                cancelled = self.deadline.cancelled
+                if cancelled or len(tool_blocks) >= remaining:
+                    if cancelled:
+                        self._phase2_stop_reason = "cancelled"
+                    else:
+                        self._end_phase2_work_share(call_limit)
+                    remember_loop_state()
+                    self._save_checkpoint_for_turn(turn + 1, messages, instructions)
+                    break
                 stagnant = no_information_progress >= self._PHASE2_STAGNANT_CALLS
                 # The reminder is always delivered before a handoff: one turn after it, at the earliest.
                 handoff = stagnant and inspection_nudged
@@ -2578,7 +2728,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # high-salience reminder as a separate user message
                 # BEFORE the next LLM call, so the model sees it at
                 # response-time (not buried inside a tool_result blob).
-                if self._apply_edit_loop_guards(messages, where="phase 2"):
+                if self._stop_phase2_if_harness_unavailable() or self._apply_edit_loop_guards(
+                        messages, where="phase 2"):
                     break
 
                 # Save a checkpoint at the end of every full turn so a
@@ -2586,6 +2737,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # re-execute the same tool calls on resume. We save
                 # after appending results so the rehydrated message
                 # list starts cleanly with the next assistant turn.
+                remember_loop_state()
                 self._save_checkpoint_for_turn(
                     turn=turn + 1,
                     messages=messages,
@@ -2703,9 +2855,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             self._hand_off_phase2_share(
                 "time", f"{self.max_runtime_seconds * _PHASE3_BUDGET_SHARE:.0f} of {self.max_runtime_seconds} s")
 
-    def _stop_phase2_on_spend(self) -> None:
-        """Phase 2 spent the cost cap, or only its share of it."""
-        if self.client.usage.estimated_cost >= self.max_cost_usd:
+    def _stop_phase2_on_spend(self, cap_spent: bool = False) -> None:
+        """Phase 2 spent the cost cap, or only its share of it. ``cap_spent``: what is
+        left of the cap cannot pay for the next request (``CostCapReached``)."""
+        if cap_spent or self.client.usage.estimated_cost >= self.max_cost_usd:
             self._phase2_stop_reason = "cost_cap"
         else:
             self._hand_off_phase2_share(
@@ -2761,7 +2914,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _truncation_retry_prompt(self) -> dict:
         """The user turn asking a truncated model to emit less (Phase 2 and 3)."""
-        current_max_tokens = getattr(self.client, "max_tokens", None)
+        # The limit the cut-off request was sent with (fitted to the window), else the client's.
+        current_max_tokens = getattr(self, "_sent_max_tokens", None) or getattr(self.client, "max_tokens", None)
         return {"role": "user", "content": [{
             "type": "text",
             "text": (
@@ -2901,7 +3055,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # a failed call records only ``status: error`` with no reason, and the
     # failure cannot be diagnosed afterwards.
     _TRACE_DIAG_TEXT = ("error", "note", "advice", "warning", "matched_by",
-                        "did_you_mean", "diagnostic_message", "rejection_kind", "edit_recovery")
+                        "did_you_mean", "diagnostic_message", "rejection_kind", "edit_recovery", "cause")
     _TRACE_DIAG_MAX_CHARS = 400
 
     def _emit_progress(self, turn: int, tool: str, status: str,
@@ -2965,39 +3119,43 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # same path inside one turn must not run concurrently: each does
     # read -> transform -> write, so racing them silently drops the earlier
     # edit (last writer wins).
+    _GENERATOR_NAMES = frozenset(tool["name"] for tool in GENERATOR_TOOLS)
     _WRITE_TOOLS = frozenset({"modify_file", "replace_file_lines", "write_file", "delete_file"})
+    # Tools that read the whole workspace rather than one path. In a batch that
+    # writes, each sees exactly the writes the model put before it.
+    _WORKSPACE_READ_TOOLS = frozenset({"list_files", "search_in_files"})
 
-    def _serial_key(self, block) -> str:
-        """Group key for execution: writes to one path share a key (so they run
-        in order), everything else gets a unique key (so it stays parallel)."""
+    def _serial_key(self, block, written_paths: frozenset[str] = frozenset()) -> str:
+        """Group shell calls together and order file access on paths written in this batch."""
         name = getattr(block, "name", "")
         args = getattr(block, "input", None)
         # Shell calls share the workspace, its venv and the probe's state file;
         # run in parallel they killed each other's processes and crossed ports.
         if name in _SHELL_TOOLS:
             return "shell"
-        if name in self._WRITE_TOOLS and isinstance(args, dict):
+        if (name in self._WRITE_TOOLS or name == "read_file") and isinstance(args, dict):
             path = args.get("path")
             if isinstance(path, str) and path.strip():
                 normalized = os.path.normcase(
                     os.path.normpath(path.replace("\\", "/").strip())
                 ).replace("\\", "/")
-                return "path:" + normalized
+                key = "path:" + normalized
+                if name != "read_file" or key in written_paths:
+                    return key
         return "id:" + str(getattr(block, "id", id(block)))
 
-    def _execute_tool_blocks(self, tool_blocks: list, turn: int) -> list[dict]:
+    def _execute_tool_blocks(self, tool_blocks: list, turn: int, *, remaining: int | None = None) -> list[dict]:
         """
         Execute tool call blocks, in parallel where that is SAFE.
 
-        Blocks are grouped by write target: calls that write the same path run
-        sequentially in the order the model emitted them, while independent
-        groups still run concurrently. Without this, two ``modify_file`` calls
-        on one file in a single turn each read the pre-turn content and the
-        second write overwrites the first edit.
+        For a path written in this batch, reads and writes run in model order;
+        a search or listing sees the writes before it and none after it.
+        Independent file groups still run concurrently.
 
         Args:
             tool_blocks: List of tool_use content blocks from the LLM response.
             turn: Current turn number.
+            remaining: Maximum calls this batch may dispatch, in the model's order.
 
         Returns:
             List of tool_result dicts, ordered to match ``tool_blocks``.
@@ -3009,7 +3167,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._blocks_in_turn = len(tool_blocks)
         # Calls finish (and are traced) out of order; this keeps the model's.
         self._batch_index = {id(block): index for index, block in enumerate(tool_blocks)}
-        return self._run_tool_blocks(tool_blocks, turn)
+        self._result_chars_cap = self.executor.result_chars_cap = self._result_share(len(tool_blocks))
+        try:
+            if remaining is None or len(tool_blocks) <= remaining:
+                return self._run_tool_blocks(tool_blocks, turn)
+
+            # Admit in model order before validation reordering or parallel dispatch.
+            remaining = max(0, remaining)
+            logger.warning("Tool-call budget admits %d of %d calls in turn %d", remaining, len(tool_blocks), turn + 1)
+            results = self._run_tool_blocks(tool_blocks[:remaining], turn)
+            results.extend(self._skipped_tool(block, "tool-call budget reached") for block in tool_blocks[remaining:])
+            return results
+        finally:
+            self._result_chars_cap = self.executor.result_chars_cap = None
+
+    def _result_share(self, calls: int) -> int | None:
+        """Characters each of ``calls`` results may bring into the history: an equal share
+        of what the last fitted request left of the served window, at least
+        ``_MIN_RESULT_CHARS``. None on an unknown window: the tools' fixed caps apply."""
+        room, self._result_room_tokens = getattr(self, "_result_room_tokens", None), None
+        if room is None:
+            return None
+        return max(_MIN_RESULT_CHARS, room * _CHARS_PER_TOKEN // max(1, calls))
+
+    @staticmethod
+    def _skipped_tool(block, reason: str) -> dict:
+        return {"type": "tool_result", "tool_use_id": block.id,
+                "content": dumps_for_model({"status": "skipped", "error": reason})}
 
     def _run_tool_blocks(self, tool_blocks: list, turn: int) -> list[dict]:
         """``_execute_tool_blocks`` without the per-turn bookkeeping, so the
@@ -3018,33 +3202,51 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
 
         if len(tool_blocks) == 1:
-            return [self._execute_single_tool(tool_blocks[0], turn)]
+            return [self._run_one_tool(tool_blocks[0], turn)]
 
         # Validation must see the completed batch, not race an in-flight edit.
         validation_names = {"validate_app", "test_api", "task_list"}
         validations = [b for b in tool_blocks if getattr(b, "name", None) in validation_names]
         if validations:
             results = self._run_tool_blocks([b for b in tool_blocks if b not in validations], turn)
-            results.extend(self._execute_single_tool(b, turn) for b in validations)
+            results.extend(self._run_one_tool(b, turn) for b in validations)
             order = {b.id: index for index, b in enumerate(tool_blocks)}
             return sorted(results, key=lambda result: order[result["tool_use_id"]])
 
-        # A shell call sees every write the model emitted before it, and no
-        # write runs during it: the batch is cut into stages at each shell call
-        # that has a write before or after it. Reads stay parallel within a stage.
-        names = [getattr(b, "name", None) for b in tool_blocks]
-        first_shell = next((i for i, name in enumerate(names) if name in _SHELL_TOOLS), None)
-        if first_shell is not None and any(name in self._WRITE_TOOLS for name in names):
-            if first_shell:
-                return (self._run_tool_blocks(tool_blocks[:first_shell], turn)
-                        + self._run_tool_blocks(tool_blocks[first_shell:], turn))
-            next_write = next((i for i, name in enumerate(names) if name in self._WRITE_TOOLS), len(names))
-            return (self._run_tool_blocks(tool_blocks[:next_write], turn)
-                    + self._run_tool_blocks(tool_blocks[next_write:], turn))
+        # A generator can replace several files. Complete work on either side
+        # of it in model order. Shell calls also need this barrier around writes.
+        names = [getattr(block, "name", None) for block in tool_blocks]
+        exclusive = self._GENERATOR_NAMES
+        if not self._WRITE_TOOLS.isdisjoint(names):
+            exclusive = exclusive | _SHELL_TOOLS
+        if not exclusive.isdisjoint(names):
+            results = []
+            start = 0
+            for index, name in enumerate(names):
+                if name in exclusive:
+                    results.extend(self._run_tool_blocks(tool_blocks[start:index], turn))
+                    results.append(self._run_one_tool(tool_blocks[index], turn))
+                    start = index + 1
+            results.extend(self._run_tool_blocks(tool_blocks[start:], turn))
+            return results
 
+        # A search or listing is a barrier between the writes on either side
+        # of it. Consecutive workspace reads hold no write, so they stay parallel.
+        if not self._WRITE_TOOLS.isdisjoint(names) and not self._WORKSPACE_READ_TOOLS.isdisjoint(names):
+            first = next(i for i, name in enumerate(names) if name in self._WORKSPACE_READ_TOOLS)
+            end = first
+            while end < len(names) and names[end] in self._WORKSPACE_READ_TOOLS:
+                end += 1
+            results = self._run_tool_blocks(tool_blocks[:first], turn)
+            results.extend(self._run_tool_blocks(tool_blocks[first:end], turn))
+            results.extend(self._run_tool_blocks(tool_blocks[end:], turn))
+            return results
+
+        written_paths = frozenset(self._serial_key(b) for b in tool_blocks
+                                  if getattr(b, "name", None) in self._WRITE_TOOLS)
         groups: dict[str, list] = {}
         for block in tool_blocks:
-            groups.setdefault(self._serial_key(block), []).append(block)
+            groups.setdefault(self._serial_key(block, written_paths), []).append(block)
 
         serialized = sum(1 for blocks in groups.values() if len(blocks) > 1)
         if serialized:
@@ -3059,21 +3261,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Sequential within a group so same-path edits compose. Keep one
             # result per call even if tracing/progress code around a tool raises
             # unexpectedly; a sibling result must never disappear.
-            results: list[dict] = []
-            for block in blocks:
-                try:
-                    results.append(self._execute_single_tool(block, turn))
-                except Exception as exc:
-                    logger.exception(
-                        "Tool orchestration failed for %s",
-                        getattr(block, "name", "?"),
-                    )
-                    results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": dumps_for_model({"error": f"Execution failed: {exc}"}),
-                    })
-            return results
+            return [self._run_one_tool(block, turn) for block in blocks]
 
         tool_results: list[dict] = []
         with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_WORKERS) as pool:
@@ -3099,8 +3287,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         tool_results.sort(key=lambda r: block_id_order.get(r["tool_use_id"], 0))
         return tool_results
 
+    def _run_one_tool(self, block, turn: int) -> dict:
+        try:
+            return self._execute_single_tool(block, turn)
+        except Exception as exc:
+            logger.exception("Tool orchestration failed for %s", getattr(block, "name", "?"))
+            return {"type": "tool_result", "tool_use_id": block.id,
+                    "content": dumps_for_model({"error": f"Execution failed: {exc}"})}
+
     def _execute_single_tool(self, block, turn: int) -> dict:
         """Execute a single tool call and return the tool_result dict."""
+        if self.deadline.cancelled:
+            return self._skipped_tool(block, "the run was cancelled")
         # "" for a call that names no tool: the executor refuses it by name.
         tool_name = getattr(block, "name", None) or ""
         logger.info("Executing tool: %s", tool_name)
@@ -3152,17 +3350,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if len(self._recent_modify_targets) > _window:
             self._recent_modify_targets = self._recent_modify_targets[-_window:]
 
-        if self.on_progress:
-            # `detail` carries WHAT the call was about plus this turn's batch
-            # count; the durable run store keeps only the stream.
-            self._emit_progress(
-                turn + 1, tool_name, "executing",
-                _tool_call_detail(tool_name, block.input,
-                                  getattr(self, "_blocks_in_turn", 1)),
-            )
+        activity = self.on_tool_activity
+        detail = (_tool_call_detail(tool_name, block.input, getattr(self, "_blocks_in_turn", 1))
+                  if activity or self.on_progress else None)
+        call_id = uuid.uuid4().hex if activity else ""
+
+        def publish(status: str) -> None:
+            if activity:
+                try:
+                    activity(turn + 1, tool_name, call_id, status, detail)
+                except Exception:
+                    logger.debug("Tool activity callback raised", exc_info=True)
+
+        if activity:
+            publish("executing")
+        elif self.on_progress:
+            self._emit_progress(turn + 1, tool_name, "executing", detail)
 
         started = time.monotonic()
-        execution = self.executor.execute_typed(tool_name, block.input)
+        if self.deadline.cancelled:
+            publish("skipped")
+            return self._skipped_tool(block, "the run was cancelled")
+        try:
+            execution = self.executor.execute_typed(tool_name, block.input, offered_tools=self.tools)
+        except Exception:
+            publish("error")
+            raise
+        publish("done" if execution.succeeded else "error")
         seconds = round(time.monotonic() - started, 3)
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
@@ -3174,8 +3388,28 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 execution.payload["checklist_closed"] = closed
                 logger.info("Auto-closed %d verified checklist item(s): %s",
                             len(closed), [item["id"] for item in closed])
+        # read_file clips itself, so its read_id never covers lines the model did not see.
+        cap = getattr(self, "_result_chars_cap", None)
+        if cap is not None and tool_name != "read_file":
+            clip_bulk_body(execution.payload, cap)
         result = execution.to_json()
         success = execution.succeeded
+        # A call the server could not run is no step of the model's: neither _is_stuck nor the
+        # per-file streak sees it, and Phase 2 stops on a run of them instead. A read between
+        # refusals neither counts nor resets (it fixes nothing, and reads may run in parallel
+        # with run_command; anything else runs serially with it, so the count is deterministic).
+        harness = not success and execution.payload.get("cause") == HARNESS_CAUSE
+        if harness:
+            self._harness_refusals_in_a_row += 1
+        elif tool_name not in _READONLY_TOOLS:
+            self._harness_refusals_in_a_row = 0
+        if harness:
+            loop_key = None
+            entry = (tool_name, target_path)
+            for index in range(len(self._recent_modify_targets) - 1, -1, -1):
+                if self._recent_modify_targets[index] == entry:
+                    del self._recent_modify_targets[index]
+                    break
 
         if loop_key is not None:
             self._recent_tool_calls.append((loop_key, success))
@@ -3241,6 +3475,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # How many calls the model batched into this turn (1 = no batching).
             blocks_in_turn=getattr(self, "_blocks_in_turn", 1),
             batch_index=getattr(self, "_batch_index", {}).get(id(block), 0),
+            **({"call_id": call_id} if call_id else {}),
             # What the model was told, redacted and bounded.
             result=_trace_result_excerpt(result),
             # WHY it failed, and which edit tier matched when it succeeded —
@@ -3307,6 +3542,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 phase2_exited_cleanly=self._phase2_exited_cleanly,
                 phase2_cut_at_share=self._phase2_cut_at_share,
                 repair_progress=self._repair_progress if phase == "phase3" else {},
+                loop_state={"truncation_retries": self._truncation_retries,
+                            "end_turn_task_nudges": self._end_turn_task_nudges,
+                            **self._loop_state} if phase == "phase2" else {},
                 locked_generators=sorted(self.executor.locked_generators),
                 modify=self._modify_checkpoint_state(),
                 generator_files=sorted(self.executor._generator_files),
@@ -3349,10 +3587,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         )
 
     def _finish_checkpoint(self) -> None:
-        """Keep recovery state until both customization and validation finished."""
+        """Keep recovery state until both customization and validation finished, and while a
+        finding is left that a resume could settle (``keeps_checkpoint``)."""
         if (self._phase2_exited_cleanly and not self._phase3_interrupted
-                and not any(is_completion_issue(issue) or is_not_confirmed(issue)
-                            for issue in self._validation_issues)):
+                and not any(keeps_checkpoint(issue) for issue in self._validation_issues)):
             delete_checkpoint(self.output_dir)
         elif self._checkpoint_phase == "phase3":
             self._save_phase3_checkpoint()
@@ -3547,6 +3785,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 logger.warning("Constructibility probe crashed; runtime unverified", exc_info=True)
                 issues.append(runtime_check_unverified(
                     "the constructibility probe", f"it crashed: {type(exc).__name__}: {exc}"))
+        issues.extend(self._django_check_issues(revision))
         # A probe that did not run (no sandbox, a timeout, a harness dependency
         # missing) is an unknown no edit can settle: a warning that still
         # refuses verified completion, never a blocker that buys repair rounds.
@@ -3554,6 +3793,32 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                   for item in issues]
         self._runtime_probe_cache = (revision, list(issues))
         return issues
+
+    def _django_check_issues(self, revision) -> list[str]:
+        """``manage.py check``, ``makemigrations`` and ``migrate`` of each Django project
+        (``django_check.py``); its per-project outcome is kept for ``_started_on_delivered_tree``."""
+        from besser.spec_driven_agent.validation import django_check
+
+        try:
+            report = django_check.collect_django_report(self.output_dir)
+        except Exception as exc:
+            logger.warning("Django startup check crashed; runtime unverified", exc_info=True)
+            self._django_check_facts = (revision, [])
+            return [runtime_check_unverified(django_check.CHECK_NAME, f"it crashed: {type(exc).__name__}: {exc}")]
+        self._django_check_facts = (revision, report["projects"])
+        return report["issues"]
+
+    def _django_projects(self) -> list[str]:
+        """Django projects the startup check runs (``django_check.django_projects``)."""
+        from besser.spec_driven_agent.validation.django_check import django_projects
+
+        return django_projects(self.output_dir)
+
+    def _django_started(self) -> bool:
+        """A Django project passed ``check`` and ``migrate`` on the delivered tree."""
+        facts = getattr(self, "_django_check_facts", None)
+        return bool(facts and facts[0] == self._workspace_revision()
+                    and any(project.get("boot") == "ok" for project in facts[1]))
 
     def _exercised_calls(self) -> set[tuple]:
         """``(backend, method, path)`` of each call a passing scenario made on the current source
@@ -3879,6 +4144,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         issues = []
         for index, record in enumerate(list(self._api_scenarios.values()), 1):
             if record["revision"] != revision:
+                # Asked before each boot: a cancel must not wait for every replay. Not replayed, the
+                # workflow is an unknown on this tree and keeps its old revision, so it is replayed later.
+                if not self._checks_allowed():
+                    issues.append(runtime_check_unverified(
+                        f"api scenario {record.get('scenario_id') or f'workflow {index}'}",
+                        "validation was stopped or its budget exhausted"))
+                    continue
                 record["report"] = self._test_api({**record["scenario"], "scenario_id": record.get("scenario_id")})
                 record["revision"] = revision
             report = record["report"]
@@ -3997,7 +4269,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                 # they write ``npm ci`` back.
                                 content = content.replace("npm ci", "npm install")
                                 if sweep:
-                                    with open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
+                                    with harness_writes(self.output_dir, "dockerfile_repair", EXCLUDED_OUTPUT_NAMES), \
+                                            open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
                                         f.write(content)
                                     logger.info("Auto-fixed: %s: npm ci -> npm install (no lock file)", rel)
                         # COPY of a package-lock.json that does not exist is a
@@ -4010,7 +4283,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         ):
                             stripped = _strip_missing_lockfile_copy(content)
                             if stripped != content and sweep:
-                                with open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
+                                with harness_writes(self.output_dir, "dockerfile_repair", EXCLUDED_OUTPUT_NAMES), \
+                                        open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
                                     f.write(stripped)
                                 logger.info(
                                     "Auto-fixed: %s: dropped COPY of a "
@@ -4032,7 +4306,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     fpath = os.path.join(root, fname)
                     rel = os.path.relpath(fpath, self.output_dir).replace("\\", "/")
                     try:
-                        for note in pin_requirements_file(fpath, self.output_dir):
+                        # A deterministic repair: the pinned lines are the harness's, not the model's.
+                        with harness_writes(self.output_dir, "dependency_pin", EXCLUDED_OUTPUT_NAMES):
+                            notes = pin_requirements_file(fpath, self.output_dir)
+                        for note in notes:
                             logger.info("Auto-fixed: %s: %s", rel, note)
                     except Exception:
                         logger.warning("dependency pin check failed for %s", rel, exc_info=True)
@@ -4095,16 +4372,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         execution_issues = self._collect_execution_issues()
         if sweep:
-            # An enabled ledger that extracted nothing verified nothing. Saying so
-            # is the difference between "the user asked for nothing" and "we never
-            # looked".
-            if (self.enable_requirements_ledger and self._requirements is None
-                    and self._requirement_extraction_attempts):
-                raw_issues.append(_check_did_not_run(
-                    "the requirements ledger",
-                    f"{self._requirement_extraction_attempts} extraction attempt(s) on "
-                    f"{getattr(self.client, 'model', 'this model')} returned nothing",
-                ))
+            extraction_attempted = self._requirement_extraction_attempts
             # Only an observed failure defers the judge; an unverified create or
             # action (e.g. a guessed POST refused by login) says nothing about the app.
             if not self.enable_requirements_ledger or not _hard_blockers(
@@ -4112,12 +4380,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 raw_issues.extend(self._collect_requirement_issues())
             else:
                 raw_issues.append(f"{JUDGMENT_DEFERRED} until startup/data-entry blockers are fixed")
+            # An enabled ledger that extracted nothing verified nothing. Saying so
+            # is the difference between "the user asked for nothing" and "we never
+            # looked". Asked after the judge step, whose own extraction attempt may have succeeded.
+            if (self.enable_requirements_ledger and self._requirements is None
+                    and extraction_attempted):
+                raw_issues.append(_check_did_not_run(
+                    "the requirements ledger",
+                    f"{self._requirement_extraction_attempts} extraction attempt(s) on "
+                    f"{getattr(self.client, 'model', 'this model')} returned nothing",
+                ))
             # Open checklist items are Phase 2's own end-turn gate, not findings yet.
             raw_issues.extend(self._collect_task_issues())
         raw_issues.extend(self._collect_ruff_issues())
         raw_issues.extend(execution_issues)
         if sweep:
             raw_issues.extend(self._authorization_issues())
+            if self._modify_mode:
+                # The previous version's workflows: one that fails now is a regression to repair.
+                raw_issues.extend(self._seed_regression_issues(execution_issues))
         # The TS collector reports a relevant disabled check as unknown; it
         # never enables tooling. Already-authorized dependency setup is an
         # actionable verification prerequisite, not a request for source edits.
@@ -4126,13 +4407,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(self._agent_left_out_issues())
         raw_issues.extend(_collect_uncompiled_source_issues(
             self.output_dir,
-            frozenset({".rs", ".kt"}) if self.enable_toolchain_validation else frozenset()))
+            frozenset({".rs", ".kt", ".java", ".go"}) if self.enable_toolchain_validation else frozenset()))
         if self.enable_toolchain_validation:
             raw_issues.extend(self._collect_cargo_issues())
             raw_issues.extend(self._collect_kotlinc_issues())
+            raw_issues.extend(self._collect_javac_issues())
+            raw_issues.extend(self._collect_go_issues())
         else:
             logger.info(
-                "Phase 3: toolchain validation (tsc/cargo/kotlinc) disabled "
+                "Phase 3: toolchain validation (tsc/cargo/kotlinc/javac) disabled "
                 "for this run"
             )
 
@@ -4219,12 +4502,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 for path in missing_copy_manifests(fpath, content, build_contexts):
                     target = os.path.dirname(path)
                     inside = os.path.realpath(target).startswith(workspace + os.sep)
-                    if (os.path.basename(path) == "requirements.txt" and inside
-                            and os.path.isdir(target) and (not write or _ensure_requirements_txt(target))):
-                        restored.add(path)
-                        if write:
-                            logger.info("Auto-fixed: restored missing %s",
-                                        os.path.relpath(path, self.output_dir))
+                    if not (os.path.basename(path) == "requirements.txt" and inside and os.path.isdir(target)):
+                        continue
+                    if write:
+                        # A deterministic repair: its lines are the harness's, not the model's.
+                        with harness_writes(self.output_dir, "scaffold_requirements_restore", EXCLUDED_OUTPUT_NAMES):
+                            written = _ensure_requirements_txt(target)
+                        if not written:
+                            continue
+                        logger.info("Auto-fixed: restored missing %s", os.path.relpath(path, self.output_dir))
+                    restored.add(path)
         return restored
 
     def _install_scaffold_frontend_dependencies(self, *, require_sandbox: bool = False) -> None:
@@ -4256,11 +4543,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     os.path.join(folder, "node_modules")):
                 continue
             reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
+            # A lockfile pins every version; no install scripts (registry code), which the
+            # generated frontend builds and renders without (S06 kill experiment).
+            command = "ci" if {"package-lock.json", "npm-shrinkwrap.json"} & set(files) else "install"
             try:
-                # Sandboxed like run_command: npm runs the packages' install
-                # scripts, and a continued repo supplies its own package.json.
+                # Sandboxed on a private network like run_command: a continued repo
+                # supplies its own package.json.
                 result = run_confined(
-                    [npm, "install", "--no-audit", "--no-fund"], cwd=folder,
+                    [npm, command, "--ignore-scripts", "--no-audit", "--no-fund"], cwd=folder,
                     workspace=self.output_dir, network=True,
                     env=_safe_subprocess_env(),
                     timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=require_sandbox,
@@ -4283,7 +4573,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         installed there. Same command the runbook gives the agent, under the sandbox and time
         limit of the scaffold install, and only where a sandbox confines it: never into the
         server's own Python. A backend not installed sets ``_requirements_not_installed``; the
-        run goes on.
+        run goes on. pip may build sdists (not wheels-only: the generated agent's BAF pin pulls
+        one in, S06), so their build code runs, on the sandbox's private network.
         """
         try:
             backends = self._probeable_backends()
@@ -5001,8 +5292,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         requirements = self._requirements_to_judge()
         if not requirements:
             return []
-        digest, digest_gaps = _requirements_ledger.build_app_digest_and_gaps(
-            self.output_dir, stylesheets=_requirements_ledger.shows_stylesheets(requirements))
+        digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
+            self.output_dir, requirements, self.client, original_spec=self._judge_scope_authority(),
+            stylesheets=_requirements_ledger.shows_stylesheets(requirements))
         cache_key = self._requirement_cache_key(requirements)
         imports = self._import_index(cache_key)
         scope = self._requirement_scope(requirements)
@@ -5042,8 +5334,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"checking {counted(len(to_judge), 'requirement')} against the code")
             with self._traced_llm_call("requirements_judge") as call:
                 verdicts = _requirements_ledger.judge_coverage(
-                    to_judge, digest, self.client, original_spec=self._instructions,
-                    can_call=self._verification_call_allowed,
+                    to_judge, digest, self.client, original_spec=self._judge_scope_authority(),
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
                 if verdicts:
@@ -5079,7 +5371,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         unseen = {item["id"]: _requirements_ledger.named_digest_gaps(item, digest_gaps)
                   for item in rejudgeable if item["status"] in ("partial", "missing", "unverified")}
         unseen = {rid: paths for rid, paths in unseen.items() if paths}
-        unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen)
+        # A partial that would block is one judgment: the focused re-judge, shown the gap it claims,
+        # confirms it, so a blocker rests on two agreeing verdicts (b5 run 4: a partial whose own note
+        # concluded "implemented" blocked, and no edit could retire it).
+        confirm = {item["id"] for item in rejudgeable
+                   if item["status"] == "partial" and item.get(_requirements_ledger.COUNTEREXAMPLE)}
+        unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen) | confirm
         if (unknown_ids and cache_key not in self._requirement_evidence_retries
                 and len(self._requirement_judge_failures) < _requirements_ledger.JUDGE_FAILED_ROUNDS_PER_RUN
                 and self._verification_call_allowed()):
@@ -5097,10 +5394,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                                   self._seed_source_hashes),
             self._ui_in_scope())
         if self._previous_verdicts:
+            previous = [item for item in self._previous_verdicts if item["id"] in self._previous_ids]
+            # A requirement the judge skipped is not a new warning while the files it cited are unchanged
+            # (unless a new message changed it).
             self._requirement_verdicts = _requirements_ledger.mark_inherited(
-                self._requirement_verdicts,
-                [item for item in self._previous_verdicts if item["id"] in self._previous_ids],
-                inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
+                _requirements_ledger.keep_unanswered_implemented(
+                    self._requirement_verdicts, [item for item in previous if item["id"] not in self._replaced_ids],
+                    self.output_dir),
+                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)
@@ -5151,7 +5452,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return results
 
     def _rejudge_unknown(self, requirements: list[dict], unknown_ids: set[int], unseen: dict[int, list[str]],
-                         imports: _requirements_ledger.ImportIndex) -> dict[int, dict]:
+                         imports: _requirements_ledger.ImportIndex, observed: str = "") -> dict[int, dict]:
         """The focused re-judge of the unknown verdicts: their files shown, each requirement's
         taken in turn; one more round for an answer naming a file that round left out
         (``_REJUDGE_ROUNDS``). Returns the raw verdicts that replace the first judge's.
@@ -5165,84 +5466,120 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
         empty citation is not a verdict anyone gave (r13-p81).
+
+        ``observed``: what a fix attempt that edited nothing observed, sent with every verdict
+        (``ATTEMPT_OBSERVED``).
         """
         files = _requirements_ledger._source_files(self.output_dir)
         checked = {item["id"]: item for item in self._requirement_verdicts}
         first = dict(checked)
         # The files named first, then those the requirement is about by the app's structure.
         structure = _requirements_ledger.structural_files(self.output_dir)
-        focus = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
-                       *_requirements_ledger.cited_paths(checked[rid].get("evidence")),
-                       *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in sorted(unknown_ids)}
+        # The files each requirement names, which a round's calls are split by (focus_batches).
+        own = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
+                     *_requirements_ledger.cited_paths(checked[rid].get("evidence"))] for rid in sorted(unknown_ids)}
+        focus = {rid: [*own[rid], *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in own}
+        judged_files = _requirements_ledger._source_files(self.output_dir, structural=True)
         replacements: dict[int, dict] = {}
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
-            focus_paths = _requirements_ledger.focus_paths_in_turn(list(focus.values()))
-            shown_files = _requirements_ledger.resolved_focus_paths(
-                _requirements_ledger._source_files(self.output_dir, structural=True), focus_paths)
-            focused_digest, gaps, shown = _requirements_ledger.build_app_digest_details(
-                self.output_dir, focus_paths=focus_paths)
-            to_rejudge = [item for item in requirements if item["id"] in focus]
-            self._report_round_step(
-                f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
-            with self._traced_llm_call("requirements_rejudge") as call:
-                repair = _requirements_ledger.judge_coverage(
-                    to_rejudge, focused_digest, self.client, original_spec=self._instructions,
-                    previous_verdicts=[checked[rid] for rid in focus], can_call=self._verification_call_allowed,
-                )
-                call.update(_judge_outcome(to_rejudge, repair), round=round_number)
-                repaired = _requirements_ledger.verify_evidence(repair or [], self.output_dir, imports)
-                if repair:
-                    call.update(_citation_outcome(repair, repaired))
-            valid_ids = {item["id"] for item in repaired if item["status"] == "implemented"}
-            where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
-            for item, verified in zip(repair or [], repaired):
-                rid = item["id"]
-                if rid in valid_ids:
-                    replacements[rid] = item
-                    continue
-                gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
-                base = {key: value for key, value in first[rid].items()
-                        if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS, _requirements_ledger.EVIDENCE_UNLOCATED,
-                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
-                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE)}
-                cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
-                # Its own "implemented" is kept and re-checked, so the reason is about its citation.
-                # Its missing or partial settles a refuted citation, whose file it was shown whole;
-                # its partial or missing settles a first partial that showed no gap, as a partial whose
-                # counterexample is checked again below. An uncited "implemented"
-                # or an "unverified" replaces a first partial: the later round does not confirm it.
-                status = ("implemented" if item.get("status") == "implemented" and cited
-                          else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
-                          and item.get("status") in ("missing", "partial")
-                          else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
-                          else "unverified" if (base["status"] == "partial" or gap_not_shown)
-                          and item.get("status") in ("unverified", "implemented")
-                          else base["status"])
-                from_answer = status in ("missing", "partial") and (
-                    gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
-                counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
-                if counterexample and status in ("missing", "partial"):
-                    base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
-                # Without a citation of its own the first one stays, and so does why it failed.
-                reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
-                replacements[rid] = {**base, "status": status,
-                                     "evidence": item["evidence"] if cited else base.get("evidence", ""),
-                                     "inspection_paths": item.get("inspection_paths", []),
-                                     "note": f"{where}: {item.get('note') or 'no note'}"
-                                             + (f" {reason}" if reason else "")}
-                checked[rid] = verified
-            # A file this round did not show whole (left out or cut), named by an answer that is
-            # not a verified implemented. The schema files a focused digest shows are not.
-            left_out = (frozenset(files) - shown) | gaps
-            answers = {item["id"]: item for item in repaired if item["id"] not in valid_ids}
-            named = {rid: _requirements_ledger.named_digest_gaps(item, left_out) for rid, item in answers.items()}
+            answers: dict[int, dict] = {}
+            named: dict[int, list[str]] = {}
+            # One call per batch (at most _REJUDGE_CALLS_PER_ROUND), each shown its requirements' own files first.
+            for index, batch in enumerate(_requirements_ledger.focus_batches(
+                    {rid: own[rid] for rid in focus}, judged_files, _REJUDGE_CALLS_PER_ROUND)):
+                if index and not self._verification_call_allowed():
+                    break
+                focus_paths = list(dict.fromkeys([
+                    *_requirements_ledger.focus_paths_in_turn([own[rid] for rid in batch]),
+                    *_requirements_ledger.focus_paths_in_turn([focus[rid] for rid in batch])]))
+                shown_files = _requirements_ledger.resolved_focus_paths(judged_files, focus_paths)
+                to_rejudge = [item for item in requirements if item["id"] in batch]
+                previous = [{**checked[rid], **({_requirements_ledger.ATTEMPT_OBSERVED: observed} if observed else {})}
+                            for rid in batch]
+                focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
+                    self.output_dir, to_rejudge, self.client, original_spec=self._judge_scope_authority(),
+                    previous_verdicts=previous, focus_paths=focus_paths)
+                self._report_round_step(
+                    f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
+                with self._traced_llm_call("requirements_rejudge") as call:
+                    repair = _requirements_ledger.judge_coverage(
+                        to_rejudge, focused_digest, self.client, original_spec=self._judge_scope_authority(),
+                        previous_verdicts=previous, can_call=self._verification_call_allowed,
+                        element_names=self._model_element_names(),
+                    )
+                    call.update(_judge_outcome(to_rejudge, repair), round=round_number)
+                    repaired = _requirements_ledger.verify_evidence(repair or [], self.output_dir, imports)
+                    if repair:
+                        call.update(_citation_outcome(repair, repaired))
+                valid_ids = {item["id"] for item in repaired if item["status"] == "implemented"}
+                where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
+                for item, verified in zip(repair or [], repaired):
+                    rid = item["id"]
+                    # An instruction to the builder the guard let through: recorded, never judged.
+                    if rid in valid_ids or item.get("kind") == _requirements_ledger.INSTRUCTION_KIND:
+                        replacements[rid] = item
+                        continue
+                    gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
+                    base = {key: value for key, value in first[rid].items()
+                            if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS,
+                                           _requirements_ledger.EVIDENCE_UNLOCATED,
+                                           _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
+                                           _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE,
+                                           _requirements_ledger.NO_VERDICT)}
+                    if checked[rid].get(_requirements_ledger.NO_VERDICT) and item.get(_requirements_ledger.NO_VERDICT):
+                        base[_requirements_ledger.NO_VERDICT] = True  # no judge has answered it this run
+                    cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
+                    # Its own "implemented" is kept and re-checked, so the reason is about its citation.
+                    # Its missing or partial settles a refuted citation, whose file it was shown whole;
+                    # its partial or missing settles a first partial that showed no gap, as a partial whose
+                    # counterexample is checked again below. An uncited "implemented"
+                    # or an "unverified" replaces a first partial: the later round does not confirm it.
+                    status = ("implemented" if item.get("status") == "implemented" and cited
+                              else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
+                              and item.get("status") in ("missing", "partial")
+                              else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
+                              else "unverified" if (base["status"] == "partial" or gap_not_shown)
+                              and item.get("status") in ("unverified", "implemented")
+                              else base["status"])
+                    from_answer = status in ("missing", "partial") and (
+                        gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
+                    counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
+                    if counterexample and status in ("missing", "partial"):
+                        base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
+                    # Without a citation of its own the first one stays, and so does why it failed.
+                    reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
+                    replacements[rid] = {**base, "status": status,
+                                         "evidence": item["evidence"] if cited else base.get("evidence", ""),
+                                         "inspection_paths": item.get("inspection_paths", []),
+                                         "note": f"{where}: {item.get('note') or 'no note'}"
+                                                 + (f" {reason}" if reason else "")}
+                    if status == item.get("status") == "partial":
+                        # A partial kept on the re-judge's note blocks on the re-judge's counterexample, or none.
+                        replacements[rid].pop(_requirements_ledger.COUNTEREXAMPLE, None)
+                        if item.get(_requirements_ledger.COUNTEREXAMPLE):
+                            replacements[rid][_requirements_ledger.COUNTEREXAMPLE] = item[
+                                _requirements_ledger.COUNTEREXAMPLE]
+                    checked[rid] = verified
+                # A file this call did not show whole (left out or cut), named by an answer that is
+                # not a verified implemented. The schema files a focused digest shows are not.
+                left_out = (frozenset(files) - shown) | gaps
+                for item in repaired:
+                    if item["id"] not in valid_ids:
+                        answers[item["id"]] = item
+                        named[item["id"]] = _requirements_ledger.named_digest_gaps(item, left_out)
             named = {rid: paths for rid, paths in named.items() if paths}
             if not named or not self._verification_call_allowed():
                 break
             # The files the answer relied on stay shown, also those this round showed for another requirement.
-            focus = {rid: [*paths, *_requirements_ledger.named_digest_gaps(answers[rid], frozenset(files)), *focus[rid]]
-                     for rid, paths in named.items()}
+            own = {rid: [*paths, *_requirements_ledger.named_digest_gaps(answers[rid], frozenset(files)), *own[rid]]
+                   for rid, paths in named.items()}
+            focus = {rid: [*own[rid], *focus[rid]] for rid in named}
         return replacements
+
+    def _model_element_names(self) -> frozenset[str]:
+        """The domain model's type names: a requirement naming one is never an instruction to the builder."""
+        return frozenset(getattr(element, "name", "") for element in
+                         getattr(getattr(self, "domain_model", None), "types", None) or ())
 
     def _requirements_still_verified(self, scope: str,
                                      imports: _requirements_ledger.ImportIndex) -> dict[int, dict]:
@@ -5352,7 +5689,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if previous:
                 follow_up = _requirements_ledger.extract_follow_up(
                     previous, instructions, self._previous_instructions, self.client,
-                    can_call=self._verification_call_allowed)
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
                 self._requirements = follow_up["requirements"] if follow_up else None
             if previous and follow_up is None and self._verification_call_allowed():
                 # The follow-up call failed: judge the whole request, as a run without a previous ledger.
@@ -5361,19 +5699,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._previous_verdicts = None
                 self._requirement_extraction_attempts += 1
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed)
+                    instructions, self.client, can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed)
+                    instructions, self.client, can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
             call["outcome"] = "failed" if self._requirements is None else "ok"
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
-        # A request that says something and extracted to nothing is asked once more.
+        # A request that says something and extracted to nothing, or a reply with no usable
+        # list, is asked once more now: Phase 2 plans against the ledger.
         found_nothing = (self._requirements == [] and follow_up is None
                          and bool(_requirements_ledger.original_request(instructions).strip()))
-        if found_nothing and self._requirement_extraction_attempts < 2 and self._verification_call_allowed():
-            logger.warning("Requirements ledger: the extraction found no requirement in the request; asking once more")
+        if ((found_nothing or self._requirements is None) and self._requirement_extraction_attempts < 2
+                and self._verification_call_allowed()):
+            logger.warning("Requirements ledger: the extraction %s; asking once more",
+                           "found no requirement in the request" if found_nothing else "returned nothing")
             self._requirements = None
             return self._extract_requirements(instructions)
         if self._requirements is not None:
@@ -5461,6 +5806,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._requirement_verdicts = [item for item in self._previous_verdicts or []
                                       if item["status"] == "implemented"]
         self._requirement_verdicts_scope = self._requirement_scope(requirements)
+
+    def _judge_scope_authority(self) -> str:
+        """The request the judge treats as its scope authority. In a modify run that carries the
+        previous ledger, a follow-up message sent alone extends the previous run's authority
+        (``judge_scope_authority``); the editor's composed request, and every other run, is its own."""
+        if not self._previous_verdicts:
+            return self._instructions
+        return _requirements_ledger.judge_scope_authority(self._instructions, self._previous_scope_authority)
 
     def _requirement_scope(self, requirements: list[dict]) -> str:
         """What a set of verdicts answered: the requirements and the request."""
@@ -5597,6 +5950,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     _STABLE_SKIP_REASONS = (
         "dependencies are not installed; only partial source checks are possible",
         "Android module: the build server has no Android SDK",
+        JAVAC_DEPENDENCIES_UNSEEN,
     )
 
     def _revision_cached(self, check: str, inputs: tuple, collect: Callable[[], list[str]],
@@ -5747,6 +6101,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Delegate to the toolchain module, once per tree."""
         return self._revision_cached("kotlinc", (), lambda: _collect_kotlinc_issues(self.output_dir))
 
+    def _collect_javac_issues(self) -> list[str]:
+        """Delegate to the toolchain module, once per tree."""
+        return self._revision_cached("javac", (), lambda: _collect_javac_issues(self.output_dir))
+
+    def _collect_go_issues(self) -> list[str]:
+        """Delegate to the toolchain module, once per tree."""
+        return self._revision_cached("go", (), lambda: _collect_go_issues(self.output_dir))
+
     # ==================================================================
     # Snapshot / Rollback
     # ==================================================================
@@ -5849,14 +6211,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             note = f"\n\nThe model's last note: {llm_explanation}" if llm_explanation else ""
             return f"Fix cycle stopped: {reason} ({progress}).{note}"
 
+        # Interactive repair is a fresh request with its own ten-turn window.
+        call_limit = self._tool_calls_executed() + min(self._call_budget(), max_fix_turns * _CALLS_PER_TURN)
         for turn in range(max_fix_turns):
             budget_stop = self._budget_stop_reason()
             if budget_stop:
                 return stopped(budget_stop, turn)
+            remaining = call_limit - self._tool_calls_executed()
+            if remaining <= 0:
+                return stopped("the fix cycle tool-call budget was spent", turn)
             self.total_turns += 1
 
             try:
-                response = self._chat_turn(system, messages)
+                response, messages = self._infer_with_recovery(messages, lambda history: self._chat_turn(system, history))
             except InvalidApiKeyError:
                 # The caller must report the bad key, not a fix summary.
                 raise
@@ -5868,6 +6235,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
             # Fix-cycle calls can trigger the outage fallback too.
             self._notify_model_switch()
+
+            if self.deadline.cancelled:
+                return stopped("the run was cancelled", turn)
 
             # Capture LLM's text explanation
             for block in response.get("content", []):
@@ -5893,7 +6263,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
             messages.append({"role": "assistant", "content": response["content"]})
             tool_blocks = _tool_use_blocks(response["content"])
-            tool_results = self._execute_tool_blocks(tool_blocks, self.total_turns - 1)
+            tool_results = self._execute_tool_blocks(tool_blocks, self.total_turns - 1, remaining=remaining)
+            if self.deadline.cancelled:
+                return stopped("the run was cancelled", turn + 1)
             messages.append({"role": "user", "content": tool_results})
 
             # Per-file modify-loop guard (mirrors Phase 2). The fix
@@ -5931,6 +6303,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         instructions: str,
         scoped_issues: list[str] | None = None,
         gap_tasks: list[str] | None = None,
+        recap_model: bool = False,
     ) -> str:
         """Delegate to prompt_builder module.
 
@@ -6018,9 +6391,81 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             allow_shell=self.allow_shell_tools,
             output_dir=self.output_dir,
             runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
+            recap_model=recap_model,
         )
 
-    def _maybe_compact(self, messages: list[dict]) -> list[dict]:
+    def _phase2_system_prompt(self, instructions: str, scoped_issues: list[str] | None,
+                              gap_tasks: list[str] | None, opening: list[dict]) -> tuple[str, int]:
+        """Customization's system prompt and its prefix tokens (with the tool schemas).
+
+        The whole domain model goes in, unless a known served window cannot hold the
+        prefix beside a minimal reply, the ``opening`` message and
+        ``_PHASE2_MIN_RESULTS_IN_HISTORY`` tool results (such a run stops within its
+        first calls) and the model is past the repair prompt's share of the window
+        (``_model_section_fits``): then the prompt carries the model recap and
+        ``read_model`` answers the rest. When even that prefix does not fit, the
+        pre-send check stops Phase 2 with ``context_window`` as before.
+        """
+        rules = (
+            "\nAfter each coherent backend change call validate_app. It returns actual "
+            "startup and data-entry failures, even when shell tools are disabled. Ending "
+            "your turn runs it by itself: call it after code changes, never just before you finish. "
+            "Fix import/DDL errors first, then schema-router contracts and business "
+            "behavior. Schema edits require updating all consumers and forms. "
+            + ("Use test_api to exercise complete workflows with persisted values and negative "
+               "cases from the original specification, not just health endpoints. Read routes "
+               "and request schemas first. " if self._test_api_offered else "")
+            + "Never announce the app is functional before verification."
+        )
+        system = self._build_system_prompt(
+            instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks) + rules
+        prefix_tokens = estimate_prefix_tokens(system, self.tools)
+        model = getattr(self.client, "model", None)
+        window = served_window(model)
+        if window is None or self.domain_model is None:
+            return system, prefix_tokens
+        history_room = window - prefix_tokens - _fit_margin(prefix_tokens) - MIN_OUTPUT_TOKENS
+        history_needed = (_estimate_tokens(opening)
+                          + _PHASE2_MIN_RESULTS_IN_HISTORY * _MIN_RESULT_CHARS // _CHARS_PER_TOKEN)
+        if (history_room >= history_needed
+                or self._model_section_fits(to_prompt_json(serialize_domain_model(self.domain_model)))):
+            return system, prefix_tokens
+        system = self._build_system_prompt(
+            instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks, recap_model=True) + rules
+        recapped_tokens = estimate_prefix_tokens(system, self.tools)
+        logger.warning(
+            "Customization prompt carries the model recap and read_model: with the whole model its "
+            "~%d-token prefix leaves %d tokens of %s's %d-token window for history (needs %d); "
+            "with the recap ~%d", prefix_tokens, history_room, model, window, history_needed,
+            recapped_tokens)
+        return system, recapped_tokens
+
+    def _infer_with_recovery(self, messages: list[dict], infer: Callable[[list[dict]], dict],
+                             shrink: Callable[[list[dict]], list[dict]] | None = None) -> tuple[dict, list[dict]]:
+        """Retry one rejected inference with a smaller history. Tools only run after this returns.
+
+        A request the pre-send check refused (``ContextBudgetExceeded``) is that one
+        rejection; when its prefix alone leaves no room, no history helps and it
+        propagates. ``shrink`` makes the smaller history (default: overflow compaction).
+        """
+        try:
+            return infer(messages), messages
+        except ContextWindowExceeded as error:
+            if reason := self.deadline.stop_reason():
+                raise self.deadline.reached(reason) from None
+            if self._budget_stop_reason():
+                raise
+            if isinstance(error, ContextBudgetExceeded) and not error.history_can_help:
+                raise
+            smaller = (shrink or (lambda history: self._maybe_compact(history, recover_overflow=True)))(messages)
+            if smaller is messages or _estimate_tokens(smaller) >= _estimate_tokens(messages):
+                raise
+            if reason := self.deadline.stop_reason():
+                raise self.deadline.reached(reason) from None
+        return infer(smaller), smaller
+
+    def _maybe_compact(self, messages: list[dict], *, recover_overflow: bool = False,
+                       prefix_tokens: int = 0, brief: str | None = None) -> list[dict]:
         """Evict stale file bodies, then delegate to the compaction module.
 
         With history eviction on (``BESSER_LLM_HISTORY_EVICTION``), stale file
@@ -6029,29 +6474,33 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         compaction threshold every stale body is stubbed at once, however
         young, which often avoids the lossy summary below; the newest read of
         a file not edited since is kept. The files stay on disk, re-readable.
+        ``brief`` opens a compacted history verbatim (see ``maybe_compact``).
         """
         model = getattr(self.client, "model", None)
-        reserve = self._compaction_reserve()
+        reserve, history_limit = _history_budget(model, self._compaction_reserve(), prefix_tokens)
+        estimated_tokens = _estimate_tokens(messages)
         evicted = 0
         if _HISTORY_EVICTION_ENABLED:
             original = messages
-            before = _estimate_tokens(messages)
+            before = estimated_tokens
             messages, evicted = evict_superseded_file_bodies(messages)
             reason = "superseded"
-            if (_estimate_tokens(messages) if evicted else before) >= effective_threshold(model, reserve=reserve):
+            if evicted:
+                estimated_tokens = _estimate_tokens(messages)
+            if recover_overflow or estimated_tokens >= history_limit:
                 messages, more = evict_superseded_file_bodies(
                     messages, stale_after_turns=0, batch_share=0, min_batch_chars=0)
                 if more:
                     evicted, reason = evicted + more, "threshold"
+                    estimated_tokens = _estimate_tokens(messages)
             if evicted:
                 # write_file needs the whole file seen; a stubbed last copy is not seen.
                 self.executor.forget_full_views(unseen_after_eviction(original, messages))
                 self._eviction_count = getattr(self, "_eviction_count", 0) + 1
-                after = _estimate_tokens(messages)
                 logger.info("Eviction (%s): stubbed %d file body/bodies, history ~%d -> ~%d tokens",
-                            reason, evicted, before, after)
+                            reason, evicted, before, estimated_tokens)
                 self._trace.write(EVENT_EVICTION, turn=self.total_turns, stubbed=evicted,
-                                  reason=reason, tokens_before=before, tokens_after=after)
+                                  reason=reason, tokens_before=before, tokens_after=estimated_tokens)
         result, did_compact = maybe_compact(
             messages=messages,
             tool_calls_log=self.tool_calls_log,
@@ -6075,12 +6524,22 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # compaction unable to see the checklist the end_turn gate is
             # blocking on, the blockers it is meant to be fixing, or the
             # non-negotiable id/server-owned-field rules.
-            work_state=self._compaction_work_state(),
+            work_state=self._compaction_work_state,
+            estimated_tokens=estimated_tokens,
+            recover_overflow=recover_overflow,
+            history_limit=history_limit,
+            brief=brief,
         )
         if did_compact:
             self._compaction_count += 1
+            after = _estimate_tokens(result)
             self._trace.write(EVENT_COMPACTION, turn=self.total_turns,
-                              tokens_before=_estimate_tokens(messages), tokens_after=_estimate_tokens(result))
+                              tokens_before=estimated_tokens, tokens_after=after, history_limit=history_limit,
+                              prefix_tokens=prefix_tokens, provider_overflow=recover_overflow)
+            step = "__validation_step__" if self.phase3_started_at is not None else "__customize_step__"
+            self._emit_progress(self.total_turns, step,
+                                f"Summarized earlier work. Estimated history size fell from "
+                                f"{estimated_tokens:,} to {after:,} tokens.")
         if did_compact or evicted:
             result = self._drop_stale_thinking(result, "the history was compacted")
             # Earlier read results may be gone: no "unchanged since" stubs.
@@ -6091,6 +6550,79 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Output headroom of the next response: the run's raised max_tokens,
         not only the COMPACT_RESERVE_TOKENS floor."""
         return max(COMPACT_RESERVE_TOKENS, int(getattr(self.client, "max_tokens", 0) or 0))
+
+    def _send_fitted(self, system: str, tools: list[dict], prefix_tokens: int, history: list[dict],
+                     send: Callable[[], dict], cost_limit: float | None = None) -> dict:
+        """Send one loop request with ``max_tokens`` fitted to a known served window
+        and to the dollars left under ``cost_limit`` (default: the run's cost cap).
+
+        Raises ``ContextBudgetExceeded`` instead of sending a request the window
+        cannot hold, and ``CostCapReached`` instead of one the dollars left cannot
+        pay a reply for. Records how much of the served window is left for the
+        results of the tools the reply calls (``_result_share``).
+        """
+        with fitted_output(self.client, system, tools, history):
+            windowed = getattr(self.client, "max_tokens", None)
+            affordable = self._cost_fitted_max_tokens(windowed, prefix_tokens, history, cost_limit)
+            if affordable != windowed:
+                logger.info("Output reservation fitted to the dollars left: max_tokens %d -> %d",
+                            windowed, affordable)
+                self.client.max_tokens = affordable
+            try:
+                # What a cut-off reply was cut at: the client's own value is restored on exit.
+                self._sent_max_tokens = getattr(self.client, "max_tokens", None)
+                response = send()
+            finally:
+                if affordable != windowed:
+                    self.client.max_tokens = windowed
+        self._result_room_tokens = None
+        model = getattr(self.client, "model", None)
+        window = served_window(model)
+        if window is not None:
+            # Room in the served window beside the prefix and the next reply. Not the
+            # compaction threshold: that is a cost policy, and compaction runs before
+            # the next request anyway.
+            used = prefix_tokens + _estimate_tokens(
+                history + [{"role": "assistant", "content": response.get("content") or []}])
+            self._result_room_tokens = (window - output_reserve(model, self._compaction_reserve(), prefix_tokens)
+                                        - used - _fit_margin(used))
+        return response
+
+    def _cost_fitted_max_tokens(self, requested: Any, prefix_tokens: int, history: list[dict],
+                                cost_limit: float | None) -> Any:
+        """``requested`` capped at the output tokens the dollars left under ``cost_limit`` buy
+        after this request's input, so one call cannot overshoot the limit by its reservation.
+
+        The input is priced at the higher of the route's input and cache-write rates, with the
+        window fit's margin: cache reads and guessed usage never make the estimate optimistic.
+        A $0 route, a client without a price or an int ``max_tokens``, or no limit: unchanged.
+
+        Raises:
+            CostCapReached: they buy less than ``MIN_OUTPUT_TOKENS`` (or ``requested`` when smaller).
+        """
+        limit = self.max_cost_usd if cost_limit is None else cost_limit
+        usage = getattr(self.client, "usage", None)
+        rates = getattr(usage, "pricing", None)
+        if limit is None or not isinstance(requested, int) or not isinstance(rates, dict):
+            return requested
+        output_rate = rates.get("output", 0.0)
+        input_rate = max(rates.get("input", 0.0), rates.get("cache_write", 0.0))
+        if output_rate <= 0:   # the dollars do not bound the reply ($0 route: request unchanged)
+            return requested
+        input_tokens = prefix_tokens + _estimate_tokens(history)
+        input_tokens += _fit_margin(input_tokens)
+        spent_after_input = usage.estimated_cost + input_tokens * input_rate / 1_000_000
+        affordable = fit_max_tokens(limit - spent_after_input, output_rate)
+        if affordable >= requested:
+            return requested
+        needed = min(requested, MIN_OUTPUT_TOKENS)
+        if affordable >= needed:
+            return affordable
+        cap_left = (limit if self.max_cost_usd is None else self.max_cost_usd) - spent_after_input
+        raise CostCapReached(
+            f"Request not sent: ${max(0.0, limit - usage.estimated_cost):.4f} left under the ${limit:.2f} "
+            f"cost limit buys under {needed:,} reply tokens beside the request's ~{input_tokens:,} input tokens.",
+            cap_spent=fit_max_tokens(cap_left, output_rate) < needed)
 
     def _compact_threshold(self) -> int:
         """The compaction threshold this run's model resolves to now."""
@@ -6110,7 +6642,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _compaction_work_state(self) -> dict:
         """Open work a compaction must not summarize away."""
         return {
-            "tasks": self.executor.open_tasks() + self.executor.blocked_tasks(),
+            "tasks": self.executor.task_snapshot(),
             "blockers": [i.message for i in self._validation_issues
                          if i.severity == "blocker"],
             "contract_rules": self._data_contract_rules(),
@@ -6566,17 +7098,56 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """A backend to start, and nothing started it on the delivered tree: no probe
         boot and no ``test_api`` workflow that booted it or passed."""
         try:
-            if not self._probeable_backends():
+            if not self._probeable_backends() and not self._django_projects():
                 return False
         except Exception:
             logger.warning("Backend discovery failed; the app counts as never started", exc_info=True)
         return not self._started_on_delivered_tree()
 
     def _started_on_delivered_tree(self) -> bool:
-        """A probe boot or a ``test_api`` workflow that booted the app or passed, on the delivered tree."""
+        """A probe boot, a Django project that passed ``check`` and ``migrate``, or a ``test_api``
+        workflow that booted the app or passed, on the delivered tree."""
         booted, reports = self._runtime_evidence()
-        return bool(booted) or any(report.get("boot") == "ok" or report.get("status") == "passed"
+        return bool(booted) or self._django_started() or any(report.get("boot") == "ok" or report.get("status") == "passed"
                                    for report in reports)
+
+    def run_outcome(self) -> RunOutcome:
+        """How this run ended, built once ``run``, ``resume`` or ``modify`` returned or raised.
+
+        Reads the state directly, so a renamed attribute raises here and a stop reason outside
+        ``StopReason`` raises ``ValueError``: neither can read as ``completed``. The gaps fail
+        closed: a summary that could not be computed is itself a gap.
+        """
+        try:
+            gaps = tuple(self.verification_gaps())
+        except Exception:
+            logger.warning("Could not tell which checks left no evidence", exc_info=True)
+            gaps = (("checks", "the check summary could not be computed", False),)
+        return RunOutcome(
+            stop=StopReason(self._phase2_stop_reason) if self._phase2_stop_reason else None,
+            detail=self._phase2_stop_detail,
+            api_error=self._phase2_api_error,
+            phase2_clean=self._phase2_exited_cleanly,
+            phase3_exit=self._phase3_exit_reason,
+            interrupted_cause=self._phase3_interrupt_detail if self._phase3_interrupted else None,
+            findings=tuple(self._validation_issues),
+            gaps=gaps,
+            generator=self._generator_used,
+            seed_regressions=tuple(self._seed_regressions),
+            api_scenarios=dict(self._api_scenarios),
+            fix_target_message=self._fix_target_message,
+            updated_project_export=self._updated_project_export,
+            seed_app_name=self._seed_app_name,
+            compactions=self._compaction_count,
+            tool_calls=self._tool_calls_executed(),
+            phase3_seconds=self.phase3_seconds,
+            gap_analysis=self._gap_analysis_kind,
+            checklist_size=self._checklist_size,
+        )
+
+    def settle_open_setup(self) -> None:
+        """The Phase 3 exit settlement, for a run that raised after Phase 3 began and so skipped it."""
+        self._settle_open_setup()
 
     def verification_gaps(self) -> list[tuple[str, str, bool]]:
         """Each class of checks that left no evidence at all on the delivered tree, with why.
@@ -6584,12 +7155,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ``(class, reason, configured_off)``: ``requirements`` (no verdict on this tree: the
         extraction or the judge failed, or it was stopped), ``runtime`` (the backend was never
         started), ``records`` (it started, but no entity was created and no workflow created a
-        record) or ``build`` (a frontend with a ``package.json`` was never built). The reasons
+        record; a Django project that started, where no check creates one, is ``records`` with
+        ``RECORDS_NOT_CHECKABLE``, marked ``configured_off``) or ``build`` (a frontend with a
+        ``package.json`` was never built; or compiled
+        sources nothing compiled, ``uncompiled_language``, marked ``configured_off``). The reasons
         are fixed phrases, never an error's text: the run record carries them.
         ``configured_off`` marks a class the server has switched off (the ledger, the startup
         check, the build check or shell tools): a property of the server, not of this run.
         Individual findings that are not confirmed are not gaps. Only the FastAPI backends the
-        probe drives count for ``runtime``: a server the run built that no check can start is
+        probe drives and the Django projects ``django_check.py`` starts count for ``runtime``: a
+        server the run built that no check can start is
         ``runtime`` with ``RUNTIME_NOT_CHECKABLE``, another program (an ``other`` target) with
         ``RUNTIME_NOT_RUNNABLE``, both marked ``configured_off``, since no edit can give it evidence.
         """
@@ -6623,6 +7198,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if (entities and not any(entry.get("verdict") == "created" for entry in entities)
                     and not any(confirmed_create_paths(report) for report in reports)):
                 gaps.append(("records", "every create the check tried was refused", False))
+            elif not booted and self._django_started():
+                gaps.append(("records", RECORDS_NOT_CHECKABLE, True))
         if (self._checks_that_ran()["frontend_build"] == "not_run"
                 and any(rel.rpartition("/")[2] == "package.json" for rel in self._workspace_file_list())):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
@@ -6632,6 +7209,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                              if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
                                     for m in messages)
                              else _stopped_by(skipped) if skipped else "the build did not run", False))
+        if uncompiled := sorted({language for language in map(uncompiled_language, messages) if language}):
+            # Set by the server's toolchain, like a check switched off: no edit or resume gives it evidence.
+            gaps.append(("build", f"nothing on this server compiled its {' and '.join(uncompiled)} code", True))
         return gaps
 
     def _unprobeable_reason(self) -> str | None:
@@ -6646,7 +7226,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             return None
         try:
-            return None if self._probeable_backends() else reason
+            return None if self._probeable_backends() or self._django_projects() else reason
         except Exception:
             logger.warning("Backend discovery failed; the runtime class is left to _never_started", exc_info=True)
             return None
@@ -6693,7 +7273,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         produced; a later ``delete_file`` takes a path out again."""
         written = set(self.executor._generator_files)
         for call in self.tool_calls_log:
-            path = (call.get("input") or {}).get("path")
+            arguments = call.get("input")
+            path = arguments.get("path") if isinstance(arguments, dict) else None
             if call.get("success") is False or not isinstance(path, str) or not path.strip():
                 continue
             rel = posixpath.normpath(path.strip().replace("\\", "/"))
@@ -6889,6 +7470,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         from besser.spec_driven_agent.state.checkpoint import api_scenario_snapshot
         recipe = {
             "instructions": instructions,
+            # What this run's ledger answers, whole: the next run's judge extends it when sent a message alone.
+            _requirements_ledger.SCOPE_AUTHORITY: _requirements_ledger.original_request(self._judge_scope_authority()),
             "history": history,
             # The run that wrote these fields; a run that fails before writing its own ships this file.
             "record_run_id": self.run_id,
@@ -7045,6 +7628,10 @@ _ADVISORY_PREFIX = "advisory, not a blocker: "
 
 # Focused re-judge rounds per judged source: the first, and one more for files it left out.
 _REJUDGE_ROUNDS = 2
+# Calls per round when its requirements' files do not fit one focused digest (focus_batches): at most
+# 2 more calls per round, so 4 more per re-judge (the check's, and a no-edit fix attempt's: at most two
+# per source revision), each a focused digest, not the whole app.
+_REJUDGE_CALLS_PER_ROUND = 3
 
 
 def _named_file_edits(task: dict, workspace: str) -> str:

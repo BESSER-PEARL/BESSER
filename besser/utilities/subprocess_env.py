@@ -27,10 +27,15 @@ SAFE_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
     # Node (harmless, often needed by tools)
     "NODE_PATH",
-    # The JVM flags that mitigate CVE-2026-114938, set in the Dockerfile:
-    # generated Java/Kotlin apps must run with them too.
-    "JAVA_TOOL_OPTIONS",
 })
+
+# JAVA_TOOL_OPTIONS is needed for one thing only: the JVM flags that mitigate
+# CVE-2026-114938, which the Dockerfile sets, must reach the Java/Kotlin apps a
+# run builds. Where the host sets the variable the child gets exactly these
+# flags, never the host's value, which could carry a -javaagent or a
+# -D...Password the agent could print. IgnoreUnrecognizedVMOptions lets JVMs
+# without UseAVX (arm64) start.
+JVM_MITIGATION_TOOL_OPTIONS = "-XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -XX:UseAVX=2"
 
 # Variable-name substrings that identify secret-like env vars. Even if
 # a variable is accidentally in the allowlist, names matching these
@@ -97,4 +102,6 @@ def safe_subprocess_env() -> dict[str, str]:
     safe.setdefault("PATH", os.defpath)
     # Suppress .pyc writes.
     safe["PYTHONDONTWRITEBYTECODE"] = "1"
+    if any(name.upper() == "JAVA_TOOL_OPTIONS" for name in os.environ):
+        safe["JAVA_TOOL_OPTIONS"] = JVM_MITIGATION_TOOL_OPTIONS
     return safe

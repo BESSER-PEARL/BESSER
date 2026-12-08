@@ -333,6 +333,35 @@ reading a trace and wondering why a run did what it did.
        by default, see :doc:`configuration`), stale file bodies are stubbed
        in batches before any of this, which keeps most runs below the
        threshold.
+   * - Context-window fit
+     - On a known served window every gap-analysis, customization, repair,
+       requirement-extraction and requirements-judge request is checked before
+       it is sent (the judge's code digest is also sized to the window, see
+       :doc:`validation`): the system prompt, tool schemas
+       and history (measured as compaction measures them, plus 12 tokens of
+       framing per message block), the reply and a margin of 5% (at least
+       1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
+       is left; where the prefix leaves too little, history and reply share
+       it, the reply getting half. Before its first request, a customization
+       prompt whose whole domain model would leave too little room for history
+       carries the model recap and ``read_model`` instead (see :doc:`tools`).
+       When less than 4,096 tokens would remain
+       for the reply, the request is not sent. Customization then stops with
+       the ``context_window`` stop reason, naming the window, the size of the
+       instructions and tool definitions, and what to change (a model with a
+       larger window, a smaller diagram or request); a repair attempt ends the
+       same way. A history that can shrink gets the one recovery inference
+       first. A request the provider refuses as too long gets the same one
+       recovery; refused again, or with no history to shrink, customization
+       stops with ``context_window`` too, not as a provider error; a repair attempt
+       refused that way ends the repair with the same sentence ("the provider refused the
+       request as longer than the model's context window ..."), not as a provider
+       failure. In repair that recovery, and any compaction, keeps the
+       attempt's instructions, findings, edit scope and toolchain commands,
+       and replaces the pasted file bodies and workspace listings with
+       references the model can re-read. When even the newest exchange holds
+       more than the rejected request could, the recovery summarizes it too.
+       An unknown window keeps the configured ``max_tokens``.
    * - Truncation recovery
      - When a response is cut off at the output-token limit, the partial turn
        is discarded rather than executed — nothing lands half-written on disk —
@@ -390,8 +419,12 @@ reading a trace and wondering why a run did what it did.
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
        confirmed, and so, in one line with their count and ids, are the items
-       closed with no check and no evidence; the items the model added itself
-       with ``add`` get a line of their own, apart from the planned changes.
+       closed with no check and no evidence. An item the agent closed on source
+       its own ``validate_app`` or ``test_api`` had just passed, or that such a
+       check passed after it closed, is verified and not in that line, unless
+       the agent edited the source afterwards and no check passed again.
+       The items the model added itself with ``add`` get a line of their own,
+       apart from the planned changes.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for
@@ -410,11 +443,15 @@ reading a trace and wondering why a run did what it did.
        after every tool-use turn and again when Phase 3 starts and as its
        repair progresses. It is deleted only when Phase 2 ended cleanly,
        Phase 3 was not interrupted and no blocker or not-confirmed finding
-       remains. A run cut short by an error, a cap, or
+       remains, sources nothing compiled aside (a resume cannot install a
+       compiler). A run cut short by an error, a cap, or
        a cancellation, or one that ends with open findings, therefore leaves
        one behind for :ref:`resume <spec-driven-durable-runs>`, which refuses to
        resume against a project whose fingerprint has changed and seeds the
        already-spent cost so a crash-and-resume cycle cannot double the bill.
+       It also carries the loop's stall, nudge and truncation counters and the
+       blocker sets a repair reached (schema 3; a schema 2 checkpoint still
+       loads, with fresh counters), so a resume does not start fresh allowances.
        Because the file's *absence* is what marks a clean finish, a write that
        fails would otherwise be indistinguishable from one: such a run is not
        resumable, and an ``error`` record naming the reason is appended to the

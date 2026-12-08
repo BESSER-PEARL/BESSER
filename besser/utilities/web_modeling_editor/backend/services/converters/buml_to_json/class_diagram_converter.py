@@ -421,7 +421,10 @@ def class_buml_to_json(domain_model):
             # 'Enumeration'); the processor lowercases on read, so the
             # capitalized emit is backward-safe.
             stereotype = "Abstract" if type_obj.is_abstract else None
-            for attr in sorted(type_obj.attributes, key=lambda a: a.name):
+            # In the order the generators read them (by timestamp). The JSON -> BUML processor
+            # creates them in list order, so the drawn order survives a round trip and the
+            # reloaded model generates what this one does (an attribute added since comes last).
+            for attr in sort_by_timestamp(type_obj.attributes):
                 attribute_rows.append(_attr_row(attr, take_id))
             for method in sorted(type_obj.methods, key=lambda m: m.name):
                 method_rows.append(_method_row(method, type_obj, method_diagram_refs, take_id))
@@ -429,7 +432,11 @@ def class_buml_to_json(domain_model):
             stereotype = "Enumeration"
             ordered_literals = getattr(type_obj, '_ordered_literals', None)
             if ordered_literals is not None:
-                literals_iter = ordered_literals
+                # Only those the enumeration still has; one added since (model sync)
+                # follows, in the order the generators read it (by timestamp).
+                current = {lit.name: lit for lit in type_obj.literals}
+                literals_iter = [current.pop(lit.name) for lit in ordered_literals if lit.name in current]
+                literals_iter += sort_by_timestamp(current.values())
             else:
                 literals_iter = sorted(type_obj.literals, key=lambda lit: lit.name)
             for literal in literals_iter:

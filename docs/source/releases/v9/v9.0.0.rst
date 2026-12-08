@@ -177,6 +177,14 @@ More in this release
    * Agent reply actions and an optional per-agent YAML configuration
      (``config_yaml`` of the BAF generator, ``configYaml`` from the editor).
    * OCL enumeration literals (``Enumeration::LITERAL``) parse.
+   * **Spring Boot projects come with real tests**: a JUnit 5 + MockMvc CRUD
+     round trip per entity controller (#898). The *Python Test Cases*
+     generator stays Python-only.
+   * **Spring Boot method bodies** (#897): a method implemented by a state
+     machine gets a state enum, a saved state and a transition switch; a
+     Python or BAL body is no longer pasted into Java (the method throws
+     ``UnsupportedOperationException`` with a TODO); a Java body is kept.
+     What could not be translated is listed in ``GENERATION_WARNINGS.md``.
 
 .. admonition:: Modeling assistant and agents
    :collapsible:

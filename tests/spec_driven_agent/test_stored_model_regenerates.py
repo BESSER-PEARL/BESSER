@@ -48,7 +48,7 @@ def _attribute(attr_id, owner, name, attribute_type="str"):
             "attributeType": attribute_type}
 
 
-def _diagram(isbn=False, genre=("FICTION", "POETRY")) -> dict:
+def _diagram_v3(isbn=False, genre=("FICTION", "POETRY")) -> dict:
     """The shelf diagram as the editor sends it: Book (title, pages, then ``isbn``, drawn in that order,
     not by name) and Library (name), Book.genre of the enumeration Genre (``genre``, in that order)."""
     book_attributes = [("a-title", "title", "str"), ("a-pages", "pages", "int"), ("a-genre", "genre", "Genre")]
@@ -73,6 +73,42 @@ def _diagram(isbn=False, genre=("FICTION", "POETRY")) -> dict:
         "target": {"element": "c-book", "role": "books", "multiplicity": "0..*"}}}
     return {"id": "cd1", "title": "Shelf",
             "model": {"type": "ClassDiagram", "elements": elements, "relationships": relationships}}
+
+
+def _to_v4(diagram: dict) -> dict:
+    """``diagram``, written above in the v3 element/relationship shape, as the editor sends it now (v4)."""
+    model = diagram["model"]
+    elements = model["elements"]
+    nodes = []
+    for element in elements.values():
+        if element["type"] not in ("Class", "AbstractClass", "Enumeration"):
+            continue
+        enumeration = element["type"] == "Enumeration"
+        rows = []
+        for row_id in element.get("attributes", []):
+            row = elements[row_id]
+            rows.append({"id": row_id, "name": row["name"]} if enumeration else {
+                "id": row_id, "name": row["name"], "attributeType": row.get("attributeType", "str"),
+                "visibility": row.get("visibility", "public")})
+        data = {"name": element["name"], "attributes": rows, "methods": []}
+        if enumeration:
+            data["stereotype"] = "Enumeration"
+        elif element["type"] == "AbstractClass":
+            data["stereotype"] = "Abstract"
+        nodes.append({"id": element["id"], "type": "class", "position": {"x": 0, "y": 0},
+                      "width": 160, "height": 100, "data": data})
+    edges = [{"id": rel_id, "type": rel["type"], "source": rel["source"]["element"],
+              "target": rel["target"]["element"], "sourceHandle": "Right", "targetHandle": "Left",
+              "data": {"name": rel.get("name", ""), "sourceRole": rel["source"]["role"], "sourceMultiplicity": rel["source"]["multiplicity"],
+                       "targetRole": rel["target"]["role"], "targetMultiplicity": rel["target"]["multiplicity"],
+                       "points": []}}
+             for rel_id, rel in model.get("relationships", {}).items()]
+    return {**diagram, "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": nodes, "edges": edges}}
+
+
+def _diagram(isbn=False, genre=("FICTION", "POETRY")) -> dict:
+    """The shelf diagram of ``_diagram_v3`` in the editor's current (v4) format."""
+    return _to_v4(_diagram_v3(isbn=isbn, genre=genre))
 
 
 def _export(diagram: dict) -> dict:
@@ -207,9 +243,9 @@ def test_a_literal_removed_since_the_conversion_is_not_exported():
     genre.literals = {literal for literal in genre.literals if literal.name != "FICTION"}
     genre.add_literal(EnumerationLiteral(name="DRAMA"))
 
-    elements = class_buml_to_json(model)["elements"]
-    enumeration = next(e for e in elements.values() if e.get("name") == "Genre")
-    assert [elements[i]["name"] for i in enumeration["attributes"]] == ["POETRY", "ESSAY", "DRAMA"]
+    nodes = class_buml_to_json(model)["nodes"]
+    enumeration = next(n for n in nodes if n["data"].get("name") == "Genre")
+    assert [row["name"] for row in enumeration["data"]["attributes"]] == ["POETRY", "ESSAY", "DRAMA"]
 
 
 def test_the_model_stored_after_keeping_an_earlier_syncs_attribute_regenerates_the_stored_files(
@@ -230,7 +266,7 @@ def test_the_model_stored_after_keeping_an_earlier_syncs_attribute_regenerates_t
 def _diagram_after_earlier_syncs() -> dict:
     """The shelf diagram plus what earlier syncs added, in the order they added it: Book.zeta then
     Book.alpha, the class Product (sku, then name), the literals ZINE then ATLAS (none by name)."""
-    diagram = _diagram(genre=("FICTION", "POETRY", "ZINE", "ATLAS"))
+    diagram = _diagram_v3(genre=("FICTION", "POETRY", "ZINE", "ATLAS"))
     elements = diagram["model"]["elements"]
     elements["c-book"]["attributes"] += ["a-zeta", "a-alpha"]
     elements["a-zeta"] = _attribute("a-zeta", "c-book", "zeta")
@@ -239,7 +275,7 @@ def _diagram_after_earlier_syncs() -> dict:
                              "attributes": ["p-sku", "p-name"], "methods": []}
     elements["p-sku"] = _attribute("p-sku", "c-product", "sku")
     elements["p-name"] = _attribute("p-name", "c-product", "name")
-    return diagram
+    return _to_v4(diagram)
 
 
 def test_elements_kept_from_earlier_runs_keep_their_place_in_the_generated_files(tmp_path, monkeypatch):

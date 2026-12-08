@@ -96,7 +96,8 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   ``BESSER_TELEMETRY_DIR``, ``BESSER_TELEMETRY_ADMIN_TOKEN``) are listed in
   :doc:`../web_editor_backend`.
 - ``BESSER_ENABLE_CLAUDE_CODE_PROVIDER`` (**off**) / ``BESSER_LLM_PROVIDER`` /
-  ``BESSER_LLM_CLI_PATH`` / ``BESSER_LLM_MODEL`` / ``BESSER_LLM_CLI_TIMEOUT`` --
+  ``BESSER_LLM_CLI_PATH`` / ``BESSER_LLM_MODEL`` / ``BESSER_LLM_CLI_TIMEOUT`` /
+  ``BESSER_LLM_CLI_SESSION`` --
   The user's installed Claude Code CLI as the engine of a desktop app's own
   backend (see :ref:`spec-driven-claude-code-cli`). ``1`` exactly enables the
   ``claude-code`` provider; ``BESSER_LLM_PROVIDER=claude-code`` also offers it
@@ -104,6 +105,8 @@ config endpoint reports ``free_tier.available``. See :doc:`models`.
   ``BESSER_LLM_CLI_PATH`` (a path or a name), else ``claude`` on ``PATH``; the
   model is the request's ``llm_model``, else ``BESSER_LLM_MODEL``, else the
   CLI's default; each call may take ``BESSER_LLM_CLI_TIMEOUT`` seconds (300).
+  The agent loop runs in one live CLI session unless ``BESSER_LLM_CLI_SESSION``
+  is ``0``, ``false`` or ``no`` (then one process per call).
   ``BESSER_CLI_ENV_<NAME>`` reaches the CLI, and only the CLI, as ``<NAME>``.
   Never set these on a shared server.
 - ``BESSER_LLM_PLANNING_MODEL`` -- Override the small model used for the

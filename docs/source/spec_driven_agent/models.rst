@@ -46,25 +46,42 @@ The user's installed Claude Code CLI (desktop app only)
 
 In the BESSER desktop app, a run can use the ``claude`` command-line tool the
 user installed and signed in to, instead of an API key: ``provider:
-"claude-code"``, no key. The backend starts the CLI once per LLM call with its
-built-in tools, MCP servers, slash commands and session saving off, the
-agent's own system prompt and an empty scratch directory, and the CLI signs in
-however the user set it up. BESSER never reads a Claude credential file, never
+"claude-code"``, no key. The backend starts the CLI with its built-in tools,
+the user's MCP servers, slash commands and session saving off, the agent's own
+system prompt and an empty scratch directory, and the CLI signs in however the
+user set it up. BESSER never reads a Claude credential file, never
 runs ``claude auth login`` and never offers a claude.ai login of its own. A CLI
 that is not signed in fails the run with ``INVALID_KEY`` and the message
 "Claude Code (your installed CLI) is not signed in. Run ``claude auth login``
 in a terminal."; a usage limit of the user's plan stops it as a spent quota.
 
-The CLI has no tool calling of its own here, so it is emulated: the system
-prompt lists the tools and asks for one JSON object per reply (an optional
-``text`` and a list of ``tool_calls``, each a ``name`` and an ``input``), the
-conversation, earlier tool calls and results included, goes to the CLI as one
-message, and the reply is read back into tool calls. A reply outside that
-format, or one that skips a required tool, is asked again once. Tokens are
-counted; their cost is recorded as $0 (price source ``user_cli_plan``), since
-the user's own plan pays, so the run's cost cap does not apply to them. Each
-call is a new process, slower than an API call, and the whole conversation is
-sent each time.
+The agent loop runs in **one live CLI session** per conversation. The
+agent's tools are offered to the CLI as real tools, through a small MCP server
+the backend starts with it (``mcp__besser__write_file`` and so on). The server
+runs nothing itself: each tool call goes back to the agent, which validates,
+runs and records it exactly as with any other provider, and its result is
+released to the waiting call. Each agent turn sends only what is new (the tool
+results, or the next message), so the CLI's prompt cache carries the history.
+The session is restarted with the history given once as text (a *re-seed*,
+counted as ``cli_session_reseeds`` in the run's usage) when the agent's history
+shrinks or changes shape (compaction, eviction, a resumed run), for each
+Phase 3 fix attempt (its own instructions and tools), after a reply cut at the
+output limit, when the process dies (once per call; a second death fails the
+call) and after 15 idle minutes. A session keeps what the agent later hides
+from the model, such as a refused edit draft, until its next re-seed.
+
+Calls that force a tool (the planning calls) and plain completions run one
+process each, with the tools emulated: the system prompt lists them and asks
+for one JSON object per reply (an optional ``text`` and a list of
+``tool_calls``, each a ``name`` and an ``input``), the conversation goes in as
+one message, and the reply is read back into tool calls. A reply outside that
+format, or one that skips the required tool, is asked again once.
+``BESSER_LLM_CLI_SESSION=0`` runs every call this way.
+
+Tokens are counted; their cost is recorded as $0 (price source
+``user_cli_plan``), since the user's own plan pays, so the run's cost cap does
+not apply to them. A usage warning from the CLI is logged; a refused request
+(the plan's limit reached) stops the run as a spent quota.
 
 **Policy.** The provider is **off by default** and meant for a desktop app's
 own backend serving one local user. Never enable it on a shared server: every

@@ -7,8 +7,14 @@ class BesserError(Exception):
 
 
 class ConversionError(BesserError):
-    """Raised when diagram conversion fails."""
-    pass
+    """Raised when diagram conversion fails.
+
+    ``element_ids`` are the editor ids of the diagram elements the error is about, most specific first.
+    """
+
+    def __init__(self, message: str = "", element_ids=()):
+        super().__init__(message)
+        self.element_ids = tuple(element_ids)
 
 
 class ValidationError(BesserError):

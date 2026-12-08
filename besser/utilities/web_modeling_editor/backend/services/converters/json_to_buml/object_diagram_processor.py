@@ -11,12 +11,15 @@ likewise).
 import logging
 
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    EditorIds, is_valid_element_id,
+)
 from besser.BUML.metamodel.object import ObjectModel
 
 logger = logging.getLogger(__name__)
 from besser.BUML.metamodel.object.builder import ObjectBuilder
 from besser.BUML.metamodel.object import Link, LinkEnd
-from besser.BUML.metamodel.structural import Metadata
+from besser.BUML.metamodel.structural import Element, Metadata
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers import parse_attribute
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
@@ -204,6 +207,9 @@ def process_object_diagram(json_data, domain_model):
 
     # Track objects by node id for link creation.
     objects_by_id = {}
+    # Objects and links take the id of the editor element they are built from, so a
+    # validation finding can point at it.
+    link_ids = EditorIds()
 
     comment_nodes = {}
     comment_links = {}
@@ -366,10 +372,13 @@ def process_object_diagram(json_data, domain_model):
             obj = builder.build()
         except (TypeError, ValueError) as exc:
             raise ConversionError(
-                f"Object '{object_name}' (class '{class_obj.name}'): {exc}"
+                f"Object '{object_name}' (class '{class_obj.name}'): {exc}", element_ids=(node_id,)
             ) from exc
         logger.debug("Created object '%s' of class '%s'", object_name, class_obj.name)
 
+        if is_valid_element_id(node_id):
+            # ``obj.id = ...`` would set the value of an attribute named "id"; the setter sets the element id.
+            Element.id.fset(obj, node_id)
         object_model.add_object(obj)
         objects_by_id[node_id] = obj
 
@@ -402,7 +411,8 @@ def process_object_diagram(json_data, domain_model):
             target_obj = objects_by_id.get(target_id)
             if not source_obj or not target_obj:
                 raise ConversionError(
-                    f"Could not find objects for link '{link_name}'. Please ensure all objects in the link exist in the diagram."
+                    f"Could not find objects for link '{link_name}'. Please ensure all objects in the link exist in the diagram.",
+                    element_ids=(edge.get("id"),),
                 )
 
             association_obj = None
@@ -456,14 +466,17 @@ def process_object_diagram(json_data, domain_model):
                     link_display_name = link_name if link_name else sanitize_name(
                         f"{source_obj.name}_{target_obj.name}_link"
                     )
-                    Link(name=link_display_name, association=association_obj, connections=link_ends)
+                    link = Link(name=link_display_name, association=association_obj, connections=link_ends)
+                    link_ids.assign(link, edge.get("id"))
                 else:
                     raise ConversionError(
-                        f"Expected 2 link ends but got {len(link_ends)} for link '{link_name}'. There may be an issue with the association structure."
+                        f"Expected 2 link ends but got {len(link_ends)} for link '{link_name}'. There may be an issue with the association structure.",
+                        element_ids=(edge.get("id"),),
                     )
             else:
                 raise ConversionError(
-                    f"Could not find association for link '{link_name}'. Please ensure all links correspond to valid associations in the class diagram."
+                    f"Could not find association for link '{link_name}'. Please ensure all links correspond to valid associations in the class diagram.",
+                    element_ids=(edge.get("id"),),
                 )
 
     # Comments linked to objects are recorded on the object's class. A class of a

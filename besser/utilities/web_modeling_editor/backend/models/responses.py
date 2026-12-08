@@ -69,6 +69,16 @@ class ProjectExportResponse(ResponseModel):
     warnings: Optional[List[Dict[str, Any]]] = None
 
 
+class ValidationFinding(ResponseModel):
+    """One message of a validation response, with the diagram elements it is about."""
+    message: str
+    # ``errors`` and ``invalid_constraints`` are errors, ``warnings`` warnings, ``valid_constraints`` info.
+    severity: Literal["error", "warning", "info"]
+    # Ids of nodes, edges or node rows (attributes, methods, ...) of the submitted diagram, most specific
+    # first; empty when the check does not know the element or it is not on that diagram.
+    elementIds: List[str]
+
+
 class ValidationResponse(ResponseModel):
     """Response for validation endpoints."""
     isValid: bool
@@ -79,6 +89,8 @@ class ValidationResponse(ResponseModel):
     invalid_constraints: List[str] = []
     ocl_message: str = ""
     missing_user_name_fields: List[str] = []
+    # Every message of ``errors``, ``invalid_constraints``, ``warnings`` and ``valid_constraints``, in that order.
+    findings: List[ValidationFinding] = []
 
 
 class SemanticCheckEvent(BaseModel):

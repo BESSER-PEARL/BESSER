@@ -9,7 +9,7 @@ from bocl.OCLWrapper import OCLWrapper
 from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
-from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property
+from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property, ValidationIssue
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
@@ -295,6 +295,11 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
 
         for label, kind, constraint in constraints:
             expression = constraint.expression
+
+            def about(message: str, constraint=constraint) -> ValidationIssue:
+                """The message, pointing at the constraint and then its context class."""
+                return ValidationIssue(message, constraint, getattr(constraint, "context", None))
+
             description = getattr(constraint, "description", None)
             # Suffix appended to every message so non-technical users see the
             # plain-language reason alongside the raw OCL expression.
@@ -318,13 +323,13 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # feed it directly to the BOCL parser.
                     try:
                         _parse_only(expression)
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}'{not_evaluated_note}{explanation_suffix}"
-                        )
+                        ))
                     except BOCLSyntaxError as syntax_err:
-                        invalid_constraints.append(
+                        invalid_constraints.append(about(
                             f"❌ {label} '{expression}' - {syntax_err}{explanation_suffix}"
-                        )
+                        ))
                 else:
                     # Evaluate the invariant against the object model. Skip
                     # if there are no instances of the context class to
@@ -387,26 +392,26 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                                 f"the evaluator returned a non-Boolean value ({result!r})"
                             )
                     if limitation is not None:
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}' - Syntax valid; {_NOT_EVALUATED}: "
                             f"{limitation}{explanation_suffix}"
-                        )
-                        warnings.append(f"OCL {label} {_NOT_EVALUATED}: {limitation}")
+                        ))
+                        warnings.append(about(f"OCL {label} {_NOT_EVALUATED}: {limitation}"))
                     elif result is True:
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}' - Evaluates to: True{explanation_suffix}"
-                        )
+                        ))
                     else:
                         # Prefer the natural-language description as the primary
                         # violation reason when one is provided.
                         violation_reason = description if description else "Evaluates to False"
-                        invalid_constraints.append(
+                        invalid_constraints.append(about(
                             f"❌ {label} '{expression}' - Constraint violation: {violation_reason}"
-                        )
+                        ))
             except Exception as e:
-                invalid_constraints.append(
+                invalid_constraints.append(about(
                     f"❌ {label} '{expression}' - Error: {str(e)}{explanation_suffix} \n"
-                )
+                ))
 
         return {
             "success": len(invalid_constraints) == 0,

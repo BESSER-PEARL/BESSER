@@ -29,8 +29,11 @@ from pathlib import Path
 # Raised again, to 4494, by the merge of development 9.0.0 (2026-12-08): upstream's own v4 ports replaced
 # this branch's typed ones (user_profile_utils.py +18, component_diagram_processor.py +10), and its
 # Spec-Driven and OCL work (modify_run.py +15, runner.py +11, django_generator.py +5, phase3_repair.py +4,
-# ocl/visitor.py +4, method_parameters.py +3, ...).
-BASELINE = 4494
+# ocl/visitor.py +4, method_parameters.py +3, ...). Raised again, to 4495, by the merge of development
+# e040700b6: its Spring work (spring_backend_generator.py +2, spring_entity_generator.py +1, the new
+# spring_controller_test_generator.py +1) and findings (structural.py +1, element_ids.py +1,
+# object_diagram_processor.py +1), less its v4 agent converter (agent_diagram_converter.py -6).
+BASELINE = 4495
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

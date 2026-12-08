@@ -90,6 +90,11 @@ _FREE_LOCAL_MODEL_MARKERS = (
 )
 
 
+def has_free_marker(model_lower: str) -> bool:
+    """True for an id the aggregator itself marks free (``:free`` / ``-free``)."""
+    return model_lower.endswith(":free") or model_lower.endswith("-free")
+
+
 def is_free_local_model(model_lower: str) -> bool:
     """True for models that cost the platform $0 — self-hosted, or free tiers.
 
@@ -108,7 +113,7 @@ def is_free_local_model(model_lower: str) -> bool:
     4. otherwise fall back to the family list, which still covers tagless
        self-hosted ids.
     """
-    if model_lower.endswith(":free") or model_lower.endswith("-free"):
+    if has_free_marker(model_lower):
         return True
     has_namespace = "/" in model_lower
     if ":" in model_lower and not has_namespace:
@@ -133,6 +138,30 @@ _VENDORED_PRICES_PATH = Path(__file__).with_name("data") / "model_prices.json"
 # Where a rate comes from, in :func:`price_basis` order. ``default`` is the gpt-4o rate of an unpriced model.
 # ``user_cli_plan`` is not from price_basis: a call through the user's own installed CLI is $0 to BESSER.
 PRICE_SOURCES = ("route_prices", "free_local", "catalog", "published", "builtin_table", "default", "user_cli_plan")
+
+# Who pays for a call, by the route it takes. ``vendor``: a paid vendor API (no free heuristic).
+# ``server_paid_gateway``: the keyless free / sponsored tiers and catalog gateways, which bill
+# somebody for every call, so only an explicit free marker is $0. ``self_hosted``: a custom or
+# local base URL, where an Ollama tag or an open family name means a local checkout ($0).
+ROUTE_KINDS = ("vendor", "server_paid_gateway", "self_hosted")
+
+
+def resolve_route_kind(billed: bool, route_kind: str | None = None) -> str:
+    """``route_kind`` checked against :data:`ROUTE_KINDS`; without one, ``vendor`` when ``billed``."""
+    if route_kind is None:
+        return "vendor" if billed else "self_hosted"
+    if route_kind not in ROUTE_KINDS:
+        raise ValueError(f"Unknown route kind {route_kind!r}; expected one of {ROUTE_KINDS}")
+    return route_kind
+
+
+def _is_free_on(route_kind: str, model_lower: str) -> bool:
+    """True when a call to ``model_lower`` on a route of ``route_kind`` costs nobody anything."""
+    if route_kind == "self_hosted":
+        return is_free_local_model(model_lower)
+    if route_kind == "server_paid_gateway":
+        return has_free_marker(model_lower)
+    return False
 
 # Order is the tie-break, not a preference: one bare id can appear under
 # several vendors at wildly different rates (``mistral-large-latest`` is
@@ -258,12 +287,14 @@ def _warn_unpriced(model_id: str) -> None:
     )
 
 
-def get_pricing(model_id: str, billed: bool = False, route: str | None = None) -> dict[str, float]:
+def get_pricing(model_id: str, billed: bool = False, route: str | None = None,
+                route_kind: str | None = None) -> dict[str, float]:
     """Get the per-1M-token rates for a model ID (see :func:`price_basis`)."""
-    return price_basis(model_id, billed, route)[0]
+    return price_basis(model_id, billed, route, route_kind)[0]
 
 
-def price_basis(model_id: str, billed: bool = False, route: str | None = None) -> tuple[dict[str, float], str]:
+def price_basis(model_id: str, billed: bool = False, route: str | None = None,
+                route_kind: str | None = None) -> tuple[dict[str, float], str]:
     """The per-1M-token rates for a model ID and where they come from: one of :data:`PRICE_SOURCES`.
 
     Published per-model rates come first, from the vendored table. The
@@ -285,13 +316,17 @@ def price_basis(model_id: str, billed: bool = False, route: str | None = None) -
     ``billed`` is set when the route itself is a paid vendor API (Anthropic,
     official OpenAI, Mistral, Nebius): the id-shape free heuristic is skipped
     there, since ``codestral-2508`` on Mistral's API is not a local checkout.
+    ``route_kind`` (one of :data:`ROUTE_KINDS`) says it in full and wins over
+    ``billed``: on a ``server_paid_gateway`` only a ``:free`` / ``-free`` id is
+    $0, since a tagless ``devstral`` there is a billed call, not a checkout.
     """
+    kind = resolve_route_kind(billed, route_kind)
     routed = _route_pricing(model_id, route)
     if routed is not None:
         return routed, "route_prices"
     model_lower = model_id.lower()
-    # Self-hosted / free local models — never bill, never trip the cost cap.
-    if not billed and is_free_local_model(model_lower):
+    # Self-hosted / free models — never bill, never trip the cost cap.
+    if _is_free_on(kind, model_lower):
         return ZERO_PRICING, "free_local"
     # A rate the deployment's catalog sets beats the vendored list price.
     listed = load_model_catalog().listed_price(model_id)

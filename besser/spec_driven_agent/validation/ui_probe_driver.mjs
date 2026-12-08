@@ -18,6 +18,9 @@ const QUIET_MS = 500;
 const RECHECK_MS = 250;
 // How long a page that is still empty once idle is looked at again: a late first render.
 const LATE_RENDER_MS = 3000;
+// The browser's start is given at least this long, and then whatever the check has left that still
+// leaves one screen its time: on a loaded machine a start has taken more than 30 seconds.
+const BROWSER_START_MS = 30000;
 const MAX_TEXT = 400;
 const MAX_REQUESTS = 40;
 const MAX_CALLS = 60;
@@ -254,7 +257,8 @@ async function launchBrowser() {
   child.on("exit", (code) => { exited = code ?? "signal"; });
   child.on("error", (error) => { exited = String(error); });
   const portFile = path.join(cfg.profile, "DevToolsActivePort");
-  const until = Math.min(Date.now() + 30000, deadline);
+  const started = Date.now();
+  const until = Math.min(Math.max(started + BROWSER_START_MS, deadline - cfg.screen_ms), deadline);
   while (Date.now() < until) {
     const found = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
     if (found) return found[1];
@@ -263,7 +267,8 @@ async function launchBrowser() {
     if (exited !== null) throw new Error(`the browser exited at startup: ${cut(stderr.trim().split("\n").pop())}`);
     await sleep(100);
   }
-  throw new Error("the browser did not open its DevTools endpoint in time");
+  // The seconds tell a start that had its time (30 or more) from a check whose earlier steps left it less.
+  throw new Error(`the browser did not open its DevTools endpoint in ${Math.round((Date.now() - started) / 1000)} s`);
 }
 
 class Cdp {

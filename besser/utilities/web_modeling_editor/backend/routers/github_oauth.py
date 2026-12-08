@@ -11,7 +11,7 @@ import logging
 import secrets
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 from fastapi.responses import RedirectResponse
@@ -44,20 +44,10 @@ router = APIRouter(prefix="/github", tags=["GitHub OAuth"])
 
 def github_session_id(
     header: str | None = Header(None, alias="X-GitHub-Session"),
-    session_id: str | None = Query(None, deprecated=True),
 ) -> str | None:
-    """The request's GitHub session: the ``X-GitHub-Session`` header.
-
-    For one release after the move to the header, a client that still sends
-    the session as the ``session_id`` query parameter (which puts it in proxy
-    and server logs) is served too, with a deprecation warning.
-    """
-    if header:
-        return header
-    if session_id:
-        logger.warning("GitHub session sent as the deprecated session_id query parameter; "
-                       "send the X-GitHub-Session header")
-    return session_id
+    """The request's GitHub session: the ``X-GitHub-Session`` header, never the URL,
+    which would put it in proxy and access logs."""
+    return header
 
 
 @router.get("/auth/login")
@@ -162,6 +152,8 @@ async def github_callback(code: str, state: str, settings: SettingsDep, github_s
             "access_token": access_token,
             "username": username,
             "avatar_url": user_data.get("avatar_url"),
+            # Stable across renames: the key of the user's run principal (POST /run-principal).
+            "user_id": user_data.get("id"),
         })
 
         # The session id rides in the fragment, which browsers never send to a server or proxy log.
@@ -218,19 +210,10 @@ class LogoutRequest(BaseModel):
 async def github_logout(
     settings: SettingsDep,
     github_sessions: GitHubSessionsDep,
-    body: LogoutRequest | None = None,
-    session_id: str | None = Query(None, deprecated=True),
+    body: LogoutRequest,
 ):
-    """End the BESSER session and revoke its GitHub token.
-
-    The session comes in the JSON body; for one release the deprecated
-    ``session_id`` query parameter is read too, with a warning.
-    """
-    if body is None:
-        if not session_id:
-            raise HTTPException(status_code=422, detail="session_id is required")
-        logger.warning("GitHub logout sent the deprecated session_id query parameter; send it in the body")
-    session_id = body.session_id if body is not None else session_id
+    """End the BESSER session (sent in the JSON body) and revoke its GitHub token."""
+    session_id = body.session_id
     session_data = github_sessions.user_tokens.get(session_id)
     github_sessions.user_tokens.delete(session_id)
     if session_data:

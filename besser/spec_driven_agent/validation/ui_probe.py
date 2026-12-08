@@ -616,7 +616,13 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     result = {"issues": [], "screens": [], "candidates": []}
     site = _build_output(project)
     if site is None:
-        result["issues"].append(not_run(f"{label} the build wrote no index.html to serve"))
+        if os.path.isdir(os.path.join(project, ".next")):
+            result["issues"].append(not_run(
+                f"{label} Next.js server build .next/ requires a Node runtime; "
+                "static index.html probe not applicable"
+            ))
+        else:
+            result["issues"].append(not_run(f"{label} the build wrote no index.html to serve"))
         return result
     routes = discover_routes(project)
     ports = _bundle_backend_ports(site)

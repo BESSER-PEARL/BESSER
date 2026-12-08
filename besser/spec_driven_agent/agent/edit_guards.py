@@ -54,37 +54,6 @@ def _missing_definition(old_text: str, content: str) -> str:
     return f"There is no `{keyword} {name}` in this file. "
 
 
-def _occurrence_locations(content: str, old_text: str, limit: int = 10) -> list[str]:
-    """``"line N (in <def>)"`` for each occurrence of ``old_text``."""
-    lines = content.split("\n")
-    starts = [i for i, ln in enumerate(lines) if re.match(r"\s*(?:async\s+def|def|class)\s+\w+", ln)]
-    out: list[str] = []
-    pos = content.find(old_text)
-    while pos != -1 and len(out) < limit:
-        line_no = content.count("\n", 0, pos)
-        owner = next((lines[i].strip() for i in reversed(starts) if i <= line_no), None)
-        out.append(f"line {line_no + 1}" + (f" (in {owner})" if owner else ""))
-        pos = content.find(old_text, pos + max(1, len(old_text)))
-    return out
-
-
-def _anchored_occurrences(content: str, old_text: str) -> list[int]:
-    """Start offsets of ``old_text`` that do not begin inside a line's
-    indentation. A quote whose first line is under-indented still matches as
-    a substring a few characters into the file's line; replacing that span
-    keeps the file's leading spaces and writes the rest at the quote's indent
-    (e.g. a second ``try:`` at the enclosing level). A hit at column 0, or
-    after real text (a partial-line edit), is fine."""
-    out: list[int] = []
-    pos = content.find(old_text)
-    while pos != -1:
-        line_start = content.rfind("\n", 0, pos) + 1
-        if pos == line_start or content[line_start:pos].strip():
-            out.append(pos)
-        pos = content.find(old_text, pos + max(1, len(old_text)))
-    return out
-
-
 # A column-0 TS/JS declaration and its name (none for `export default class extends X`).
 _TOP_LEVEL_DECL_RE = re.compile(
     r"^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"

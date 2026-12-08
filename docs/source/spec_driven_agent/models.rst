@@ -214,7 +214,9 @@ fallback model has no chain: its outage is reported, not switched away from.
 
 Because the switch is sticky, a brief failure does not trigger it: a connection
 that fails within seconds (refused or reset) is retried on the same model with
-the usual backoff, and the chain moves on only when the model stays unavailable
+the usual backoff (exponential from 0.5 s, spread by +/-20% so runs throttled
+together do not retry together, and never above its cap; a server's
+``Retry-After`` is honoured as sent, up to 30 s), and the chain moves on only when the model stays unavailable
 through its retries. A planning call on the cheaper model (see
 `The planning model`_) never moves the chain: when it fails, the call is
 repeated on the run's main model, which switches only if it fails itself.
@@ -351,10 +353,17 @@ holds Command Code's), then from a rate the catalog sets on a vendor model,
 then from a vendored copy of litellm's published price table.
 A route to a paid vendor API (Anthropic, the official OpenAI endpoint,
 Mistral, Nebius) is always billed: the name-based open-weight test that prices
-self-hosted models at zero is skipped there. A paid model id found in no table
-is billed at the ``gpt-4o`` rate, a deliberately middle-tier fallback. After a
-fallback-chain switch, tokens from then on are billed at the fallback model's
-rate; spend so far is kept.
+self-hosted models at zero is skipped there. A route the server pays a gateway
+for (the ``free`` and ``sponsored`` tiers' cloud endpoints and a catalog
+gateway such as ``pia``) prices a model at zero only when its id carries an
+explicit ``:free`` / ``-free`` marker: a tagless family name such as
+``devstral`` there is a billed call, not a local checkout. Only a custom or
+local base URL (and the free tier's self-hosted fallback) keeps the name-based
+test. The usage's ``pricing`` records which of the three it was priced for as
+``route_kind`` (``vendor``, ``server_paid_gateway`` or ``self_hosted``). A paid
+model id found in no table is billed at the ``gpt-4o`` rate, a deliberately
+middle-tier fallback. After a fallback-chain switch, tokens from then on are
+billed at the fallback model's rate; spend so far is kept.
 
 A call that waited out the provider timeout is not retried at length: when the
 tier has a fallback chain the run switches to the next model at once, and

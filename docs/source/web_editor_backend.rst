@@ -59,18 +59,26 @@ The state the spec-driven runs share lives in one ``SpecDrivenRuntime``
 - ``registry`` -- the ``SmartRunRegistry`` of finished runs awaiting download,
   push or a modify run;
 - ``durable_runs`` -- the ``DurableRunManager`` and its SQLite event store
-  (``BESSER_LLM_RUN_STORE_PATH``);
+  (``BESSER_LLM_RUN_STORE_PATH``). One process writes a store: opening it takes
+  an exclusive lock on ``<store>.lock``, and a second opener fails at startup
+  with ``RunStoreLocked`` instead of marking the first process's live runs
+  interrupted. The lock goes when the store closes or the process exits (on
+  Windows, which has no ``flock``, a warning is logged and nothing is locked);
 - ``slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS`` cap on runs and GitHub
   imports;
+- ``client_slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` cap on
+  the runs of one client, off unless ``BESSER_TRUSTED_PROXIES`` is set;
 - ``active_runs`` -- the cancel event of each live run;
 - ``executor`` -- the thread pool the runs work on (``smartgen-*`` threads, the
   cap plus four), kept apart from asyncio's default pool that the quick
   endpoints use;
-- the ``Idempotency-Key`` map of recent run starts.
+- the ``Idempotency-Key`` map of recent run starts;
+- ``run_access_mismatches`` -- requests that were not their run's principal,
+  counted per route and reason (see :ref:`spec-driven-run-ownership`).
 
 The ``lifespan`` in ``backend.py`` builds it from ``BackendSettings``, stores it
 on ``app.state.spec_driven``, restores the persisted downloads and starts the
-two sweepers. On shutdown it cancels the sweepers and shuts the pool down
+three sweepers (downloads, run events, run owner records). On shutdown it cancels the sweepers and shuts the pool down
 without waiting; runs still in a thread finish before the interpreter exits.
 Routes take the runtime through ``Depends(get_spec_driven_runtime)``
 (``SpecDrivenRuntimeDep``) and pass it to each ``SmartGenerationRunner``, so
@@ -200,6 +208,18 @@ UTC and stored naive, like the metamodel's own timestamps (UTC rather than the
 server's local time, so the same JSON gives the same B-UML on every host).
 Method parameter rows carry no timestamp, so parameters are recreated with a
 fresh one.
+
+Since a defaulted timestamp is left out, the order of the JSON lists carries it:
+``process_class_diagram`` creates a class's attributes, and an enumeration's
+literals, in list order, and ``class_buml_to_json`` lists attributes by
+timestamp (it listed them by name before), and an enumeration read from JSON
+keeps its literals' list order, with one added since at the end. A converted
+model therefore keeps the attribute and literal order of the model it came
+from, and a drawn attribute order survives a round trip. An enumeration built
+in Python still lists its literals by name. Two things a generator reads are
+not exported: an OCL constraint the converter rejected, and the creation order
+of the parents of a class with several parents (the export lists classes by
+name).
 
 The editor neither reads nor writes these fields. They survive conversions
 that do not pass through the editor, such as importing a B-UML file and
@@ -351,7 +371,8 @@ consistency checks as the editor's Refine KG dialog and reports findings only:
 preflight issues and consistency violations are errors, other consistency
 findings warnings. A consistency check that cannot finish (out of time, too
 many checks running, pyshacl not installed) is a warning and leaves the diagram
-valid; shapes pyshacl refuses to load are an error.
+valid, with ``failure`` set to ``timeout``, ``busy`` or ``unavailable``; shapes
+pyshacl refuses to load are an error.
 
 **LLM endpoints.** ``/kg/llm-clean`` and ``/kg/classify-orphans`` take a
 JSON body: the ``diagram``, an optional ``description``, the ``provider``
@@ -558,11 +579,14 @@ Per-client rate limits apply to the agent simulator (see `Agent Simulation`_)
 and to test-link deploys (see `Test Links`_). A client is its address as uvicorn
 reports it: behind a reverse proxy, that is the proxy's address, shared by every
 user, unless ``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
-The other throughput control is
+The other throughput controls are
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
-slots are full; starting or resuming a run that is already in flight answers
-``409``. See
+slots are full, and ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` (default 2)
+on the runs of one client IP address (IPv6 by ``/64``), which answers ``429``
+past that share. The per-client cap is off unless ``BESSER_TRUSTED_PROXIES``
+names the reverse proxies whose ``X-Forwarded-For`` the backend may believe.
+Starting or resuming a run that is already in flight answers ``409``. See
 :doc:`spec_driven_agent/configuration`.
 
 API Endpoints
@@ -575,7 +599,14 @@ These two are declared on the application itself rather than through a router,
 so the paths below are complete as written:
 
 - ``GET /health`` -- liveness probe for load balancers and monitoring. Note it
-  has **no** ``/besser_api`` prefix.
+  has **no** ``/besser_api`` prefix. It answers 200 ``{"status": "ok"}``, or
+  503 ``{"status": "unavailable"}`` when shell tools are enabled
+  (``BESSER_LLM_ENABLE_SHELL_TOOLS``), the sandbox is mandatory (Linux, with
+  ``BESSER_LLM_SHELL_SANDBOX`` not ``off``) and it cannot start, or when the
+  spec-driven run store cannot be written. Where shell commands run unconfined
+  by design (another platform, or the policy set to ``off``) a failing sandbox
+  selftest does not make it unavailable. The body carries the
+  status only; the reason is logged at warning level.
 - ``GET /besser_api/`` -- API root: API version, the running BESSER version
   (``besser_version``) and, when the Docker image was built with ``GIT_SHA``,
   its commit (``besser_build``), the list of supported generator keys, and a
@@ -608,7 +639,9 @@ runs a deterministic generator, lets an LLM customise its output, then validates
 and repairs the result: ``generate``, ``preview``, ``config``,
 ``runs/{run_id}``, ``runs/{run_id}/events``, ``runs/{run_id}/events.json``,
 ``resume/{run_id}``, ``cancel/{run_id}``, ``finish/{run_id}``, ``download/{run_id}``,
-``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``.
+``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``,
+plus ``/run-principal``, which mints the principal a run belongs to (see
+:ref:`spec-driven-run-ownership`).
 
 They are documented once, with the agent, rather than twice: see
 :doc:`spec_driven_agent/api` for the endpoint table, the request contract, the
@@ -646,6 +679,12 @@ Backend-side notes that do not belong in the contract:
 - ``/spec-driven/push-to-github``, ``/spec-driven/import-github-run`` and
   ``/spec-driven/import-generated-code`` require the ``X-GitHub-Session``
   header, like the other GitHub endpoints below.
+- A run's owner is checked by ``run_access.allows``
+  (``services/spec_driven/run_access.py``) on each run-scoped route, from the
+  ``X-BESSER-Principal`` header (``RunPrincipalDep``) and the run's owner
+  record in the run workspace; ``SpecDrivenRuntime.run_access_mismatches``
+  counts the mismatches per route and reason, and ``BESSER_RUN_ACCESS_MODE``
+  says whether one is refused.
 - ``/spec-driven/import-github-run`` answers ``422`` for an owner or repository
   name that does not match ``^[A-Za-z0-9_.-]+$`` or consists only of dots
   (both are interpolated into GitHub API paths) and for a ``model_path`` that
@@ -863,6 +902,16 @@ Validation
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
   consistency checks as the editor's Refine KG dialog, reporting findings only.
+  ``contract_warnings`` repeats, as ``{code, message}``, the ``warnings`` the
+  Spec-Driven Agent turns into blockers that no edit of the generated code can repair:
+  ``mandatory_creation_cycle``, ``class_names_differ_in_case`` and
+  ``attribute_names_differ_in_case``. The editor's assistant sends them, with the
+  errors, in its one ``[auto-fix]`` repair request. ``failure`` is ``null`` when every
+  check ran to the end; otherwise it says why one did not (``timeout``, ``busy``,
+  ``unavailable``, ``internal_error``): the result is incomplete, so a client must not
+  read it as a full check nor repair the diagram on its account (the editor's
+  assistant then sends no ``[auto-fix]``).
+
   The response lists its messages as strings in ``errors``, ``invalid_constraints``, ``warnings`` and
   ``valid_constraints``, and repeats each of them, in that order, in ``findings``:
   ``{message, severity, elementIds}``, ``severity`` being ``error`` (``errors``, ``invalid_constraints``),
@@ -1002,10 +1051,8 @@ testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 - ``POST /github/gist/create`` -- Share a model as a GitHub gist
 
 Every GitHub endpoint except the OAuth flow and logout reads the session from
-the ``X-GitHub-Session`` header, never from the URL. For one release,
-``/github/auth/status`` and the star endpoints still accept the deprecated
-``session_id`` query parameter when the header is absent (and logout when its
-body is), with a warning in the server log.
+the ``X-GitHub-Session`` header, never from the URL; a ``session_id`` query
+parameter is ignored, so a request carrying only that is unauthenticated.
 
 Every repository BESSER writes has one layout, defined in
 ``services/deployment/repo_model.py``: the model in ``buml/diagrams.json`` (a V2
@@ -1362,8 +1409,8 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   :doc:`utilities/object_diagram_generator`). The backend Docker image sets both.
 
 - ``JAVA_TOOL_OPTIONS`` -- Set in both Docker images to the JVM flags that mitigate CVE-2026-114938
-  (``-XX:-UseBASE64Intrinsics -XX:UseAVX=2``). The worker passes it to the apps it compiles and runs; the
-  Alloy Analyzer is started with the same flags. The image build fails when Java is older than the fixed release.
+  (``-XX:-UseBASE64Intrinsics -XX:UseAVX=2``). Where it is set, the worker gives the apps it compiles and runs these same flags,
+  never the host's value; the Alloy Analyzer is started with the same flags. The image build fails when Java is older than the fixed release.
 
 **Spec-Driven Agent (all optional):**
 
@@ -1375,6 +1422,17 @@ durable-run storage paths -- are documented in one place, with the agent:
 :doc:`spec_driven_agent/configuration`. The caps, flags, run lifecycle and
 demo token are on ``BackendSettings``; the rest are on the agent's
 ``AgentSettings`` (``besser/spec_driven_agent/settings.py``).
+
+- ``BESSER_LLM_TIER_SWITCH_FILE`` (unset: ``besser_tiers_off`` next to the run
+  store) -- the per-tier kill switch: listing ``free``, ``sponsored`` and/or
+  ``shell`` in this file switches them off from the next run start or resume,
+  with no restart; a run on a switched-off keyless tier answers ``503``
+  (``{"code": "tier_disabled", "tier": ...}``, ``Retry-After``). Runbook:
+  :ref:`spec-driven-tier-kill-switch`.
+- ``BESSER_RUN_ACCESS_MODE`` (``log``) -- what a request that is not the
+  run's principal does on a run-scoped route: ``log`` serves it and logs and
+  counts the mismatch, ``enforce`` answers ``404``. Set it alike on the
+  backend and the worker; see :ref:`spec-driven-run-ownership`.
 
 **Telemetry, research study mode (all optional):**
 

@@ -30,7 +30,7 @@ from besser.spec_driven_agent.state import agent_trace
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api, spec_driven_router
-from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync, run_record
 from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     SYNC_BRANCH_PREFIX,
@@ -616,7 +616,7 @@ def test_the_agent_push_commit_carries_ai_headers_with_the_public_model_label(mo
     assert lines[0].startswith("AI-Tool: besser-spec-driven-agent/")
     # AI-Role takes a value from the spec's fixed list: a modify run is a code-transformation.
     assert lines[1:] == ["AI-Model: gateway", "AI-Role: code-transformation",
-                         "AI-Tokens: input=1200, output=340", f"BESSER-Run: {run_id}",
+                         "AI-Tokens: input=1200, output=340", f"BESSER-Run: {run_record.public_run_id(run_id)}",
                          "BESSER-Origin: spec-driven-agent"]
 
 
@@ -642,7 +642,8 @@ def test_a_push_without_a_recorded_model_omits_ai_model(monkeypatch, tmp_path):
     assert r.status_code == 200, r.text
     lines = _trailers(fake.push["message"])
     assert not any(line.startswith(("AI-Model", "AI-Tokens")) for line in lines)
-    assert lines[-3:] == ["AI-Role: code-generation", f"BESSER-Run: {run_id}", "BESSER-Origin: spec-driven-agent"]
+    assert lines[-3:] == ["AI-Role: code-generation", f"BESSER-Run: {run_record.public_run_id(run_id)}",
+                          "BESSER-Origin: spec-driven-agent"]
 
 
 def _trace_records(run_dir, *run_ids):
@@ -675,8 +676,9 @@ def test_a_push_that_folds_several_runs_names_each_run_it_adds(monkeypatch, tmp_
     """pockindle@b0c111c adds the records of runs 7e59d087 and 9d88a2d5 in one commit, whose
     trailers and usage named neither."""
     run_id, earlier, in_repo = _seed_run(tmp_path), "1" * 32, "0" * 32
+    public = run_record.public_run_id(run_id)
     run_dir = str(tmp_path / "run")
-    _trace_records(run_dir, in_repo, earlier, run_id)
+    _trace_records(run_dir, in_repo, earlier, public)       # a run names its own record by its public id
     with open(os.path.join(run_dir, runner_module.GITHUB_SOURCE_FILENAME), "w", encoding="utf-8") as fh:
         json.dump({"owner": "me", "repo": "app", "commitSha": BASE,
                    "paths": {"main.py": "sha256:x", f".agent-trace/{in_repo}.json": "sha256:y"}}, fh)
@@ -686,7 +688,8 @@ def test_a_push_that_folds_several_runs_names_each_run_it_adds(monkeypatch, tmp_
     assert r.status_code == 200, r.text
     lines = _trailers(fake.push["message"])
     assert [line for line in lines if line.startswith("BESSER-Run")] == [
-        f"BESSER-Run: {run_id}", f"BESSER-Runs: {earlier}", f"BESSER-Runs: {run_id}"]
+        f"BESSER-Run: {public}", f"BESSER-Runs: {earlier}", f"BESSER-Runs: {public}"]
+    assert run_id not in fake.push["message"]
 
 
 def _run_read(tmp_path, run_id, class_model):
@@ -1078,7 +1081,7 @@ def test_lines_the_push_writes_are_not_a_persons_at_the_next_seed_and_the_state_
     pushed = str(tmp_path / "pushed")
     with open(os.path.join(pushed, agent_trace.ATTRIBUTION_FILENAME), encoding="utf-8") as fh:
         anchored = json.load(fh)
-    assert anchored["run_id"] == run_id and anchored["base_commit_sha"] == BASE
+    assert anchored["run_id"] == run_record.public_run_id(run_id) and anchored["base_commit_sha"] == BASE
     assert ".gitattributes" in anchored["files_sha256"]
     agent_trace.seed_attribution(pushed)                 # continue from the pushed repo
     state = agent_trace.AttributionState.load(pushed)

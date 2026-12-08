@@ -28,11 +28,14 @@ The workspace is written by model-authored commands, so every read and write
 here goes through :mod:`~besser.utilities.workspace_fs`:
 a link planted at the state file, a source file or ``.agent-trace/`` is never
 followed. Parallel generator calls update the state concurrently; a module lock
-serializes each load-update-save cycle.
+serializes each load-update-save cycle. The state and the start state are sealed
+(:mod:`~besser.spec_driven_agent.state.record_seal`): one a command changed is
+refused like an unreadable one.
 """
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import fnmatch
 import hashlib
@@ -43,11 +46,19 @@ import re
 import stat
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
+from besser.spec_driven_agent.state.record_seal import (
+    CHANGED_OUTSIDE,
+    matches_seal,
+    remove_sealed,
+    seal_lock,
+    write_sealed,
+)
 from besser.utilities.provenance import (
     ATTRIBUTION_FILENAME,
     PROVENANCE_FILENAME,
@@ -80,8 +91,12 @@ _HASH_LEN = 12
 # a line-level trace of a minified bundle or a binary says nothing useful.
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 # The line diff is quadratic on long repetitive files (60k lines took minutes);
-# above this many lines only the unchanged head and tail keep their contributor.
+# above this many lines it is split at unique lines first (``matching_lines``).
 _MAX_DIFF_LINES = 5_000
+# Work cap of that split, as a multiple of both sides' line counts: a file where each split peels
+# off only a few lines (every line twice) re-examines almost all of it each time, which is
+# quadratic. Past the cap the remaining stretches stay unmatched, i.e. credited as changed.
+_DIFF_WORK_FACTOR = 8
 # Never attributed: the trace itself, the provenance file, run internals.
 _ALWAYS_SKIPPED_DIRS = {TRACE_DIRNAME, ".git"}
 _ALWAYS_SKIPPED_FILES = {PROVENANCE_FILENAME}
@@ -120,7 +135,8 @@ class AttributionStateError(Exception):
     """The workspace has an attribution state that cannot be trusted.
 
     Raised for an unreadable or malformed state file, a link planted in its
-    place, or a state marked broken after a failed update. A record built on
+    place, a state marked broken after a failed update, or a sealed state
+    changed outside the harness. A record built on
     it would credit someone else's lines to whoever writes next.
     ``reason`` says why without naming a path, so a run record may carry it.
     """
@@ -267,19 +283,28 @@ class AttributionState:
         Raises :class:`AttributionStateError` when a state is there but cannot
         be trusted, rather than silently starting over.
         """
+        with seal_lock():
+            return cls._load(workspace, name)
+
+    @classmethod
+    def _load(cls, workspace: str, name: str) -> AttributionState | None:
         path = os.path.join(workspace, name)
         try:
             mode = os.lstat(path).st_mode
         except FileNotFoundError:
+            if not matches_seal(workspace, name, None):
+                raise AttributionStateError(f"{path} was removed outside BESSER", CHANGED_OUTSIDE) from None
             return None
         except OSError as exc:
             raise AttributionStateError(f"cannot stat {path}: {exc}", "unreadable") from exc
         if not stat.S_ISREG(mode):
             raise AttributionStateError(f"not a regular file (link or special): {path}", "not a regular file")
         try:
-            with open_plain(path, "r", root=workspace, encoding="utf-8") as handle:
-                data = json.load(handle)
-            state = cls._from_payload(data)
+            with open_plain(path, "rb", root=workspace) as handle:
+                raw = handle.read()
+            if not matches_seal(workspace, name, raw):
+                raise AttributionStateError(f"{path} differs from what BESSER wrote", CHANGED_OUTSIDE)
+            state = cls._from_payload(json.loads(raw.decode("utf-8")))
         except AttributionStateError:
             raise
         except Exception as exc:
@@ -359,11 +384,7 @@ class AttributionState:
             payload["unattributed_sha256"] = dict(sorted(self.unattributed_sha256.items()))
         if anchor:
             payload.update(anchor, line_hash=LINE_HASH_SCHEME)
-        write_atomic_plain(
-            os.path.join(workspace, name),
-            json.dumps(payload, separators=(",", ":"), sort_keys=True),
-            root=workspace,
-        )
+        write_sealed(workspace, name, json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
 
     # -- updates -----------------------------------------------------------
 
@@ -421,26 +442,92 @@ def _carry_owners(
 
 
 def matching_lines(old: list[str], new: list[str]) -> list[tuple[int, int, int]]:
-    """The unchanged lines of ``old`` in ``new`` as ``(a, b, size)`` blocks, in order.
+    """The unchanged lines of ``old`` in ``new`` as ``(a, b, size)`` blocks, in order,
+    ending with ``(len(old), len(new), 0)``.
 
-    A line diff of files over ``_MAX_DIFF_LINES`` is too slow, so for those only
-    the unchanged first and last lines match.
+    A line diff of files over ``_MAX_DIFF_LINES`` is too slow, so those are split first
+    (a patience diff): the unchanged first and last lines match, the lines that occur once
+    in each side anchor the rest, and each stretch between anchors is split the same way
+    until it is small enough to diff. A long stretch without such a line stays unmatched, and
+    so does every stretch left once ``_DIFF_WORK_FACTOR`` times the input has been examined.
     """
-    if max(len(old), len(new)) > _MAX_DIFF_LINES:
-        return _head_and_tail(old, new)
-    return difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
+    if max(len(old), len(new)) <= _MAX_DIFF_LINES:
+        return difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
+    return _matching_blocks_and_work(old, new)[0]
 
 
-def _head_and_tail(old: list[str], new: list[str]) -> list[tuple[int, int, int]]:
-    """The unchanged first and last lines, as ``(a, b, size)`` matching blocks."""
-    limit = min(len(old), len(new))
-    head = 0
-    while head < limit and old[head] == new[head]:
-        head += 1
-    tail = 0
-    while tail < limit - head and old[-1 - tail] == new[-1 - tail]:
-        tail += 1
-    return [(0, 0, head), (len(old) - tail, len(new) - tail, tail)]
+def _matching_blocks_and_work(old: list[str], new: list[str]) -> tuple[list[tuple[int, int, int]], int]:
+    """``matching_lines`` of files over ``_MAX_DIFF_LINES``, and the lines its stretches examined."""
+    blocks: list[tuple[int, int, int]] = []
+    stretches = [(0, len(old), 0, len(new))]
+    budget, work, skipped = _DIFF_WORK_FACTOR * (len(old) + len(new)), 0, 0
+    while stretches:
+        a_lo, a_hi, b_lo, b_hi = stretches.pop()
+        if work > budget:
+            skipped += 1
+            continue
+        work += (a_hi - a_lo) + (b_hi - b_lo)
+        head = 0
+        while a_lo + head < a_hi and b_lo + head < b_hi and old[a_lo + head] == new[b_lo + head]:
+            head += 1
+        tail = 0
+        while a_lo + head < a_hi - tail and b_lo + head < b_hi - tail and old[a_hi - 1 - tail] == new[b_hi - 1 - tail]:
+            tail += 1
+        blocks += [(a_lo, b_lo, head), (a_hi - tail, b_hi - tail, tail)]
+        a_lo, b_lo, a_hi, b_hi = a_lo + head, b_lo + head, a_hi - tail, b_hi - tail
+        if a_lo == a_hi or b_lo == b_hi:
+            continue
+        if max(a_hi - a_lo, b_hi - b_lo) <= _MAX_DIFF_LINES:
+            matcher = difflib.SequenceMatcher(None, old[a_lo:a_hi], new[b_lo:b_hi], autojunk=False)
+            blocks += [(a_lo + a, b_lo + b, size) for a, b, size in matcher.get_matching_blocks()]
+            continue
+        anchors = _unique_anchors(old, a_lo, a_hi, new, b_lo, b_hi)
+        if not anchors:
+            continue
+        for a, b in anchors:
+            stretches.append((a_lo, a, b_lo, b))
+            blocks.append((a, b, 1))
+            a_lo, b_lo = a + 1, b + 1
+        stretches.append((a_lo, a_hi, b_lo, b_hi))
+    merged: list[tuple[int, int, int]] = []
+    for a, b, size in sorted(block for block in blocks if block[2]):
+        if merged and merged[-1][0] + merged[-1][2] == a and merged[-1][1] + merged[-1][2] == b:
+            merged[-1] = (merged[-1][0], merged[-1][1], merged[-1][2] + size)
+        else:
+            merged.append((a, b, size))
+    if skipped:
+        logger.warning("Line attribution: diff work cap reached on a %d-line file; %d stretch(es) left "
+                       "unmatched and credited as changed", max(len(old), len(new)), skipped)
+    return merged + [(len(old), len(new), 0)], work
+
+
+def _unique_anchors(old: list[str], a_lo: int, a_hi: int,
+                    new: list[str], b_lo: int, b_hi: int) -> list[tuple[int, int]]:
+    """``(a, b)`` of the lines that occur once in each stretch, the longest run in order in both."""
+    old_count = Counter(old[a_lo:a_hi])
+    new_at: dict[str, int] = {}
+    for b in range(b_lo, b_hi):
+        line = new[b]
+        new_at[line] = -1 if line in new_at else b
+    pairs = [(a, new_at[old[a]]) for a in range(a_lo, a_hi)
+             if old_count[old[a]] == 1 and new_at.get(old[a], -1) >= 0]
+    # Longest increasing run of ``b`` (patience sorting): each pile's top, and each pair's predecessor.
+    tops: list[int] = []
+    top_index: list[int] = []
+    previous = [-1] * len(pairs)
+    for index, (_, b) in enumerate(pairs):
+        pile = bisect.bisect_left(tops, b)
+        if pile == len(tops):
+            tops.append(b)
+            top_index.append(index)
+        else:
+            tops[pile], top_index[pile] = b, index
+        previous[index] = top_index[pile - 1] if pile else -1
+    run, index = [], top_index[-1] if top_index else -1
+    while index >= 0:
+        run.append(pairs[index])
+        index = previous[index]
+    return run[::-1]
 
 
 def _run_lengths(owners: list[int]) -> list[list[int]]:
@@ -497,11 +584,8 @@ def _mark_broken(workspace: str) -> None:
     makes the run drop its record instead.
     """
     try:
-        write_atomic_plain(
-            os.path.join(workspace, ATTRIBUTION_FILENAME),
-            json.dumps({"version": _STATE_VERSION, "broken": True}),
-            root=workspace,
-        )
+        write_sealed(workspace, ATTRIBUTION_FILENAME,
+                     json.dumps({"version": _STATE_VERSION, "broken": True}).encode("utf-8"))
     except OSError:
         logger.warning("Could not mark the attribution state of %s broken", workspace, exc_info=True)
 
@@ -509,9 +593,7 @@ def _mark_broken(workspace: str) -> None:
 def discard_attribution(workspace: str) -> None:
     """Remove the workspace's attribution state (a link there is removed, not followed)."""
     try:
-        os.unlink(os.path.join(workspace, ATTRIBUTION_FILENAME))
-    except FileNotFoundError:
-        pass
+        remove_sealed(workspace, ATTRIBUTION_FILENAME)
     except OSError:
         logger.warning("Could not remove the attribution state of %s", workspace, exc_info=True)
 

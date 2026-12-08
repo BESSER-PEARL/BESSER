@@ -168,7 +168,6 @@ Pipeline, tools, severities, caps and configuration are documented in `docs/sour
   `pipeline/constants.py` — loop caps (the rest are `LLMOrchestrator` class constants).
 - `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations;
   `agent/task_list.py` — the `task_list` checklist (`TaskListMixin`, mixed into `ToolExecutor`);
-  `agent/generator_tools.py` — the `generate_*` handlers (`GeneratorToolsMixin`);
   `agent/edit_guards.py` — write-time edit refusals (incl. the whole-file rewrite rule) and the changed-region display;
   `agent/edit_apply.py` — the lenient match ladder behind `modify_file`;
   `agent/compaction.py` / `agent/history_eviction.py` — context management.
@@ -198,8 +197,10 @@ Invariants and rules:
 - **A new agent tool needs three edits**: `agent/tools.py`, `_TOOL_MODEL_REQUIREMENTS` in the same file, and a
   handler in `ToolExecutor._handlers` (`agent/tool_executor.py`); without the requirements entry it is
   offered on projects that cannot satisfy it. A generator tool is instead the `agent_tool` of its entry in
-  `besser/generators/registry.py` (schema + requirements), its id in `AGENT_TOOL_ORDER`, plus the handler.
-  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has both.
+  `besser/generators/registry.py` (schema, requirements, `output_dir`, run `inputs`) and its id in
+  `AGENT_TOOL_ORDER`; every generator tool runs through `ToolExecutor._run_generator`, so it needs no handler.
+  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has a requirements entry
+  and a handler.
 - **New validator findings need a stable message prefix** classified in `_classify_issue` — the classifier
   keys on prefixes, not on which validator produced them. Severities: `blocker` (drives the auto-fix loop),
   `warning` (recorded), `style` (truncation-count notes, recorded; the lint selects no cosmetic rule).
@@ -227,7 +228,8 @@ Invariants and rules:
 Each run workspace holds `.besser_trace.jsonl` (phases, turns, tool calls, costs, checkpoints, snapshots,
 rollbacks, regeneration, findings; compactions are counted in the recipe), `.besser_tool_inputs.jsonl` (untruncated
 write-tool inputs), `.besser_checkpoint.json` (kept unless Phase 2 exited cleanly and Phase 3 finished with no
-blocker or `validation unverified:` finding — that is what makes a run resumable) and `.besser_recipe.json`
+blocker or `validation unverified:` finding, uncompiled sources aside (`issues.keeps_checkpoint`) — that is what
+makes a run resumable) and `.besser_recipe.json`
 (final summary, validation issues, authorship split). The download sits beside it in `<run dir>.download/`. The
 durable event store is SQLite at `BESSER_LLM_RUN_STORE_PATH` or the system temp directory.
 
@@ -280,10 +282,10 @@ in one response. (Spec-Driven code validation is a separate, fourth layer; see a
 4. `docs/source/generators/<name>.rst`, added to a toctree **and** the "Choosing a Generator" table in
    `docs/source/generators.rst`
 5. If the LLM agent should call it: an `agent_tool` (with its preview `label`) on its registry entry, its id in
-   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), a `_gen_<name>` handler
-   in `agent/generator_tools.py` mapped in
-   `ToolExecutor._handlers`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the pinned lists and
-   snapshots of `test_generator_registry.py`
+   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), the tool's `output_dir`
+   and run `inputs` on the `agent_tool`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the
+   pinned lists and snapshots of `test_generator_registry.py` and in `_HANDLER_CALLS` of
+   `tests/spec_driven_agent/test_generic_generator_runner.py`
 
 Walkthrough: `docs/source/generators/build_generator.rst` and `docs/source/contributing/create_generator.rst`.
 
@@ -345,8 +347,8 @@ Cross-repo changes: implement each side in its own repo, update the submodule po
 and note the merge order.
 
 ## CI/CD
-- `.github/workflows/ci.yml` — on PRs to and pushes on `master`/`development`: tests (3.11, 3.12, each in two
-  halves; the non-agent half with the Alloy Analyzer), `lint` (ruff, `lint-imports`, the file-size and
+- `.github/workflows/ci.yml` — on PRs to and pushes on `master`/`development`: tests (3.11, 3.12, each in three
+  parts; the non-agent part with the Alloy Analyzer), `lint` (ruff, `lint-imports`, the file-size and
   desktop-lock checks), `typecheck`, `openapi` (plus the diagram-schema check), `frontend-build`,
   `package` (wheel install check) and `docs`; TEST.md has the table. Its `frontend-build` job runs `npm ci` and the webapp build of the submodule at the pinned
   commit (Node from the submodule's `.nvmrc`), so a pointer to a commit that does not build fails; the editor's

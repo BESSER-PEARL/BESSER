@@ -79,6 +79,10 @@ _SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 
 # Focused re-judge rounds per judged source: the first, and one more for files it left out.
 _REJUDGE_ROUNDS = 2
+# Calls per round when its requirements' files do not fit one focused digest (focus_batches): at most
+# 2 more calls per round, so 4 more per re-judge (the check's, and a no-edit fix attempt's: at most two
+# per source revision), each a focused digest, not the whole app.
+_REJUDGE_CALLS_PER_ROUND = 3
 # Findings that say no requirement verdict exists for the delivered tree (see ``verification_gaps``).
 _REQUIREMENTS_NOT_CHECKED = "requirement unverified: not checked,"
 _REQUIREMENTS_NOT_EXTRACTED = REQUIREMENTS_NOT_EXTRACTED
@@ -244,6 +248,10 @@ class RequirementChecksMixin:
 
     if TYPE_CHECKING:
         def _workspace_revision(self) -> str: ...
+
+        def _model_element_names(self) -> frozenset[str]: ...
+
+        def _judge_scope_authority(self) -> str: ...
 
         def _action_route_tested(self, contract) -> bool: ...
 
@@ -880,8 +888,9 @@ class RequirementChecksMixin:
         requirements = self._requirements_to_judge()
         if not requirements:
             return []
-        digest, digest_gaps = _requirements_ledger.build_app_digest_and_gaps(
-            self.output_dir, stylesheets=_requirements_ledger.shows_stylesheets(requirements))
+        digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
+            self.output_dir, requirements, self.client, original_spec=self._judge_scope_authority(),
+            stylesheets=_requirements_ledger.shows_stylesheets(requirements))
         cache_key = self._requirement_cache_key(requirements)
         imports = self._import_index(cache_key)
         scope = self._requirement_scope(requirements)
@@ -921,8 +930,8 @@ class RequirementChecksMixin:
                     f"checking {counted(len(to_judge), 'requirement')} against the code")
             with self._traced_llm_call("requirements_judge") as call:
                 verdicts = _requirements_ledger.judge_coverage(
-                    to_judge, digest, self.client, original_spec=self._instructions,
-                    can_call=self._verification_call_allowed,
+                    to_judge, digest, self.client, original_spec=self._judge_scope_authority(),
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
                 if verdicts:
@@ -958,7 +967,12 @@ class RequirementChecksMixin:
         unseen = {item["id"]: _requirements_ledger.named_digest_gaps(item, digest_gaps)
                   for item in rejudgeable if item["status"] in ("partial", "missing", "unverified")}
         unseen = {rid: paths for rid, paths in unseen.items() if paths}
-        unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen)
+        # A partial that would block is one judgment: the focused re-judge, shown the gap it claims,
+        # confirms it, so a blocker rests on two agreeing verdicts (b5 run 4: a partial whose own note
+        # concluded "implemented" blocked, and no edit could retire it).
+        confirm = {item["id"] for item in rejudgeable
+                   if item["status"] == "partial" and item.get(_requirements_ledger.COUNTEREXAMPLE)}
+        unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen) | confirm
         if (unknown_ids and cache_key not in self._requirement_evidence_retries
                 and len(self._requirement_judge_failures) < _requirements_ledger.JUDGE_FAILED_ROUNDS_PER_RUN
                 and self._verification_call_allowed()):
@@ -976,10 +990,14 @@ class RequirementChecksMixin:
                                                   self._seed_source_hashes),
             self._ui_in_scope())
         if self._previous_verdicts:
+            previous = [item for item in self._previous_verdicts if item["id"] in self._previous_ids]
+            # A requirement the judge skipped is not a new warning while the files it cited are unchanged
+            # (unless a new message changed it).
             self._requirement_verdicts = _requirements_ledger.mark_inherited(
-                self._requirement_verdicts,
-                [item for item in self._previous_verdicts if item["id"] in self._previous_ids],
-                inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
+                _requirements_ledger.keep_unanswered_implemented(
+                    self._requirement_verdicts, [item for item in previous if item["id"] not in self._replaced_ids],
+                    self.output_dir),
+                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)
@@ -1030,7 +1048,7 @@ class RequirementChecksMixin:
         return results
 
     def _rejudge_unknown(self, requirements: list[dict], unknown_ids: set[int], unseen: dict[int, list[str]],
-                         imports: _requirements_ledger.ImportIndex) -> dict[int, dict]:
+                         imports: _requirements_ledger.ImportIndex, observed: str = "") -> dict[int, dict]:
         """The focused re-judge of the unknown verdicts: their files shown, each requirement's
         taken in turn; one more round for an answer naming a file that round left out
         (``_REJUDGE_ROUNDS``). Returns the raw verdicts that replace the first judge's.
@@ -1044,83 +1062,114 @@ class RequirementChecksMixin:
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
         empty citation is not a verdict anyone gave (r13-p81).
+
+        ``observed``: what a fix attempt that edited nothing observed, sent with every verdict
+        (``ATTEMPT_OBSERVED``).
         """
         files = _requirements_ledger._source_files(self.output_dir)
         checked = {item["id"]: item for item in self._requirement_verdicts}
         first = dict(checked)
         # The files named first, then those the requirement is about by the app's structure.
         structure = _requirements_ledger.structural_files(self.output_dir)
-        focus = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
-                       *_requirements_ledger.cited_paths(checked[rid].get("evidence")),
-                       *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in sorted(unknown_ids)}
+        # The files each requirement names, which a round's calls are split by (focus_batches).
+        own = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
+                     *_requirements_ledger.cited_paths(checked[rid].get("evidence"))] for rid in sorted(unknown_ids)}
+        focus = {rid: [*own[rid], *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in own}
+        judged_files = _requirements_ledger._source_files(self.output_dir, structural=True)
         replacements: dict[int, dict] = {}
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
-            focus_paths = _requirements_ledger.focus_paths_in_turn(list(focus.values()))
-            shown_files = _requirements_ledger.resolved_focus_paths(
-                _requirements_ledger._source_files(self.output_dir, structural=True), focus_paths)
-            focused_digest, gaps, shown = _requirements_ledger.build_app_digest_details(
-                self.output_dir, focus_paths=focus_paths)
-            to_rejudge = [item for item in requirements if item["id"] in focus]
-            self._report_round_step(
-                f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
-            with self._traced_llm_call("requirements_rejudge") as call:
-                repair = _requirements_ledger.judge_coverage(
-                    to_rejudge, focused_digest, self.client, original_spec=self._instructions,
-                    previous_verdicts=[checked[rid] for rid in focus], can_call=self._verification_call_allowed,
-                )
-                call.update(_judge_outcome(to_rejudge, repair), round=round_number)
-                repaired = _requirements_ledger.verify_evidence(repair or [], self.output_dir, imports)
-                if repair:
-                    call.update(_citation_outcome(repair, repaired))
-            valid_ids = {item["id"] for item in repaired if item["status"] == "implemented"}
-            where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
-            for item, verified in zip(repair or [], repaired):
-                rid = item["id"]
-                if rid in valid_ids:
-                    replacements[rid] = item
-                    continue
-                gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
-                base = {key: value for key, value in first[rid].items()
-                        if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS, _requirements_ledger.EVIDENCE_UNLOCATED,
-                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
-                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE)}
-                cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
-                # Its own "implemented" is kept and re-checked, so the reason is about its citation.
-                # Its missing or partial settles a refuted citation, whose file it was shown whole;
-                # its partial or missing settles a first partial that showed no gap, as a partial whose
-                # counterexample is checked again below. An uncited "implemented"
-                # or an "unverified" replaces a first partial: the later round does not confirm it.
-                status = ("implemented" if item.get("status") == "implemented" and cited
-                          else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
-                          and item.get("status") in ("missing", "partial")
-                          else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
-                          else "unverified" if (base["status"] == "partial" or gap_not_shown)
-                          and item.get("status") in ("unverified", "implemented")
-                          else base["status"])
-                from_answer = status in ("missing", "partial") and (
-                    gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
-                counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
-                if counterexample and status in ("missing", "partial"):
-                    base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
-                # Without a citation of its own the first one stays, and so does why it failed.
-                reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
-                replacements[rid] = {**base, "status": status,
-                                     "evidence": item["evidence"] if cited else base.get("evidence", ""),
-                                     "inspection_paths": item.get("inspection_paths", []),
-                                     "note": f"{where}: {item.get('note') or 'no note'}"
-                                             + (f" {reason}" if reason else "")}
-                checked[rid] = verified
-            # A file this round did not show whole (left out or cut), named by an answer that is
-            # not a verified implemented. The schema files a focused digest shows are not.
-            left_out = (frozenset(files) - shown) | gaps
-            answers = {item["id"]: item for item in repaired if item["id"] not in valid_ids}
-            named = {rid: _requirements_ledger.named_digest_gaps(item, left_out) for rid, item in answers.items()}
+            answers: dict[int, dict] = {}
+            named: dict[int, list[str]] = {}
+            # One call per batch (at most _REJUDGE_CALLS_PER_ROUND), each shown its requirements' own files first.
+            for index, batch in enumerate(_requirements_ledger.focus_batches(
+                    {rid: own[rid] for rid in focus}, judged_files, _REJUDGE_CALLS_PER_ROUND)):
+                if index and not self._verification_call_allowed():
+                    break
+                focus_paths = list(dict.fromkeys([
+                    *_requirements_ledger.focus_paths_in_turn([own[rid] for rid in batch]),
+                    *_requirements_ledger.focus_paths_in_turn([focus[rid] for rid in batch])]))
+                shown_files = _requirements_ledger.resolved_focus_paths(judged_files, focus_paths)
+                to_rejudge = [item for item in requirements if item["id"] in batch]
+                previous = [{**checked[rid], **({_requirements_ledger.ATTEMPT_OBSERVED: observed} if observed else {})}
+                            for rid in batch]
+                focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
+                    self.output_dir, to_rejudge, self.client, original_spec=self._judge_scope_authority(),
+                    previous_verdicts=previous, focus_paths=focus_paths)
+                self._report_round_step(
+                    f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
+                with self._traced_llm_call("requirements_rejudge") as call:
+                    repair = _requirements_ledger.judge_coverage(
+                        to_rejudge, focused_digest, self.client, original_spec=self._judge_scope_authority(),
+                        previous_verdicts=previous, can_call=self._verification_call_allowed,
+                        element_names=self._model_element_names(),
+                    )
+                    call.update(_judge_outcome(to_rejudge, repair), round=round_number)
+                    repaired = _requirements_ledger.verify_evidence(repair or [], self.output_dir, imports)
+                    if repair:
+                        call.update(_citation_outcome(repair, repaired))
+                valid_ids = {item["id"] for item in repaired if item["status"] == "implemented"}
+                where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
+                for item, verified in zip(repair or [], repaired):
+                    rid = item["id"]
+                    # An instruction to the builder the guard let through: recorded, never judged.
+                    if rid in valid_ids or item.get("kind") == _requirements_ledger.INSTRUCTION_KIND:
+                        replacements[rid] = item
+                        continue
+                    gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
+                    base = {key: value for key, value in first[rid].items()
+                            if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS,
+                                           _requirements_ledger.EVIDENCE_UNLOCATED,
+                                           _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
+                                           _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE,
+                                           _requirements_ledger.NO_VERDICT)}
+                    if checked[rid].get(_requirements_ledger.NO_VERDICT) and item.get(_requirements_ledger.NO_VERDICT):
+                        base[_requirements_ledger.NO_VERDICT] = True  # no judge has answered it this run
+                    cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
+                    # Its own "implemented" is kept and re-checked, so the reason is about its citation.
+                    # Its missing or partial settles a refuted citation, whose file it was shown whole;
+                    # its partial or missing settles a first partial that showed no gap, as a partial whose
+                    # counterexample is checked again below. An uncited "implemented"
+                    # or an "unverified" replaces a first partial: the later round does not confirm it.
+                    status = ("implemented" if item.get("status") == "implemented" and cited
+                              else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
+                              and item.get("status") in ("missing", "partial")
+                              else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
+                              else "unverified" if (base["status"] == "partial" or gap_not_shown)
+                              and item.get("status") in ("unverified", "implemented")
+                              else base["status"])
+                    from_answer = status in ("missing", "partial") and (
+                        gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
+                    counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
+                    if counterexample and status in ("missing", "partial"):
+                        base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
+                    # Without a citation of its own the first one stays, and so does why it failed.
+                    reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
+                    replacements[rid] = {**base, "status": status,
+                                         "evidence": item["evidence"] if cited else base.get("evidence", ""),
+                                         "inspection_paths": item.get("inspection_paths", []),
+                                         "note": f"{where}: {item.get('note') or 'no note'}"
+                                                 + (f" {reason}" if reason else "")}
+                    if status == item.get("status") == "partial":
+                        # A partial kept on the re-judge's note blocks on the re-judge's counterexample, or none.
+                        replacements[rid].pop(_requirements_ledger.COUNTEREXAMPLE, None)
+                        if item.get(_requirements_ledger.COUNTEREXAMPLE):
+                            replacements[rid][_requirements_ledger.COUNTEREXAMPLE] = item[
+                                _requirements_ledger.COUNTEREXAMPLE]
+                    checked[rid] = verified
+                # A file this call did not show whole (left out or cut), named by an answer that is
+                # not a verified implemented. The schema files a focused digest shows are not.
+                left_out = (frozenset(files) - shown) | gaps
+                for item in repaired:
+                    if item["id"] not in valid_ids:
+                        answers[item["id"]] = item
+                        named[item["id"]] = _requirements_ledger.named_digest_gaps(item, left_out)
             named = {rid: paths for rid, paths in named.items() if paths}
             if not named or not self._verification_call_allowed():
                 break
             # The files the answer relied on stay shown, also those this round showed for another requirement.
-            focus = {rid: [*paths, *_requirements_ledger.named_digest_gaps(answers[rid], frozenset(files)), *focus[rid]]
-                     for rid, paths in named.items()}
+            own = {rid: [*paths, *_requirements_ledger.named_digest_gaps(answers[rid], frozenset(files)), *own[rid]]
+                   for rid, paths in named.items()}
+            focus = {rid: [*own[rid], *focus[rid]] for rid in named}
         return replacements
 
     def _requirements_still_verified(self, scope: str,
@@ -1211,7 +1260,8 @@ class RequirementChecksMixin:
             if previous:
                 follow_up = _requirements_ledger.extract_follow_up(
                     previous, instructions, self._previous_instructions, self.client,
-                    can_call=self._verification_call_allowed)
+                    can_call=self._verification_call_allowed, element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
                 self._requirements = follow_up["requirements"] if follow_up else None
             if previous and follow_up is None and self._verification_call_allowed():
                 # The follow-up call failed: judge the whole request, as a run without a previous ledger.
@@ -1220,19 +1270,26 @@ class RequirementChecksMixin:
                 self._previous_verdicts = None
                 self._requirement_extraction_attempts += 1
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed)
+                    instructions, self.client, can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed)
+                    instructions, self.client, can_call=self._verification_call_allowed,
+                    element_names=self._model_element_names(),
+                    last_attempt=self._requirement_extraction_attempts >= 2)
             call["outcome"] = "failed" if self._requirements is None else "ok"
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
-        # A request that says something and extracted to nothing is asked once more.
+        # A request that says something and extracted to nothing, or a reply with no usable
+        # list, is asked once more now: Phase 2 plans against the ledger.
         found_nothing = (self._requirements == [] and follow_up is None
                          and bool(_requirements_ledger.original_request(instructions).strip()))
-        if found_nothing and self._requirement_extraction_attempts < 2 and self._verification_call_allowed():
-            logger.warning("Requirements ledger: the extraction found no requirement in the request; asking once more")
+        if ((found_nothing or self._requirements is None) and self._requirement_extraction_attempts < 2
+                and self._verification_call_allowed()):
+            logger.warning("Requirements ledger: the extraction %s; asking once more",
+                           "found no requirement in the request" if found_nothing else "returned nothing")
             self._requirements = None
             return self._extract_requirements(instructions)
         if self._requirements is not None:

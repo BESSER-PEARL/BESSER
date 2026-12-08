@@ -111,6 +111,8 @@ class ApiScenarioMixin:
     if TYPE_CHECKING:
         def _workspace_revision(self) -> str: ...
 
+        def _checks_allowed(self) -> bool: ...
+
     def _test_api(self, args: dict) -> dict:
         """Run and retain bounded declarative workflow checks, never arbitrary commands."""
         action = args.get("action", "run")
@@ -261,6 +263,13 @@ class ApiScenarioMixin:
         issues = []
         for index, record in enumerate(list(self._api_scenarios.values()), 1):
             if record["revision"] != revision:
+                # Asked before each boot: a cancel must not wait for every replay. Not replayed, the
+                # workflow is an unknown on this tree and keeps its old revision, so it is replayed later.
+                if not self._checks_allowed():
+                    issues.append(runtime_check_unverified(
+                        f"api scenario {record.get('scenario_id') or f'workflow {index}'}",
+                        "validation was stopped or its budget exhausted"))
+                    continue
                 record["report"] = self._test_api({**record["scenario"], "scenario_id": record.get("scenario_id")})
                 record["revision"] = revision
             report = record["report"]

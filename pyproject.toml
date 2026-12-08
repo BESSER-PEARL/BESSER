@@ -128,6 +128,7 @@ addopts = "--import-mode=importlib"
 testpaths = ["tests"]
 markers = [
     "slow: tests that take noticeably long (subprocess or large-ontology runs); deselect with -m 'not slow'",
+    "live_network: opt-in live test allowed past the tests/spec_driven_agent network guard (non-loopback sockets)",
 ]
 
 [tool.pylint.'FORMAT']

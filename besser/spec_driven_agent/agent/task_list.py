@@ -11,6 +11,7 @@ dispatches the tool to ``_task_list``; the state lives on the executor
 import logging
 import os
 import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
@@ -68,6 +69,10 @@ def _task_id(value) -> int | None:
     except (TypeError, ValueError, OverflowError):
         return None
 
+def _closes_on_word(task: dict) -> bool:
+    """An item with no check of its own: neither a verifier nor evidence, nor seeded unchecked."""
+    return task.get("verify") is None and task.get("evidence") is None and not task.get("unchecked")
+
 
 class TaskListMixin:
     """The checklist methods of ``ToolExecutor``; see the module docstring."""
@@ -86,6 +91,14 @@ class TaskListMixin:
 
         @staticmethod
         def _result_status(payload: dict[str, Any]) -> str: ...
+
+        source_revision: Callable[[], str] | None
+        app_validator: Callable[..., Any] | None
+        api_tester: Callable[..., Any] | None
+
+        def drop_stale_check_credits(self) -> list[int]: ...
+
+        def _checked_source_revision(self) -> str | None: ...
 
     def set_tasks(self, tasks: list) -> None:
         """Seed the checklist (one entry per gap-analysis task).
@@ -193,6 +206,7 @@ class TaskListMixin:
                         task["written"].append(rel_path)
                     if deleted and rel_path not in task.setdefault("deleted", []):
                         task["deleted"].append(rel_path)
+        self.drop_stale_check_credits()
 
     def task_writes(self) -> dict[int, list[str]]:
         """Each item's recorded edits, for :meth:`restore_task_writes` after a rollback."""
@@ -239,9 +253,10 @@ class TaskListMixin:
         """
         return [
             {"id": t["id"], "text": t["text"], "done": bool(t["done"]),
+             **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in t}}
             for t in self._tasks
         ]
 
@@ -278,7 +293,7 @@ class TaskListMixin:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "added") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in item},
             })
         self._tasks = restored
 
@@ -417,6 +432,8 @@ class TaskListMixin:
         done: list[int] = []
         refused: list[dict] = []
         unknown: list[int] = []
+        unchecked: list[int] = []  # closed here on the model's word, with no passing check of this source
+        checked_revision: str | None = None  # hashed once, when a close on the model's word needs it
         by_id = {t["id"]: t for t in self._tasks}
 
         for task_id in ids:
@@ -439,6 +456,14 @@ class TaskListMixin:
                     refused.append({"id": task_id, "reason": reason})
                     continue
                 t["verification"] = _checked(t)
+            elif _closes_on_word(t):
+                if checked_revision is None:
+                    checked_revision = self._checked_source_revision() or ""
+                if checked_revision:
+                    # A passing check ran on this source: after the item's edits.
+                    t.update(verification="verified", check_credit=checked_revision)
+                else:
+                    unchecked.append(task_id)
             t["done"] = True
             t["blocked"] = False
             t.pop("blocked_reason", None)
@@ -464,6 +489,13 @@ class TaskListMixin:
             )
         if unknown:
             result["unknown_ids"] = unknown
+        if unchecked and self.source_revision is not None and (self.app_validator or self.api_tester):
+            # Said once per item: only a close changes an item from open to done.
+            result["check_needed"] = (
+                f"No passing check ran on the source as it is now, so item(s) {', '.join(map(str, unchecked))} "
+                "are closed with no check. Call validate_app or rerun a test_api workflow now: a pass marks "
+                "them verified. Without one, the run report lists them as closed with no check."
+            )
 
         if not done:
             # ``_result_status`` treats an outcome as an error ONLY when the

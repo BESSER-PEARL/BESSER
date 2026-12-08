@@ -119,8 +119,8 @@ def format_kg_finding(code: str, description: str, node_ids: Sequence[str]) -> s
 
 async def validate_knowledge_graph(
     kg: KnowledgeGraph, slots: threading.BoundedSemaphore,
-) -> tuple[list[str], list[str]]:
-    """The ``(errors, warnings)`` of ``kg`` for ``/validate-diagram``.
+) -> tuple[list[str], list[str], str | None]:
+    """The ``(errors, warnings, failure)`` of ``kg`` for ``/validate-diagram``.
 
     The same two checks the editor's Refine KG modal runs, so validating through
     the API and through the UI agree: every preflight issue is an error, a
@@ -129,8 +129,9 @@ async def validate_knowledge_graph(
     actions are interactive choices with no meaning in a validation response.
 
     A check that could not run to the end does not make the KG invalid: running
-    out of time, a busy server or a server without pyshacl is a warning. Shapes
-    pyshacl refuses to load are a finding about the KG, so they are an error.
+    out of time, a busy server or a server without pyshacl is a warning, and
+    ``failure`` names which (``timeout``, ``busy``, ``unavailable``; else None).
+    Shapes pyshacl refuses to load are a finding about the KG, so they are an error.
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -143,14 +144,16 @@ async def validate_knowledge_graph(
         consistency = await run_consistency_check(kg, slots)
     except (ConsistencyCheckTimeout, ConsistencyCheckBusy, ConfigurationError) as exc:
         warnings.append(f"The consistency check did not run to completion: {exc}")
-        return errors, warnings
+        failure = ("timeout" if isinstance(exc, ConsistencyCheckTimeout)
+                   else "busy" if isinstance(exc, ConsistencyCheckBusy) else "unavailable")
+        return errors, warnings, failure
     except ConsistencyCheckError as exc:
         errors.append(str(exc))
-        return errors, warnings
+        return errors, warnings, None
 
     for issue in consistency.issues:
         line = format_kg_finding(
             issue.code, issue.constraint_label or issue.message, issue.affected_node_ids,
         )
         (errors if issue.severity == "violation" else warnings).append(line)
-    return errors, warnings
+    return errors, warnings, None

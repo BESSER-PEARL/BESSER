@@ -25,6 +25,11 @@ from starlette.responses import Response as StarletteResponse
 # config -> baf_generator -> services.converters -> services/__init__ -> deployment -> config
 import besser.utilities.web_modeling_editor.backend.services.converters  # noqa: F401
 from besser.llm.catalog import load_model_catalog
+from besser.spec_driven_agent.execution.sandbox import (
+    sandbox_selftest_error,
+    sandbox_supported_platform,
+)
+from besser.spec_driven_agent.settings import AgentSettings
 from besser.utilities.provenance import get_besser_version, get_build_sha
 
 # Backend configuration (safe now that converters are loaded)
@@ -98,6 +103,7 @@ from besser.utilities.web_modeling_editor.backend.services.reverse_engineering i
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     SpecDrivenRuntime,
+    run_access,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import (
     enable_run_log,
@@ -244,8 +250,9 @@ async def lifespan(app: FastAPI):
     log_text2speech_environment(logger)
 
     # Run an immediate cleanup of stale temp files left from previous runs,
-    # then schedule a background task that repeats every hour.
-    cleanup_old_temp_files()
+    # then schedule a background task that repeats every hour. In a thread:
+    # walking and deleting on a slow disk must not hold the event loop.
+    await asyncio.to_thread(cleanup_old_temp_files)
     cleanup_task = schedule_cleanup()
 
     # Routes reach this state through the dependencies in dependencies.py.
@@ -257,6 +264,8 @@ async def lifespan(app: FastAPI):
     app.state.semantic_check_slots = semantic_check_slots()
     runtime = SpecDrivenRuntime.create(get_settings())
     app.state.spec_driven = runtime
+    # A deploy's SIGTERM refuses new runs and ends the live ones at once (cause ``shutdown``).
+    restore_sigterm = runtime.stop_runs_on_sigterm()
     logger.info("Spec-driven runtime started (%d run slots)", get_settings().llm_max_concurrent_runs)
 
     # Download metadata lives beside artifacts on the persistent run volume,
@@ -272,13 +281,22 @@ async def lifespan(app: FastAPI):
         runtime.durable_runs.periodic_sweep(get_settings().llm_download_ttl_seconds),
         name="spec-driven-durable-run-sweeper",
     )
+    # A run's owner record (its principal's hash) goes with its download (decision D10).
+    run_owner_sweeper = asyncio.create_task(
+        run_access.periodic_sweep(get_settings().llm_archive_ttl_seconds),
+        name="spec-driven-run-owner-sweeper",
+    )
 
     yield
 
+    # Any other stop (SIGINT, an embedding server) ends the live runs here, before the loop drops them.
+    await runtime.durable_runs.shut_down()
+    restore_sigterm()
     # Cancel background tasks on shutdown.
     cleanup_task.cancel()
     smart_gen_sweeper.cancel()
     durable_run_sweeper.cancel()
+    run_owner_sweeper.cancel()
     try:
         await cleanup_task
     except asyncio.CancelledError:
@@ -289,6 +307,10 @@ async def lifespan(app: FastAPI):
         pass
     try:
         await durable_run_sweeper
+    except asyncio.CancelledError:
+        pass
+    try:
+        await run_owner_sweeper
     except asyncio.CancelledError:
         pass
     runtime.close()
@@ -320,10 +342,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     # Idempotency-Key lets the spec-driven client safely retry a run start
-    # that failed at the transport layer (see spec_driven_router).
+    # that failed at the transport layer (see spec_driven_router); the run
+    # principal says whose run a spec-driven request is about (run_access).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
-                   "Authorization", "Idempotency-Key", APP_HOST_KEY_HEADER,
-                   LOCAL_TOKEN_HEADER],
+                   "Authorization", "Idempotency-Key", run_access.PRINCIPAL_HEADER,
+                   APP_HOST_KEY_HEADER, LOCAL_TOKEN_HEADER],
     expose_headers=["Content-Disposition", "X-BESSER-Run-Id", EXPORT_WARNING_HEADER],
 )
 
@@ -379,11 +402,34 @@ async def generation_error_handler(request, exc):
     return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
-# Health check endpoint
+def _sandbox_is_mandatory() -> bool:
+    """Same decision as ``sandboxed_command()``: elsewhere shell commands run unconfined by design."""
+    policy = (AgentSettings().llm_shell_sandbox or "auto").strip().lower()
+    return sandbox_supported_platform() and policy != "off"
+
+
+def _unavailable_reason() -> str | None:
+    """Why this process cannot serve its work, or ``None``; for the log, never the response."""
+    if get_settings().llm_enable_shell_tools and _sandbox_is_mandatory():
+        sandbox_error = sandbox_selftest_error()
+        if sandbox_error:
+            return f"shell tools are enabled but the sandbox cannot start: {sandbox_error}"
+    runtime = getattr(app.state, "spec_driven", None)
+    if runtime is None or not runtime.durable_runs.store.writable():
+        return "the spec-driven run store cannot be written"
+    return None
+
+
+# Health check endpoint. The public body is the status alone; the reason is logged.
+# (The docstring is the OpenAPI description, pinned by .github/scripts/check_openapi.py.)
 @app.get("/health")
 async def health_check():
     """Simple health check for load balancers and monitoring."""
     logger.debug("Health check requested")
+    reason = await asyncio.to_thread(_unavailable_reason)
+    if reason:
+        logger.warning("Health check: unavailable, %s", reason)
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
     return {"status": "ok"}
 
 

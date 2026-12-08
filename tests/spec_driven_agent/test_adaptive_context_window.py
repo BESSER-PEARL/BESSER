@@ -403,3 +403,18 @@ class TestEndToEnd:
             model="moonshotai/Kimi-K2.7-Code",
         )
         assert wide is True
+
+
+def test_stable_instructions_and_tool_schemas_reduce_room_for_history(monkeypatch):
+    from besser.spec_driven_agent.agent import compaction as c
+
+    monkeypatch.setattr(c, "_TOKENIZER", None)
+    monkeypatch.setattr(c, "_TOKENIZER_LOADED", True)
+    system = "x" * 64000
+    schemas = [{"name": "inspect_model", "description": "d" * 16000}]
+    prefix = c.estimate_prefix_tokens(system, schemas)
+    assert 20_000 <= prefix < 20_100
+    # The measured server has 32k total, including the requested 8k output.
+    limit = c.effective_threshold("devstral:24b", reserve=8000, prefix_tokens=prefix)
+    assert limit == 32_000 - 8000 - prefix
+    assert limit < 8000 < c.effective_threshold("devstral:24b", reserve=8000)

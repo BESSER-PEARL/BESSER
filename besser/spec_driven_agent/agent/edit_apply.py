@@ -81,7 +81,34 @@ which is tolerable only because it never applies anything.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from difflib import SequenceMatcher
+
+# 1:1 typographic → ASCII map used by modify_file's fallback matching.
+# Models routinely type an ASCII apostrophe/quote/dash where the file has
+# the typographic variant (’ etc.); the exact match then fails on
+# every retry. Every mapping is same-length so match
+# indices in the normalized text are valid in the original.
+TYPOGRAPHIC_TRANSLATION = str.maketrans({
+    "‘": "'", "’": "'", "‚": "'", "‛": "'",
+    "“": '"', "”": '"', "„": '"',
+    "–": "-", "—": "-", "−": "-", "‐": "-", "‑": "-",
+    "\u00a0": " ",
+})
+
+
+@dataclass(frozen=True)
+class EditOutcome:
+    """Result of applying one ``(old_text, new_text)`` hunk in memory."""
+
+    content: str | None
+    matched_by: str = "exact"
+    replacements: int = 0
+    matched_old_text: str = ""
+    completed_spans: tuple[tuple[int, int], ...] = ()
+    indent_shifted: bool = False
+    ambiguous_exact_locations: tuple[str, ...] = ()
+    ambiguous_flexible: bool = False
 
 
 class AmbiguousEdit(ValueError):
@@ -854,3 +881,109 @@ def elided_lines(text: str) -> set[str]:
                 or ("..." in line and any(p in line.lower() for p in _OMISSION_PHRASES))):
             found.add(line.strip())
     return found
+
+
+def occurrence_locations(content: str, old_text: str, limit: int = 10) -> list[str]:
+    """``"line N (in <def>)"`` for each occurrence of ``old_text``."""
+    lines = content.split("\n")
+    starts = [i for i, ln in enumerate(lines) if re.match(r"\s*(?:async\s+def|def|class)\s+\w+", ln)]
+    out: list[str] = []
+    pos = content.find(old_text)
+    while pos != -1 and len(out) < limit:
+        line_no = content.count("\n", 0, pos)
+        owner = next((lines[i].strip() for i in reversed(starts) if i <= line_no), None)
+        out.append(f"line {line_no + 1}" + (f" (in {owner})" if owner else ""))
+        pos = content.find(old_text, pos + max(1, len(old_text)))
+    return out
+
+
+def anchored_occurrences(content: str, old_text: str) -> list[int]:
+    """Start offsets of ``old_text`` that do not begin inside a line's indentation."""
+    out: list[int] = []
+    pos = content.find(old_text)
+    while pos != -1:
+        line_start = content.rfind("\n", 0, pos) + 1
+        if pos == line_start or content[line_start:pos].strip():
+            out.append(pos)
+        pos = content.find(old_text, pos + max(1, len(old_text)))
+    return out
+
+
+def apply_edit(
+    content: str,
+    old_text: str,
+    new_text: str,
+    *,
+    replace_all: bool = False,
+) -> EditOutcome:
+    """Apply one ``(old_text, new_text)`` hunk to ``content`` purely in memory.
+
+    Mirrors ``ToolExecutor._modify_file``'s match ladder: exact, typographic
+    fallback, line-anchored occurrence check, and ``replace_most_similar_chunk``
+    with ``require_unique=True``. Never touches disk.
+    """
+    old_norm = old_text.replace("\r\n", "\n")
+    new_norm = new_text.replace("\r\n", "\n")
+    matched_by = "exact"
+    effective_old = old_norm
+    if effective_old not in content:
+        norm_content = content.translate(TYPOGRAPHIC_TRANSLATION)
+        norm_old = effective_old.translate(TYPOGRAPHIC_TRANSLATION)
+        idx = norm_content.find(norm_old)
+        if idx >= 0:
+            effective_old = content[idx:idx + len(effective_old)]
+            matched_by = "typographic"
+
+    completed = replacement_spans(content, new_norm)
+    starts = [
+        i for i in anchored_occurrences(content, effective_old)
+        if not any(lo <= i and i + len(effective_old) <= hi for lo, hi in completed)
+    ]
+    indent_shifted = not starts and effective_old in content
+    occurrences = len(starts)
+    if occurrences:
+        if occurrences > 1 and not replace_all:
+            return EditOutcome(
+                content=None,
+                matched_old_text=effective_old,
+                completed_spans=completed,
+                indent_shifted=indent_shifted,
+                ambiguous_exact_locations=tuple(occurrence_locations(content, effective_old)),
+            )
+        new_content = content
+        for i in (reversed(starts) if replace_all else starts[:1]):
+            new_content = new_content[:i] + new_norm + new_content[i + len(effective_old):]
+        return EditOutcome(
+            content=new_content,
+            matched_by=matched_by,
+            replacements=occurrences if replace_all else 1,
+            matched_old_text=effective_old,
+            completed_spans=completed,
+        )
+
+    try:
+        new_content = replace_most_similar_chunk(
+            content, effective_old, new_norm, completed, require_unique=True,
+        )
+    except AmbiguousEdit:
+        return EditOutcome(
+            content=None,
+            matched_old_text=effective_old,
+            completed_spans=completed,
+            indent_shifted=indent_shifted,
+            ambiguous_flexible=True,
+        )
+    if new_content is None:
+        return EditOutcome(
+            content=None,
+            matched_old_text=effective_old,
+            completed_spans=completed,
+            indent_shifted=indent_shifted,
+        )
+    return EditOutcome(
+        content=new_content,
+        matched_by="flexible",
+        replacements=1,
+        matched_old_text=effective_old,
+        completed_spans=completed,
+    )

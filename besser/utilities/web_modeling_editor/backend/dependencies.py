@@ -3,7 +3,7 @@
 import threading
 from typing import Annotated
 
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from starlette.requests import HTTPConnection
 
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import (
@@ -12,6 +12,10 @@ from besser.utilities.web_modeling_editor.backend.services.agent_simulation impo
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
     GitHubSessions,
+)
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_access import (
+    PRINCIPAL_HEADER,
+    is_principal,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import (
     SpecDrivenRuntime,
@@ -28,6 +32,15 @@ def get_spec_driven_runtime(request: Request) -> SpecDrivenRuntime:
 
 
 # ``HTTPConnection`` rather than ``Request``: WebSocket routes take these too.
+
+def get_run_principal(
+    principal: str | None = Header(
+        None, alias=PRINCIPAL_HEADER,
+        description="The principal POST /besser_api/run-principal minted for this client"),
+) -> str | None:
+    """The request's run principal, or None when it sends none or not one the backend mints."""
+    return principal if is_principal(principal) else None
+
 
 def get_github_sessions(connection: HTTPConnection) -> GitHubSessions:
     """The GitHub sign-in stores the lifespan stored on ``app.state.github_sessions``."""
@@ -58,6 +71,7 @@ def get_semantic_check_slots(connection: HTTPConnection) -> threading.BoundedSem
 
 
 SpecDrivenRuntimeDep = Annotated[SpecDrivenRuntime, Depends(get_spec_driven_runtime)]
+RunPrincipalDep = Annotated[str | None, Depends(get_run_principal)]
 GitHubSessionsDep = Annotated[GitHubSessions, Depends(get_github_sessions)]
 AgentSimulatorDep = Annotated[AgentSimulatorState, Depends(get_agent_simulator)]
 KgConsistencySlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_kg_consistency_slots)]

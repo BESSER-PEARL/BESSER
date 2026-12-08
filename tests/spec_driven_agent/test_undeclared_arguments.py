@@ -30,9 +30,9 @@ def test_old_text_on_a_range_edit_is_reported(tmp_path):
 
 def test_a_search_scope_the_tool_does_not_take_is_reported(tmp_path):
     result = _executor(tmp_path).execute_typed(
-        "search_in_files", {"pattern": "a =", "path": "backend"}).payload
+        "search_in_files", {"pattern": "a =", "directory": "backend"}).payload
 
-    assert "path" in result["ignored_arguments"], result
+    assert "directory" in result["ignored_arguments"], result
     assert "file_glob" in result["ignored_arguments"]
 
 

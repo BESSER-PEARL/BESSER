@@ -169,11 +169,11 @@ def parse_button(component: dict[str, Any], styling, name: str, meta: dict) -> B
 
     # Parse confirmation_required flag
     if confirmation_required_str:
-        confirmation_required = confirmation_required_str.lower() in ('true', '1', 'yes')
+        confirmation_required = str(confirmation_required_str).lower() in ('true', '1', 'yes')
 
     # Parse instance_method flag
     if is_instance_str:
-        is_instance_method = is_instance_str.lower() in ('true', '1', 'yes')
+        is_instance_method = str(is_instance_str).lower() in ('true', '1', 'yes')
 
     # Infer instance method from run-method + instance-source even when the explicit flag is missing.
     # This is common for BAL methods where instance semantics are represented with `this` instead of `self`.
@@ -198,7 +198,7 @@ def parse_button(component: dict[str, Any], styling, name: str, meta: dict) -> B
 
         # Re-parse instance_method flag if found in attributes
         if is_instance_str and not is_instance_method:
-            is_instance_method = is_instance_str.lower() in ('true', '1', 'yes')
+            is_instance_method = str(is_instance_str).lower() in ('true', '1', 'yes')
             logger.debug("is_instance_method re-parsed from attributes = %s", is_instance_method)
 
         # Legacy naming support
@@ -212,12 +212,12 @@ def parse_button(component: dict[str, Any], styling, name: str, meta: dict) -> B
         if not confirmation_required_str:
             confirmation_required_str = attributes.get("confirmation-required") or attributes.get("data-confirmation-required")
             if confirmation_required_str:
-                confirmation_required = confirmation_required_str.lower() in ('true', '1', 'yes')
+                confirmation_required = str(confirmation_required_str).lower() in ('true', '1', 'yes')
 
         if not is_instance_str:
             is_instance_str = attributes.get("instance-method") or attributes.get("data-instance-method")
             if is_instance_str:
-                is_instance_method = is_instance_str.lower() in ('true', '1', 'yes')
+                is_instance_method = str(is_instance_str).lower() in ('true', '1', 'yes')
 
         # Re-apply inference after attribute-level fallbacks.
         is_run_method = str(action_button_type or "").lower() == "run-method"

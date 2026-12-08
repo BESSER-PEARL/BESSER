@@ -67,12 +67,15 @@ need a GUI model next to the class diagram) sets ``needs_beyond_one_diagram`` to
 
 Every entry is offered in the editor. ``agent_tool`` (default ``None``) also makes it a
 Spec-Driven Agent tool, with the tool's name, the short ``label`` the run preview shows, its
-description, input parameters and the models it needs (``requires``). An agent tool then needs:
+description, input parameters, the models it needs (``requires``), the workspace folder it writes
+into (``output_dir``) and what it takes from the run besides its model (``inputs``: ``gui_model``,
+``app_name``, ``agent_model``). Each parameter is passed to the generator's constructor by name,
+its ``default`` when the call leaves it out; the model is the domain model when ``requires`` names
+one, else the one model it names. The agent runs every generator tool through one path, so no
+handler is written. An agent tool then needs:
 
 * its generator ``id`` in ``AGENT_TOOL_ORDER`` (same file), the order the tools appear in the
   agent's prompt; ``agent_tools()`` raises on a tool missing from it;
-* a handler: a ``_gen_<name>`` method in ``besser/spec_driven_agent/agent/generator_tools.py``, mapped
-  in ``ToolExecutor._handlers`` (``besser/spec_driven_agent/agent/tool_executor.py``);
 * a row in the generator-tools table of ``docs/source/spec_driven_agent/tools.rst``.
 
 ``tests/generators/test_generator_registry.py`` pins both lists (the tool names, and snapshots of

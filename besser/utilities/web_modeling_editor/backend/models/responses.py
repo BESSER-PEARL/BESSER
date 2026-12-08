@@ -70,6 +70,22 @@ class ProjectExportResponse(ResponseModel):
     warnings: list[dict[str, Any]] | None = None
 
 
+# The codes of ``ocl_checker.MODEL_CONTRACT_WARNING_CODES``.
+ContractWarningCode = Literal[
+    "mandatory_creation_cycle", "class_names_differ_in_case", "attribute_names_differ_in_case",
+]
+# Why a validation could not run to the end: a time-bounded check ran out of time, every
+# check slot was taken, a checker is not installed, or the server hit an error of its own.
+ValidationFailure = Literal["timeout", "busy", "unavailable", "internal_error"]
+
+
+class ContractWarning(ResponseModel):
+    """A warning the Spec-Driven Agent turns into a blocker that no code edit can repair."""
+    code: ContractWarningCode
+    # The same text as its entry in ``ValidationResponse.warnings``.
+    message: str
+
+
 class ValidationFinding(ResponseModel):
     """One message of a validation response, with the diagram elements it is about."""
     message: str
@@ -90,6 +106,11 @@ class ValidationResponse(ResponseModel):
     invalid_constraints: list[str] = []
     ocl_message: str = ""
     missing_user_name_fields: list[str] = []
+    # The ``warnings`` that make any generated CRUD app unusable, with a stable code.
+    contract_warnings: list[ContractWarning] = []
+    # Set when a check could not run to the end: the result is incomplete, so a client
+    # must not read it as a full check nor repair the diagram on its account.
+    failure: ValidationFailure | None = None
     # Every message of ``errors``, ``invalid_constraints``, ``warnings`` and ``valid_constraints``, in that order.
     findings: list[ValidationFinding] = []
 

@@ -354,7 +354,8 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
         return [f"isinstance({instance}, {the_type})"]
 
     def visit_Reference(self, node: Reference, context: PythonGenerationContext) -> list[str]:
-        return [node.definition.name]
+        # an undefined name has no definition; the type checker prints it in its error excerpt
+        return [node.symbol if node.definition is None else node.definition.name]
 
     def visit_Literal(self, node: Literal, context: PythonGenerationContext) -> list[str]:
         pass

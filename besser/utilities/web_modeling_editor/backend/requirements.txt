@@ -28,6 +28,9 @@ bocl == 1.0.4
 # Generators and the Spec-Driven Agent the backend runs; optional extras of the
 # library (pyproject.toml), always installed here.
 Django>=5.1.5
+# The admin theme every generated Django project lists in INSTALLED_APPS, at the generator's pin
+# (django/templates/requirements.txt.j2): the Spec-Driven Agent's Django startup check imports it.
+django-jazzmin==3.0.1
 docker>=7.1.0
 tiktoken>=0.7,<1
 # The Spec-Driven Agent's shell can run the pytest suites generated apps carry.

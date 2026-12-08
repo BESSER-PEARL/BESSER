@@ -31,9 +31,11 @@ A shell session's network (:data:`SHELL_NETWORK_ENV`): with ``pasta`` (passt)
 and ``/dev/net/tun`` it gets a network namespace of its own with outbound NAT
 and no forwarding in either direction, so its ``localhost`` is private and the
 worker's own listeners and other runs' servers are out of reach. Otherwise it
-shares the worker's namespace.
+shares the worker's namespace. The installs the harness runs itself
+(:func:`run_confined` with ``network=True``) follow the same setting.
 """
 
+import errno
 import ipaddress
 import json
 import logging
@@ -46,7 +48,11 @@ import tempfile
 import time
 from dataclasses import dataclass
 
-from besser.spec_driven_agent.execution.process import _safe_subprocess_env, run_bounded
+from besser.spec_driven_agent.execution.process import (
+    _safe_subprocess_env,
+    apply_child_limits,
+    run_bounded,
+)
 from besser.spec_driven_agent.settings import AgentSettings
 
 logger = logging.getLogger(__name__)
@@ -75,8 +81,30 @@ _TELEMETRY_DIR_DEFAULT = "/app/telemetry"
 # Same for the incident log: it names other runs, and a run id fetches output.
 _INCIDENT_DIR_ENV = "BESSER_INCIDENT_LOG_DIR"
 _INCIDENT_DIR_DEFAULT = "/app/incidents"
+# And the durable run store's directory: it holds every run's events. Under
+# the run workspaces' root it is hidden with them; docker-compose.prod.yml puts
+# it on a volume of its own. Same variable as BackendSettings.llm_run_store_path.
+_RUN_STORE_PATH_ENV = "BESSER_LLM_RUN_STORE_PATH"
 
 _SANDBOX_TIMEOUT = 30
+
+# The pid numbers one sandbox may use (S20, A1): a fork past them fails with
+# EAGAIN in that sandbox only, whereas the container's pids_limit is shared by
+# every run and the worker. The sandbox's root is the worker's root, which the
+# kernel exempts from RLIMIT_NPROC, so the bound is the pid_max of the
+# sandbox's own PID namespace. It counts processes and threads: at most 1023 at
+# once, 723 once the namespace's pid numbers have wrapped (the kernel then
+# skips the first 300).
+SANDBOX_PID_MAX = 1024
+# pid_max is per PID namespace from Linux 6.14. On an older kernel the same
+# write would set the host's pid_max, so it is never attempted there.
+_NAMESPACE_PID_MAX_KERNEL = (6, 14)
+_SET_PID_MAX = f"mount -t proc proc /proc && echo {SANDBOX_PID_MAX} > /proc/sys/kernel/pid_max"
+# NS_GET_USERNS (<linux/nsfs.h>): an fd of the user namespace that owns a namespace.
+_NS_GET_USERNS = 0xB701
+# How often a sandbox's uid_map is read while bwrap has not written it yet (a write
+# that follows the pid report within a scheduling slice).
+_UID_MAP_POLL_SECONDS = 0.001
 
 # auto (default): private when the network selftest passes, else shared with
 # one warning. private: unavailable -> commands refused. shared: the worker's
@@ -111,10 +139,21 @@ def wait_for_network(seconds):
         time.sleep(0.01)
 '''
 
+# Runs inside a sandbox on a private network: waits for pasta's interface, then
+# execs the command; without one it never starts the command.
+_NO_NETWORK_EXIT = 125
+_NO_NETWORK_MARKER = "sandbox: the private network did not come up"
+_NETWORK_THEN_EXEC = ("import os, sys, time\n" + NETWORK_WAIT_SOURCE +
+                      "if not wait_for_network(float(sys.argv[1])):\n"
+                      f"    sys.stderr.write({_NO_NETWORK_MARKER!r} + '\\n')\n"
+                      f"    sys.exit({_NO_NETWORK_EXIT})\n"
+                      "os.execvp(sys.argv[2], sys.argv[2:])\n")
+
 _selftest_result: tuple[bool, str] | None = None
 _network_selftest_result: tuple[bool, str] | None = None
 _unconfined_warned = False
 _shared_network_warned = False
+_no_pid_ceiling_warned = False
 
 
 class SandboxUnavailable(RuntimeError):
@@ -138,7 +177,8 @@ class SandboxedCommand:
     argv: "list[str] | str"
     use_shell: bool
     mode: str  # "bwrap" | "unconfined-platform" | "unconfined-override"
-    # bwrap unshares the network; the caller attaches pasta (shell sessions).
+    # bwrap unshares the network; the caller attaches pasta (shell sessions,
+    # run_confined's installs).
     private_network: bool = False
 
     @property
@@ -231,7 +271,12 @@ def _mount_args(workspace: str, writable: "list[str] | None" = None) -> list[str
             args += ["--symlink", os.readlink(path), path]
         elif os.path.isdir(path):
             args += ["--ro-bind", path, path]
-    args += ["--proc", "/proc", "--dev", "/dev"]
+    # /proc/sys read-only: the sandbox's root is the worker's root (uid 0), which
+    # the kernel lets write any sysctl through a writable /proc, the host-wide ones
+    # and the sandbox's own pid_max (SANDBOX_PID_MAX) included. bwrap leaves it
+    # writable here (measured, S20). A sysctl shows the reader's own namespaces
+    # whichever /proc it is read through.
+    args += ["--proc", "/proc", "--ro-bind", "/proc/sys", "/proc/sys", "--dev", "/dev"]
     for path in _TMPFS_PATHS:
         args += ["--tmpfs", path]
     for env_name, default in ((_TELEMETRY_DIR_ENV, _TELEMETRY_DIR_DEFAULT),
@@ -239,6 +284,11 @@ def _mount_args(workspace: str, writable: "list[str] | None" = None) -> list[str
         masked = os.path.realpath((os.environ.get(env_name) or "").strip() or default)
         if os.path.isdir(masked) and not any(_within(masked, h) for h in hidden):
             args += ["--tmpfs", masked]
+    store = (os.environ.get(_RUN_STORE_PATH_ENV) or "").strip()
+    if store:
+        store_dir = os.path.dirname(os.path.realpath(store))
+        if os.path.isdir(store_dir) and not any(_within(store_dir, h) for h in hidden):
+            args += ["--tmpfs", store_dir]
     home = sandbox_home(workspace)
     args += ["--bind", home, home, "--setenv", "HOME", home]
     # rustup finds its toolchains under $HOME/.rustup; keep the image's
@@ -256,7 +306,7 @@ def _isolation_args(network: bool = True) -> list[str]:
     return [
         # Validators get no network: generated code must not reach the
         # worker's neighbours or the internet while it is being checked.
-        # A private shell session unshares it too, then pasta attaches.
+        # A private shell session or install unshares it too, then pasta attaches.
         *([] if network else ["--unshare-net"]),
         # A user namespace is what buys the rest without any capability.
         "--unshare-user",
@@ -389,8 +439,9 @@ def start_pasta(pid: int, stderr) -> subprocess.Popen:
         return subprocess.Popen(
             pasta_argv(pasta, pid, _loopback_nameserver()), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=stderr, env=_safe_subprocess_env(),
+            preexec_fn=apply_child_limits,
         )
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise SandboxUnavailable(f"pasta could not be executed: {exc}") from None
 
 
@@ -413,6 +464,106 @@ def read_child_pid(fd: int, timeout: float) -> int:
         if not chunk:
             raise SandboxUnavailable("bwrap exited before reporting its sandbox pid")
         buf += chunk
+
+
+def _kernel_has_namespace_pid_max() -> bool:
+    if not sandbox_supported_platform():
+        return False
+    numbers = os.uname().release.split("-")[0].split(".")[:2]
+    try:
+        return tuple(int(n) for n in numbers) >= _NAMESPACE_PID_MAX_KERNEL
+    except ValueError:
+        return False
+
+
+def _wait_for_uid_map(pid: int) -> None:
+    """Return once sandbox ``pid``'s user namespace has its uid_map.
+
+    bwrap reports the pid on ``--info-fd`` before the sandbox writes its own uid_map.
+    A helper that joins the user namespace in between has an unmapped uid, so the
+    kernel drops its capabilities at exec (user_namespaces(7)) and ``unshare -m``
+    fails with EPERM. A written map of ``pid``'s namespace means the owner of its PID
+    namespace is mapped too: a nested user namespace needs a mapped creator. This
+    waits for bwrap's one write, bounded like the wait for the pid itself; it retries
+    nothing.
+    """
+    deadline = time.monotonic() + _SANDBOX_TIMEOUT
+    while True:
+        with open(f"/proc/{pid}/uid_map", encoding="ascii") as handle:
+            if handle.read().strip():
+                return
+        if time.monotonic() >= deadline:
+            raise OSError(errno.ETIMEDOUT, "the sandbox did not write its uid_map in time")
+        time.sleep(_UID_MAP_POLL_SECONDS)
+
+
+def _pid_namespace_fds(pid: int) -> tuple[int, int]:
+    """Fds of the user namespace that owns sandbox ``pid``'s PID namespace, and of
+    that PID namespace, once that user namespace can be joined with its capabilities
+    kept (:func:`_wait_for_uid_map`). The caller closes both."""
+    import fcntl  # POSIX only; this runs on Linux alone
+
+    pid_ns = os.open(f"/proc/{pid}/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        _wait_for_uid_map(pid)
+        return fcntl.ioctl(pid_ns, _NS_GET_USERNS), pid_ns
+    except OSError:
+        os.close(pid_ns)
+        raise
+
+
+def limit_sandbox_processes(pid: int) -> None:
+    """Set :data:`SANDBOX_PID_MAX` in the PID namespace of sandbox ``pid`` (bwrap's
+    ``--info-fd`` child pid). Callers hold the sandbox's command until this returns.
+
+    The worker created the user namespace that owns the sandbox's PID namespace, so
+    it holds every capability there: it joins both, mounts a /proc of its own in a
+    private mount namespace and writes pid_max. The sandbox cannot raise it back:
+    its /proc/sys is read-only (:func:`_mount_args`).
+
+    That user namespace is found from the PID namespace, not read from ``pid``: for
+    a worker that is not root, bwrap sets the sandbox up as uid 0 of the user
+    namespace it creates, then moves the command into a nested one that maps the
+    worker's uid back, and joining that nested one gives no right over the PID
+    namespace (``nsenter: reassociate to namespace 'ns/pid' failed``).
+
+    Raises :class:`SandboxUnavailable` when the write fails. On a kernel without a
+    per-namespace pid_max it warns once and returns: the container's pids_limit
+    stays the only bound on a run's processes.
+    """
+    global _no_pid_ceiling_warned
+    if not _kernel_has_namespace_pid_max():
+        if not _no_pid_ceiling_warned:
+            _no_pid_ceiling_warned = True
+            logger.warning(
+                "Kernel %s has no per-namespace pid_max (Linux 6.14+): a run's processes "
+                "are bounded only by the container's pids_limit, which every run shares.",
+                os.uname().release)
+        return
+    nsenter, unshare = shutil.which("nsenter"), shutil.which("unshare")
+    if not (nsenter and unshare):
+        raise SandboxUnavailable("nsenter and unshare (util-linux) are needed to bound "
+                                 "the sandbox's processes")
+    try:
+        user_ns, pid_ns = _pid_namespace_fds(pid)
+    except OSError as exc:
+        raise SandboxUnavailable(f"the sandbox's process limit could not be set: {exc}") from None
+    try:
+        result = subprocess.run(
+            [nsenter, f"--user=/proc/self/fd/{user_ns}", f"--pid=/proc/self/fd/{pid_ns}",
+             "--preserve-credentials", "--",
+             unshare, "-m", "--propagation", "private", "/bin/sh", "-c", _SET_PID_MAX],
+            capture_output=True, text=True, timeout=_SANDBOX_TIMEOUT, pass_fds=(user_ns, pid_ns),
+            env=_safe_subprocess_env(), preexec_fn=apply_child_limits,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SandboxUnavailable(f"the sandbox's process limit could not be set: {exc}") from None
+    finally:
+        os.close(user_ns)
+        os.close(pid_ns)
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()[-1:] or [f"exit status {result.returncode}"]
+        raise SandboxUnavailable(f"the sandbox's process limit could not be set: {detail[0]}")
 
 
 def stop_process(proc: "subprocess.Popen | None") -> None:
@@ -452,7 +603,7 @@ def _network_selftest(bwrap: str) -> tuple[bool, str]:
                      "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
                      "--", sys.executable, "-I", "-S", "-c", probe],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-                    pass_fds=(info_w,),
+                    pass_fds=(info_w,), preexec_fn=apply_child_limits,
                 )
             finally:
                 os.close(info_w)
@@ -497,7 +648,7 @@ def _shell_network_private(bwrap: str) -> bool:
     if not _shared_network_warned:
         _shared_network_warned = True
         logger.warning(
-            "Shell sessions share the worker's network namespace (%s): runs can "
+            "Shell sessions and installs share the worker's network namespace (%s): runs can "
             "reach each other's servers and the worker's own ports. Install 'passt' "
             "and give the container %s, or set %s.", detail, _TUN_DEVICE, SHELL_NETWORK_ENV)
     return False
@@ -526,8 +677,9 @@ def sandboxed_command(
     ``command`` is a shell string, or an argv run without a shell.
     ``writable`` replaces the workspace as the read-write bind (a probe's
     scratch copy); the workspace's top level stays hidden either way.
-    ``shell_network`` applies :data:`SHELL_NETWORK_ENV` (shell sessions): a
-    private network is unshared here and the caller attaches pasta.
+    ``shell_network`` applies :data:`SHELL_NETWORK_ENV` (shell sessions and
+    :func:`run_confined`'s installs): a private network is unshared here and
+    the caller attaches pasta.
 
     Raises :class:`SandboxUnavailable` when a sandbox is mandatory here and
     cannot be started — the caller must refuse the command rather than run it
@@ -579,7 +731,7 @@ def run_confined(
     writable: "list[str] | None" = None, network: bool = False, require_sandbox: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run a validator's command over generated code: sandboxed, no network
-    unless the check cannot work without it (``network=True``).
+    unless the check cannot work without it (``network=True``: the installs).
 
     Same policy as ``run_command``: where the sandbox is mandatory (Linux,
     unless :data:`SANDBOX_POLICY_ENV` is ``off``) and cannot start, this raises
@@ -587,17 +739,76 @@ def run_confined(
     unconfined. On a platform with no namespaces it runs with a warning, unless
     ``require_sandbox``: then it raises :class:`SandboxUnavailable` there too,
     and with the policy ``off``. Raises ``subprocess.TimeoutExpired`` like :func:`run_bounded`.
+
+    ``network=True`` follows :data:`SHELL_NETWORK_ENV` like a shell session: a
+    package's install script or an sdist's build code gets outbound NAT through
+    pasta, never the worker's loopback or address. A private network that does
+    not come up raises :class:`SandboxUnavailable`; the command never starts.
     """
     plan = sandboxed_command(argv, workspace=workspace, cwd=cwd,
-                             network=network, writable=writable)
+                             network=network, writable=writable, shell_network=network)
     if require_sandbox and not plan.sandboxed:
         raise SandboxUnavailable(f"no sandbox confines the command here ({plan.mode})")
     # Never inherit the worker's environment (provider keys, tokens).
     if env is None:
         env = _safe_subprocess_env()
-    result = run_bounded(plan.argv, timeout=timeout, cwd=cwd, env=env,
-                         shell=plan.use_shell, input=input)
+    if plan.sandboxed:
+        result = _run_in_sandbox(plan.argv, private_network=plan.private_network,
+                                 timeout=timeout, cwd=cwd, env=env, input=input)
+    else:
+        result = run_bounded(plan.argv, timeout=timeout, cwd=cwd, env=env,
+                             shell=plan.use_shell, input=input)
     startup_error = plan.startup_error(result.returncode, result.stderr)
     if startup_error:
         raise SandboxUnavailable(startup_error)
+    return result
+
+
+def _run_in_sandbox(argv: list[str], *, private_network: bool, timeout: float, cwd: str,
+                    env: dict[str, str], input: "str | None") -> subprocess.CompletedProcess:
+    """``argv`` (a bwrap plan) with its process limit set before the command starts,
+    and pasta attached when the plan unshares the network (``private_network``).
+
+    bwrap reports the sandbox's pid on ``--info-fd`` and holds the command on
+    ``--block-fd`` until :func:`limit_sandbox_processes` and pasta are done; a
+    private command then starts once the interface is up (:data:`_NETWORK_THEN_EXEC`).
+    pasta is stopped and reaped when the command ends, however it ends.
+    """
+    split = argv.index("--") + 1
+    info_r, info_w = os.pipe()
+    block_r, block_w = os.pipe()
+    open_fds = [info_r, info_w, block_r, block_w]
+    pasta: subprocess.Popen | None = None
+
+    def close(fd: int) -> None:
+        if fd in open_fds:
+            open_fds.remove(fd)
+            os.close(fd)
+
+    def attach(_proc: subprocess.Popen) -> None:
+        nonlocal pasta
+        close(info_w)  # so a bwrap that exits early ends the read at once
+        close(block_r)
+        pid = read_child_pid(info_r, _SANDBOX_TIMEOUT)
+        limit_sandbox_processes(pid)
+        if private_network:
+            pasta = start_pasta(pid, subprocess.DEVNULL)
+        os.write(block_w, b"1")
+
+    network_wait = ([sys.executable, "-I", "-S", "-c", _NETWORK_THEN_EXEC, str(NETWORK_WAIT_SECONDS)]
+                    if private_network else [])
+    wrapped = [argv[0], "--info-fd", str(info_w), "--block-fd", str(block_r), *argv[1:split],
+               *network_wait, *argv[split:]]
+    try:
+        # If attach raises, run_bounded kills bwrap before the block fd closes.
+        result = run_bounded(wrapped, timeout=timeout, cwd=cwd, env=env, shell=False, input=input,
+                             pass_fds=(info_w, block_r), started=attach)
+    finally:
+        for fd in list(open_fds):
+            close(fd)
+        stop_process(pasta)
+    if (private_network and result.returncode == _NO_NETWORK_EXIT
+            and result.stderr.startswith(_NO_NETWORK_MARKER)):
+        raise SandboxUnavailable(f"the sandbox's private network did not come up within "
+                                 f"{NETWORK_WAIT_SECONDS} s")
     return result

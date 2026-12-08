@@ -32,8 +32,7 @@ def test_tool_call_event_carries_a_redacted_truncated_result(tmp_path, monkeypat
     orchestrator = LLMOrchestrator(
         llm_client=SimpleNamespace(model="mock-model", usage=UsageTracker("mock-model")),
         domain_model=DomainModel(name="Probe", types={Class(name="Note")}), output_dir=str(tmp_path),
-        enable_checkpointing=False, enable_requirements_ledger=False, enable_toolchain_validation=False)
-    orchestrator.executor.allow_shell = True
+        enable_checkpointing=False, enable_requirements_ledger=False, enable_toolchain_validation=False, allow_shell_tools=True)
     command = f"python .besser_probe.py req GET /note -H 'Authorization: Bearer {JWT}'"
     block = SimpleNamespace(id="t1", name="run_command", input={"command": command})
 

@@ -11,6 +11,7 @@ import threading
 import time
 
 import pytest
+from fastapi import Request
 
 from besser.utilities.web_modeling_editor.backend.routers import (
     spec_driven_router as router_module,
@@ -31,6 +32,8 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     ErrorEvent,
     PhaseEvent,
     StartEvent,
+    ToolCallEvent,
+    ToolFinishedEvent,
     format_sse,
 )
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
@@ -40,6 +43,9 @@ from tests.utilities.web_modeling_editor.backend.spec_driven.test_runner import 
     _FakeClient,
     _FakeOrchestrator,
 )
+
+# A direct call of the route has no connection: no peer, no forwarded header.
+_DIRECT_CALL_REQUEST = Request({"type": "http", "headers": []})
 
 
 def _payload(frame: bytes) -> dict:
@@ -166,6 +172,8 @@ def test_subscriber_disconnect_does_not_stop_producer_and_replay_is_exact():
             yield _start(run_id)
             await continue_producer.wait()
             yield format_sse(PhaseEvent(phase="generate", message="building"))
+            yield format_sse(ToolCallEvent(turn=1, tool="read_file", callId="one"))
+            yield format_sse(ToolFinishedEvent(turn=1, tool="read_file", callId="one", status="done"))
             yield _done(run_id)
 
         await manager.start(run_id, source())
@@ -188,8 +196,9 @@ def test_subscriber_disconnect_does_not_stop_producer_and_replay_is_exact():
         record = manager.get_run(run_id)
         assert record is not None
         assert record.status == "succeeded"
-        assert [event["sequence"] for event in replayed] == [2, 3]
-        assert [event["event"] for event in replayed] == ["phase", "done"]
+        assert [event["sequence"] for event in replayed] == [2, 3, 4, 5]
+        assert [event["event"] for event in replayed] == ["phase", "tool_call", "tool_finished", "done"]
+        assert replayed[1]["callId"] == replayed[2]["callId"] == "one"
         store.close()
 
     asyncio.run(exercise())
@@ -362,7 +371,7 @@ def test_abandonment_advertises_a_checkpoint_the_runner_keeps(monkeypatch, tmp_p
 
     async def exercise() -> None:
         response = await router_module.smart_generate(
-            _build_request(), runtime, settings, idempotency_key=None,
+            _build_request(), runtime, settings, _DIRECT_CALL_REQUEST, idempotency_key=None,
         )
         run_id = response.headers["X-BESSER-Run-Id"]
         await asyncio.wait_for(runtime.durable_runs.wait(run_id), 10)
@@ -827,7 +836,7 @@ def test_a_failing_store_stops_the_worker_before_its_slot_is_freed(monkeypatch):
 
     async def exercise() -> None:
         response = await router_module.smart_generate(
-            _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+            _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
         )
         run_id = response.headers["X-BESSER-Run-Id"]
         try:
@@ -850,7 +859,7 @@ def test_a_cancelled_run_task_stops_the_worker_before_its_slot_is_freed(monkeypa
 
     async def exercise() -> None:
         response = await router_module.smart_generate(
-            _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+            _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
         )
         run_id = response.headers["X-BESSER-Run-Id"]
         try:
@@ -915,7 +924,7 @@ def test_a_store_failure_marking_the_run_running_returns_its_slot(monkeypatch):
         try:
             with contextlib.suppress(sqlite3.OperationalError):
                 await router_module.smart_generate(
-                    _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+                    _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
                 )
             for task in list(runtime.durable_runs._tasks.values()):
                 await asyncio.wait({task}, timeout=10)

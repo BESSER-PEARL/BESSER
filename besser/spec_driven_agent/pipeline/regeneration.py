@@ -23,7 +23,9 @@ API client is not edited by hand: an edit there that does not merge is replaced.
 
 The stored output carries the model it was generated from. With the same BESSER,
 that model must generate exactly the stored files, or the store (edited by hand)
-is not used. After a BESSER upgrade, the stored output also differs from the new
+is not used. A store this run did not write and did not inherit from a run that
+trusted it (``GeneratorOutput.trusted``) is used only when that check passes, so
+never after an upgrade. After a BESSER upgrade, the stored output also differs from the new
 one by the generator's own changes, which conflict with the edits near them: an
 edited file is then merged against the new generator's output for the OLD
 model, so only the model change is merged into it.
@@ -249,6 +251,7 @@ def regenerate(
     if stored is not None and not merge_available():
         stored = None
         warnings.append("edited files are not merged: pygit2 is not installed (pip install besser[agents])")
+    checked = False
     if stored is not None and previous_domain_model is not None and stored.besser_version == get_besser_version():
         expected, error = _generate(generator, previous_domain_model, out_dir, app_name)
         if expected is None:
@@ -261,11 +264,19 @@ def regenerate(
             warnings.append("edited files are not merged: the stored generator output differs from what "
                             f"this BESSER generates for its model, first in {first}")
         else:
+            checked = True
             caught_up = _caught_up(workspace, stored, expected, previous_domain_model)
             if caught_up:
                 stored = dataclasses.replace(
                     stored, files={**stored.files, **{rel: expected[rel] for rel in caught_up}},
                     pending=stored.pending - caught_up)
+    # A store that came with the app (a GitHub import, an expired run's download) is a base only
+    # once checked. A rebuilt base after an upgrade is no check: the merge still takes a file the
+    # store holds byte for byte as untouched, so a forged store claiming another version replaces it.
+    if stored is not None and not stored.trusted and not checked:
+        stored = None
+        warnings.append("edited files are not merged: the stored generator output came with the app "
+                        "and could not be checked against its model")
     state = None
     if stored is None:
         try:

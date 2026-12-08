@@ -96,19 +96,23 @@ def test_sanitize_config_leaves_ordinary_values_and_the_input_alone():
     assert sanitize_config(config) is not config
 
 
-def test_the_agent_transform_endpoint_logs_its_config_redacted(caplog, monkeypatch):
+def test_the_agent_transform_endpoint_logs_its_config_redacted(caplog, monkeypatch, tmp_path):
     # /transform-agent-model-json logged the raw config at DEBUG, OpenAI key included.
     from fastapi.testclient import TestClient
     from besser.utilities.web_modeling_editor.backend import backend
     from besser.utilities.web_modeling_editor.backend.backend import app
+    from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
     # The lifespan's cleanup sweeps the machine's temp folder and the incident log's run records.
     monkeypatch.setattr(backend, "cleanup_old_temp_files", lambda: None)
+    # The run store takes a lock: one of its own, not the machine-wide default file.
+    monkeypatch.setattr(get_settings(), "llm_run_store_path", str(tmp_path / "runs.sqlite3"))
     caplog.set_level(logging.DEBUG)
     with TestClient(app, raise_server_exceptions=False) as client:
         client.post("/besser_api/transform-agent-model-json", json={
             "title": "a", "model": {"version": "4.0.0", "type": "AgentDiagram", "nodes": [], "edges": []},
             "config": {"openai_api_key": KEY, "language": "en"}})
+    app.state.spec_driven.durable_runs.store.close()
 
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[Agent transform] config")]
     assert logged and '"openai_api_key": "***"' in logged[0]

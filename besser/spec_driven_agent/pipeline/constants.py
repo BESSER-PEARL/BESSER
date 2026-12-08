@@ -196,9 +196,11 @@ def _tool_call_detail(tool_name: str, tool_input: object, blocks_in_turn: int) -
 
 
 
-# Tools that are read-only and shouldn't count for loop detection
+# Tools that are not loop-counted: loop detection ignores them. "Read-only" here
+# means only that; test_api retains scenarios and task_list changes the checklist.
+# What each tool writes is classified in tests/spec_driven_agent/test_tool_classification.py.
 _READONLY_TOOLS = frozenset({
-    "read_file", "list_files", "search_in_files", "validate_app", "test_api",
+    "read_file", "list_files", "search_in_files", "read_model", "validate_app", "test_api",
     # Checklist bookkeeping — marking several items done back-to-back is
     # exactly what the end_turn gate asks for, never a stuck loop.
     "task_list",
@@ -238,6 +240,9 @@ _CALLS_PER_TURN = 4
 # Executed tool calls per fix attempt (ten turns of four). No tool is forced: an
 # attempt ends when the model ends its turn.
 _PHASE3_FIX_CALLS = 10 * _CALLS_PER_TURN
+# Executed calls with no source change and no new result (Phase 2's no-progress rule) that end a
+# fix attempt: a quarter of it. Phase 2's ``_PHASE2_STAGNANT_CALLS`` would be half an attempt.
+_PHASE3_STAGNANT_CALLS = _PHASE3_FIX_CALLS // 4
 # Sent when a fix attempt stops with listed creates not yet read back.
 _PHASE3_CREATE_EVIDENCE_REMINDER = (
     "<system-reminder>These listed creates still have no read-back: {paths}. "
@@ -356,3 +361,10 @@ _WRITE_TOOLS_ON_RECORD = frozenset({"modify_file", "replace_file_lines", "write_
 # The stop detail of a Phase 2 the user ended with "Finish now" (``should_finish``).
 # Phase 3 then checks and packages; it makes no repair turn.
 FINISH_NOW_DETAIL = "finished early at the user's request"
+
+# The stop detail of a Phase 2 request the provider refused as too long, when the one recovery
+# inference's shorter history was refused too or its history could not be shortened (stop ``context_window``).
+# Also the interrupt detail of a Phase 3 repair request refused the same way.
+PROVIDER_WINDOW_REFUSAL = ("the provider refused the request as longer than the model's context window, "
+                           "and no shorter history made it fit. Use a model with a larger context window, "
+                           "or a smaller diagram or request.")

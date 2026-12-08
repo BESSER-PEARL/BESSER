@@ -12,6 +12,7 @@ from besser.BUML.metamodel.structural import (
     AssociationClass,
     BinaryAssociation,
     Class,
+    DateType,
     DomainModel,
     Enumeration,
     EnumerationLiteral,
@@ -24,7 +25,7 @@ from besser.BUML.metamodel.structural import (
 from besser.generators.sql_alchemy.sql_alchemy_generator import SQLAlchemyGenerator
 from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 
-NOTHING = {"classes": [], "attributes": [], "enumerations": [], "literals": []}
+NOTHING = {"classes": [], "attributes": [], "enumerations": [], "literals": [], "associations": [], "optionality": []}
 NONE_MISSING = {"classes": [], "attributes": [], "associations": []}
 
 
@@ -57,12 +58,37 @@ def _shop() -> DomainModel:
                        generalizations={Generalization(general=party, specific=customer)})
 
 
+def _deals() -> DomainModel:
+    """What model sync now adds (M1): optional and derived attributes (one of an enumeration, which the
+    generator makes nullable), a one-to-many, a self and a many-to-many association."""
+    stage = Enumeration(name="Stage", literals={EnumerationLiteral(name=n) for n in ("LEAD", "WON")})
+    deal = Class(name="Deal")
+    deal.attributes = {Property(name="title", type=StringType), Property(name="closeDate", type=DateType),
+                       Property(name="note", type=StringType, is_optional=True),
+                       Property(name="fullTitle", type=StringType, is_derived=True),
+                       Property(name="state", type=stage, is_derived=True)}
+    line = Class(name="DealLine")
+    line.attributes = {Property(name="quantity", type=IntegerType)}
+    tag = Class(name="Tag")
+    tag.attributes = {Property(name="label", type=StringType)}
+    lines = BinaryAssociation(name="DealLine_Deal", ends={
+        Property(name="lineDeal", type=deal, multiplicity=Multiplicity(1, 1)),
+        Property(name="lines", type=line, multiplicity=Multiplicity(0, "*"))})
+    parent = BinaryAssociation(name="Deal_Deal", ends={
+        Property(name="parent", type=deal, multiplicity=Multiplicity(0, 1)),
+        Property(name="children", type=deal, multiplicity=Multiplicity(0, "*"))})
+    tags = BinaryAssociation(name="Deal_Tag", ends={
+        Property(name="tags", type=tag, multiplicity=Multiplicity(0, "*")),
+        Property(name="deals", type=deal, multiplicity=Multiplicity(0, "*"))})
+    return DomainModel(name="Deals", types={stage, deal, line, tag}, associations={lines, parent, tags})
+
+
 def _generate(model, tmp_path):
     SQLAlchemyGenerator(model, output_dir=str(tmp_path)).generate()
     return tmp_path / "sql_alchemy.py"
 
 
-@pytest.mark.parametrize("model", [_recommendations, _shop])
+@pytest.mark.parametrize("model", [_recommendations, _shop, _deals])
 def test_the_generators_own_code_has_no_drift(model, tmp_path):
     _generate(model(), tmp_path)
     assert model_drift(str(tmp_path), model()) == NOTHING
@@ -81,8 +107,33 @@ def test_what_the_code_adds_is_drift_by_element(tmp_path):
     orm.write_text(text, encoding="utf-8")
 
     assert model_drift(str(tmp_path), _recommendations()) == {
-        "classes": ["Note"], "attributes": ["Recommendation.rating"], "enumerations": ["Mood"],
+        **NOTHING, "classes": ["Note"], "attributes": ["Recommendation.rating"], "enumerations": ["Mood"],
         "literals": ["Category.Game", "Category.Podcast"]}
+
+
+def test_links_and_optionality_the_code_has_and_the_model_lacks_are_drift(tmp_path):
+    """M1, CRM chain i02 and i04: the agent hand-wrote DealLine's link to a product (key column and
+    relationship) and made closeDate optional in the ORM; model sync can say both now, and a later
+    regeneration from a model without them drops them. The drift check never compared either."""
+    orm = _generate(_deals(), tmp_path)
+    text = orm.read_text(encoding="utf-8")
+    for old, new in (
+            ("    closeDate: Mapped_[dt_date] = mapped_column(Date_)",
+             "    closeDate: Mapped_[Optional_[dt_date]] = mapped_column(Date_, nullable=True)"),
+            ('    note: Mapped_[Optional_[str]] = mapped_column(Text_().with_variant(String_(4000), "oracle"), '
+             'nullable=True)',
+             '    note: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))'),
+            ('    __tablename__ = "dealline"\n',
+             '    __tablename__ = "dealline"\n    product_id: Mapped_[int] = mapped_column(ForeignKey_("product.id"))\n'
+             '    product: Mapped_["Product"] = relationship("Product")\n')):
+        assert old in text, old
+        text = text.replace(old, new)
+    text += '\nDeal.watchers: Mapped_[List_["Tag"]] = relationship("Tag")\n'
+    orm.write_text(text, encoding="utf-8")
+
+    assert model_drift(str(tmp_path), _deals()) == {
+        **NOTHING, "associations": ["Deal.watchers", "DealLine.product"],
+        "optionality": ["Deal.closeDate (optional)", "Deal.note (required)"]}
 
 
 def test_an_app_without_an_orm_file_is_not_compared(tmp_path):
@@ -91,7 +142,7 @@ def test_an_app_without_an_orm_file_is_not_compared(tmp_path):
     assert model_elements_not_in_code(str(tmp_path), _recommendations()) is None
 
 
-@pytest.mark.parametrize("model", [_recommendations, _shop])
+@pytest.mark.parametrize("model", [_recommendations, _shop, _deals])
 def test_the_generators_own_code_lacks_nothing_of_its_model(model, tmp_path):
     _generate(model(), tmp_path)
     assert model_elements_not_in_code(str(tmp_path), model()) == NONE_MISSING
@@ -190,3 +241,30 @@ def test_what_the_code_no_longer_has_is_recorded_and_reported(tmp_path):
     assert seen.what == ("The class diagram has Recommendation.title, which the code does not have, so the "
                          "delivered model and the code differ there")
     assert "Model drift: the code has" not in "\n".join(run_summary_markdown(recipe, report))
+
+
+def test_link_and_optionality_drift_are_lines_of_the_run_summary():
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+        run_summary_markdown,
+    )
+
+    recipe = {"model_drift": {"status": "found", **NOTHING, "associations": ["DealLine.product"],
+                              "optionality": ["Deal.closeDate (optional)"]}}
+    summary = "\n".join(run_summary_markdown(recipe, build_verification_report({})))
+    assert ("- Model drift: the code has `DealLine.product`, `Deal.closeDate (optional)`, which the class "
+            "diagram lacks; regenerating from the model would drop them") in summary
+
+
+def test_a_key_column_alone_is_link_drift_and_a_computed_column_is_no_optionality_drift(tmp_path):
+    """Review: a hand-written ``<end>_id`` key with no relationship is a link the model lacks too, and a
+    required attribute the agent turned into a ``column_property`` (computed) is not called optional."""
+    orm = _generate(_deals(), tmp_path)
+    text = orm.read_text(encoding="utf-8")
+    title = '    title: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))\n'
+    assert title in text
+    text = text.replace(title, '    title = column_property(literal_column("\'deal\'"))\n'
+                               '    owner_id: Mapped_[int] = mapped_column(ForeignKey_("tag.id"))\n')
+    orm.write_text(text, encoding="utf-8")
+
+    assert model_drift(str(tmp_path), _deals()) == {**NOTHING, "associations": ["Deal.owner"]}

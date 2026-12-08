@@ -353,12 +353,14 @@ def test_a_run_frees_its_slot_before_it_frees_its_disk():
     """Removing a run's installed dependencies takes seconds; the slot must not wait for it."""
     from besser.utilities.web_modeling_editor.backend.routers.spec_driven_router import _stream_with_slot_release
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import SpecDrivenRuntime
+    from tests.utilities.web_modeling_editor.backend._runtime import make_runtime
 
     async def frames():
         yield b"event: done\ndata: {}\n\n"
 
     async def exercise():
-        runtime = SpecDrivenRuntime.create()
+        # In memory: the default store file is locked by whichever process opened it first.
+        runtime: SpecDrivenRuntime = make_runtime()
         assert runtime.slots.try_acquire()
         held_at_release: list[int] = []
 
@@ -369,6 +371,7 @@ def test_a_run_frees_its_slot_before_it_frees_its_disk():
             pass
         await asyncio.gather(*runtime.background)
         runtime.close()
+        runtime.durable_runs.store.close()
         return held_at_release
 
     assert asyncio.run(exercise()) == [0]

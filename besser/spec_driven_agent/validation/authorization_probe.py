@@ -232,12 +232,12 @@ def _findings(report: dict, rel: str, request: str = "", *, upstream=(), walled:
 
     exposed = report.get("exposed") or []
     # A share token of a record the request makes public is meant to be seen; a password never is.
-    secret = {name for entry in exposed for name in entry["credentials"]
+    leaked = {name for entry in exposed for name in entry["credentials"]
               if not public or set(_scenarios.name_words(name)) & _PASSWORD_WORDS}
-    if secret:
-        routes = [entry["route"] for entry in exposed if secret & set(entry["credentials"])]
+    if leaked:
+        routes = [entry["route"] for entry in exposed if leaked & set(entry["credentials"])]
         issues.append(f"{PREFIX} {rel}: {_listed(routes)} returned an account's "
-                      + ", ".join(f"`{name}`" for name in sorted(secret)) + " to other callers")
+                      + ", ".join(f"`{name}`" for name in sorted(leaked)) + " to other callers")
     contact = sorted({name for entry in exposed for name in entry["fields"]})
     if contact and not public:
         issues.append(f"{PREFIX} {rel}: a caller who is not logged in could read an account's "

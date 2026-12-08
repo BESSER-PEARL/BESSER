@@ -4,6 +4,8 @@ Django Generator
 BESSER provides a code generator for `Django web applications <https://www.djangoproject.com/>`_.
 It runs Django's ``startproject`` and ``startapp`` commands, so install Django with the extra:
 ``pip install "besser[django]"``.
+Those commands run with a minimal environment (``PATH``, ``HOME``, locale, ``PYTHONPATH`` and similar):
+API keys, tokens and other secrets in the calling process's environment are not passed to them.
 
 You can create the application in two ways:
 

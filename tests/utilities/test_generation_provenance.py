@@ -33,6 +33,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.project_converter import (
     project_to_json,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import public_run_id
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import SmartGenerationRunner
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_runner import _build_request
 from tests.utilities.web_modeling_editor.backend._runtime import make_runtime
@@ -284,8 +285,11 @@ class TestSpecDriven:
     def test_zip_download_carries_the_agent_trace_record(self, tmp_path):
         # Issue #620: one Agent Trace record per run, beside the code.
         _, (done, entry) = self._package(tmp_path, {"main.py": "x = 1\n", "app.py": "y = 2\n"})
-        trace_name = f".agent-trace/{done.runId}.json"
-        record = json.loads(_zip_entries(open(entry.file_path, "rb").read())[trace_name])
+        # Named by the public id (S10): the run id opens the run's routes, so the ZIP never carries it.
+        trace_name = f".agent-trace/{public_run_id(done.runId)}.json"
+        entries = _zip_entries(open(entry.file_path, "rb").read())
+        assert f".agent-trace/{done.runId}.json" not in entries
+        record = json.loads(entries[trace_name])
         assert record["version"] == "0.1"  # the spec schema only accepts two-part versions
         assert record["tool"] == {"name": "BESSER Spec-Driven Agent", "version": VERSION}
         assert {f["path"] for f in record["files"]} == {"main.py", "app.py"}

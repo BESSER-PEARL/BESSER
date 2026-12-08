@@ -156,6 +156,7 @@ class _Module:
         self.methods: dict[str, set[str]] = {}
         self.bases: dict[str, list[str]] = {}
         self.outside: dict[str, set[str]] = {}  # ``Class.attr = ...`` at module level
+        self.outside_fields: dict[str, dict[str, _Field]] = {}  # the same, with their values
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 fields, methods = {}, set()
@@ -175,6 +176,8 @@ class _Module:
             for target in targets:
                 if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
                     self.outside.setdefault(target.value.id, set()).add(target.attr)
+                    self.outside_fields.setdefault(target.value.id, {})[target.attr] = _Field(
+                        getattr(node, "annotation", None), node.value)
 
     def lineage(self, cls: str) -> list[str]:
         """``cls`` and its ancestors defined in this file."""
@@ -386,15 +389,66 @@ def _code_model(module: _Module) -> tuple[dict[str, set[str]], dict[str, set[str
     return classes, enumerations
 
 
+def _links(module: _Module, cls: str) -> set[str]:
+    """The association ends the ORM code gives ``cls``: its relationships, in the class body or set at
+    module level (where the generator writes them), and its foreign-key columns (``<end>_id``, read
+    as ``<end>``), not the joined-table key ``id``."""
+    links = {name for name, field in {**module.fields[cls], **module.outside_fields.get(cls, {})}.items()
+             if field.is_relationship}
+    links |= {name[:-3] if name.endswith("_id") else name for name, field in module.fields[cls].items()
+              if name != "id" and _foreign_key(field)}
+    return links
+
+
+def _model_ends(domain_model) -> dict[str, set[str]]:
+    """The association ends each class of ``domain_model`` may carry in the generated ORM code: those it
+    and its parents reach, an association class's own (its association's ends), and the generator's
+    ``<association class>s`` collection on each class an association class links."""
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    ends = {cls.name: {end.name for end in cls.all_association_ends()} for cls in domain_model.get_classes()}
+    for cls in domain_model.get_classes():
+        if isinstance(cls, AssociationClass):
+            ends[cls.name] |= {end.name for end in cls.association.ends}
+            for end in cls.association.ends:
+                ends.setdefault(end.type.name, set()).add(f"{cls.name.lower()}s")
+    return ends
+
+
+def _optionality_drift(module: _Module, cls: str, model_cls) -> set[str]:
+    """``Class.attribute (optional)`` or ``(required)`` of each column of ``cls`` whose nullability the
+    model's attribute contradicts. The generator makes a column nullable exactly when the attribute is
+    optional, except an identifier and a derived attribute (nullable when its type has no zero), so
+    those, relationships, foreign keys and ``column_property`` are not judged."""
+    own = {a.name: a for a in model_cls.attributes if not (a.is_id or a.is_derived)}
+    found = set()
+    for name, field in module.fields[cls].items():
+        attribute, call = own.get(name), field.column_call()
+        if (attribute is None or field.is_relationship or _foreign_key(field) or field.is_primary_key
+                or (call is None and field.mapped_annotation() is None)
+                or (call is not None and _bare(_name(call.func)) == "column_property")):
+            continue
+        nullable = not field.is_not_null
+        if nullable != bool(attribute.is_optional):
+            found.add(f"{cls}.{name} ({'optional' if nullable else 'required'})")
+    return found
+
+
 def model_drift(workspace: str, domain_model) -> dict | None:
     """What the app's ORM code (``sql_alchemy.py``) has that ``domain_model`` lacks, by element:
-    ``classes``, ``attributes`` (``Class.attribute``), ``enumerations`` and ``literals``
-    (``Enumeration.LITERAL``), each sorted. A regeneration from the model would drop them.
+    ``classes``, ``attributes`` (``Class.attribute``), ``enumerations``, ``literals``
+    (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or foreign key of a
+    class of the model that names no association end of it) and ``optionality`` (``Class.attribute
+    (optional)`` or ``(required)``: a column whose nullability the attribute contradicts), each sorted.
+    A regeneration from the model would drop or change them. Not compared: an end's multiplicity and
+    navigability, a derived flag (no ORM column shows it) and anything outside ``sql_alchemy.py``.
     ``None`` when the workspace has no readable ORM file (another stack), so nothing was compared.
     """
     model_classes = {c.name: c for c in domain_model.get_classes()}
     model_enums = {e.name: {lit.name for lit in e.literals} for e in domain_model.get_enumerations()}
-    drift = {"classes": set(), "attributes": set(), "enumerations": set(), "literals": set()}
+    model_ends = _model_ends(domain_model)
+    drift = {"classes": set(), "attributes": set(), "enumerations": set(), "literals": set(),
+             "associations": set(), "optionality": set()}
     checked = False
     for path in _files(workspace, _ORM_FILE):
         module = _parse(path, workspace)
@@ -409,6 +463,8 @@ def model_drift(workspace: str, domain_model) -> dict | None:
             known = ({a.name for a in model_classes[cls].all_attributes()}
                      | {e.name for e in model_classes[cls].all_association_ends()})
             drift["attributes"].update(f"{cls}.{name}" for name in columns - known)
+            drift["associations"].update(f"{cls}.{name}" for name in _links(module, cls) - model_ends[cls])
+            drift["optionality"] |= _optionality_drift(module, cls, model_classes[cls])
         for enum, literals in enumerations.items():
             if enum not in model_enums:
                 drift["enumerations"].add(enum)

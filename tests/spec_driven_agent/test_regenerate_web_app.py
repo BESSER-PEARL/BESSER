@@ -8,6 +8,8 @@ merged like the FastAPI backend; the GUI-derived files (pages, components) are n
 touched, as they need the GUI model.
 """
 import json
+import os
+import shutil
 
 import pytest
 
@@ -53,6 +55,36 @@ def _build(workspace, classes=BASE, associations=(), app_name="Front Desk"):
 def _files(root, prefix="web_app/"):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*")
             if p.is_file() and p.relative_to(root).as_posix().startswith(prefix)}
+
+
+@pytest.mark.skipif(os.environ.get("BESSER_TEST_BUILT_WEB_APP") != "1",
+                    reason="opt-in generated application build with npm, Chromium and Linux bubblewrap")
+def test_generated_guest_app_builds_renders_and_reads_back_a_record(tmp_path):
+    from besser.spec_driven_agent.execution.sandbox import run_confined
+    from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
+    from besser.spec_driven_agent.validation.ui_probe import collect_screen_report
+
+    domain = _build(tmp_path)
+    frontend = "web_app/frontend"
+    project = tmp_path / frontend
+    npm = shutil.which("npm")
+    assert npm, "The generated app build requires npm"
+    # The harness's own install: sandboxed, on a private network, no install scripts (S06).
+    orch = LLMOrchestrator.__new__(LLMOrchestrator)
+    orch.output_dir, orch.allow_shell_tools = str(tmp_path), True
+    orch._install_scaffold_frontend_dependencies()
+    assert getattr(orch, "_frontend_not_installed", None) is None and (project / "node_modules").is_dir()
+    build = run_confined([npm, "run", "build"], workspace=str(tmp_path), cwd=str(project), timeout=120)
+    assert build.returncode == 0, build.stderr or build.stdout
+
+    api = probe_api_scenario(str(tmp_path), [
+        {"method": "POST", "path": "/guest/", "json": {"full_name": "Ada Guest"}, "expected_status": [200, 201]},
+        {"method": "GET", "path": "/guest/{{0.id}}/", "expected_fields": {"guest.full_name": "Ada Guest"}},
+    ])
+    assert api["status"] == "passed", api
+    report = collect_screen_report(str(tmp_path), [frontend], domain_model=domain)
+    assert not report["issues"], report
+    assert {s["route"] for s in report["screens"] if s["rendered"]} >= {"/", "/guest"}
 
 
 @pytest.fixture

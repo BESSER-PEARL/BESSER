@@ -125,9 +125,10 @@ def test_serial_key_shares_a_group_per_write_path(simple_model, tmp_path):
     assert orch._serial_key(a1) == orch._serial_key(a2)      # same path, any write tool
     assert orch._serial_key(a1) != orch._serial_key(b1)      # different files
     assert orch._serial_key(a1) == orch._serial_key(a3)      # lexical aliases normalize
-    assert orch._serial_key(a1) != orch._serial_key(
-        _Block("5", "read_file", {"path": "app.py"})
-    )                                                        # reads never serialize
+    read = _Block("5", "read_file", {"path": "./app.py"})
+    assert orch._serial_key(a1) != orch._serial_key(read)     # read-only batch
+    writes = frozenset({orch._serial_key(a1)})
+    assert orch._serial_key(a1) == orch._serial_key(read, writes)
 
 
 def test_reads_and_other_tools_get_unique_keys(simple_model, tmp_path):
@@ -255,6 +256,35 @@ def test_a_command_waits_for_the_edits_emitted_before_it(simple_model, tmp_path)
     assert [r["tool_use_id"] for r in results] == ["edit", "cmd"]
 
 
+def test_read_between_edits_sees_the_first_edit_and_precedes_the_next(simple_model, tmp_path, monkeypatch):
+    import threading
+
+    orch = _orch(simple_model, tmp_path)
+    _seed(tmp_path, "app.py", "value = 1\n")
+    read_finished = threading.Event()
+    execute = orch.executor.execute_typed
+
+    def delayed_first_write(name, args, **kwargs):
+        # A worker can be paused before the executor acquires its file lock.
+        if args.get("old_text") == "value = 1":
+            read_finished.wait(timeout=0.5)
+        result = execute(name, args, **kwargs)
+        if name == "read_file":
+            read_finished.set()
+        return result
+
+    monkeypatch.setattr(orch.executor, "execute_typed", delayed_first_write)
+    results = orch._execute_tool_blocks([
+        _Block("edit", "modify_file", {"path": "app.py", "old_text": "value = 1", "new_text": "value = 2"}),
+        _Block("observe", "read_file", {"path": "./app.py"}),
+        _Block("edit2", "modify_file", {"path": "app.py", "old_text": "value = 2", "new_text": "value = 3"}),
+    ], turn=0)
+
+    assert [r["tool_use_id"] for r in results] == ["edit", "observe", "edit2"]
+    assert "value = 2" in json.loads(results[1]["content"])["content"]
+    assert _read(tmp_path, "app.py") == "value = 3\n"
+
+
 def test_an_edit_emitted_after_a_command_waits_for_it(simple_model, tmp_path):
     events = []
     orch = _recording_orch(simple_model, tmp_path, events)
@@ -285,3 +315,78 @@ def test_reads_in_a_batch_with_a_command_still_run_in_parallel(simple_model, tmp
 
     assert not barrier.broken
     assert events.index("edit:end") < events.index("cmd:start"), events
+
+
+def test_cancel_after_first_edit_skips_remaining_same_path_call(simple_model, tmp_path, monkeypatch):
+    orch = _orch(simple_model, tmp_path)
+    original = orch.executor.execute_typed
+
+    def execute_then_cancel(name, arguments, **kwargs):
+        result = original(name, arguments, **kwargs)
+        orch.deadline.cancel()
+        return result
+
+    monkeypatch.setattr(orch.executor, "execute_typed", execute_then_cancel)
+    blocks = [
+        _Block("create", "write_file", {"path": "app.py", "content": "value = 1\n"}),
+        _Block("edit", "modify_file", {"path": "app.py", "old_text": "1", "new_text": "2"}),
+    ]
+    results = orch._execute_tool_blocks(blocks, turn=0)
+    assert (tmp_path / "app.py").read_text() == "value = 1\n"
+    assert [r["tool_use_id"] for r in results] == ["create", "edit"]
+    assert "cancel" in json.loads(results[1]["content"])["error"]
+
+
+def test_bundled_generator_omitted_from_the_menu_cannot_run(simple_model, tmp_path):
+    orch = _orch(simple_model, tmp_path)
+    orch._generator_used = "generate_fastapi_backend"
+    orch._drop_redundant_generator_tools()
+    blocks = [_Block("gen", "generate_pydantic", {}), _Block("files", "list_files", {})]
+    results = orch._execute_tool_blocks(blocks, turn=0)
+    assert [r["tool_use_id"] for r in results] == ["gen", "files"]
+    assert "not available" in json.loads(results[0]["content"])["error"]
+    assert not (tmp_path / "pydantic").exists()
+    assert "error" not in json.loads(results[1]["content"])
+
+
+@pytest.mark.parametrize("remaining", [0, 1, 2])
+def test_budgeted_batch_answers_every_id_and_dispatches_only_the_prefix(simple_model, tmp_path, remaining):
+    orch = _orch(simple_model, tmp_path)
+    blocks = [_Block(str(i), "write_file", {"path": f"change{i}.py", "content": "value = 1\n"})
+              for i in range(3)]
+    results = orch._execute_tool_blocks(blocks, turn=0, remaining=remaining)
+    assert [r["tool_use_id"] for r in results] == ["0", "1", "2"]
+    assert [json.loads(r["content"])["status"] for r in results] == (
+        ["written"] * remaining + ["skipped"] * (3 - remaining))
+    assert sorted(p.name for p in tmp_path.glob("change*.py")) == [f"change{i}.py" for i in range(remaining)]
+    assert orch._tool_calls_executed() == remaining
+
+
+def test_tool_activity_pairs_concurrent_reads_with_their_actual_outcome(simple_model, tmp_path):
+    orch = _orch(simple_model, tmp_path)
+    _seed(tmp_path, "ok.py", "private_file_body = True\n")
+    events = []
+    orch.on_tool_activity = lambda *event: events.append(event)
+    blocks = [_Block("one", "read_file", {"path": "ok.py"}), _Block("two", "read_file", {"path": "absent.py"})]
+    orch._execute_tool_blocks(blocks, turn=0)
+    started = {e[2]: e[4] for e in events if e[3] == "executing"}
+    assert len(started) == 2
+    assert {started[e[2]].split()[0]: e[3] for e in events if e[3] != "executing"} == {
+        "path=ok.py": "done", "path=absent.py": "error",
+    }
+    assert len(events) == 4 and "private_file_body" not in repr(events)
+    trace = [json.loads(line) for line in (tmp_path / ".besser_trace.jsonl").read_text().splitlines()]
+    assert {e["payload"]["call_id"] for e in trace if e["event"] == "tool_call"} == set(started)
+
+
+def test_workspace_generator_waits_for_edits_and_finishes_before_its_outputs_are_read(simple_model, tmp_path):
+    events = []
+    orch = _recording_orch(simple_model, tmp_path, events)
+    blocks = [
+        _Block("edit", "write_file", {"path": "notes.txt", "content": "before generation"}),
+        _Block("generate", "generate_python_classes", {}),
+        _Block("inspect", "list_files", {}),
+    ]
+    results = orch._execute_tool_blocks(blocks, turn=0)
+    assert events == ["edit:start", "edit:end", "generate:start", "generate:end", "inspect:start", "inspect:end"]
+    assert [r["tool_use_id"] for r in results] == ["edit", "generate", "inspect"]

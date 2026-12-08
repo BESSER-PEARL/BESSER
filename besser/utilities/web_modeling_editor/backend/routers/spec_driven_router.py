@@ -40,6 +40,7 @@ from besser.spec_driven_agent.planning.model_change import (
     compare_with_base,
     compare_with_recipe,
 )
+from besser.spec_driven_agent.providers.cli_client import local_engine_status
 from besser.spec_driven_agent.providers.llm_client import (
     DEFAULT_MODELS as _LLM_DEFAULT_MODELS,
     default_model as _llm_default_model,
@@ -605,6 +606,7 @@ async def smart_gen_config(settings: SettingsDep) -> dict:
             # frontend release -- the client never hardcodes a model id.
             "pilot_model": free_pilot_model() or None,
         },
+        "local_engine": local_engine_status(),  # the user's installed Claude Code CLI (desktop app only)
     }
 
 

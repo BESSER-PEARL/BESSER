@@ -1834,7 +1834,7 @@ class SmartGenerationRunner:
                 self.request.llm_model
                 or default_model(self.request.provider)
                 or load_model_catalog().default_model(self.request.provider)
-                or ""
+                or ("claude-code" if self.request.provider == "claude-code" else "")
             )
 
         self._llm_model = llm_model

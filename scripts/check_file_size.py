@@ -62,7 +62,7 @@ ALLOWLIST = {
     "besser/utilities/buml_code_builder/gui_model_builder.py": 1534,
     "besser/utilities/web_modeling_editor/backend/routers/conversion_router.py": 1015,
     "besser/utilities/web_modeling_editor/backend/routers/github_deploy_api.py": 2377,
-    "besser/utilities/web_modeling_editor/backend/routers/spec_driven_router.py": 1152,
+    "besser/utilities/web_modeling_editor/backend/routers/spec_driven_router.py": 1154,
     "besser/utilities/web_modeling_editor/backend/services/converters/buml_to_json/agent_diagram_converter.py": 1622,
     "besser/utilities/web_modeling_editor/backend/services/converters/buml_to_json/gui_diagram_converter.py": 1311,
     "besser/utilities/web_modeling_editor/backend/services/converters/json_to_buml/agent_diagram_processor.py": 1247,

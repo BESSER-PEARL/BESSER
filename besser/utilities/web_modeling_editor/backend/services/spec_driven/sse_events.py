@@ -41,7 +41,7 @@ class StartEvent(BaseSseEvent):
     event: Literal["start"] = "start"
     runId: str
     provider: Literal[
-        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"
+        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway", "claude-code"
     ]
     llmModel: str
     maxCost: float

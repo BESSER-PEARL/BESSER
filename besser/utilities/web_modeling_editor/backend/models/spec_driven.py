@@ -122,8 +122,10 @@ class SmartGenerateRequest(BaseModel):
     api_key: SecretStr | None = None
     # "pia" and "gateway" are gateways whose endpoints come from the server's
     # model catalog (BESSER_MODEL_CATALOG); a server without them rejects the run.
+    # "claude-code" is the user's own installed Claude Code CLI, keyless, accepted
+    # only where the config's ``local_engine.available`` is true (a desktop app's backend).
     provider: Literal[
-        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"
+        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway", "claude-code"
     ] = "anthropic"
     llm_model: str | None = Field(default=None, max_length=120)
     # OpenAI-compatible base URL for the frontend's 'Local (self-hosted)'
@@ -257,7 +259,7 @@ class SmartGenerateRequest(BaseModel):
         # otherwise fall through to create_llm_client and produce a generic
         # error — catch it here with a clear, provider-aware message.
         has_key = bool(self.api_key and self.api_key.get_secret_value().strip())
-        if self.provider in ("free", "sponsored"):
+        if self.provider in ("free", "sponsored", "claude-code"):
             # Ignore any accidentally-sent key rather than erroring — these
             # server-configured tiers never use a client key. ``llm_model`` is
             # deliberately KEPT: for "free" it may name the server's fallback
@@ -273,6 +275,16 @@ class SmartGenerateRequest(BaseModel):
             # The gateway's endpoint is the server's model catalog, never the
             # request's, so a stray base_url must not trip the SSRF gate.
             self.base_url = None
+        return self
+
+    @model_validator(mode="after")
+    def _validate_local_engine(self) -> SmartGenerateRequest:
+        # A hosted server must never run a request on its operator's own CLI account:
+        # the user's installed CLI only where this server offers it (/generate and /resume).
+        from besser.spec_driven_agent.providers.cli_client import local_engine_available
+
+        if self.provider == "claude-code" and not local_engine_available():
+            raise ValueError("provider 'claude-code' (your installed Claude Code CLI) is not available on this server")
         return self
 
     @field_validator("llm_model")
@@ -748,6 +760,14 @@ class FreeTierResponse(ResponseModel):
     pilot_model: str | None
 
 
+class LocalEngineResponse(ResponseModel):
+    """The user's own installed AI CLI a run may use instead of an API key (desktop app only)."""
+
+    available: bool
+    provider: Literal["claude-code"] | None = Field(description="The request's ``provider`` value for it.")
+    label: str | None = Field(description="Its name for the UI, e.g. 'Claude Code (your installed CLI)'.")
+
+
 class SpecDrivenConfigResponse(ResponseModel):
     """Response of ``GET /besser_api/spec-driven/config``: public caps and feature flags."""
 
@@ -764,3 +784,6 @@ class SpecDrivenConfigResponse(ResponseModel):
     providers: list[CatalogProviderResponse]
     default_models: dict[str, str]
     free_tier: FreeTierResponse
+    local_engine: LocalEngineResponse | None = Field(
+        default=None, description="Available only on a desktop app's own backend that enables it; older servers "
+                                  "send none.")

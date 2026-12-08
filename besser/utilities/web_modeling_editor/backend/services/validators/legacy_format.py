@@ -29,7 +29,8 @@ NON_UML_DIAGRAM_TYPES = frozenset(
 
 LEGACY_V3_HINT = (
     "open it in the current BESSER web editor (which upgrades it to the v4 "
-    "format automatically) and retry, or re-export it from there."
+    "format automatically) and retry, or re-export it from there. If the "
+    "editor tab was open before the upgrade, reload the page."
 )
 
 

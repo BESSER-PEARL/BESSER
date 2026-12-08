@@ -82,7 +82,9 @@ browser. Test links are for invented test data only, and the dialog says so.
    * One project has one app, named by the backend and proven by its key (an
      HMAC of the name under the token); the backend stores nothing.
    * Each app runs in a sandbox with no outbound network. Deploys are limited
-     per client address per hour.
+     per client address per hour: behind a reverse proxy, set
+     ``FORWARDED_ALLOW_IPS`` to the proxy's address so each user gets their own
+     limit instead of one shared by everyone.
    * A web app whose GUI needs an agent is refused with a clear message:
      generated agents do not fit the app sandbox.
    * Updating an app keeps its data when only the frontend changed.
@@ -93,7 +95,9 @@ Before you upgrade
 * **The backend refuses v3 diagram JSON** with HTTP **400**
   (``LegacyDiagramFormatError``). API clients, scripts and CI jobs must send v4.
 * **Deploy the modeling agent first**, then the **backend and the editor
-  together**. Tabs open during the deploy must be reloaded.
+  together**. Tabs open during the deploy must be reloaded: close every old
+  editor tab before working in a new one, so an old tab cannot save over a
+  migrated project.
 * **Keep the original file of any project you cannot lose.** The browser
   migration takes a best-effort backup only.
 * **Users signed in to GitHub are signed out once.**

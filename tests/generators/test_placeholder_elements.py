@@ -131,7 +131,8 @@ ALL_GENERATORS = {**DOMAIN_GENERATORS, **GUI_GENERATORS}
 # What a generator makes up on each run, whatever the model: Supabase's migration file name starts with
 # the time, and Django's settings carry a random secret key.
 _RUN_STAMP = re.compile(r"^(?:.*/)?\d{14}_")
-_SECRET_KEY = re.compile(rb"SECRET_KEY = '[^']*'")
+# (single-quoted as Django's template has it, double-quoted when startproject ran `black` on it)
+_SECRET_KEY = re.compile(rb"""SECRET_KEY = (?:'[^']*'|"[^"]*")""")
 
 
 def _stable(path: str) -> str:

@@ -1416,6 +1416,8 @@ class Phase3RepairMixin:
             if self._phase3_stop_requested(check_turn_budget=False):
                 return edits
             if self._resend_written_tool_call(response, messages, "phase3_fix"):
+                # The resend's turn ran no call: it does not use up the attempt.
+                cap = max(cap, turn + 1, self._tool_calls_executed() - calls_before + 1)
                 continue
             if response["stop_reason"] == "end_turn":
                 # Listed creates still unread get another turn while each

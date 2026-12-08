@@ -371,6 +371,35 @@ def gone_elements(change: ModelChange) -> list[GoneElement]:
     return elements
 
 
+def newly_required(change: ModelChange, domain_model) -> list[tuple[str, str, frozenset[str]]]:
+    """``(Class.attribute, attribute, route names)`` for each attribute ``change`` added as required, or made
+    required, on a class the base model had. Required as the generators read it: not optional, no default.
+    Its routes are named by its class and every subclass and, on an association class, by the
+    association's ends and their classes (the link routes)."""
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    if not change.base or domain_model is None:
+        return []
+    old_classes = change.base.get("classes") or {}
+    old_name = {new: old for old, new in change.class_renames}
+    found = []
+    for cls in domain_model.get_classes():
+        before = old_classes.get(old_name.get(cls.name, cls.name))
+        if not isinstance(before, dict):
+            continue
+        routes = {cls.name, *(child.name for child in cls.all_specializations())}
+        if isinstance(cls, AssociationClass):
+            routes |= {name for end in cls.association.ends for name in (end.name, end.type.name)}
+        was = _attributes(before)
+        for attr in cls.attributes:
+            if attr.is_optional or attr.default_value is not None or getattr(attr, "is_derived", False):
+                continue
+            previous = was.get(attr.name)
+            if previous is None or (isinstance(previous, dict) and previous.get("optional")):
+                found.append((f"{cls.name}.{attr.name}", attr.name, frozenset(route.lower() for route in routes)))
+    return found
+
+
 def model_change_from_dict(data) -> ModelChange | None:
     """Rebuild a checkpointed change: ``to_dict()`` plus its ``base`` / ``new`` summaries."""
     if not isinstance(data, dict):

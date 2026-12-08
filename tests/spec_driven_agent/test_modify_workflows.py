@@ -696,3 +696,120 @@ def test_a_cancel_during_the_replay_of_the_runs_own_workflows_stops_it_before_th
     # The two not replayed are unknowns on this tree, not the earlier tree's pass, and stay due a replay.
     assert all(is_not_confirmed(issue) and "add-" in issue for issue in issues[1:]) and len(issues) == 3
     assert [record["revision"] for record in orch._api_scenarios.values()][1:] == ["an-earlier-tree"] * 2
+
+
+def _registration_models(ticket_type_optional=False, name="ticketType"):
+    """Run 1999a327's model change: the association class Registration (Attendee - Event) gains a
+    required ``ticketType``. ``(base summary, new domain model)``."""
+    from besser.BUML.metamodel.structural import (
+        AssociationClass,
+        BinaryAssociation,
+        DateTimeType,
+        Enumeration,
+        EnumerationLiteral,
+        Multiplicity,
+        StringType,
+    )
+    from besser.spec_driven_agent.planning.model_change import model_summary
+
+    def build(with_ticket_type):
+        event, attendee = Class(name="Event"), Class(name="Attendee")
+        event.attributes = {Property(name="title", type=StringType)}
+        attendee.attributes = {Property(name="name", type=StringType)}
+        link = BinaryAssociation(name="attendeeEvent", ends={
+            Property(name="attendeeEvent", type=event, multiplicity=Multiplicity(0, "*")),
+            Property(name="attendees", type=attendee, multiplicity=Multiplicity(0, "*"))})
+        attributes = {Property(name="registrationDate", type=DateTimeType)}
+        types = {event, attendee}
+        if with_ticket_type:
+            ticket = Enumeration(name="TicketType", literals={EnumerationLiteral(name="STANDARD")})
+            attributes.add(Property(name=name, type=ticket, is_optional=ticket_type_optional))
+            types.add(ticket)
+        registration = AssociationClass(name="Registration", attributes=attributes, association=link)
+        return DomainModel(name="Events", types={*types, registration}, associations={link})
+
+    return model_summary(build(False)), build(True)
+
+
+# The previous version's workflow and its replay on the delivered tree (event_registration c28ae30).
+_LINK_UNLINK = [
+    {"method": "POST", "path": "/event/", "expected_status": 200,
+     "json": {"capacity": 30, "date": "2025-09-01T09:00:00", "title": "Link Event", "venue": "Hall C"}},
+    {"method": "POST", "path": "/attendee/", "expected_status": 200,
+     "json": {"email": "lin@example.com", "name": "Lin Link", "organisation": "Linkers"}},
+    {"method": "POST", "path": "/event/{{0.event.id}}/attendees/{{1.attendee.id}}/", "expected_status": 422,
+     "json": {"checkedIn": "NO"}},
+    {"method": "POST", "path": "/event/{{0.event.id}}/attendees/{{1.attendee.id}}/", "expected_status": 200,
+     "json": {"checkedIn": "NO", "registrationDate": "2025-08-15T12:00:00"}},
+    {"method": "GET", "path": "/registration/{{0.event.id}}/{{1.attendee.id}}/",
+     "expected_fields": {"checkedIn": "NO", "registrationDate": "2025-08-15T12:00:00"}},
+    {"method": "POST", "path": "/attendee/{{1.attendee.id}}/attendeeEvent/{{0.event.id}}/", "expected_status": 400,
+     "json": {"checkedIn": "YES", "registrationDate": "2025-08-15T12:00:00"}},
+    {"method": "DELETE", "path": "/attendee/{{1.attendee.id}}/attendeeEvent/{{0.event.id}}/", "expected_status": 200},
+]
+
+
+def _refused(detail):
+    return {"status": 422, "json": {"error": detail, "message": detail, "detail": detail}}
+
+
+def _link_unlink_replay(detail="Registration requires ticketType"):
+    return {"status": "failed", "boot": "ok", "assertion_failures": [
+        {"index": 3, "message": "expected HTTP 200, got 422"},
+        {"index": 4, "message": "expected HTTP 2xx, got 404"},
+        {"index": 5, "message": "expected HTTP 400, got 422"},
+        {"index": 6, "message": "expected HTTP 200, got 404"}], "responses": [
+        {"index": 0, "method": "POST", "path": "/event/", "status": 200, "failures": [],
+         "json": {"event": {"id": 1, "title": "Link Event", "venue": "Hall C"}, "attendees_ids": []}},
+        {"index": 1, "method": "POST", "path": "/attendee/", "status": 200, "failures": [],
+         "json": {"attendee": {"id": 1, "name": "Lin Link"}, "attendeeEvent_ids": []}},
+        {"index": 2, "method": "POST", "path": "/event/1/attendees/1/", "failures": [],
+         **_refused("Registration requires registrationDate, ticketType")},
+        {"index": 3, "method": "POST", "path": "/event/1/attendees/1/", "failures": ["expected HTTP 200, got 422"],
+         **_refused(detail)}]}
+
+
+def _replay_link_unlink(tmp_path, monkeypatch, requests=_LINK_UNLINK, report=None, ticket_type_optional=False,
+                        name="ticketType"):
+    from besser.spec_driven_agent.planning.model_change import compare_models, model_summary
+
+    base, new_model = _registration_models(ticket_type_optional, name)
+    orch = LLMOrchestrator(
+        llm_client=_Client(), domain_model=new_model, output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    orch._modify_mode = True
+    orch._model_change = compare_models(base, model_summary(new_model))
+    orch._seed_workflows = [{"scenario_id": "relationship-link-unlink-paths",
+                             "scenario": {"requests": requests, "backend": None}, "status": "passed"}]
+    _replayed(monkeypatch, report or _link_unlink_replay())
+    orch._modify_end_checks()
+    return orch
+
+
+def test_a_link_workflow_without_an_attribute_the_model_change_made_required_is_retired(tmp_path, monkeypatch):
+    """Run 1999a327: the model change added a required ``ticketType`` to the association class
+    Registration. The previous version's link workflow, which links without it, got the 422 the model
+    asks for and was reported as a regression to restore, which only breaking the model would fix."""
+    orch = _replay_link_unlink(tmp_path, monkeypatch)
+
+    assert orch._validation_issues == [] and orch._seed_regressions == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["retired_by"] == "request" and "Registration.ticketType" in retired["reason"]
+
+
+_WITH_TICKET = [*_LINK_UNLINK[:3], {**_LINK_UNLINK[3], "json": {**_LINK_UNLINK[3]["json"], "ticketType": "STANDARD"}},
+                *_LINK_UNLINK[4:]]
+
+
+@pytest.mark.parametrize("case", [
+    {"ticket_type_optional": True},
+    {"requests": _WITH_TICKET},
+    {"report": _link_unlink_replay("Registration requires notes")},
+    {"name": "detail", "report": _link_unlink_replay("Registration requires notes")},
+], ids=["added-optional", "body-carries-it", "refusal-names-another-field", "named-like-an-error-key"])
+def test_a_link_workflow_refused_for_another_reason_stays_a_regression(tmp_path, monkeypatch, case):
+    orch = _replay_link_unlink(tmp_path, monkeypatch, **case)
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression: api scenario relationship-link-unlink-paths")
+    assert orch._retired_api_scenarios == []

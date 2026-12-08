@@ -36,6 +36,7 @@ from besser.spec_driven_agent.planning.model_change import (
     compare_with_base,
     gone_elements,
     model_change_from_dict,
+    newly_required,
 )
 from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
@@ -306,6 +307,23 @@ def _earlier_sync_ids(stored, user_model: dict) -> set[str]:
         user_associations = {name.lower() for name in user_model["associations"]}
         added += [a for a in stored.associations if a.name.lower() not in user_associations]
     return {element.id for element in added if getattr(element, "id", None)}
+
+
+def _first_failing(requests: list[dict], report: dict) -> int | None:
+    """The index of the first of ``requests`` that failed in a probe ``report``, or None."""
+    failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
+    failing += [item.get("index") for item in report.get("responses") or []
+                if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
+    return min((index for index in failing if type(index) is int and 0 <= index < len(requests)), default=None)
+
+
+def _json_parts(value, keys: bool) -> list[str]:
+    """The keys (``keys``) or the string values of a JSON value, at any depth."""
+    if isinstance(value, dict):
+        return [*(str(key) for key in value if keys), *(part for item in value.values() for part in _json_parts(item, keys))]
+    if isinstance(value, list):
+        return [part for item in value for part in _json_parts(item, keys)]
+    return [] if keys or not isinstance(value, str) else [value]
 
 
 def _rejects_forced_tool(error: Exception) -> bool:
@@ -676,12 +694,12 @@ class ModifyRunMixin:
 
     def _seed_workflow_replays(self, issues: list) -> list[tuple[str, dict, dict | None, str | None]]:
         """Each workflow that passed on the previous version, run once on the current tree unless this
-        run kept one under its id: ``(outcome, workflow, report, removed)``. ``dropped``: the tree no
+        run kept one under its id: ``(outcome, workflow, report, why)``. ``dropped``: the tree no
         longer has its backend folder. ``carried``: no check could run it (none runs when ``issues``
         show the backend does not start, which is reported on its own, and none after a cancel or once
         the checks are out of time), or it was saved without a status and claims nothing to compare
-        with. ``passed``. ``retired``: it first fails on what
-        this run's request removed or renamed (``removed``). ``failed``: a regression. A replay is
+        with. ``passed``. ``retired``: it first fails on what this run's request removed or renamed, or
+        made required (``why``, ``_retired_by_request``). ``failed``: a regression. A replay is
         kept per tree, so a re-check of the same tree, or of a restored one, does not boot it again."""
         if not self._seed_workflows:
             return []
@@ -710,16 +728,16 @@ class ModifyRunMixin:
                 continue
             report = report or probe_api_scenario(self.output_dir, scenario["requests"], backend=backend)
             if report.get("status") == "passed":
-                outcome, removed = "passed", None
+                outcome, why = "passed", None
             # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
             elif report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
                 replays.append(("carried", workflow, report, None))
                 continue
             else:
-                removed = self._removed_by_request(scenario["requests"], report)
-                outcome = "retired" if removed else "failed"
+                why = self._retired_by_request(scenario["requests"], report)
+                outcome = "retired" if why else "failed"
             self._seed_replay_reports[key] = report
-            replays.append((outcome, workflow, report, removed))
+            replays.append((outcome, workflow, report, why))
         return replays
 
     @staticmethod
@@ -755,7 +773,7 @@ class ModifyRunMixin:
         sweep reported, added here if no sweep checked this tree (Phase 3 skipped). Those that
         pass, and those no check could run, are kept for the next run (``_carried_seed_workflows``)."""
         reported = {issue.message for issue in self._validation_issues}
-        for outcome, workflow, report, removed in self._seed_workflow_replays(self._validation_issues):
+        for outcome, workflow, report, why in self._seed_workflow_replays(self._validation_issues):
             if outcome == "dropped":
                 logger.info("Modify run: API workflow %r dropped: its backend %s is no longer in the app",
                             workflow["scenario_id"], workflow["scenario"].get("backend"))
@@ -766,12 +784,12 @@ class ModifyRunMixin:
                     self._replayed_seed_workflows.append({"scenario": workflow["scenario"], "report": report,
                                                           "revision": self._workspace_revision()})
             elif outcome == "retired":
-                # Not a regression: the request removed or renamed what the workflow tests.
-                logger.info("Modify run: API workflow %r retired: this run's request removed or renamed %s",
-                            workflow["scenario_id"], removed)
+                # Not a regression: the request changed what the workflow tests.
+                logger.info("Modify run: API workflow %r retired: this run's request %s",
+                            workflow["scenario_id"], why)
                 self._retired_api_scenarios.append({
                     "scenario_id": workflow["scenario_id"], "last_status": "failed", "retired_by": "request",
-                    "reason": f"this run's request removed or renamed {removed}, where it first fails"})
+                    "reason": f"this run's request {why}, where it first fails"})
             elif (message := self._seed_regression(workflow, report)) not in reported:
                 logger.warning("Modify run: %s", message[:300])
                 self._validation_issues.append(_classify_issue(message))
@@ -796,6 +814,41 @@ class ModifyRunMixin:
 
         self._validation_issues = [issue for issue in self._validation_issues if not settled(issue)]
 
+    def _retired_by_request(self, requests: list[dict], report: dict) -> str | None:
+        """Why this run's request retires a replayed workflow that fails, or None: a regression."""
+        if removed := self._removed_by_request(requests, report):
+            return f"removed or renamed {removed}"
+        if required := self._required_by_request(requests, report):
+            return f"made {required} required, which it leaves out"
+        return None
+
+    def _required_by_request(self, requests: list[dict], report: dict) -> str | None:
+        """What this run's model change made required (``newly_required``) that the first failing request
+        of a replayed workflow leaves out: a write expected to succeed, on a route of a class that holds
+        the attribute, without it in the body, that the app refused (400 or 422) naming it."""
+        first = _first_failing(requests, report)
+        change = getattr(self, "_model_change", None)
+        if first is None or change is None:
+            return None
+        request = requests[first]
+        expected = request.get("expected_status")
+        response = next((item for item in report.get("responses") or []
+                         if isinstance(item, dict) and item.get("index") == first), None)
+        if (str(request.get("method") or "").upper() not in ("POST", "PUT", "PATCH")
+                or not (expected is None or (type(expected) is int and 200 <= expected < 300))
+                or response is None or response.get("status") not in (400, 422)):
+            return None
+        segments = {part.lower() for part in str(request.get("path") or "").split("?", 1)[0].split("/")
+                    if part and "{" not in part}
+        keys = {key.lower() for key in _json_parts(request.get("json"), keys=True)}
+        # The values only: an error body's own keys (``detail``, ``type``) name no attribute.
+        answer = " ".join([*_json_parts(response.get("json"), keys=False), str(response.get("text") or "")])
+        for label, member, routes in newly_required(change, self.domain_model):
+            if (segments & routes and member.lower() not in keys
+                    and re.search(rf"\b{re.escape(member)}\b", answer, re.IGNORECASE)):
+                return label
+        return None
+
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
@@ -803,10 +856,7 @@ class ModifyRunMixin:
         value, on the path of a class that holds it (``gone_elements``); or a file the run removed, cited by a
         requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
         path."""
-        failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
-        failing += [item.get("index") for item in report.get("responses") or []
-                    if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
-        first = min((index for index in failing if type(index) is int and 0 <= index < len(requests)), default=None)
+        first = _first_failing(requests, report)
         if first is None:
             return None
         request = requests[first]

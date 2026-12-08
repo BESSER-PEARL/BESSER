@@ -1090,6 +1090,13 @@ or a subclass, for a literal a class with an attribute of its enumeration); or a
 the run removed that a requirement the request replaces cited, or that a checklist
 item of this run deleted with ``delete_file`` and then closed, named in its path
 (an item that only names the file does not retire it).
+One whose first failing request leaves out an attribute the model change added as
+required, or made required (not optional, no default), is retired the same way when
+that request is a write expected to succeed, on a path naming a class that holds
+the attribute (its class or a subclass; for an association class, its association's
+ends or their classes, the link routes), and the app refused it with 400 or 422
+naming the attribute: for example a link of an attendee to an event without the
+``ticketType`` the model change added to the association class ``Registration``.
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure), and none after
 a cancel or once the checks are out of time (asked before each one); those not run

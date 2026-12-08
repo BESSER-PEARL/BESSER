@@ -33,6 +33,7 @@ from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
     UNRELATED,
+    association_class_links,
     compare_with_base,
     gone_elements,
     model_change_from_dict,
@@ -873,7 +874,9 @@ class ModifyRunMixin:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
         of its path; an attribute or association end by a body key or expected field, and a literal by a
-        value, on the path of a class that holds it (``gone_elements``); or a file the run removed, cited by a
+        value, on the path of a class that holds it (``gone_elements``), an association class's attribute
+        also by a body key at any depth on a link route (``association_class_links``); or a file the run
+        removed, cited by a
         requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
         path."""
         first = _first_failing(requests, report)
@@ -889,10 +892,19 @@ class ModifyRunMixin:
         fields = parts | {re.sub(r"_ids?$", "", part) for part in parts}
         values = {value.lower() for value in [*body.values(), *expected.values()] if isinstance(value, str)}
         change = getattr(self, "_model_change", None)
+        links = association_class_links(change, self.domain_model) if change is not None else {}
+        nested = fields | {key.lower() for key in _json_parts(body, keys=True)}
         for element in gone_elements(change) if change is not None else ():
             # A member counts only on the path of a class that holds it: another class may have one of that name.
             named = {"class": segments, "field": fields, "literal": values}[element.kind]
-            if segments & {holder.lower() for holder in element.holders} and element.member.lower() in named:
+            holders = {holder.lower() for holder in element.holders}
+            if segments & holders and element.member.lower() in named:
+                return element.label
+            # An association class's attribute also on a link route (its ends' and their classes'), in the
+            # body at any depth, unless a class the path names has an attribute of that name.
+            routes = {route for holder in holders for route in links.get(holder, ())}
+            if (element.kind == "field" and segments & routes and element.member.lower() in nested
+                    and not self._attribute_on_path(segments, element.member)):
                 return element.label
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
@@ -903,6 +915,12 @@ class ModifyRunMixin:
             if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):
                 return rel
         return None
+
+    def _attribute_on_path(self, segments: set[str], member: str) -> bool:
+        """Whether a class of the run's model named by a path segment has an attribute ``member``."""
+        return any(cls.name.lower() in segments and any(attribute.name.lower() == member.lower()
+                                                        for attribute in cls.all_attributes())
+                   for cls in (self.domain_model.get_classes() if self.domain_model is not None else ()))
 
     def _superseded_by_model_change(self) -> set[int]:
         """The previous requirements whose text names what this run's model change removed or renamed

@@ -1094,7 +1094,11 @@ renamed is instead retired by the request (``api_scenarios_retired`` with
 removed or renamed named in its path; an attribute or association end it removed
 or renamed in its body, or in an expected field (``x_id`` names the end ``x``), and
 a literal it removed as a value, on a path naming a class that holds it (its class
-or a subclass, for a literal a class with an attribute of its enumeration); or a file
+or a subclass, for a literal a class with an attribute of its enumeration); an
+attribute of an association class also on its link routes (a path naming its
+association's ends or their classes, e.g. ``POST /event/{id}/attendees/{id}/``),
+in the body at any depth, unless a class the path names has an attribute of that
+name; or a file
 the run removed that a requirement the request replaces cited, or that a checklist
 item of this run deleted with ``delete_file`` and then closed, named in its path
 (an item that only names the file does not retire it).

@@ -371,6 +371,27 @@ def gone_elements(change: ModelChange) -> list[GoneElement]:
     return elements
 
 
+def _link_routes(cls) -> set[str]:
+    """The names of an association class's link routes: its association's ends and their classes."""
+    return {name for end in cls.association.ends for name in (end.name, end.type.name)}
+
+
+def association_class_links(change: ModelChange, domain_model) -> dict[str, frozenset[str]]:
+    """``{class: link route names}`` (lower case) for each association class of ``domain_model``, under
+    its name and its name in the base model (``_link_routes``)."""
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    if domain_model is None:
+        return {}
+    old_name = {new: old for old, new in change.class_renames}
+    links = {}
+    for cls in domain_model.get_classes():
+        if isinstance(cls, AssociationClass):
+            routes = frozenset(name.lower() for name in _link_routes(cls))
+            links[cls.name.lower()] = links[old_name.get(cls.name, cls.name).lower()] = routes
+    return links
+
+
 def newly_required(change: ModelChange, domain_model) -> list[tuple[str, str, frozenset[str]]]:
     """``(Class.attribute, attribute, route names)`` for each attribute ``change`` added as required, or made
     required, on a class the base model had. Required as the generators read it: not optional, no default.
@@ -389,7 +410,7 @@ def newly_required(change: ModelChange, domain_model) -> list[tuple[str, str, fr
             continue
         routes = {cls.name, *(child.name for child in cls.all_specializations())}
         if isinstance(cls, AssociationClass):
-            routes |= {name for end in cls.association.ends for name in (end.name, end.type.name)}
+            routes |= _link_routes(cls)
         was = _attributes(before)
         for attr in cls.attributes:
             if attr.is_optional or attr.default_value is not None or getattr(attr, "is_derived", False):

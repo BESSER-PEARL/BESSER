@@ -877,3 +877,75 @@ def test_a_previous_versions_workflow_the_agent_retired_is_no_regression(tmp_pat
     assert not any(i.message.startswith("regression:") for i in orch._collect_validation_issues())
     assert orch._test_api({"action": "list"})["scenarios"] == []
     assert "error" in orch._test_api({"action": "get", "scenario_id": "relationship-link-unlink-paths"})
+
+
+def _checked_in_removed(tmp_path, monkeypatch, request_, event_checked_in=False):
+    """A model change removes ``checkedIn`` from the association class Registration (event_registration's
+    Attendee - Event link). The previous version's workflow tested it on a link route, whose path names
+    the association's ends, not Registration, and the app refuses the field it no longer has."""
+    from besser.BUML.metamodel.structural import (
+        AssociationClass,
+        BinaryAssociation,
+        DateTimeType,
+        Multiplicity,
+        StringType,
+    )
+    from besser.spec_driven_agent.planning.model_change import compare_models, model_summary
+
+    def build(with_checked_in):
+        event, attendee = Class(name="Event"), Class(name="Attendee")
+        event.attributes = {Property(name="title", type=StringType),
+                            *([Property(name="checkedIn", type=StringType)] if event_checked_in else [])}
+        attendee.attributes = {Property(name="name", type=StringType)}
+        link = BinaryAssociation(name="attendeeEvent", ends={
+            Property(name="attendeeEvent", type=event, multiplicity=Multiplicity(0, "*")),
+            Property(name="attendees", type=attendee, multiplicity=Multiplicity(0, "*"))})
+        attributes = {Property(name="registrationDate", type=DateTimeType),
+                      *([Property(name="checkedIn", type=StringType)] if with_checked_in else [])}
+        registration = AssociationClass(name="Registration", attributes=attributes, association=link)
+        return DomainModel(name="Events", types={event, attendee, registration}, associations={link})
+
+    new_model = build(False)
+    orch = LLMOrchestrator(
+        llm_client=_Client(), domain_model=new_model, output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False)
+    orch._modify_mode = True
+    orch._model_change = compare_models(model_summary(build(True)), model_summary(new_model))
+    orch._seed_workflows = [{"scenario_id": "relationship-link-unlink-paths",
+                             "scenario": {"requests": [*_LINK_UNLINK[:2], request_], "backend": None},
+                             "status": "passed"}]
+    _replayed(monkeypatch, {"status": "failed", "boot": "ok", "responses": [], "assertion_failures": [
+        {"index": 2, "message": "expected HTTP 200, got 422"}]})
+    orch._modify_end_checks()
+    return orch
+
+
+@pytest.mark.parametrize("request_", [
+    _LINK_UNLINK[3],
+    {**_LINK_UNLINK[5], "expected_status": 200},
+    {"method": "POST", "path": "/attendee/", "expected_status": 200,
+     "json": {"name": "Pat", "attendeeEvent": [{"target": 1, "checkedIn": "NO",
+                                                "registrationDate": "2025-05-01T10:00:00"}]}},
+], ids=["event-link-route", "attendee-link-route", "nested-link-payload"])
+def test_a_workflow_about_a_removed_association_class_attribute_on_a_link_route_is_retired(
+        tmp_path, monkeypatch, request_):
+    """cd1f4118a retired a workflow about a removed attribute only on its class's route (/registration/);
+    an association class's links live on its ends' routes, so the same workflow on a link route was a
+    regression to restore, which only putting the attribute back would clear."""
+    orch = _checked_in_removed(tmp_path, monkeypatch, request_)
+
+    assert orch._validation_issues == [] and orch._seed_regressions == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["retired_by"] == "request" and "Registration.checkedIn" in retired["reason"]
+
+
+def test_a_link_route_whose_class_has_its_own_attribute_of_that_name_stays_a_regression(tmp_path, monkeypatch):
+    """Event has a checkedIn of its own: a failing create of an event that sends it is not about the link."""
+    request_ = {"method": "POST", "path": "/event/", "expected_status": 200,
+                "json": {"title": "Launch", "checkedIn": "NO"}}
+
+    orch = _checked_in_removed(tmp_path, monkeypatch, request_, event_checked_in=True)
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression: api scenario relationship-link-unlink-paths")
+    assert orch._retired_api_scenarios == []

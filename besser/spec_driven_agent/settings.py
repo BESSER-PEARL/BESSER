@@ -140,6 +140,10 @@ class AgentSettings(LLMSettings):
     llm_model: str = Field(
         "", validation_alias="BESSER_LLM_MODEL",
         description="Model the CLI uses when the request names none (unset: the CLI's default). Read per call.")
+    llm_cli_session: Annotated[bool, BeforeValidator(_not_off)] = Field(
+        True, validation_alias="BESSER_LLM_CLI_SESSION",
+        description="Run the agent loop in one live CLI session with native tools; off for 0, false or no "
+                    "(one process per call). Read per call.")
     llm_cli_timeout: str = Field(
         "", validation_alias="BESSER_LLM_CLI_TIMEOUT",
         description="Seconds per CLI call (unset, malformed or not positive: 300). Read per call.")

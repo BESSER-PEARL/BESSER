@@ -114,7 +114,8 @@ class FakeCLI:
         return message["message"]["content"][0]["text"]
 
     def client(self, **kwargs) -> ClaudeCodeCLIProvider:
-        return ClaudeCodeCLIProvider(str(self.path), **kwargs)
+        # The per-call engine; the session engine has its own tests (test_claude_code_session.py).
+        return ClaudeCodeCLIProvider(str(self.path), session=False, **kwargs)
 
 
 @pytest.fixture
@@ -380,7 +381,7 @@ def test_a_hung_cli_is_killed_at_the_timeout(fake):
 
 
 def test_a_missing_executable_is_reported(tmp_path):
-    client = ClaudeCodeCLIProvider(str(tmp_path / "no-claude"))
+    client = ClaudeCodeCLIProvider(str(tmp_path / "no-claude"), session=False)
     with pytest.raises(UpstreamLLMError, match="could not be started"):
         _ask(client)
 

@@ -7,10 +7,12 @@ the user's environment (``HOME``, ``CLAUDE_CONFIG_DIR`` untouched) and the CLI
 authenticates however the user set it up. Nothing here reads a credential
 file or signs anyone in.
 
-Each LLM call is one ``claude -p`` process with the built-in tools, MCP
-servers, slash commands and session saving off, the harness's own system
-prompt, the prompt on stdin and an empty scratch directory as cwd. Tool calls
-are emulated: the system prompt carries the tool schemas and an output
+The agent loop runs in one live session with the tools served over MCP
+(``cli_session.py``). Every other call here (a forced tool, a plain completion, or
+all of them with ``BESSER_LLM_CLI_SESSION=0``) is one ``claude -p`` process with the
+built-in tools, MCP servers, slash commands and session saving off, the harness's
+own system prompt, the prompt on stdin and an empty scratch directory as cwd. Its
+tool calls are emulated: the system prompt carries the tool schemas and an output
 contract (one JSON object of ``text`` plus ``tool_calls``), the conversation,
 earlier tool calls and results included, is rendered into one user message,
 and the reply is parsed back into the content blocks the harness expects.
@@ -32,6 +34,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,7 +165,7 @@ def create_cli_client(model: str | None = None, max_tokens: int | None = None,
     if executable is None:
         raise ValueError(f"{LABEL} was not found: install Claude Code, or set BESSER_LLM_CLI_PATH.")
     return ClaudeCodeCLIProvider(executable, model=_valid_model(model) or _valid_model(s.llm_model),
-                                 max_tokens=max_tokens, timeout=timeout or _timeout(s))
+                                 max_tokens=max_tokens, timeout=timeout or _timeout(s), session=s.llm_cli_session)
 
 
 def child_environment(environ: dict[str, str] | os._Environ) -> dict[str, str]:
@@ -192,10 +195,20 @@ class _PlanUsageTracker(UsageTracker):
         self.model = self._billing_model = model
         self.pricing = dict(ZERO_PRICING)
         self._price = self._primary_price = _price_record(self.pricing, PRICE_SOURCE)
+        # Session engine (cli_session.py): processes started, and how many of them were re-seeds.
+        self.session_starts = 0
+        self.session_reseeds = 0
 
     def record(self, usage, model: str | None = None) -> None:
         """Every call at $0, a per-call model override included."""
         super().record(usage)
+
+    def summary(self) -> dict[str, Any]:
+        summary = super().summary()
+        if self.session_starts:
+            summary["cli_session_starts"] = self.session_starts
+            summary["cli_session_reseeds"] = self.session_reseeds
+        return summary
 
 
 # ======================================================================
@@ -446,22 +459,45 @@ def parse_stream(stdout: str) -> _Outcome:
 
 
 class ClaudeCodeCLIProvider(LLMProvider):
-    """``LLMProvider`` over the user's installed ``claude`` CLI, tool calls emulated.
+    """``LLMProvider`` over the user's installed ``claude`` CLI.
 
+    The agent loop's calls (tools offered, none forced) run in one live session with
+    the tools served natively over MCP (``cli_session.py``); a forced tool, a plain
+    completion, or every call when ``session`` is off (``BESSER_LLM_CLI_SESSION=0``)
+    is one process per call with emulated tool calls (the JSON contract here).
     ``max_tokens`` reaches the CLI as ``CLAUDE_CODE_MAX_OUTPUT_TOKENS``. No planning
     model (one model per run), no retries of a failed call (a plan limit does not
     clear in seconds); a reply outside the output contract is asked again once.
     """
 
     def __init__(self, executable: str, model: str | None = None, max_tokens: int | None = None,
-                 timeout: float = DEFAULT_TIMEOUT_SECONDS, environ: dict[str, str] | None = None):
+                 timeout: float = DEFAULT_TIMEOUT_SECONDS, environ: dict[str, str] | None = None,
+                 session: bool = True):
         self._executable = executable
+        # The orchestrator's _can_route asks a real provider for its SDK client; this is the CLI.
+        self._client = executable
         self._model_flag = model  # None: the CLI's own default model
         self._model = model or CLAUDE_CODE_PROVIDER
         self._max_tokens = max_tokens or DEFAULT_MAX_OUTPUT_TOKENS
         self._timeout = timeout
         self._environ = environ
-        self._usage: UsageTracker = _PlanUsageTracker(self._model)
+        self._usage: _PlanUsageTracker = _PlanUsageTracker(self._model)
+        self._session_enabled = session
+        self._session: Any = None
+
+    def _live_session(self):
+        if self._session is None:
+            from besser.spec_driven_agent.providers.cli_session import ClaudeCodeSession
+
+            self._session = ClaudeCodeSession(self._executable, self._model_flag, self._max_tokens,
+                                              self._timeout, self._usage, self._environ)
+            weakref.finalize(self, self._session.close)
+        return self._session
+
+    def close(self) -> None:
+        """Stop the live session, if any (the next agent-loop call starts a new one)."""
+        if self._session is not None:
+            self._session.close()
 
     @property
     def model(self) -> str:
@@ -473,6 +509,8 @@ class ClaudeCodeCLIProvider(LLMProvider):
 
     @usage.setter
     def usage(self, value: UsageTracker) -> None:
+        if not isinstance(value, _PlanUsageTracker):
+            raise TypeError("the claude-code provider counts its calls at $0 with its own tracker")
         self._usage = value
 
     def chat(
@@ -484,6 +522,8 @@ class ClaudeCodeCLIProvider(LLMProvider):
         force_tool: str | None = None,
         model_override: str | None = None,
     ) -> dict[str, Any]:
+        if tools and not force_tool and self._session_enabled and not model_override:
+            return self._live_session().chat(system, messages, tools)
         model = _valid_model(model_override) or self._model_flag
         conversation = _render_conversation(messages)
         if not tools:  # a plain completion: no contract, the reply is the answer
@@ -572,16 +612,24 @@ class ClaudeCodeCLIProvider(LLMProvider):
         self._usage.set_served_model(outcome.model)
 
     def _error(self, outcome: _Outcome, proc: subprocess.CompletedProcess) -> Exception:
-        stderr = (proc.stderr or "").strip()
-        detail = " | ".join(part for part in (outcome.error or f"exit status {proc.returncode}", stderr[-1500:])
-                            if part)
-        detail = redact_text(detail, env_style=False)[0]
-        logger.warning("%s failed: %s", LABEL, detail[:500])
-        evidence = " ".join((outcome.error or "", outcome.error_kind or "", stderr[-4000:]))
-        if _AUTH.search(evidence):
-            return InvalidApiKeyError(NOT_SIGNED_IN)
-        if _RATE.search(evidence):
-            # "rate limit" and "quota exceeded" are what besser.llm.retry classifies as a spent quota.
-            return UpstreamLLMError(f"{LABEL} reached a usage or rate limit of your account (rate limit, quota "
-                                    f"exceeded). Try again when it resets. {detail}")
-        return UpstreamLLMError(f"{LABEL} failed: {detail}")
+        return failure(outcome.error or f"exit status {proc.returncode}", outcome.error_kind, proc.stderr or "")
+
+
+def failure(error: str, error_kind: str | None, stderr: str) -> Exception:
+    """The harness's error for a failed CLI call: the auth path when not signed in, the
+    spent-quota path for a usage limit, else a provider failure."""
+    stderr = stderr.strip()
+    detail = redact_text(" | ".join(part for part in (error, stderr[-1500:]) if part), env_style=False)[0]
+    logger.warning("%s failed: %s", LABEL, detail[:500])
+    evidence = " ".join((error, error_kind or "", stderr[-4000:]))
+    if _AUTH.search(evidence):
+        return InvalidApiKeyError(NOT_SIGNED_IN)
+    if _RATE.search(evidence):
+        return rate_limited(detail)
+    return UpstreamLLMError(f"{LABEL} failed: {detail}")
+
+
+def rate_limited(detail: str) -> UpstreamLLMError:
+    # "rate limit" and "quota exceeded" are what besser.llm.retry classifies as a spent quota.
+    return UpstreamLLMError(f"{LABEL} reached a usage or rate limit of your account (rate limit, quota "
+                            f"exceeded). Try again when it resets. {detail}")

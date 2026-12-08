@@ -210,6 +210,10 @@ class SpringEntityGenerator(SpringSubGenerator):
         machines: List[dict] = [method["machine"] for method in methods if method["machine"]]
         if machines:
             imports |= {"jakarta.persistence.Column", "jakarta.persistence.EnumType", "jakarta.persistence.Enumerated"}
+        # Jackson serializes every getter-shaped method of an entity the controllers return: a method that
+        # throws or fires a transition must not run on each GET.
+        if any(method["unsupported"] or method["machine"] for method in methods):
+            imports.add("com.fasterxml.jackson.annotation.JsonIgnore")
 
         context = {
             "class_name": class_name,

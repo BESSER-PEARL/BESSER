@@ -233,7 +233,7 @@ class SpringBackendGenerator(GeneratorInterface):
         if not self.warnings:
             return
         lines = ["# Generation warnings", "",
-                 "The generated code leaves these parts of the model out. Each one is marked `TODO` in the code.", "",
+                 "The generated code leaves these parts of the model out:", "",
                  *(f"- {warning}" for warning in self.warnings)]
         self._write_file(WARNINGS_FILE, "\n".join(lines) + "\n")
 

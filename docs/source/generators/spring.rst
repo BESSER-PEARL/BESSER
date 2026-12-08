@@ -113,6 +113,9 @@ depends on how the method is implemented in the model:
   ``// TODO`` where the transition enters the state. A method that returns a value returns
   ``null`` after the transition.
 
+A method that throws or fires a transition is marked ``@JsonIgnore``, so that serializing the
+entity in a REST response never calls it, whatever its name.
+
 .. code-block:: java
 
     public void advance(String event) {

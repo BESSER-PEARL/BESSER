@@ -65,6 +65,9 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% endif %}
 {% endif %}
 {% for method in methods %}
+{% if method.unsupported or method.machine %}
+    @JsonIgnore
+{% endif %}
 {% trace method.element, "method" %}
     {{ method.visibility }} {{ method.return_type }} {{ method.name }}({% for parameter in method.parameters %}{{ parameter.type }} {{ parameter.name }}{% if not loop.last %}, {% endif %}{% endfor %}) {
 {% if method.unsupported %}

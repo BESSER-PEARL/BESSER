@@ -233,3 +233,16 @@ def test_state_field_method_and_getter_are_traced_to_the_method(tmp_path):
     assert lines[regions["state"].start_line - 1] == "    public enum AdvanceState { IDLE, RUNNING, DONE }"
     assert lines[regions["method"].start_line - 1] == "    public void advance(String event) {"
     assert lines[regions["state_accessor"].start_line - 1] == "    public AdvanceState getAdvanceState() {"
+
+
+def test_throwing_and_state_machine_methods_are_hidden_from_json(tmp_path):
+    """Jackson calls every getter-shaped method of an entity a controller returns: get_total() must not run."""
+    getter = Method("get_total", type=IntegerType, code=PYTHON_BODY)
+    machine = Method("getNext", type=StringType, state_machine=lifecycle())
+    plain = Method("getLabel", type=StringType)
+    _, java = generate(order_model(getter, machine, plain), tmp_path)
+
+    assert "import com.fasterxml.jackson.annotation.JsonIgnore;\n" in java
+    assert "    @JsonIgnore\n    public Integer get_total() {\n" in java
+    assert "    @JsonIgnore\n    public String getNext() {\n" in java
+    assert "    }\n\n    public String getLabel() {\n" in java

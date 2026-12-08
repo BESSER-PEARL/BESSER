@@ -51,12 +51,18 @@ def baseline_model() -> DomainModel:
                        generalizations={Generalization(general=person, specific=author)})
 
 
+#: Copied byte for byte from the generator's resources, so its bytes follow the checkout's line endings.
+RAW_COPIES = {".mvn/wrapper/maven-wrapper.properties"}
+
+
 def project_hashes(project_dir: Path) -> dict[str, str]:
     hashes = {}
     for root, _, names in os.walk(project_dir):
         for name in names:
             path = Path(root, name)
-            hashes[path.relative_to(project_dir).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+            relative = path.relative_to(project_dir).as_posix()
+            if relative not in RAW_COPIES:
+                hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     return dict(sorted(hashes.items()))
 
 

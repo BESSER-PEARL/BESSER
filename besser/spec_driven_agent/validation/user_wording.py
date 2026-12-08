@@ -93,8 +93,8 @@ _TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was clo
                    r"|was implemented, not tested): "
                    r"(?P<text>.*?)\.(?: |$)", re.S)
 # ``LLMOrchestrator._collect_task_issues``'s one line for the items closed with no check.
-_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items? (?:was|were) closed with no check: "
-                              r"(?P<ids>[\d, ]+)\.")
+_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items?(?P<added> the agent added)? "
+                              r"(?:was|were) closed with no check: (?P<ids>[\d, ]+)\.")
 # What an unconfirmed item's message says about it, said for the user.
 _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it done)"),
                ("was implemented, not tested", " (implemented; no test called it)"),
@@ -321,8 +321,10 @@ def user_finding(message: str) -> Finding:
             return _requirement(text, prefix)
     if word_only := _TASKS_WORD_ONLY.match(text):
         count = int(word_only.group("count"))
+        what = (f"item{'s' if count > 1 else ''} the agent added to its own checklist" if word_only.group("added")
+                else f"planned change{'s' if count > 1 else ''}")
         # Already one line for its items: merged with no other.
-        return Finding(f"{count} planned change{'s were' if count > 1 else ' was'} marked done and confirmed by "
+        return Finding(f"{count} {what} {'were' if count > 1 else 'was'} marked done and confirmed by "
                        f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).")
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)

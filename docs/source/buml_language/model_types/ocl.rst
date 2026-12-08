@@ -73,6 +73,10 @@ that role is named ``scheduleSlot``. When a name differs only in case, the
 editor's warning suggests the existing one.
 
 Both ``Session::allInstances()`` and ``Session.allInstances()`` are accepted.
+An enumeration value is written ``Enumeration::LITERAL``, with the names of the
+enumeration and of its literal as they appear in the diagram:
+``self.activity = ExerciseType::OTHER``. A name that matches no enumeration, or
+no literal of it, is reported as an error.
 Iterators may declare several variables (``forAll(s1, s2 | ...)``), and
 ``Date``, ``DateTime`` and ``Time`` attributes can be compared with ``=``,
 ``<>``, ``<``, ``<=``, ``>`` and ``>=``. For example, this invariant forbids two
@@ -111,7 +115,8 @@ the interpreter would crash on them or return a wrong result:
   nested loop whose body refers to an outer iterator variable;
 * ``self`` inside a loop body;
 * comparisons between objects (``s1 <> s2``, ``s1.room = s2.room``);
-* comparisons of ``Date``, ``DateTime`` or ``Time`` values.
+* comparisons of ``Date``, ``DateTime`` or ``Time`` values;
+* comparisons of enumeration values (``self.activity = ExerciseType::OTHER``);
 * the ``closure`` iterator (``self.parents->closure(parents)``).
 
 An invariant that uses any of them is listed as *Syntax valid; not evaluated

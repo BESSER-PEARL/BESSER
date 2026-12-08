@@ -1,6 +1,6 @@
 """Tool calls a model wrote into its reply text instead of the tool-call channel.
 
-Seen on the free tier in December 2026 (5 runs on the editor and experimental):
+Seen on the free tier from 2026-11-26 to 2026-12-08 (5 runs, editor and experimental):
 an assistant text turn ended with ``<invoke name="test_api">`` and the arguments
 as XML-like tags. Text is never executed, so the call was lost and the markup
 streamed into the run card. The markup is not parsed back into a call: the
@@ -65,9 +65,10 @@ def without_tool_call_markup(text: str) -> str:
 class MarkupStreamFilter:
     """Forwards streamed reply text, keeping tool-call markup out of it.
 
-    The last word is held back until the next whitespace (the delimiter before
-    the markup sticks to it), and a ``<`` that could still become a marker until
-    it cannot. From the first marker on, the message's text is dropped.
+    The last word is held back from its first bracket character until the next
+    whitespace (the delimiter before the markup sticks to it), and from a ``<``
+    that could still become a marker until it cannot. From the first marker on,
+    the message's text is dropped.
     """
 
     def __init__(self, emit: Callable[[str], None]):
@@ -81,13 +82,14 @@ class MarkupStreamFilter:
 
     def _held_from(self) -> int:
         text = self._pending
-        held = _word_start(text, len(text))
+        word = _word_start(text, len(text))
         last_open = text.rfind("<")
-        if 0 <= last_open < held:
+        if 0 <= last_open < word:
             tail = re.sub(r"\s+", "", text[last_open:])
             if any(marker.startswith(tail) for marker in _MARKERS):
-                held = _word_start(text, last_open)
-        return held
+                word = _word_start(text, last_open)
+        bracket = _BRACKETS.search(text, word)
+        return bracket.start() if bracket else len(text)
 
     def feed(self, delta: str) -> None:
         if self.cut or not delta:

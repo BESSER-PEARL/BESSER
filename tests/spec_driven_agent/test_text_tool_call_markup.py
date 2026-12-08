@@ -1,7 +1,7 @@
 """A tool call the model wrote into its reply text instead of the tool-call channel.
 
 Recorded on the free tier (MiniMax-M3 through the Command Code gateway), 5 runs
-between 2026-12-01 and 2026-12-08 on the editor and experimental: an assistant
+between 2026-11-26 and 2026-12-08 on the editor and experimental: an assistant
 text turn ended with ``<invoke name="test_api">`` and the arguments as XML-like
 tags. BESSER took it as a plain reply: the markup streamed into the run card,
 the call never ran, and the end_turn gate ran validate_app and spent a checklist
@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import json
 
+import besser.spec_driven_agent.pipeline.phase3_repair as phase3_module
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.text_tool_calls import (
     MarkupStreamFilter, without_tool_call_markup, written_tool_call,
 )
 from besser.spec_driven_agent.state.tracing import TRACE_FILENAME
 from tests.spec_driven_agent.run_transport import ScriptedModel, Step, openai_run_client, plain
+from tests.spec_driven_agent.scripted_rig import ScriptedAgent, run_scripted
 from tests.spec_driven_agent.shelf_app import shelf_model
+from tests.spec_driven_agent.test_scripted_loop_structure import BOOK_ROUTER, CREATE_500, TASKS, shelf_script
 
 SEP = "]<]minimax[>["
 PROSE = "Now let me exercise the API end-to-end. Let me start with the core lifecycle scenario."
@@ -97,7 +100,7 @@ def test_written_call_names_the_tool_of_the_recorded_markup():
 
 
 def test_written_call_names_a_tool_that_does_not_exist():
-    # Run a55689a2 (experimental, 2026-11): the model invoked a tool it was never offered.
+    # Run a55689a2 (experimental, 2026-12-07): the model invoked a tool it was never offered.
     text = "Now let me point reviewStats.ts at the client." + SEP + '<invoke name="edit_placeholder">' + SEP + "</new_text>" + SEP + "</invoke>"
     assert written_tool_call([_text(text)]) == "edit_placeholder"
 
@@ -139,6 +142,18 @@ def test_stream_splits_recorded_across_the_closing_tag():
     # Run d94525f5 split "</in" | "voke>" across two deltas.
     shown, cut = _stream(TAIL_TEXT, 4)
     assert "minimax" not in shown and "invoke" not in shown and cut
+
+
+def test_stream_keeps_streaming_text_without_whitespace():
+    # A reply in a language written without spaces must not wait for the end of the message.
+    text = "图书馆借阅应用已经完成" * 20
+    shown: list[str] = []
+    stream = MarkupStreamFilter(shown.append)
+    for char in text:
+        stream.feed(char)
+    assert "".join(shown) == text  # before close()
+    stream.close()
+    assert "".join(shown) == text
 
 
 def test_stream_passes_ordinary_text_through_whole():
@@ -195,6 +210,35 @@ def test_tail_beside_a_real_call_is_scrubbed_without_a_resend(tmp_path):
     assert "minimax" not in card and "invoke" not in card
     assert "display update:" in card
     assert _trace_events(tmp_path, "text_tool_call") == []
+
+
+class _MarkupInPhase3(ScriptedAgent):
+    """The scripted agent, whose first Phase 3 fix reply is the recorded markup."""
+
+    markup_sent = False
+
+    def reply(self, kind: str):
+        if kind == "phase2" and self.phase() == "phase3" and not self.markup_sent:
+            self.markup_sent = True
+            self.phase2 = [Step(text=MARKUP_REPLY)]
+            return ScriptedModel.reply(self, kind)
+        return super().reply(kind)
+
+
+def test_phase3_resend_on_the_attempts_last_turn_is_still_sent(tmp_path, monkeypatch):
+    # One call per attempt: the markup reply takes the attempt's only turn.
+    monkeypatch.setattr(phase3_module, "_PHASE3_FIX_CALLS", 1)
+    monkeypatch.setattr(LLMOrchestrator, "_runtime_probe_issues", lambda self: [CREATE_500])
+    agent = _MarkupInPhase3(str(tmp_path), shelf_script(), TASKS, calls_per_turn=4,
+                            phase3_calls=[("read_file", {"path": BOOK_ROUTER})])
+    run_scripted(tmp_path, agent)
+    assert agent.markup_sent
+    # The first request that carries the markup reply in its history is the resend.
+    after_markup = [request.kwargs for request in agent.transport.requests
+                    if '<invoke name=\\"test_api\\">' in json.dumps(plain(request.kwargs["messages"]))]
+    assert after_markup, "the resend was never sent"
+    assert RESEND_MARK in _last_user_text(after_markup[0])
+    assert agent.sent["phase3"][0] == [("read_file", {"path": BOOK_ROUTER})]
 
 
 class _text:

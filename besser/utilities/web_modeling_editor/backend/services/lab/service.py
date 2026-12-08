@@ -925,7 +925,8 @@ class LabService:
             # Where LabWorkspace.refresh_bases keeps the upstream base, which base_status counts against.
             latest = self.workspace.run_git(repo, "rev-parse", f"refs/remotes/upstream/{base.branch}").strip()
             statuses.append(LabRepoBaseStatus(repo=repo, upstream=base.upstream, branch=base.branch, sha=base.sha,
-                                              latest=latest, behind=behind.get(repo, 0)))
+                                              latest=latest, behind=behind.get(repo, 0),
+                                              merging=self.workspace.merge_in_progress(change, repo)))
         return statuses
 
     def _bases(self) -> list[LabBase]:

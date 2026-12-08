@@ -527,6 +527,9 @@ class LabRepoBaseStatus(ResponseModel):
     #: The base branch's commit in the lab's base clone now.
     latest: str
     behind: int
+    #: A merge from the base waits in the change's working copy for its conflicts to be resolved
+    #: (``behind`` still counts its commits until the merge is committed).
+    merging: bool
 
 
 class LabRunError(ResponseModel):

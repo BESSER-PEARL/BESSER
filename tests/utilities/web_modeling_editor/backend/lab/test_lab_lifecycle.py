@@ -253,6 +253,24 @@ def test_update_from_base_without_a_pull_request_merges_locally_and_says_so(lab,
     assert ("base_updated", "besser: updated") in _audit(service)
 
 
+def test_a_conflicting_update_shows_the_waiting_merge_on_the_change(lab, lab_env):  # noqa: F811
+    # Jordi's change f3f460510377 on bootstrapped (2026-12-08): the update conflicted in one file, the base still
+    # counted as behind, and every later "Update from development" was refused with "a merge ... in progress".
+    service = make_service(lab.workspace)
+    change_id = lab.change.id
+    lab.write(REPO_BESSER, "README.md", "LAB\n")
+    lab.workspace.commit_all(lab.change, "work", login=LOGIN)
+    lab.fake.commit_files(lab.remote(REPO_BESSER), {"README.md": "UPSTREAM\n"}, "upstream", branch="development")
+
+    result = asyncio.run(service.update_from_base(JORDI, change_id, REPO_BESSER))
+
+    assert (result.outcome, result.conflicts) == ("conflict", ["README.md"])
+    besser = next(base for base in service.change_detail(change_id).bases if base.repo == REPO_BESSER)
+    assert (besser.behind, besser.merging) == (1, True)
+    others = [base.merging for base in service.change_detail(change_id).bases if base.repo != REPO_BESSER]
+    assert others == [False] * len(others)
+
+
 def test_update_from_base_with_a_pull_request_merges_on_github(lab, lab_env):  # noqa: F811
     service = make_service(lab.workspace)
     change_id = lab.change.id

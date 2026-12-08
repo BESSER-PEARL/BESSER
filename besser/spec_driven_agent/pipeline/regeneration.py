@@ -364,8 +364,9 @@ def generate_new_screens(
     A modify run regenerates only the files the domain model alone derives
     (``REGENERATED_PATHS``), so a screen added to the GUI model was written by the
     agent by hand. A page is new when the GUI model generates it, the app has no
-    file there and the previous run did not deliver one (a page deleted since stays
-    deleted). New files need no merge. The new pages' imports and routes are merged
+    file there and ``previous_files`` (what the previous run delivered, and what
+    the runs deleted) does not hold it: a page deleted since stays deleted. New
+    files need no merge. The new pages' imports and routes are merged
     into App.tsx, which the generator writes; a hand-written navigation is the agent's.
     Returns None and the reason when nothing was generated.
     """

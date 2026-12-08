@@ -942,6 +942,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._previous_domain_model = previous_domain_model
         # Every file the seed run delivered (its recipe); None without a recipe.
         self._seed_output_files: set[str] | None = None
+        # Files the seed run and earlier ones deleted (``deleted_files``, and the seed run's delete calls).
+        self._seed_deleted_files: set[str] = set()
         # Generator files earlier runs' LLM edited, from the seed recipe.
         self._seed_llm_modified: set[str] = set()
         # Why the model-sync call failed, for the trace and the recipe.
@@ -7598,6 +7600,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             recipe["model_change"] = model_change.to_dict()
         if self._modify_mode and self._regenerated_files:
             recipe["regenerated_files"] = list(self._regenerated_files)
+        if deleted := self._deleted_files():
+            recipe["deleted_files"] = deleted
         if self._modify_mode and self._left_to_agent:
             recipe["left_to_agent"] = list(self._left_to_agent)
         if self._modify_mode and self._seed_regressions:

@@ -16,6 +16,7 @@ import dataclasses
 import json
 import logging
 import os
+import posixpath
 import re
 import time
 from collections import Counter
@@ -100,7 +101,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.spec_driven_agent.validation.model_conformance import model_conformance_issues
 from besser.spec_driven_agent.validation.user_wording import user_sentence
 from besser.utilities.utils import sort_by_timestamp
-from besser.utilities.workspace_fs import open_plain
+from besser.utilities.workspace_fs import is_plain_relpath, open_plain
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +309,14 @@ def _earlier_sync_ids(stored, user_model: dict) -> set[str]:
         user_associations = {name.lower() for name in user_model["associations"]}
         added += [a for a in stored.associations if a.name.lower() not in user_associations]
     return {element.id for element in added if getattr(element, "id", None)}
+
+
+def _tool_deleted_paths(tool_calls) -> set[str]:
+    """The workspace paths successful ``delete_file`` calls removed."""
+    paths = {posixpath.normpath(call["input"]["path"].strip().replace("\\", "/")) for call in tool_calls or ()
+             if isinstance(call, dict) and call.get("tool") == "delete_file" and call.get("success") is not False
+             and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+    return {rel for rel in paths if is_plain_relpath(rel)}
 
 
 def _first_failing(requests: list[dict], report: dict) -> int | None:
@@ -1142,8 +1151,10 @@ class ModifyRunMixin:
             return
         started = time.time()
         try:
+            delivered = (None if self._seed_output_files is None
+                         else self._seed_output_files | self._seed_deleted_files)
             screens, reason = generate_new_screens(self.output_dir, self.domain_model, self.gui_model,
-                                                   self._seed_output_files, self.executor.app_name)
+                                                   delivered, self.executor.app_name)
         except Exception as exc:
             logger.warning("Generating the pages of new screens failed", exc_info=True)
             screens, reason = None, f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
@@ -1161,6 +1172,14 @@ class ModifyRunMixin:
                           left_to_agent=screens.left_to_agent())
         self._record_generator_output(generator_output_record(
             self.output_dir, self.output_dir, screens.written + routed, {}, "generate_web_app", started))
+
+    def _deleted_files(self) -> list[str]:
+        """The recipe's ``deleted_files``: what this run and earlier ones deleted and the app does not
+        have again. A later run then does not take a deleted page for a new screen's."""
+        removed = {rel for rel in self.executor.shell_edits.added_or_removed()
+                   if not os.path.lexists(os.path.join(self.output_dir, rel))}
+        deleted = self._seed_deleted_files | _tool_deleted_paths(self.tool_calls_log) | removed
+        return sorted(rel for rel in deleted if not os.path.lexists(os.path.join(self.output_dir, rel)))
 
     def _render_seed_history(self) -> str:
         """Format the seed recipe's session history for the inventory."""
@@ -1314,6 +1333,10 @@ class ModifyRunMixin:
             self._seed_output_files = {
                 entry["path"] for entry in recipe.get("output_files", [])
                 if isinstance(entry, dict) and isinstance(entry.get("path"), str)}
+            # A recipe written before ``deleted_files``: the seed run's own deletes.
+            recorded = recipe.get("deleted_files")
+            self._seed_deleted_files = _tool_deleted_paths(recipe.get("tool_calls")) | {
+                path for path in (recorded if isinstance(recorded, list) else ()) if is_plain_relpath(path)}
             for entry in recipe.get("output_files", []):
                 if (
                     isinstance(entry, dict)

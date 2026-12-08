@@ -139,3 +139,73 @@ def test_a_modify_run_generates_the_new_screens_without_a_class_change(app):
     events = [json.loads(line) for line in (app / ".besser_trace.jsonl").read_text(encoding="utf-8").splitlines()]
     assert any(e.get("event") == "regeneration" and ROOM in (e.get("payload", e).get("screens") or [])
                for e in events)
+
+
+# event_registration, 2026-12-08: in run C2 (79403b66, "rename Attendee to Participant everywhere,
+# including the API and the screen") the agent deleted pages/Attendees.tsx with delete_file and wrote
+# pages/Participants.tsx; the GUI model kept its "Attendees" screen. Run C3 (0ccc48cb) changed only
+# behaviour, yet regenerated pages/Attendees.tsx and its App.tsx route as a "new screen": C2's
+# output_files no longer listed the page it had deleted.
+LODGING = "web_app/frontend/src/pages/Lodging.tsx"
+
+
+def _renamed_by_an_earlier_run(workspace):
+    """The Room screen's page, renamed by hand to Lodging.tsx by the previous run (``delete_file`` +
+    ``write_file``), with the recipe that run left: output_files without Room.tsx."""
+    _build(workspace, CHANGED, STAYS)
+    (workspace / ROOM).rename(workspace / LODGING)
+    app_tsx = workspace / APP
+    app_tsx.write_text(app_tsx.read_text(encoding="utf-8").replace("Room", "Lodging").replace("/room", "/lodging"),
+                       encoding="utf-8")
+    recipe = {"generator_used": GENERATOR,
+              "output_files": [{"path": rel, "size": 1, "source": "llm" if rel == LODGING else "generator"}
+                               for rel in sorted(_delivered(workspace))],
+              "tool_calls": [{"turn": 33, "tool": "delete_file", "input": {"path": ROOM}, "success": True},
+                             {"turn": 34, "tool": "write_file", "input": {"path": LODGING}, "success": True}]}
+    (workspace / ".besser_recipe.json").write_text(json.dumps(recipe), encoding="utf-8")
+
+
+def _edit_run(workspace, classes=CHANGED):
+    domain, gui = _models(classes, STAYS)
+    orchestrator = LLMOrchestrator(llm_client=_Client(), domain_model=domain, gui_model=gui,
+                                   output_dir=str(workspace), enable_checkpointing=False, enable_tracing=False)
+    orchestrator._modify_mode = True
+    orchestrator._seed_generator_files_from_recipe()
+    return orchestrator
+
+
+def test_a_page_the_previous_run_deleted_is_not_generated_again(tmp_path):
+    _renamed_by_an_earlier_run(tmp_path)
+    app_tsx = (tmp_path / APP).read_bytes()
+
+    orchestrator = _edit_run(tmp_path)
+    orchestrator._generate_new_screens()
+
+    assert not (tmp_path / ROOM).exists()
+    assert (tmp_path / APP).read_bytes() == app_tsx
+    assert orchestrator._regenerated_files == []
+
+
+def test_the_deleted_page_stays_deleted_in_the_run_after(tmp_path):
+    _renamed_by_an_earlier_run(tmp_path)
+    orchestrator = _edit_run(tmp_path)
+    orchestrator._generate_new_screens()
+    orchestrator._save_recipe("refuse a registration for a full event", 1.0)  # no tool call of its own
+    assert ROOM in json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))["deleted_files"]
+
+    orchestrator = _edit_run(tmp_path)
+    orchestrator._generate_new_screens()
+
+    assert not (tmp_path / ROOM).exists()
+    assert orchestrator._regenerated_files == []
+
+
+def test_a_new_screen_is_still_generated_next_to_a_deleted_page(tmp_path):
+    _renamed_by_an_earlier_run(tmp_path)
+
+    orchestrator = _edit_run(tmp_path, {**CHANGED, "Desk": [("code", "str")]})
+    orchestrator._generate_new_screens()
+
+    desk = "web_app/frontend/src/pages/Desk.tsx"
+    assert orchestrator._screens.pages == [desk]
+    assert (tmp_path / desk).is_file() and not (tmp_path / ROOM).exists()

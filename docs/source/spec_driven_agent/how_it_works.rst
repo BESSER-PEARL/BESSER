@@ -379,6 +379,16 @@ reading a trace and wondering why a run did what it did.
        Successful edits do not count; it fires once per path. A
        ``read_file`` of that same file does not break the streak; any other
        tool, or a read of another file, does.
+   * - Tool call written as text
+     - A reply that ends the turn with a tool call written into its text
+       (``<invoke name="...">`` markup) instead of a real call is sent back:
+       the call did not run, and the model is asked to send it as a tool call.
+       Three times per run, in Phase 2, the fix cycle and the Phase 3 fix loop;
+       after that such a reply ends the turn like any text. The markup is not
+       parsed into a call (the recorded samples are malformed), it never
+       reaches the streamed run text, and each resend is a ``text_tool_call``
+       event in the run log. The resend spends no checklist nudge and runs no
+       ``validate_app``.
    * - Checklist gate
      - The run does not finish while ``task_list`` items are open: an
        ``end_turn`` with open items is sent back with the list, twice — four

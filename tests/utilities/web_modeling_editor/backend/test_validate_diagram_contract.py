@@ -33,22 +33,33 @@ _URL = "/besser_api/validate-diagram"
 
 
 def _cls(name, attributes=()):
-    return {"type": "Class", "name": name, "attributes": list(attributes), "methods": []}
+    return {"name": name, "attributes": list(attributes)}
 
 
 def _attr(name):
-    return {"type": "Attribute", "name": f"+ {name}: str"}
+    return name
 
 
 def _diagram(elements, relationships=None):
-    return {"title": "Shop", "model": {"type": "ClassDiagram", "elements": elements,
-                                       "relationships": relationships or {}}}
+    """A class diagram in the editor's v4 format: ``elements`` maps a node id to a class (``_cls``)
+    whose attributes name entries of ``elements`` made by ``_attr``."""
+    nodes = [
+        {"id": node_id, "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+         "data": {"name": element["name"], "methods": [],
+                  "attributes": [{"id": attr_id, "name": elements[attr_id], "attributeType": "str",
+                                  "visibility": "public"} for attr_id in element["attributes"]]}}
+        for node_id, element in elements.items() if isinstance(element, dict)
+    ]
+    edges = [{"id": edge_id, "type": "ClassBidirectional", "sourceHandle": "Right", "targetHandle": "Left",
+              **edge} for edge_id, edge in (relationships or {}).items()]
+    return {"title": "Shop", "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": nodes,
+                                       "edges": edges}}
 
 
 def _one_to_one(source, target):
-    return {"type": "ClassBidirectional",
-            "source": {"element": source, "multiplicity": "1", "role": "booking"},
-            "target": {"element": target, "multiplicity": "1", "role": "room"}}
+    return {"source": source, "target": target,
+            "data": {"sourceMultiplicity": "1", "sourceRole": "booking",
+                     "targetMultiplicity": "1", "targetRole": "room", "points": []}}
 
 
 def _validate(client, payload) -> dict:

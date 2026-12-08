@@ -189,6 +189,9 @@ More in this release
 .. admonition:: Modeling assistant and agents
    :collapsible:
 
+   * Asking the assistant to make an attribute the identifier or primary key
+     now changes the model, and an edit with nothing to change says so instead
+     of confirming (modeling-agent #121).
    * The assistant flags an identifier only where the user states one,
      respells enumeration literals only in an empty project, fits a grid nested
      in a card and reads a one-way association as directed.
@@ -216,6 +219,16 @@ More in this release
      layout; a new diagram is laid out without overlap.
    * The crash screen offers a backup download of every stored project, asks
      before a reset deletes them and can open without the last project.
+   * **Quality check results point at the model** (#896): each finding names
+     the elements it is about (``findings`` in the validation response, beside
+     the old string lists); the editor lists them in a panel, and a click
+     selects and centres the element. Class, object and state machine
+     diagrams carry element ids; other diagram types list findings without
+     them.
+   * An old editor tab can no longer save over a migrated diagram: the new tab
+     keeps its copy and asks to reload the other tab. *Free up space* lists
+     projects without writing backups, and counts a project's backup in its
+     size.
 
 .. admonition:: Fixes
    :collapsible:

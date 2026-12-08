@@ -1300,7 +1300,7 @@ class ModifyRunMixin:
         seed = self._seed_target
         routing = None
         if self._can_route():
-            with self._traced_llm_call("routing") as call:
+            with self._traced_llm_call("routing", step="Routing the request") as call:
                 routing = self._select_generator_structured(self._modify_routing_prompt(seed), [], modify=True)
                 call["outcome"] = "failed" if routing is None or routing.target is None else "ok"
         if routing is None or routing.target is None:
@@ -1776,7 +1776,7 @@ class ModifyRunMixin:
             return
 
         try:
-            with self._traced_llm_call("model_deltas"):
+            with self._traced_llm_call("model_deltas", step="Syncing the model"):
                 deltas = self._request_model_deltas(instructions)
         except Exception as exc:
             logger.warning(

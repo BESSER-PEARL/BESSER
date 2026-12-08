@@ -1540,7 +1540,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             )
             return self.target_generator
 
-        with self._traced_llm_call("routing"):
+        with self._traced_llm_call("routing", step="Routing the request"):
             llm_result = self._select_generator_with_llm(instructions)
         if self.target is None and self._can_route():
             logger.warning(
@@ -1868,7 +1868,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         if self.target is not None or not self._can_route():
             return
-        with self._traced_llm_call("routing_target") as call:
+        with self._traced_llm_call("routing_target", step="Routing the request") as call:
             routing = self._select_generator_structured(
                 f"User request: {user_request(instructions)}\n\n{TARGET_RULES}\n{STACK_RULES}\n"
                 "The generator is already settled: answer generator=NONE.",
@@ -5698,7 +5698,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         follow_up = None
         self._requirement_extraction_attempts += 1
         before = self._safe_usage_counters()
-        with self._traced_llm_call("requirements_extraction") as call:
+        with self._traced_llm_call("requirements_extraction", step="Reading the requirements") as call:
             if previous:
                 follow_up = _requirements_ledger.extract_follow_up(
                     previous, instructions, self._previous_instructions, self.client,
@@ -6986,12 +6986,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                           **{key: value for key, value in counters.items() if key.endswith("_tokens")})
 
     @contextlib.contextmanager
-    def _traced_llm_call(self, purpose: str):
+    def _traced_llm_call(self, purpose: str, step: str | None = None):
         """One ``llm_call`` trace event for the provider calls made inside the block.
 
         The caller may set ``outcome`` and counts on the yielded dict. Nothing is
-        written when the block made no call and reports no failure.
+        written when the block made no call and reports no failure. ``step`` is
+        shown on the run card while the call runs. Every call site passes through
+        here, so this is also where an outage fallback during the call is reported
+        (the early routing, model-sync and requirements calls precede the loops
+        that otherwise notice it).
         """
+        if step:
+            self._emit_progress(0, "__llm_step__", step)
         before = self._usage_counters()
         call: dict = {"outcome": "ok"}
         try:
@@ -7009,6 +7015,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 if planning := getattr(self.client, "planning_model", None):
                     models["planning_model"] = planning  # gap analysis and the judge try it first
                 self._trace.write(EVENT_LLM_CALL, purpose=purpose, **models, **call, **delta)
+            self._notify_model_switch()
 
     def _checks_that_ran(self) -> dict:
         """What ran on the delivered tree: a passing frontend build, and the calls of the

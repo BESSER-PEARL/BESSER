@@ -2152,7 +2152,7 @@ class SmartGenerationRunner:
         # Flag — mutated from the worker thread inside ``on_progress``.
         # Python assignments to dict entries are atomic with respect to
         # the GIL, so we don't need a lock for a one-shot toggle.
-        phase_state: dict[str, bool] = {"customize_sent": False}
+        phase_state: dict = {"customize_sent": False, "phase": "select"}
         # The model the run is currently served by, seeded from the start
         # event. Updated when the orchestrator reports a mid-run switch
         # (``__model_switch__`` sentinel — the provider's outage fallback)
@@ -2185,6 +2185,7 @@ class SmartGenerationRunner:
 
         def _put(event: BaseSseEvent) -> None:
             if isinstance(event, PhaseEvent):
+                phase_state["phase"] = event.phase
                 # Stamped as the phase starts, not when the consumer gets to it.
                 event = event.model_copy(update=self._run_totals())
             elif isinstance(event, StepEvent):
@@ -2364,6 +2365,11 @@ class SmartGenerationRunner:
             if tool == "__validation_step__":
                 # What Phase 3 is doing now (a check round, a judge call, a fix attempt).
                 _put(StepEvent(phase="validate", message=status))
+                return
+            if tool == "__llm_step__":
+                # A call before the first phase of its own (routing, model sync,
+                # requirements): its message goes on the row the card shows now.
+                _put(StepEvent(phase=phase_state["phase"], message=status))
                 return
             if tool == "__planning_step__":
                 _put(StepEvent(phase="gap", message=status))

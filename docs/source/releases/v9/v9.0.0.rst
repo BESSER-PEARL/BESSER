@@ -146,6 +146,15 @@ More in this release
 .. admonition:: Spec-Driven Agent
    :collapsible:
 
+   * **An edit run changes the model itself** (#886): its model sync adds
+     enumerations, classes, attributes, associations and optionality changes,
+     regenerates, and tells the agent which code is already written (on live
+     CRM edit chains, 43% cheaper and without the merge conflicts hand-edits
+     caused). Runs end with a typed outcome, a check that did not run is
+     reported as such, an edit that breaks an earlier acceptance check is
+     blocked, and the requirements judge must cite the code it relies on.
+   * A tool call the model writes as reply text (MiniMax markup) is sent back
+     to it as a tool call instead of being shown on the run card (#901).
    * **Finish now.** The running run card stops the run without a repair turn
      and keeps what it has; a stopped run that wrote files keeps its result as
      the base of the next edit.
@@ -254,6 +263,9 @@ More in this release
      do not plan again what the previous run delivered, report checklist items
      the agent added apart from the planned ones, and say when a command was
      killed by a signal.
+   * **Web App generation no longer fails with a bare HTTP 500** on a GUI
+     button whose "confirmation required" or "instance method" box is ticked,
+     or in the BAL checker (#900).
    * **Security.** Model icons render as images, never as markup.
    * **Editor.** Undo after a load, fit on load, Escape and paste on the
      canvas, connecting from selected borders, and an export of a diagram that

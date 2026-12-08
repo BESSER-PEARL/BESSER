@@ -445,7 +445,8 @@ and the polymorphic discriminator, their relationships and foreign keys, the
 nullability of their columns, and enumerations) with the class model:
 ``status`` (``found``, ``none``, ``not_checked`` or ``not_applicable``), on
 ``found`` and ``none`` the lists ``classes``, ``attributes``
-(``Class.attribute``), ``enumerations``, ``literals``
+(``Class.attribute``, a column named after an association end included: a value
+where the model has a link), ``enumerations``, ``literals``
 (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or a
 foreign key ``<end>_id`` naming no association end of the class) and
 ``optionality`` (``Class.attribute (optional)`` or ``(required)``: a column whose
@@ -457,7 +458,8 @@ section of ``BESSER_GENERATION.md``. It does not compare an association end's
 multiplicity or navigability, a derived flag (no ORM column shows it) or anything
 outside ``sql_alchemy.py``. The other direction is ``not_in_code`` (on
 ``found`` and ``none``): the ``classes``, ``attributes`` (``Class.attribute``) and
-``associations`` (by name) the class model still has and the code no longer has,
+``associations`` (by name; one counts as in the code only through a relationship or
+a foreign key) the class model still has and the code no longer has,
 since model sync never removes or renames an element. Found, it is a server-log
 warning and a *seen, not blocking* item of the verification report, in the
 ``done`` event and in ``BESSER_GENERATION.md``.

@@ -436,8 +436,8 @@ def _optionality_drift(module: _Module, cls: str, model_cls) -> set[str]:
 
 def model_drift(workspace: str, domain_model) -> dict | None:
     """What the app's ORM code (``sql_alchemy.py``) has that ``domain_model`` lacks, by element:
-    ``classes``, ``attributes`` (``Class.attribute``), ``enumerations``, ``literals``
-    (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or foreign key of a
+    ``classes``, ``attributes`` (``Class.attribute``, also a column named after an association end),
+    ``enumerations``, ``literals`` (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or foreign key of a
     class of the model that names no association end of it) and ``optionality`` (``Class.attribute
     (optional)`` or ``(required)``: a column whose nullability the attribute contradicts), each sorted.
     A regeneration from the model would drop or change them. Not compared: an end's multiplicity and
@@ -460,8 +460,8 @@ def model_drift(workspace: str, domain_model) -> dict | None:
             if cls not in model_classes:
                 drift["classes"].add(cls)
                 continue
-            known = ({a.name for a in model_classes[cls].all_attributes()}
-                     | {e.name for e in model_classes[cls].all_association_ends()})
+            # A column named after an association end is a value where the model has a link: drift too.
+            known = {a.name for a in model_classes[cls].all_attributes()}
             drift["attributes"].update(f"{cls}.{name}" for name in columns - known)
             drift["associations"].update(f"{cls}.{name}" for name in _links(module, cls) - model_ends[cls])
             drift["optionality"] |= _optionality_drift(module, cls, model_classes[cls])
@@ -477,7 +477,7 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
     """What ``domain_model`` has that the app's ORM code (``sql_alchemy.py``) no longer has, by
     element: ``classes``, ``attributes`` (``Class.attribute``, of a class the code has) and
     ``associations`` (by name, between classes the code has, when no end of it is reachable in the
-    code from the class at its other end), each sorted. ``None`` as for :func:`model_drift`."""
+    code from the class at its other end as a relationship or foreign key), each sorted. ``None`` as for :func:`model_drift`."""
     modules = [module for module in map(lambda path: _parse(path, workspace), _files(workspace, _ORM_FILE))
                if module is not None]
     if not modules:
@@ -485,6 +485,10 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
 
     def defines(cls: str, attr: str) -> bool:
         return any(cls in module.fields and module.defines(cls, attr) for module in modules)
+
+    def links(cls: str, end: str) -> bool:
+        """A relationship or foreign key for ``end``: a plain column of that name is a value, not the link."""
+        return any(end in _links(module, c) for module in modules for c in module.lineage(cls))
 
     in_code = {cls for module in modules for cls in module.fields}
     missing = {"classes": set(), "attributes": set(), "associations": set()}
@@ -499,8 +503,7 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
         if len(ends) != 2 or not all(end.type.name in in_code for end in ends):
             continue
         # Each end is reached from the class at the other end: as a relationship or its key column.
-        if not any(defines(other.type.name, end.name) or defines(other.type.name, f"{end.name}_id")
-                   for end, other in (ends, ends[::-1])):
+        if not any(links(other.type.name, end.name) for end, other in (ends, ends[::-1])):
             missing["associations"].add(association.name)
     return {key: sorted(names) for key, names in missing.items()}
 

@@ -268,3 +268,55 @@ def test_a_key_column_alone_is_link_drift_and_a_computed_column_is_no_optionalit
     orm.write_text(text, encoding="utf-8")
 
     assert model_drift(str(tmp_path), _deals()) == {**NOTHING, "associations": ["Deal.owner"]}
+
+
+def _talks() -> DomainModel:
+    """A talk held at a venue (one) by a speaker of an optional company: two links to classes."""
+    talk = Class(name="Talk")
+    talk.attributes = {Property(name="title", type=StringType)}
+    venue = Class(name="Venue")
+    venue.attributes = {Property(name="name", type=StringType)}
+    speaker = Class(name="Speaker")
+    speaker.attributes = {Property(name="name", type=StringType),
+                          Property(name="companyName", type=StringType, is_optional=True)}
+    company = Class(name="Company")
+    company.attributes = {Property(name="name", type=StringType)}
+    held_at = BinaryAssociation(name="heldAt", ends={
+        Property(name="talks", type=talk, multiplicity=Multiplicity(0, "*")),
+        Property(name="venue", type=venue, multiplicity=Multiplicity(1, 1))})
+    works_for = BinaryAssociation(name="worksFor", ends={
+        Property(name="speakers", type=speaker, multiplicity=Multiplicity(0, "*")),
+        Property(name="company", type=company, multiplicity=Multiplicity(0, 1))})
+    return DomainModel(name="Talks", types={talk, venue, speaker, company}, associations={held_at, works_for})
+
+
+def test_a_link_replaced_by_a_same_named_text_column_is_drift_both_ways(tmp_path):
+    """Run 4fd8be2d (2026-12-08, a build run): the agent turned Event's link to Venue into a text column
+    ``venue`` and Attendee's link to Organisation into a text column ``organisation`` (renamed from
+    ``organisationName``), dropping each ``<end>_id`` key and relationship. The column's name is the
+    association end's, so the drift check took it for the link: the recipe named only
+    Attendee.organisationName, and the two links the code no longer has went unreported."""
+    orm = _generate(_talks(), tmp_path)
+    text = orm.read_text(encoding="utf-8")
+    company_name = ('    companyName: Mapped_[Optional_[str]] = mapped_column(Text_().with_variant(String_(4000), '
+                    '"oracle"), nullable=True)\n')
+    for old, new in (
+            ('    venue_id: Mapped_[int] = mapped_column(ForeignKey_("venue.id"))\n',
+             '    venue: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))\n'),
+            (company_name, company_name.replace("companyName", "company")),
+            ('    company_id: Mapped_[int] = mapped_column(ForeignKey_("company.id"), nullable=True)\n', "")):
+        assert old in text, old
+        text = text.replace(old, new)
+    text = "".join(line for line in text.splitlines(keepends=True)
+                   if not line.startswith(("Venue.talks", "Talk.venue", "Company.speakers", "Speaker.company")))
+    orm.write_text(text, encoding="utf-8")
+
+    assert model_drift(str(tmp_path), _talks()) == {**NOTHING, "attributes": ["Speaker.company", "Talk.venue"]}
+    assert model_elements_not_in_code(str(tmp_path), _talks()) == {
+        "classes": [], "attributes": ["Speaker.companyName"], "associations": ["heldAt", "worksFor"]}
+
+
+def test_the_generators_own_code_for_links_to_classes_has_no_drift(tmp_path):
+    _generate(_talks(), tmp_path)
+    assert model_drift(str(tmp_path), _talks()) == NOTHING
+    assert model_elements_not_in_code(str(tmp_path), _talks()) == NONE_MISSING

@@ -320,3 +320,58 @@ def test_the_generators_own_code_for_links_to_classes_has_no_drift(tmp_path):
     _generate(_talks(), tmp_path)
     assert model_drift(str(tmp_path), _talks()) == NOTHING
     assert model_elements_not_in_code(str(tmp_path), _talks()) == NONE_MISSING
+
+
+def _registrations() -> DomainModel:
+    """event_registration c28ae30: the association class Registration (Event - Attendee) with a required
+    ``ticketType`` of the enumeration TicketType and an optional ``notes``."""
+    from besser.BUML.metamodel.structural import DateTimeType
+
+    ticket = Enumeration(name="TicketType", literals={EnumerationLiteral(name=n) for n in ("STANDARD", "VIP")})
+    event, attendee = Class(name="Event"), Class(name="Attendee")
+    event.attributes = {Property(name="title", type=StringType)}
+    attendee.attributes = {Property(name="name", type=StringType)}
+    link = BinaryAssociation(name="attendeeEvent", ends={
+        Property(name="attendeeEvent", type=event, multiplicity=Multiplicity(0, "*")),
+        Property(name="attendees", type=attendee, multiplicity=Multiplicity(0, "*"))})
+    registration = AssociationClass(name="Registration", association=link, attributes={
+        Property(name="registrationDate", type=DateTimeType), Property(name="ticketType", type=ticket),
+        Property(name="notes", type=StringType, is_optional=True)})
+    return DomainModel(name="Events", types={ticket, event, attendee, registration}, associations={link})
+
+
+def _backend(model, tmp_path):
+    from besser.generators.backend import BackendGenerator
+
+    BackendGenerator(model, output_dir=str(tmp_path)).generate()
+    return tmp_path / "sql_alchemy.py", tmp_path / "pydantic_classes.py"
+
+
+def test_the_generators_own_backend_has_no_optionality_drift(tmp_path):
+    _backend(_registrations(), tmp_path)
+    assert model_drift(str(tmp_path), _registrations()) == NOTHING
+
+
+@pytest.mark.parametrize("edited", ["column", "schemas"])
+def test_a_required_attribute_the_code_defaults_or_makes_optional_is_optionality_drift(tmp_path, edited):
+    """event_registration c28ae30 (run c71d5fbe): the model says Registration.ticketType is required, with no
+    default; the agent defaulted the column to STANDARD and made the Create and link schemas' field
+    Optional, so POST /registration/ took a registration without one. The recipe's optionality list
+    stayed empty: the check read only the column's nullability."""
+    orm, schemas = _backend(_registrations(), tmp_path)
+    if edited == "column":
+        text = orm.read_text(encoding="utf-8")
+        column = "    ticketType: Mapped_[TicketType] = mapped_column(Enum(TicketType))\n"
+        assert column in text
+        orm.write_text(text.replace(column, column.replace("))", "), default=TicketType.STANDARD)")),
+                       encoding="utf-8")
+        expected = ["Registration.ticketType (optional)"]
+    else:
+        text = schemas.read_text(encoding="utf-8")
+        assert text.count("    ticketType: TicketType\n") == 2 and text.count("    notes: Optional[str] = None\n") == 2
+        text = text.replace("    ticketType: TicketType\n", "    ticketType: Optional[TicketType] = None\n")
+        # And the other way: the optional notes made required in one of them.
+        schemas.write_text(text.replace("    notes: Optional[str] = None\n", "    notes: str\n", 1), encoding="utf-8")
+        expected = ["Registration.notes (required)", "Registration.ticketType (optional)"]
+
+    assert model_drift(str(tmp_path), _registrations()) == {**NOTHING, "optionality": expected}

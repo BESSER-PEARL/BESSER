@@ -17,8 +17,9 @@ logged; an app without these files (another stack) returns ``None`` so the
 caller can report the check as not run. Findings start with
 ``model conformance:`` and are Phase 3 blockers.
 
-The other direction, ``model_drift``: what the ORM code has that the model lacks,
-recorded in every recipe (G38, #648), not a finding.
+The other direction, ``model_drift``: what the ORM code (and, for optionality,
+the ``Create`` schemas) has that the model lacks, recorded in every recipe (G38,
+#648), not a finding.
 """
 
 from __future__ import annotations
@@ -135,6 +136,20 @@ class _Field:
     @property
     def is_primary_key(self) -> bool:
         return self._keyword("primary_key") is not None
+
+    @property
+    def has_default(self) -> bool:
+        """A column's ``default`` / ``server_default`` (not ``None``), or a schema field's default value
+        (``Field(...)`` without a default is required)."""
+        call = self.column_call()
+        if call is not None:
+            return any(not (isinstance(value, ast.Constant) and value.value is None)
+                       for value in (self._keyword("default"), self._keyword("server_default")) if value is not None)
+        if isinstance(self.value, ast.Call) and _bare(_name(self.value.func)) == "Field":
+            first = self.value.args[0] if self.value.args else None
+            return (any(k.arg in ("default", "default_factory") for k in self.value.keywords)
+                    or (first is not None and not (isinstance(first, ast.Constant) and first.value is Ellipsis)))
+        return self.value is not None
 
     @property
     def is_not_null(self) -> bool:
@@ -415,10 +430,17 @@ def _model_ends(domain_model) -> dict[str, set[str]]:
     return ends
 
 
+def _without_default(attribute) -> bool:
+    """Required as the generators read it, and not a timestamp the server stamps: not optional, no default."""
+    return (not attribute.is_optional and attribute.default_value is None
+            and attribute.name.lower().replace("_", "") not in _SERVER_OWNED)
+
+
 def _optionality_drift(module: _Module, cls: str, model_cls) -> set[str]:
     """``Class.attribute (optional)`` or ``(required)`` of each column of ``cls`` whose nullability the
-    model's attribute contradicts. The generator makes a column nullable exactly when the attribute is
-    optional, except an identifier and a derived attribute (nullable when its type has no zero), so
+    model's attribute contradicts, or that has a default where the attribute is required without one.
+    The generator makes a column nullable exactly when the attribute is optional and defaults it only
+    to the model's default, except an identifier, a derived attribute and a server-owned timestamp, so
     those, relationships, foreign keys and ``column_property`` are not judged."""
     own = {a.name: a for a in model_cls.attributes if not (a.is_id or a.is_derived)}
     found = set()
@@ -431,6 +453,28 @@ def _optionality_drift(module: _Module, cls: str, model_cls) -> set[str]:
         nullable = not field.is_not_null
         if nullable != bool(attribute.is_optional):
             found.add(f"{cls}.{name} ({'optional' if nullable else 'required'})")
+        elif _without_default(attribute) and call is not None and field.has_default:
+            found.add(f"{cls}.{name} (optional)")
+    return found
+
+
+def _schema_optionality_drift(module: _Module, model_cls, ends: set[str]) -> set[str]:
+    """The same for the fields of ``<Class>Create`` (and an association class's ``<Class>LinkCreate``)
+    in ``pydantic_classes.py``: one ``Optional`` or with a default where the attribute is required
+    without a default is ``(optional)``; one required where the attribute is optional, ``(required)``.
+    Not judged: an identifier, a derived attribute, a server-owned field, an attribute with a default
+    and one named like an association end of the class (``ends``: the generator's field is the end's)."""
+    own = {a.name: a for a in model_cls.attributes if not (a.is_id or a.is_derived) and a.default_value is None
+           and a.name.lower().replace("_", "") not in _SERVER_OWNED and a.name not in ends}
+    found = set()
+    for schema in (f"{model_cls.name}Create", f"{model_cls.name}LinkCreate"):
+        for name, field in module.fields.get(schema, {}).items():
+            attribute = own.get(name)
+            if attribute is None or field.annotation is None:
+                continue
+            optional = _unwrap_optional(field.annotation)[1] or field.has_default
+            if optional != bool(attribute.is_optional):
+                found.add(f"{model_cls.name}.{name} ({'optional' if optional else 'required'})")
     return found
 
 
@@ -439,9 +483,12 @@ def model_drift(workspace: str, domain_model) -> dict | None:
     ``classes``, ``attributes`` (``Class.attribute``, also a column named after an association end),
     ``enumerations``, ``literals`` (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or foreign key of a
     class of the model that names no association end of it) and ``optionality`` (``Class.attribute
-    (optional)`` or ``(required)``: a column whose nullability the attribute contradicts), each sorted.
+    (optional)`` or ``(required)``: a column whose nullability the attribute contradicts, a default on a
+    column or a ``Create`` schema field (``pydantic_classes.py``) of an attribute required without one,
+    or a schema field whose optionality the attribute contradicts), each sorted.
     A regeneration from the model would drop or change them. Not compared: an end's multiplicity and
-    navigability, a derived flag (no ORM column shows it) and anything outside ``sql_alchemy.py``.
+    navigability, a derived flag (no ORM column shows it) and anything outside ``sql_alchemy.py`` but
+    the schemas' optionality.
     ``None`` when the workspace has no readable ORM file (another stack), so nothing was compared.
     """
     model_classes = {c.name: c for c in domain_model.get_classes()}
@@ -470,6 +517,11 @@ def model_drift(workspace: str, domain_model) -> dict | None:
                 drift["enumerations"].add(enum)
             else:
                 drift["literals"].update(f"{enum}.{name}" for name in literals - model_enums[enum])
+    if checked:
+        for path in _files(workspace, _SCHEMA_FILE):
+            module = _parse(path, workspace)
+            for model_cls in model_classes.values() if module is not None else ():
+                drift["optionality"] |= _schema_optionality_drift(module, model_cls, model_ends[model_cls.name])
     return {key: sorted(names) for key, names in drift.items()} if checked else None
 
 

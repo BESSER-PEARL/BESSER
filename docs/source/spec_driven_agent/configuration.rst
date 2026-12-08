@@ -442,7 +442,7 @@ run's class model (after model sync) lacks, so a regeneration from the model wou
 drop it. It compares the app's SQLAlchemy models (``sql_alchemy.py``: mapped
 classes, their columns other than relationships, foreign keys, the surrogate ``id``
 and the polymorphic discriminator, their relationships and foreign keys, the
-nullability of their columns, and enumerations) with the class model:
+nullability and defaults of their columns, and enumerations) with the class model:
 ``status`` (``found``, ``none``, ``not_checked`` or ``not_applicable``), on
 ``found`` and ``none`` the lists ``classes``, ``attributes``
 (``Class.attribute``, a column named after an association end included: a value
@@ -450,13 +450,18 @@ where the model has a link), ``enumerations``, ``literals``
 (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or a
 foreign key ``<end>_id`` naming no association end of the class) and
 ``optionality`` (``Class.attribute (optional)`` or ``(required)``: a column whose
-nullability contradicts the attribute; identifiers and derived attributes are not
-judged), and on the other two a ``reason``
+nullability contradicts the attribute; a column default, or a field of the
+``<Class>Create`` or association-class ``<Class>LinkCreate`` schema in
+``pydantic_classes.py`` that is ``Optional`` or has a default, where the
+attribute is required and has no default; a schema field required where the
+attribute is optional; identifiers, derived attributes, server-stamped
+``createdAt``/``updatedAt`` and, in the schemas, attributes with a default or
+named like an association end of the class are not judged), and on the other two a ``reason``
 (``no_sqlalchemy_models`` for another stack, ``failed``, ``no_class_diagram``).
 Drift that was found is a warning in the server log and a line of the *This run*
 section of ``BESSER_GENERATION.md``. It does not compare an association end's
 multiplicity or navigability, a derived flag (no ORM column shows it) or anything
-outside ``sql_alchemy.py``. The other direction is ``not_in_code`` (on
+outside ``sql_alchemy.py`` but the schemas' optionality. The other direction is ``not_in_code`` (on
 ``found`` and ``none``): the ``classes``, ``attributes`` (``Class.attribute``) and
 ``associations`` (by name; one counts as in the code only through a relationship or
 a foreign key) the class model still has and the code no longer has,

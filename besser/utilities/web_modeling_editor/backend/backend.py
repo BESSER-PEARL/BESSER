@@ -30,6 +30,7 @@ from besser.utilities.web_modeling_editor.backend.middleware import setup_middle
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     MAX_REQUEST_SIZE,
     API_VERSION,
+    APP_HOST_KEY_HEADER,
     DEFAULT_CORS_ORIGINS,
     EXPORT_WARNING_HEADER,
 )
@@ -73,11 +74,13 @@ from besser.utilities.web_modeling_editor.backend.routers import (
     spec_driven_router,
     telemetry_router,
     agent_simulator_router,
+    app_host_router,
     traceability_router,
 )
 
 # Per-app state, built in the lifespan (see dependencies.py)
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
+from besser.utilities.web_modeling_editor.backend.services.deployment.app_host import deploy_rate_limiter
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
@@ -233,6 +236,7 @@ async def lifespan(app: FastAPI):
     app.state.agent_simulator = AgentSimulatorState.create(get_settings())
     app.state.kg_consistency_slots = consistency_check_slots()
     app.state.sdmx_import_slots = sdmx_import_slots()
+    app.state.app_host_deploys = deploy_rate_limiter()
     app.state.semantic_check_slots = semantic_check_slots()
     runtime = SpecDrivenRuntime.create(get_settings())
     app.state.spec_driven = runtime
@@ -298,7 +302,7 @@ app.add_middleware(
     # Idempotency-Key lets the spec-driven client safely retry a run start
     # that failed at the transport layer (see spec_driven_router).
     allow_headers=["Content-Type", "X-GitHub-Session", "Content-Disposition",
-                   "Authorization", "Idempotency-Key"],
+                   "Authorization", "Idempotency-Key", APP_HOST_KEY_HEADER],
     expose_headers=["Content-Disposition", "X-BESSER-Run-Id", EXPORT_WARNING_HEADER],
 )
 
@@ -320,6 +324,7 @@ app.include_router(deployment_router.router)
 app.include_router(spec_driven_router.router)
 app.include_router(telemetry_router.router)
 app.include_router(agent_simulator_router.router)
+app.include_router(app_host_router.router)
 app.include_router(traceability_router.router)
 
 

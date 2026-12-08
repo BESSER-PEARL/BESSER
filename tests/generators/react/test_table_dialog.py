@@ -144,7 +144,7 @@ def test_the_dialog_sets_min_and_max_and_rejects_an_out_of_range_value(build_app
 def test_the_range_check_accepts_the_bounds_and_names_the_field(build_app, run_ts):
     table = build_app(RANGE_CLASSES, RANGE_PAGES).file("components", "table", "TableComponent.tsx")
     start = table.index("// A bound of a value range as a number")
-    helpers = table[start:table.index("const formatCellValue", start)]
+    helpers = table[start:table.index("// Helper to get value from nested path", start)]
     shown = run_ts(helpers + """
 console.log(JSON.stringify([
   valueRangeError("Age", "0", 0, 130), valueRangeError("Age", "130", 0, 130), valueRangeError("Age", "", 0, 130),

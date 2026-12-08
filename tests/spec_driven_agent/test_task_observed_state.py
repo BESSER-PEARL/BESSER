@@ -359,3 +359,35 @@ def test_items_closed_on_the_agents_word_alone_are_listed_once_as_not_confirmed(
     # Never merged into the count of single items not confirmed, which would hide those.
     from besser.spec_driven_agent.validation.user_wording import user_finding
     assert user_finding(finding.message).group == ""
+
+
+def test_items_the_agent_added_are_not_counted_as_planned_changes(orchestrator):
+    """The model re-added the planned items in its own words and closed all of them with no check:
+    the report counted twice as many unconfirmed planned changes as had been planned."""
+    orchestrator.executor.set_tasks(["Show totals on the list", "Rename the page title"])
+    orchestrator.executor.execute_typed("task_list", {"add": ["Totals on list", "Page title"]})
+    orchestrator.executor.execute_typed("task_list", {"done": [1, 2, 3, 4]})
+
+    planned, added = _task_findings(orchestrator)
+
+    assert planned.message.startswith("task unverified: 2 checklist items were closed with no check: 1, 2.")
+    assert user_sentence(planned.message) == ("2 planned changes were marked done and confirmed by no check "
+                                              "(items 1, 2).")
+    assert added.severity == "warning" and not is_completion_issue(added)
+    assert added.message.startswith(
+        "task unverified: 2 checklist items the agent added were closed with no check: 3, 4.")
+    assert user_sentence(added.message) == ("2 items the agent added to its own checklist were marked done and "
+                                            "confirmed by no check (items 3, 4).")
+
+
+def test_an_added_item_stays_the_agents_across_a_resume(orchestrator):
+    orchestrator.executor.set_tasks(["Show totals on the list"])
+    orchestrator.executor.execute_typed("task_list", {"add": ["Totals on list"], "done": [1]})
+    orchestrator.executor.execute_typed("task_list", {"done": [2]})
+
+    orchestrator.executor.restore_tasks(orchestrator.executor.task_snapshot())
+
+    planned, added = _task_findings(orchestrator)
+    assert planned.message.startswith("task unverified: 1 checklist item was closed with no check: 1.")
+    assert added.message.startswith(
+        "task unverified: 1 checklist item the agent added was closed with no check: 2.")

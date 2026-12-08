@@ -17,6 +17,15 @@ Start using the editor
 The editor guide is the reference for interface instructions and screenshots.
 This site covers the underlying model language, generators, and services.
 
+A link of the form ``https://editor.besser-pearl.org/?buml=<GitHub file URL>``
+opens a B-UML file from GitHub as a new project; the README of a repository
+BESSER pushes ends with one. A file in a public repository opens at once. For a
+file in a private repository the editor asks you to connect GitHub (it goes
+straight to GitHub's sign-in when you connected before in this browser) and
+then opens the model, read with your account through ``GET /github/file``
+(see :doc:`web_editor_backend`). Without access to the repository the editor
+says the file was not found or you have no access.
+
 Models and services
 -------------------
 
@@ -166,6 +175,7 @@ The frontend is a Git submodule at
 ``besser/utilities/web_modeling_editor/backend``.
 
 * `Run locally <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/user-guide/deploy_locally.html>`_.
+* :doc:`Run the editor in one container <web_editor_all_in_one>`, for on-prem demos and teaching.
 * `Add a diagram type <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/contributing/new-diagram-guide/index.html>`_.
 * `Frontend source <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor>`_.
 
@@ -174,3 +184,4 @@ The frontend is a Git submodule at
 
    web_editor_backend
    web_editor_github
+   web_editor_all_in_one

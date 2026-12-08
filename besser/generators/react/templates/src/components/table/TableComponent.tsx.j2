@@ -7,7 +7,7 @@ import { useTableContext } from "../../contexts/TableContext";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
-import { humanize } from "../runtime/humanize";
+import { formatValue, humanize } from "../runtime/humanize";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import "./TableComponent.css";
@@ -111,22 +111,6 @@ const valueRangeError = (label: string, value: any, minValue?: number, maxValue?
     return `${label} must be between ${minValue} and ${maxValue}`;
   }
   return minValue !== undefined ? `${label} must be at least ${minValue}` : `${label} must be at most ${maxValue}`;
-};
-
-const formatCellValue = (value: any): string => {
-  if (value === null || value === undefined) {
-    return "";
-  }
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (value instanceof Date) {
-    return value.toLocaleString();
-  }
-  return JSON.stringify(value);
 };
 
 // Helper to get value from nested path (e.g., customer.age)
@@ -630,9 +614,9 @@ export const TableComponent: React.FC<Props> = ({
       if (Array.isArray(related)) {
         return related.map((item: any) => item?.[col.lookupField!]).filter((v: any) => v !== null && v !== undefined).join(', ');
       }
-      return formatCellValue(related && typeof related === 'object' ? related[col.lookupField] : related);
+      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.type);
     }
-    return formatCellValue(formValues[col.field]);
+    return formatValue(formValues[col.field], col.type);
   };
 
   useEffect(() => {
@@ -1426,7 +1410,7 @@ export const TableComponent: React.FC<Props> = ({
                                             <option value="">-- Select {linkField.name} --</option>
                                             {linkField.options.map((option: string) => (
                                               <option key={option} value={option}>
-                                                {option}
+                                                {humanize(option)}
                                               </option>
                                             ))}
                                           </select>
@@ -1552,7 +1536,7 @@ export const TableComponent: React.FC<Props> = ({
                           <option value="">-- Select {col.label} --</option>
                           {col.options.map((option: string) => (
                             <option key={option} value={option}>
-                              {option}
+                              {humanize(option)}
                             </option>
                           ))}
                         </select>
@@ -1843,9 +1827,9 @@ export const TableComponent: React.FC<Props> = ({
                           overflow: "hidden",
                           maxWidth: "200px",
                         }}
-                        title={formatCellValue(cellValue)}
+                        title={formatValue(cellValue, column.type)}
                       >
-                        {formatCellValue(cellValue)}
+                        {formatValue(cellValue, column.type)}
                       </td>
                     );
                   })}

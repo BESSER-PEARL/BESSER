@@ -88,7 +88,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.spec_driven_agent.validation.toolchain import (
     _toolchain_commands_for,
 )
-from besser.utilities.workspace_fs import copytree_plain, is_plain_entry, walk_plain
+from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, walk_plain
 
 logger = logging.getLogger(__name__)
 
@@ -1672,7 +1672,7 @@ class Phase3RepairMixin:
                     copytree_plain(src, dst, _SNAPSHOT_IGNORED_DIRS)
                 else:
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(src, dst)
+                    copy_plain_file(src, dst, root=self.output_dir, dst_root=self.output_dir)
             os.makedirs(staging_path, exist_ok=True)
 
             if os.path.exists(snapshot_path):
@@ -1700,7 +1700,8 @@ class Phase3RepairMixin:
         deliverable.
         """
         snapshot_path = os.path.join(self.output_dir, _SNAPSHOT_DIR)
-        if not os.path.isdir(snapshot_path):
+        # The run's shell can replace the snapshot with a link (to /proc/self, say).
+        if not os.path.isdir(snapshot_path) or not is_plain_entry(snapshot_path):
             logger.warning("No snapshot to restore from")
             return False
 
@@ -1721,15 +1722,9 @@ class Phase3RepairMixin:
                 os.replace(src, dst)
                 moved.append((src, dst))
 
-            for item in os.listdir(snapshot_path):
-                src = os.path.join(snapshot_path, item)
-                dst = os.path.join(self.output_dir, item)
-                if not is_plain_entry(src):
-                    continue
-                if os.path.isdir(src):
-                    copytree_plain(src, dst)
-                else:
-                    shutil.copy2(src, dst)
+            # One copy of the snapshot folder itself, not of each entry by
+            # path: a link swapped in for it later is not followed either.
+            copytree_plain(snapshot_path, self.output_dir, dirs_exist_ok=True)
         except Exception as e:
             logger.error("Rollback failed, reverting to the pre-rollback tree: %s", e)
             try:

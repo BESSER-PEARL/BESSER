@@ -169,7 +169,9 @@ item. The earlier ``action=...`` shape (``list``, ``done``, ``add``, ``drop``,
 ``blocked``, ``mixed``) is still accepted. ``done`` runs an attached verifier
 and refuses the item while it fails; a verifier exception is a failed check,
 not success. An item without a verifier closes on the model's word, with no
-code to quote.
+code to quote. ``add`` is for work no listed item covers: when the list already
+held items, its result says so and asks the model to drop an added item that
+repeats one.
 
 After every successful edit the harness re-runs the verifiers and closes the
 items whose check now passes. Nothing else closes an item: an edit to a file
@@ -244,7 +246,8 @@ resolved as ``{{0.todolist.id}}``; ``expected_fields`` paths are matched exactly
 Assertions specify expected statuses and dotted JSON fields;
 an expected field value accepts the same references, so a check can name an id
 an earlier request returned. Braces that resolve to no earlier value are text,
-compared and reported as written.
+compared as written; a failing check says why they did not resolve (the path is
+missing, that response had no JSON, or it is the request's own or a later one).
 
 A request body is ``json``, or ``form``: urlencoded fields (an OAuth2 password
 login, a form post), whose values accept the same references. With ``files`` the

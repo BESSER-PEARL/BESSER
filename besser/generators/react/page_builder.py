@@ -1116,6 +1116,7 @@ class PageBuilderMixin:
                     "parameters": parameters if parameters else None,
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
+                    "confirmMessage": attributes.get("confirm-message"),
                 },
             )
             return f"{indent_str}<MethodButton{props} />"

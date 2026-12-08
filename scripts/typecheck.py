@@ -33,7 +33,10 @@ from pathlib import Path
 # e040700b6: its Spring work (spring_backend_generator.py +2, spring_entity_generator.py +1, the new
 # spring_controller_test_generator.py +1) and findings (structural.py +1, element_ids.py +1,
 # object_diagram_processor.py +1), less its v4 agent converter (agent_diagram_converter.py -6).
-BASELINE = 4495
+# Raised again, to 4619, by the merge of development e277c8e80 (#886, #900, #901, #902): its harness and
+# modify-run code (modify_run.py +42, phase3_repair.py +40, runner.py +10, orchestrator.py and its mixins +9,
+# tool_executor.py +5 net of the generator handlers it replaced, llm_client.py +5, edit_loop_guards.py +4, ...).
+BASELINE = 4619
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

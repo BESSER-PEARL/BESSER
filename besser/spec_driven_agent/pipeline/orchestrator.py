@@ -55,7 +55,7 @@ from besser.spec_driven_agent.agent.compaction import (
     _summarize_messages,
 )
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
-from besser.spec_driven_agent.planning.model_change import model_summary
+from besser.spec_driven_agent.planning.model_change import gone_elements, model_summary
 from besser.spec_driven_agent.planning.model_rules import (
     RENAMED,
     converted_rule_fingerprints,
@@ -5174,6 +5174,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _rendered_requirements(self, requirements: list[dict]) -> str:
         """``R<n>.`` lines for the planner and the Phase 2 prompt; in an edit, those the previous
         run delivered come last, introduced as work done rather than work to do."""
+        requirements = self._marked_retired(requirements)
         to_do, delivered = self._split_delivered(requirements)
         if not delivered:
             return _requirements_ledger.render_requirements(requirements)
@@ -5183,6 +5184,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "request changes them.\n\n"
             + _requirements_ledger.render_requirements(delivered),
         ]))
+
+    def _marked_retired(self, requirements: list[dict]) -> list[dict]:
+        """``requirements`` with the text of each one a newer message or model change retired, in this
+        run or an earlier one, marked so: its old form is no work, and what it names may be gone."""
+        retired = self._replaced_ids | {item["id"] for item in self._previous_verdicts or []
+                                        if item.get(_requirements_ledger.RETIRED_IN_RUN)}
+        return [{**item, "text": item["text"] + _RETIRED_MARK} if item["id"] in retired else item
+                for item in requirements]
 
     def _split_delivered(self, requirements: list[dict]) -> tuple[list[dict], list[dict]]:
         """``requirements`` split into those to plan and those the previous run delivered: in an
@@ -5803,6 +5812,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             [{**item, "id": current_id[item["id"]]} for item in ledger if item["id"] in current_id]
             + [{**item, "id": derived_ids[item["text"]]} for item in self._previous_verdicts
                if item["text"] in derived_ids])
+        self._replaced_ids |= self._superseded_by_model_change()
 
     def _seed_previous_verdicts(self, requirements: list[dict]) -> None:
         """Start the kept-verdict check from the previous run's verdicts on the tree it
@@ -7461,6 +7471,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "mode": "modify" if self._modify_mode else "create",
             "files_touched": touched[:_MAX_HISTORY_FILES],
         }
+        change = getattr(self, "_model_change", None)
+        if self._modify_mode and change is not None and (gone := gone_elements(change)):
+            # Later runs see what this one's model change removed or renamed (``_render_seed_history``).
+            entry["model_removed"] = [element.label for element in gone][:_MAX_HISTORY_FILES]
         if self.run_id:
             entry["run_id"] = self.run_id
         # A resumed run keeps the run id and the tool log of the attempt it
@@ -7601,6 +7615,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 # ======================================================================
 
 
+# Appended to a retired requirement's text in the planner, Phase 2 and repair prompts.
+_RETIRED_MARK = (" (changed since by a newer request or model change, which win: do not bring back "
+                 "what they removed)")
 # The recipe's session history: runs kept, request characters and files per run.
 _MAX_HISTORY_ENTRIES = 10
 _MAX_HISTORY_REQUEST_CHARS = 300
@@ -7620,6 +7637,10 @@ def _bounded_history_entry(entry: dict) -> dict:
     if isinstance(files, list):
         bounded["files_touched"] = [f[:_MAX_HISTORY_REQUEST_CHARS] for f in files
                                     if isinstance(f, str)][:_MAX_HISTORY_FILES]
+    removed = entry.get("model_removed")
+    if isinstance(removed, list):
+        bounded["model_removed"] = [name[:_MAX_HISTORY_REQUEST_CHARS] for name in removed
+                                    if isinstance(name, str)][:_MAX_HISTORY_FILES]
     return {key: bounded[key] for key in entry if key in bounded}
 
 

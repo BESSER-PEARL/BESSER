@@ -891,6 +891,9 @@ def test_a_requirement_an_earlier_message_retired_is_planned_not_delivered(tmp_p
     work, delivered = _planner_ids(orch)
 
     assert work == [2, 3, 4, 5] and delivered == [1]
+    # Its old form is no work: the planner is told the newer request won.
+    planned = orch._planner_instructions(orch._instructions)
+    assert re.search(r"^R2\. .*do not bring back what they removed\)$", planned, re.M)
 
 
 def _with_recipe_key(root, key, value):
@@ -1224,3 +1227,62 @@ def test_what_the_request_removed_or_renamed_is_retired_not_reported_as_not_met(
     assert [item.id for item in report.shippedUnenforced] == ["R5"]
     assert report.advisory == []
     assert [item.id for item in report.notVerified if item.kind == "api_workflow"] == ["old-flow"]
+
+
+# ------------------------------------------- what the model change removed or renamed
+
+MODEL_EDIT = "Update the generated app with these model changes."
+# Recorded shape: the requirement names a field the model change removed from the abstract parent class.
+WITH_FAX = [PREVIOUS[0], {**PREVIOUS[1], "text": "Customers can be listed with their name and fax number"},
+            PREVIOUS[2], {"id": 4, "text": "Suppliers have a fax number", "kind": "action", "status": "implemented",
+                          "evidence": [{"path": "backend/routers/customers.py", "line": "def list_customers():"}],
+                          "note": ""}]
+
+
+def _fax_removed():
+    from besser.spec_driven_agent.planning.model_change import compare_models
+
+    def model(fax):
+        return {"classes": {
+            "Party": {"abstract": True, "parents": [], "attributes": {
+                "name": {"type": "str"}, **({"fax": {"type": "str"}} if fax else {})}},
+            "Customer": {"abstract": False, "parents": ["Party"], "attributes": {}},
+            "Supplier": {"abstract": False, "parents": [], "attributes": {"fax": {"type": "str"}}}}}
+    return compare_models(model(True), model(False))
+
+
+@pytest.mark.parametrize("source", ["extracted", "editor"])
+def test_a_requirement_naming_what_the_model_change_removed_is_retired_not_a_regression(
+        tmp_path, monkeypatch, source):
+    """A model edit removed an inherited attribute; the requirement naming it, judged partial, was a
+    blocker that the next run 'completed' by adding the attribute back to the code."""
+    _seed(tmp_path, previous=WITH_FAX)
+    instructions = _instructions(MODEL_EDIT)
+    stated = ([{"id": f"call-1:R{item['id']}", "text": item["text"], "kind": item["kind"]} for item in WITH_FAX]
+              if source == "editor" else None)
+    client = _Client({"requirements": [], "replaces": [], "continues_earlier_work": False})
+    orch = _orchestrator(tmp_path, client, instructions=instructions, stated_requirements=stated,
+                         followup_states_nothing_new=source == "editor")
+    orch._model_change = _fax_removed()
+    # The run removed the field from the code its requirements cite.
+    _write(tmp_path, "backend/routers/customers.py", CUSTOMERS_PY.replace("return []", "return [None]"))
+    monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, digest, client, **kwargs: [
+        {**item, "note": "", "evidence": "", "status": "partial",
+         "counterexample": {"operation": "POST /customer/", "outcome": "fax is not part of the schema",
+                            "expected": "stores the fax number"}}
+        for item in requirements])
+
+    issues = orch._collect_requirement_issues()
+
+    [r2] = _about(issues, 2)
+    assert r2.startswith("requirement changed by your newest message: R2")
+    assert _classify_issue(r2).severity == "warning"
+    assert orch._replaced_ids == {2}
+    [r4] = _about(issues, 4)  # Suppliers' own fax is not the one removed
+    assert _classify_issue(r4).severity == "blocker"
+    recorded = {item["id"]: item for item in ledger.with_life_cycle(
+        orch._requirement_verdicts, orch._previous_verdicts, THIS_RUN, orch._replaced_ids)}
+    assert recorded[2][ledger.RETIRED_IN_RUN] == THIS_RUN and ledger.RETIRED_IN_RUN not in recorded[4]
+    planned = orch._planner_instructions(instructions)
+    assert re.search(r"^R2\. .*do not bring back what they removed\)$", planned, re.M)
+    assert re.search(r"^R4\. Suppliers have a fax number$", planned, re.M)

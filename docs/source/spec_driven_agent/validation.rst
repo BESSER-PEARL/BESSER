@@ -1264,6 +1264,11 @@ unmet, they are a warning, ``requirement changed by your newest message:``, neve
 a regression and never work for the fix loop; when it was implemented as the
 previous run ended, the warning says so, which tells a deliberate change from a
 break. A changed or restated requirement comes back as a new requirement of its own.
+A previous requirement whose text names what the run's model change removed or
+renamed is treated the same way (see :ref:`spec-driven-modify-mode`). The planner,
+Phase 2 and the fix attempts see such a requirement, in this run and every later
+one, marked as changed by a newer request or model change, so its old form is no
+work.
 It also says whether the messages only ask to retry, continue or finish earlier
 work. When that extraction fails, the whole request is extracted instead and
 judged as in a run without a previous ledger. When the editor sends its own

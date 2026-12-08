@@ -34,6 +34,7 @@ from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
     UNRELATED,
     compare_with_base,
+    gone_elements,
     model_change_from_dict,
 )
 from besser.spec_driven_agent.planning.model_rules import (
@@ -798,7 +799,8 @@ class ModifyRunMixin:
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
-        of its path, an attribute by a key of its body on its class's path, or a file the run removed, cited by a
+        of its path; an attribute or association end by a body key or expected field, and a literal by a
+        value, on the path of a class that holds it (``gone_elements``); or a file the run removed, cited by a
         requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
         path."""
         failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
@@ -810,14 +812,18 @@ class ModifyRunMixin:
         request = requests[first]
         segments = {part.lower() for part in str(request.get("path") or "").split("?", 1)[0].split("/")
                     if part and "{" not in part}
-        keys = {key.lower() for key in request.get("json") or {}} if isinstance(request.get("json"), dict) else set()
+        body = request.get("json") if isinstance(request.get("json"), dict) else {}
+        expected = request.get("expected_fields") if isinstance(request.get("expected_fields"), dict) else {}
+        # A field is a body key or a part of an expected field's path; ``x_id`` / ``x_ids`` also name the end ``x``.
+        parts = {part.lower() for key in [*body, *expected] for part in str(key).split(".")}
+        fields = parts | {re.sub(r"_ids?$", "", part) for part in parts}
+        values = {value.lower() for value in [*body.values(), *expected.values()] if isinstance(value, str)}
         change = getattr(self, "_model_change", None)
-        gone = [*change.removed, *(old for old, _ in change.renamed)] if change is not None else []
-        for name in gone:
-            owner, _, attribute = name.partition(".")
-            # An attribute counts only on its own class's path: another class may have one of that name.
-            if owner.lower() in segments and (not attribute or attribute.lower() in keys):
-                return name
+        for element in gone_elements(change) if change is not None else ():
+            # A member counts only on the path of a class that holds it: another class may have one of that name.
+            named = {"class": segments, "field": fields, "literal": values}[element.kind]
+            if segments & {holder.lower() for holder in element.holders} and element.member.lower() in named:
+                return element.label
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
         cited |= {path for task in self.executor.task_snapshot() if task["done"] and not task.get("dropped")
@@ -827,6 +833,23 @@ class ModifyRunMixin:
             if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):
                 return rel
         return None
+
+    def _superseded_by_model_change(self) -> set[int]:
+        """The previous requirements whose text names what this run's model change removed or renamed
+        (``GoneElement.named_in``): changed by the request, like those a new message replaces, so an
+        unmet one is no regression and no work, and later runs know it was retired."""
+        change = getattr(self, "_model_change", None)
+        elements = gone_elements(change) if change is not None else []
+        superseded = {}
+        for item in self._previous_verdicts or []:
+            if item["id"] in self._previous_ids:
+                names = [element.label for element in elements if element.named_in(item["text"])]
+                if names:
+                    superseded[item["id"]] = names
+        for rid, names in sorted(superseded.items()):
+            logger.info("Requirements ledger: R%d names %s, which the model change removed or renamed",
+                        rid, ", ".join(names))
+        return set(superseded)
 
     def _api_workflows_to_keep(self) -> list[dict]:
         """This run's retained workflows, then the previous version's it carried."""
@@ -1063,6 +1086,7 @@ class ModifyRunMixin:
             lines.append(f"({len(history) - MAX_RUNS} earlier runs are not shown.)")
             history = history[-MAX_RUNS:]
         requests = recorded_requests(history, recipe)
+        any_removed = False
         for i, (entry, request) in enumerate(zip(history, requests), 1):
             request = request or NO_REQUEST
             # The recipe can come from any repository: nothing of it reaches the prompt as it is.
@@ -1074,9 +1098,16 @@ class ModifyRunMixin:
                 shown = ", ".join(files[:8])
                 more = f" (+{len(files) - 8} more)" if len(files) > 8 else ""
                 file_note = f" — touched: {shown}{more}"
+            removed = entry.get("model_removed")
+            removed = [one_line(name) for name in removed if isinstance(name, str)] if isinstance(removed, list) else []
+            if removed:
+                any_removed = True
+                file_note += f" — removed or renamed in the model: {', '.join(removed[:8])}"
             lines.append(f"  {i}. [{mode}] \"{request}\"{file_note}")
         lines.append(
             "Those changes are in the code: keep them working unless the new request says otherwise."
+            + (" What a run removed or renamed in the model is gone on purpose: do not bring it back."
+               if any_removed else "")
         )
         notes = next_run_notes(recipe)
         if notes:

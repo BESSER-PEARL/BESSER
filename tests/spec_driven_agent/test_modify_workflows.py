@@ -477,6 +477,89 @@ def test_a_workflow_of_another_class_with_a_field_of_the_same_name_stays_a_regre
     assert orch._retired_api_scenarios == []
 
 
+def _summary(contact_fax=True, statuses=("CANCELLED", "DONE", "OPEN"), visit_customer=True, visit_ref=True):
+    """A recorded ``user_model``: Customer and Agent inherit Contact's fields; Supplier has its own fax."""
+    def cls(attributes, parents=(), abstract=False):
+        return {"abstract": abstract, "parents": list(parents),
+                "attributes": {name: {"type": kind, "optional": False} for name, kind in attributes.items()}}
+
+    contact = {"name": "str", **({"fax": "str"} if contact_fax else {})}
+    ends = ["Customer.visits[0..*] - Visit.customer[1..1]"] if visit_customer else []
+    return {"classes": {"Contact": cls(contact, abstract=True), "Customer": cls({"birthDate": "date"}, ["Contact"]),
+                        "Agent": cls({"desk": "str"}, ["Contact"]), "Supplier": cls({"fax": "str"}),
+                        "Visit": cls({"status": "VisitStatus", "note": "str",
+                                      **({"external_id": "str"} if visit_ref else {})})},
+            "enumerations": {"VisitStatus": {"literals": list(statuses)}},
+            "associations": {f"assoc_{i}": {"ends": e} for i, e in enumerate(ends)}}
+
+
+def _changed(**new):
+    from besser.spec_driven_agent.planning.model_change import compare_models
+    return compare_models(_summary(), _summary(**new))
+
+
+# A recorded replay: the subclass route still answers, without the field the parent class lost.
+_CUSTOMER_FAX = [
+    {"method": "POST", "path": "/customer/", "json": {"name": "Ann", "birthDate": "1990-04-15", "fax": "+1 555"},
+     "expected_status": 200, "expected_fields": {"customer.name": "Ann", "customer.fax": "+1 555"}},
+    {"method": "GET", "path": "/customer/{{0.customer.id}}/", "expected_fields": {"customer.fax": "+1 555"}}]
+_FAX_MISSING = {"status": "failed", "boot": "ok", "responses": [], "assertion_failures": [
+    {"index": 0, "message": "JSON path 'customer.fax' was not present; the top-level keys are 'customer'"},
+    {"index": 1, "message": "JSON path 'customer.fax' was not present; the top-level keys are 'customer'"}]}
+
+
+def _replay_one(tmp_path, monkeypatch, change, requests, report):
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    orch._model_change = change
+    orch._seed_workflows = [{"scenario_id": "flow", "scenario": {"requests": requests, "backend": None},
+                             "status": "passed"}]
+    _replayed(monkeypatch, report)
+    orch._modify_end_checks()
+    return orch
+
+
+@pytest.mark.parametrize("requests", [_CUSTOMER_FAX, _CUSTOMER_FAX[1:]], ids=["body-and-fields", "fields-only"])
+def test_a_workflow_about_an_attribute_removed_from_a_parent_class_is_retired_on_a_subclass_route(
+        tmp_path, monkeypatch, requests):
+    """A model change removed an attribute of an abstract parent class: the subclass's workflow failed on
+    that field and was reported as a regression to restore, so the next run put the attribute back."""
+    orch = _replay_one(tmp_path, monkeypatch, _changed(contact_fax=False), requests, _FAX_MISSING)
+
+    assert orch._validation_issues == [] and orch._seed_regressions == []
+    [retired] = orch._retired_api_scenarios
+    assert retired["retired_by"] == "request" and "Contact.fax" in retired["reason"]
+
+
+@pytest.mark.parametrize("change, request_", [
+    ({"statuses": ("DONE", "OPEN")},
+     {"method": "POST", "path": "/visit/", "json": {"note": "n", "status": "CANCELLED"}, "expected_status": 200}),
+    ({"visit_customer": False},
+     {"method": "POST", "path": "/visit/", "json": {"note": "n", "status": "OPEN", "customer": 1},
+      "expected_fields": {"visit.customer_id": 1}}),
+    ({"visit_ref": False},
+     {"method": "POST", "path": "/visit/", "json": {"note": "n", "status": "OPEN", "external_id": "x-1"}}),
+], ids=["literal-removed", "association-end-removed", "attribute-named-like-a-key"])
+def test_a_workflow_about_a_removed_literal_or_association_end_is_retired(tmp_path, monkeypatch, change, request_):
+    report = {"status": "failed", "boot": "ok", "responses": [],
+              "assertion_failures": [{"index": 0, "message": "expected HTTP 2xx, got 422"}]}
+
+    orch = _replay_one(tmp_path, monkeypatch, _changed(**change), [request_], report)
+
+    assert orch._validation_issues == [] and orch._retired_api_scenarios[0]["retired_by"] == "request"
+
+
+def test_a_workflow_of_a_class_that_does_not_inherit_the_removed_attribute_stays_a_regression(
+        tmp_path, monkeypatch):
+    """Supplier has a fax of its own: losing it on the supplier route is not what the change asked for."""
+    requests = [{**request, "path": request["path"].replace("customer", "supplier")} for request in _CUSTOMER_FAX]
+
+    orch = _replay_one(tmp_path, monkeypatch, _changed(contact_fax=False), requests, _FAX_MISSING)
+
+    [issue] = orch._validation_issues
+    assert issue.message.startswith("regression: api scenario flow") and orch._retired_api_scenarios == []
+
+
 def test_a_workflow_on_the_route_of_a_file_this_runs_checklist_removed_is_retired(tmp_path, monkeypatch):
     """The request removed a class without a model change: its checklist deleted the class's router,
     and the workflows that first fail on that route were reported as regressions."""

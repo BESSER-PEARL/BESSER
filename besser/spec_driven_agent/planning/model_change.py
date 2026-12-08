@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 from besser.utilities.workspace_fs import read_plain_text
@@ -283,6 +284,91 @@ class ModelChange:
             "renamed": [{"from": old, "to": new} for old, new in self.renamed],
             "changes": list(self.changes),
         }
+
+
+@dataclass(frozen=True)
+class GoneElement:
+    """A class, attribute, association end or enumeration literal a model change removed or renamed."""
+    label: str                # "Class", "Class.attribute", "Class.end", "Enumeration.LITERAL"
+    member: str               # its own name
+    kind: str                 # "class", "field" (an attribute or an association end) or "literal"
+    holders: tuple[str, ...]  # the classes whose records carry it, subclasses included; a literal's enumeration too
+
+    def named_in(self, text: str) -> bool:
+        """Whether ``text`` names this element and one of its holders, as whole words (a plural too)."""
+        tokens = _WORD_RE.findall(text.lower())
+        return _names(tokens, self.member) and any(_names(tokens, holder) for holder in self.holders)
+
+
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_NAME_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+def _names(tokens: list[str], name: str) -> bool:
+    """Whether the words of ``name`` (``birthDate``: birth date) follow each other in ``tokens``,
+    or the name is one token; the last word may be plural."""
+    words = [word.lower() for word in _NAME_WORD_RE.findall(name)] or [name.lower()]
+
+    def same(token: str, word: str) -> bool:
+        return token in (word, word + "s", word + "es") or (word.endswith("y") and token == word[:-1] + "ies")
+
+    joined = "".join(words)
+    return any(same(token, joined) for token in tokens) or any(
+        tokens[i:i + len(words) - 1] == words[:-1] and same(tokens[i + len(words) - 1], words[-1])
+        for i in range(len(tokens) - len(words) + 1))
+
+
+def _ends(summary: dict, rename: dict | None = None) -> set[str]:
+    """The association ends of a ``model_summary`` as ``Owner.end``, owners renamed by ``rename``."""
+    ends = set()
+    for entry in (summary.get("associations") or {}).values():
+        for end in (str(entry.get("ends") or "").split(" - ") if isinstance(entry, dict) else ()):
+            owner, _, name = end.partition("[")[0].partition(".")
+            if owner and name:
+                ends.add(f"{(rename or {}).get(owner, owner)}.{name}")
+    return ends
+
+
+def gone_elements(change: ModelChange) -> list[GoneElement]:
+    """What ``change`` removed or renamed. An attribute or end is held by its class and every subclass
+    (in either model); a literal by its enumeration and the classes with an attribute of that type."""
+    old_c, new_c = change.base.get("classes") or {}, change.new.get("classes") or {}
+    children: dict[str, set[str]] = {}
+    for classes in (old_c, new_c):
+        for name, entry in classes.items():
+            for parent in (entry.get("parents") or ()) if isinstance(entry, dict) else ():
+                children.setdefault(parent, set()).add(name)
+
+    def holders(name: str) -> tuple[str, ...]:
+        found, todo = {name}, [name]
+        while todo:
+            for child in children.get(todo.pop(), ()):
+                if child not in found:
+                    found.add(child)
+                    todo.append(child)
+        return tuple(sorted(found))
+
+    gone = [*change.removed, *(old for old, _ in change.renamed)]
+    elements = [GoneElement(name, name, "class", (name,)) if "." not in name
+                else GoneElement(name, name.partition(".")[2], "field", holders(name.partition(".")[0]))
+                for name in gone]
+    if change.base:
+        rename = dict(change.class_renames)
+        removed_classes = {name for name in gone if "." not in name}
+        for end in sorted(_ends(change.base, rename) - _ends(change.new)):
+            owner, _, name = end.partition(".")
+            if owner not in removed_classes and end not in gone:
+                elements.append(GoneElement(end, name, "field", holders(owner)))
+        old_e, new_e = change.base.get("enumerations") or {}, change.new.get("enumerations") or {}
+        new_name = dict(pair_elements(old_e, new_e))
+        for enum, entry in old_e.items():
+            kept = set((new_e.get(new_name.get(enum), {})).get("literals") or ())
+            typed = {holder for owner, cls in old_c.items() if isinstance(cls, dict)
+                     for attribute in (cls.get("attributes") or {}).values()
+                     if isinstance(attribute, dict) and attribute.get("type") == enum for holder in holders(owner)}
+            elements += [GoneElement(f"{enum}.{literal}", literal, "literal", tuple(sorted({enum, *typed})))
+                         for literal in sorted(set(entry.get("literals") or ()) - kept)]
+    return elements
 
 
 def model_change_from_dict(data) -> ModelChange | None:

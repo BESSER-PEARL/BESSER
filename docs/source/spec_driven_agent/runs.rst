@@ -484,6 +484,19 @@ OCL constraints are not compared. Elements are matched as described in
 only names its classes, and those include classes the agent added itself, so
 it gets no change list (logged as a warning).
 
+What the change removed or renamed (a class, an attribute, an association end, an
+enumeration literal) is also taken off the checks of earlier runs, so no check asks
+the agent to bring it back. A previous requirement whose text names such an element,
+with a class that holds it (the attribute's class or a subclass, the literal's
+enumeration or a class with an attribute of that type), is retired by the request,
+as one a new message replaces (see
+:ref:`requirements of a modify run <spec-driven-modify-requirements>`): for example
+``Party.fax removed`` retires "customers are listed with their name and fax number"
+when ``Customer`` inherits from ``Party``. A previous API workflow about it is
+retired too (see :ref:`spec-driven-recipe-size`). The run's entry in the recipe's
+history keeps the removed and renamed elements as ``model_removed``, and the next
+runs' inventories list them with the instruction not to bring them back.
+
 Bringing generated files up to a changed model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1070,8 +1083,10 @@ create the startup check could not try on that route, as a workflow of the run d
 One whose first failing request is about what this run's request removed or
 renamed is instead retired by the request (``api_scenarios_retired`` with
 ``retired_by: request``) and left out of the report: a class the model change
-removed or renamed named in its path, an attribute of it in its body on a path
-naming its class, or a file
+removed or renamed named in its path; an attribute or association end it removed
+or renamed in its body, or in an expected field (``x_id`` names the end ``x``), and
+a literal it removed as a value, on a path naming a class that holds it (its class
+or a subclass, for a literal a class with an attribute of its enumeration); or a file
 the run removed that a requirement the request replaces cited, or that a checklist
 item of this run deleted with ``delete_file`` and then closed, named in its path
 (an item that only names the file does not retire it).

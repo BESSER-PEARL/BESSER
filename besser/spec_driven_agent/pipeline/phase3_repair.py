@@ -1813,7 +1813,7 @@ class Phase3RepairMixin:
         if requirements:
             parts.extend([
                 "## Requirements to verify (including conversion recovery)",
-                _requirements_ledger.render_requirements(requirements),
+                _requirements_ledger.render_requirements(self._marked_retired(requirements)),
             ])
         return "\n".join(parts).rstrip("\n")
 

@@ -86,6 +86,7 @@ type V4UMLModel = {
   edges: BesserEdge[];
   interactive?: { elements: Record<string, boolean>; relationships: Record<string, boolean> };
   assessments: { [id: string]: Assessment };
+  locked?: boolean;            // the whole diagram is read-only (editor state, see "Locks")
 };
 
 type BesserNode = {
@@ -97,6 +98,7 @@ type BesserNode = {
   measured: { width: number; height: number };
   data: Record<string, unknown>;
   parentId?: string;           // replaces v3 owner
+  locked?: boolean;            // cannot be moved, resized, edited or deleted
 };
 
 type BesserEdge = {
@@ -107,8 +109,27 @@ type BesserEdge = {
   sourceHandle: string;        // direction encoded as handle id
   targetHandle: string;
   data: { points: IPoint[]; [key: string]: unknown };
+  locked?: boolean;            // cannot be reconnected, edited or deleted
 };
 ```
+
+### Locks
+
+`locked: true` can appear on a node, on an edge and on the model itself
+(`packages/library/lib/typings.ts`, guards in `lib/utils/locks.ts`). It is
+**editor state, not B-UML**: an unlocked element has no `locked` key, the
+backend never reads it and no converter emits it, so a lock does not survive a
+B-UML round trip. The editor enforces it on every edit it applies:
+
+- a locked node keeps its position, size, parent, content and existence;
+- the content of a locked container keeps its geometry and existence;
+- a locked edge keeps its ends and content and cannot be removed;
+- a node that a kept node or a locked edge depends on (its container, an end
+  of a locked edge) cannot be removed;
+- a locked diagram (`model.locked`) accepts selection and measurement only.
+
+Loading a model bypasses the guards. The diagram lock is stored in its own Yjs
+map, so it syncs to collaborators and is an undoable step.
 
 Loading a project runs `ensureProjectMigrated` (`shared/types/project.ts`,
 called by `ProjectStorageRepository.ts`), whose `migrateProjectToV5` step lifts
@@ -838,13 +859,17 @@ The Python transition normalizer (`_normalise_agent_transitions` in
 same fallthrough order:
 
 1. If `transitionType === 'custom'` **or** legacy `condition === 'custom_transition'`
-   **or** `custom.event` non-empty/`custom.condition` non-empty: emit
-   `transitionType: 'custom'` with `custom` filled.
+   **or** `custom.event` non-empty and not `"None"`/`custom.condition` non-empty: emit
+   `transitionType: 'custom'` with `custom` filled. The conditions come from
+   `custom.condition`, else a top-level `conditions` or list-valued `condition`,
+   else `customConditions`, else the nested `conditionValue.conditions`.
 2. Else: emit `transitionType: 'predefined'` with `predefined` filled.
 3. Inside `predefined`, the type comes from
    `predefined.predefinedType ?? predefinedType ?? (legacy condition string) ?? 'when_intent_matched'`.
 4. `intentName` / `variable`/`operator`/`targetValue` / `fileType` extracted
-   per the per-type rules above.
+   per the per-type rules above. A missing `intentName` (`when_intent_matched`)
+   or `fileType` (`when_file_received`) falls back to a string
+   `predefined.conditionValue`, then a string top-level `conditionValue`.
 
 ### Mapping rules (AgentDiagram)
 
@@ -891,39 +916,23 @@ same fallthrough order:
 
 type UserModelNameData = {
   name: string;                  // user identifier (e.g. "Alice: Customer")
+  className?: string;            // the user-metamodel class, e.g. "User", "Disability"
   attributes: UserModelAttribute[];
   description?: string;
   fillColor?: string; strokeColor?: string; textColor?: string;
   icon?: string;
-  displayLabel?: string;         // header shown instead of the name (attribute palette chips)
-  personalization?: PersonalizationSpec;  // profile-level (root `User` box) or box-level rules
-  profilePersonalizationRules?: ProfilePersonalizationRule[];  // root `User` box only, see below
+  personalization?: object;      // box-level personalization rules
+  profilePersonalizationRules?: object[];  // User box: rules the editor captured for the whole profile
 };
 
 type UserModelAttribute = {
   id: string;
-  name: string;                  // "attr <op> value", e.g. "age > 65", or a bare name with `value`
+  name: string;                  // bare name, or legacy "name = value"
   attributeType?: string;
+  attributeOperator?: string;    // "==", "<", "<=", ">", ">="
+  value?: unknown;
   defaultValue?: unknown;
-  attributeOperator?: '<' | '<=' | '==' | '>=' | '>';
-  personalization?: PersonalizationSpec;  // rules that apply when this criterion matches
-};
-
-// Each part is an open object of the editor's choices (personalization-spec.ts).
-type PersonalizationSpec = {
-  presentation?: { language?: string; conversationalTone?: string; explanationStyle?: string;
-                   languageComplexity?: string; sentenceLength?: string; /* size, font, ... */ };
-  modality?: { inputModalities?: string[]; outputModalities?: string[]; /* voice ... */ };
-  content?: { adaptContentToUserProfile?: boolean };
-  gui?: { presentation?: object; content?: object; modality?: { readAloud?: boolean } };
-};
-
-type ProfilePersonalizationRule = {
-  source: 'profile' | 'box' | 'attribute';
-  elementId: string;             // the box node id or the row id
-  className: string;
-  attribute?: string;            // source 'attribute': the row's name
-  rules: PersonalizationSpec;
+  personalization?: object;      // attribute-level personalization rules
 };
 ```
 
@@ -947,23 +956,15 @@ type ProfilePersonalizationRule = {
   editor resolves classes from its own copy of the user metamodel), rows
   with `value` and `attributeOperator: '=='` (B-UML stores a slot value, not
   a comparison), `UserModelLink` edges, and no `referenceDiagramData`.
+- The canvas links `User` straight to classes that sit under a hidden
+  grouping class (`Accessibility`, `Competence`); the backend inserts the
+  grouping `UserModelName` node and `UserModelLink` edges before conversion
+  (`reinject_hidden_containers`). A `User` box's profile name is its `name`
+  row; its personalization rules are read from `profilePersonalizationRules`,
+  else from the boxes and rows reachable from it without crossing another `User`.
 - Comments linked to user objects are kept on the request's object model,
   never on the module-level user reference model, which is shared by every
   request.
-- A profile is a root `User` box (`data.className: "User"`) and the boxes
-  reachable from it over `UserModelLink` edges without passing another `User`
-  box; a canvas may hold several. The profile's name is the value of its
-  `name` row (`name = Frenchguy`); a profile without one is a validation
-  warning, and `missing_user_name_fields` in the `/validate-diagram` response
-  lists the `User` node ids that lack the row.
-- The editor draws `User -> Disability` / `User -> Skill` directly; the hidden
-  grouping classes `Accessibility` / `Competence` are inserted by the backend
-  (`reinject_hidden_containers`) before the object model is built.
-- Personalization rules: `data.personalization` on a box and
-  `personalization` on a row. The root `User` box may carry
-  `profilePersonalizationRules`, the list the editor captured before merging
-  same-class boxes; when present the backend reads it instead of walking the
-  boxes. The generated profile document gets them as `personalizationRules`.
 - The reference metamodel JSON (`usermetamodel_buml_short.json`) is bundled
   in the new lib at `services/userMetaModel/usermetamodel.json` — backend
   remains the OCL validation authority.
@@ -1299,8 +1300,8 @@ converters `json_to_buml/component_diagram_processor.py` and
   `stereotype`; an empty string when absent). The backend tokenises it
   (`services/converters/stereotype_tokens.py`): `skill` / `tool` / `llm` /
   `db` / `rag` pick the `Skill` / `Tool` / `LLM` / `Database` / `RAG` class,
-  an agent-category token (`none`, `solution`, `supervision`, `collaboration`, `consensus`;
-  one per node, and not together with a subtype token) makes an `AgenticComponent`, a locality token (`local`, `external`, `hybrid`) sets
+  an agent-category token (`solution`, `supervision`, `collaboration`, `consensus`)
+  makes an `AgenticComponent`, a locality token (`local`, `external`, `hybrid`) sets
   `locality`; every other token (including the editor defaults `component` /
   `subsystem`) is kept and re-emitted. The backend always emits
   `stereotype` on `component` / `componentSubsystem` (empty when none).
@@ -1325,28 +1326,25 @@ converters `json_to_buml/component_diagram_processor.py` and
 {
   name?: string;               // backend reads name, falls back to label; emits both
   label?: string;
-  stereotype?: string;         // v3 relationship `stereotype`, verbatim; e.g. "supervises" or "«use»"
+  stereotype?: string;         // v3 relationship `stereotype`, verbatim; e.g. "knows" or "«use»"
+  interfaceBinding?: {         // KNOWS / USES only: componentInterface node ids
+    required: string;
+    provided: string;
+  };
+  collaborationDirection?: "directed" | "reciprocal";  // COLLABORATES only
   isManuallyLayouted?: boolean;
   points: IPoint[];
-  // ComponentDependency only (v3: the same keys on the relationship); never null when present:
-  interfaceBinding?: { required: string; provided: string };  // kind knows / uses: componentInterface node ids
-  collaborationDirection?: 'directed' | 'reciprocal';         // kind collaborates; omitted = legacy reciprocal
 }
 ```
 
-The agentic profile changed in BESSER 8.11 (schema 1.3.0): the kinds are
-`knows`, `uses`, `supervises`, `submits`, `collaborates`, with role rules per
-kind and one collaboration per unordered pair of agents. Older diagrams are
-still read: a `{permission: ...}` suffix on a typed dependency is dropped with
-a warning; `has` from an agent to a skill reads as `knows` and `revises` from
-a solution to a supervision agent as `submits`; other retired kinds
-(`delegates`, `granted`, `implements`, ...) stay plain dependencies with the
-kind as their stereotype; two direction-less `collaborates` edges between the
-same agents in opposite directions load as one. A typed dependency with a
-missing end, an `interfaceBinding` that does not name two `componentInterface`
-nodes, an `interfaceBinding` / `collaborationDirection` on another kind, or a
-provided / required edge to a missing interface of a bound capability is a
-conversion error.
+`interfaceBinding` and `collaborationDirection` are the v3 relationship fields of
+the same name, moved into `data`. The importer reads the retired kinds of the
+profile before 8.11: `has` from an agent to a skill as `knows`, `revises` from a
+solution to a supervision agent as `submits` (other uses stay plain
+dependencies), drops a `{permission: ...}` suffix on a typed dependency, and
+reads two direction-less `collaborates` edges between the same agents in
+opposite directions as one. An agentic dependency with a missing endpoint, or a
+missing capability interface on its provider or requester, is a conversion error.
 
 ## DeploymentDiagram
 

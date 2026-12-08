@@ -521,7 +521,8 @@ def _screen_findings(screen: dict, sample_records: bool) -> tuple[list[str], lis
     unreachable = [f"{r.get('method')} {_shown_url(r.get('url'))}" for r in requests
                    if r.get("own") and r.get("unreachable")]
     if unreachable:
-        parts.append(f"the backend was not reachable for {_listed(unreachable)}")
+        # The check's own backend did not answer: says nothing about the screen.
+        coverage.append(f"the backend was not reachable for {_listed(unreachable)}")
     unanswered = [f"{r.get('method')} {r.get('url')}" for r in requests
                   if "error" in r and _is_local(r.get("url", "")) and not r.get("own")]
     if unanswered:

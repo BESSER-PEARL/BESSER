@@ -20,6 +20,7 @@ import os
 import posixpath
 import re
 import shlex
+import signal
 import stat
 import sys
 import threading
@@ -91,8 +92,13 @@ from besser.spec_driven_agent.agent.history_eviction import (
     EVICTED_EDIT_BODY,
     REJECTED_DRAFT_PLACEHOLDER,
 )
-from besser.spec_driven_agent.agent.runbook import backend_files, files_the_app_wrote
+from besser.spec_driven_agent.agent.runbook import (
+    ShellEdits,
+    backend_files,
+    files_the_app_wrote,
+)
 from besser.spec_driven_agent.agent.task_list import (  # noqa: F401
+    _ADD_TO_LISTED_NOTE,
     _TASK_LABEL_CHARS,
     _TASK_LIST_ACTION_ARGUMENTS,
     _TASK_LIST_ACTION_SCHEMA,
@@ -496,6 +502,24 @@ def _joins_commands_unconditionally(command: str) -> bool:
     return commands + bool(words) >= 2
 
 
+# `pkill -f` / `pgrep -f` (or --full): matched against full command lines, the shell's own included.
+_FULL_LINE_MATCH_RE = re.compile(r"\b(?:pkill|pgrep)\b[^;&|\n]*\s(?:-[a-zA-Z]*f|--full)\b")
+
+
+def _signal_note(command: str, signal_number: int) -> str:
+    """Why a command's shell exited on ``signal_number``, for the model."""
+    try:
+        name = signal.Signals(signal_number).name
+    except ValueError:
+        name = f"signal {signal_number}"
+    note = f"The shell running this command was ended by {name} before it finished."
+    if _FULL_LINE_MATCH_RE.search(command):
+        note += (" pkill -f matches full command lines, and this command's shell has the pattern in its own "
+                 "command line, so it stopped itself. Write the pattern so it does not match its own text "
+                 "('[s]erver.py' matches server.py).")
+    return note
+
+
 def ends_shell_session(method):
     """Close ``self.executor``'s shell session when a run entry point returns
     or raises: its servers must not outlive the run."""
@@ -633,6 +657,8 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin):
         # Files the running app wrote under the backend during a shell command
         # (runbook.files_the_app_wrote): {path: [size, mtime_ns]}, left out of the output.
         self.command_app_files: dict[str, list[int]] = {}
+        # Delivered files a shell command changed by hand (reported, never a blocker).
+        self.shell_edits = ShellEdits(workspace)
         # Called with each generator call's files and traced regions (the run
         # log's ``generator_output`` record); set by the orchestrator.
         self.on_generated: Callable[[dict], None] | None = None
@@ -2504,6 +2530,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin):
             remove_plain(path, root=self.workspace)
         except OSError as exc:
             return {"error": f"Failed to delete {args['path']}: {exc}"}
+        self._note_task_write(args["path"], deleted=True)
         result = {"status": "deleted", "path": args["path"]}
         still_imported = [finding for finding in self._import_findings() if finding not in unresolved_before]
         if still_imported:
@@ -2680,6 +2707,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin):
         logger.info("Running command: %s (in %s)", command, start_dir)
         records = {name: self._guarded_record(name) for name in _COMMAND_GUARDED_RECORDS}
         before = backend_files(self.workspace)
+        sources = self.shell_edits.before_command()
         try:
             # Fail closed: a command that cannot be confined is not run.
             # Falling back to an unconfined shell would silently restore both
@@ -2702,6 +2730,7 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin):
         extra: dict = {}
         self.command_app_files.update(
             files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
+        self.shell_edits.after_command(sources)
         restored, not_restored = self._restore_guarded_records(records)
         if restored:
             extra["run_records_restored"] = restored
@@ -2774,6 +2803,9 @@ class ToolExecutor(TaskListMixin, GeneratorToolsMixin):
                 "environment, so the command did not run. Treat its check as "
                 "failed, not as passing."
             )
+        # A negative exit code is the signal that ended the shell; it prints nothing of its own.
+        if result.returncode is not None and result.returncode < 0:
+            payload["note"] = _signal_note(command, -result.returncode)
         spilled = self._spill_command_output(command, raw_stdout, raw_stderr)
         if spilled:
             payload["full_output_path"] = spilled

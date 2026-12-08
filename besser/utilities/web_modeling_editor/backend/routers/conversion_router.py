@@ -556,8 +556,9 @@ async def get_single_json_model(buml_file: UploadFile = File(...), existing_mode
             for dtype in (
                 "ClassDiagram", "ObjectDiagram", "StateMachineDiagram",
                 "AgentDiagram", "GUINoCodeDiagram", "NNDiagram",
-                BPMN_PROJECT_DIAGRAM_KEY, "QuantumCircuitDiagram",
-                KG_DIAGRAM_TYPE, "ComponentDiagram", DEPLOYMENT_DIAGRAM_TYPE,
+                "QuantumCircuitDiagram", BPMN_PROJECT_DIAGRAM_KEY,
+                KG_DIAGRAM_TYPE, "ComponentDiagram",
+                DEPLOYMENT_DIAGRAM_TYPE,
             ):
                 if dtype not in priority:
                     priority.append(dtype)

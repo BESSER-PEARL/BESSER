@@ -156,7 +156,8 @@ class BackendGenerator(GeneratorInterface):
         sql_alchemy = SQLAlchemyGenerator(model=self.model, output_dir=backend_folder_path)
         sql_alchemy.generate()
 
-        pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations)
+        pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations,
+                                           rules_checked_at_commit=True)
         pydantic_model.generate()
 
         # The files of the generators this one is built from, by path in the output folder.

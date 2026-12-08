@@ -10,11 +10,11 @@ Covers:
   * Multiplicity is exercised in the Deployment tests.
 """
 
+import pathlib
+
 import pytest
 
 from besser.BUML.metamodel.uml_component import (
-    LLM,
-    RAG,
     AgentCategory,
     AgenticComponent,
     AgenticComponentModel,
@@ -27,7 +27,9 @@ from besser.BUML.metamodel.uml_component import (
     Interface,
     InterfaceProvided,
     InterfaceRequired,
+    LLM,
     Locality,
+    RAG,
     Skill,
     Subsystem,
     Tool,
@@ -38,6 +40,9 @@ from besser.utilities.buml_code_builder.component_model_builder import (
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.component_diagram_converter import (
     component_buml_to_json,
     component_object_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.project_converter import (
+    project_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.component_diagram_processor import (
     process_component_diagram,
@@ -50,6 +55,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.stereotype
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
+
 
 # ---------------------------------------------------------------------------
 # v4 fixture builders
@@ -99,24 +105,9 @@ def _edges_by_id(payload):
     return {e["id"]: e for e in payload["edges"]}
 
 
-def _semantic_edges(payload):
-    """What an edge means, without its routing: type, ends and the agentic ``data`` fields."""
-    return {
-        e["id"]: (e["type"], e["source"], e["target"], e["data"].get("stereotype") or None,
-                  e["data"].get("interfaceBinding"), e["data"].get("collaborationDirection"))
-        for e in payload["edges"]
-    }
-
-
-def _set_stereotype(payload, node_id, stereotype):
-    _nodes_by_id(payload)[node_id]["data"]["stereotype"] = stereotype
-
-
-def _add_dependency(payload, edge_id, edge_type, source, target, stereotype=None, **data):
-    edge = _edge(edge_id, edge_type, source, target, [], stereotype=stereotype)
-    edge["data"].update(data)
-    payload["edges"].append(edge)
-    return edge
+def _data_of(payload, item_id):
+    """The ``data`` of the node or edge ``item_id`` of a v4 payload."""
+    return {**_nodes_by_id(payload), **_edges_by_id(payload)}[item_id]["data"]
 
 
 # ---------------------------------------------------------------------------
@@ -368,7 +359,7 @@ class TestRoundTrip:
 
         wire = component_object_to_json(model)
         interfaces = {node["data"]["name"]: node["id"] for node in wire["nodes"]}
-        dependency, = (rel for rel in wire["edges"] if rel["type"] == "ComponentDependency")
+        dependency, = (edge for edge in wire["edges"] if edge["type"] == "ComponentDependency")
         assert dependency["data"]["stereotype"] == kind.value
         assert dependency["data"]["interfaceBinding"] == {
             "required": interfaces["Required"], "provided": interfaces["Provided"],
@@ -380,7 +371,7 @@ class TestRoundTrip:
         assert rebuilt_edge.source.agent_category is AgentCategory.NONE
         assert tuple(interface.name for interface in rebuilt_edge.interface_binding) == ("Required", "Provided")
         assert rebuilt.validate()["success"]
-        assert _semantic_edges(component_buml_to_json(component_model_to_code(rebuilt))) == _semantic_edges(wire)
+        assert component_buml_to_json(component_model_to_code(rebuilt)) == wire
 
     def test_second_same_named_interface_keeps_original_binding_through_export(self):
         agent = AgenticComponent("Consumer")
@@ -392,7 +383,7 @@ class TestRoundTrip:
         model.add_provided_interface(provider, new)
 
         wire = component_buml_to_json(component_model_to_code(model))
-        assert _edges_by_id(wire)["uses-service"]["data"]["interfaceBinding"] == {"required": "old", "provided": "old"}
+        assert _data_of(wire, "uses-service")["interfaceBinding"] == {"required": "old", "provided": "old"}
         rebuilt = process_component_diagram({"model": wire})
         assert rebuilt.validate()["success"]
         binding, = rebuilt.agentic_edges()
@@ -427,30 +418,30 @@ class TestRoundTrip:
             component_model_to_code(model)
 
     def test_dangling_typed_json_dependency_reports_its_id(self, agentic_component_diagram):
-        rel = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
-        rel["target"] = "missing-agent"
+        edge = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
+        edge["target"] = "missing-agent"
         with pytest.raises(ConversionError, match="rel-submits.*missing-agent"):
             process_component_diagram(agentic_component_diagram)
 
-        rel["data"]["stereotype"] = "import"
+        edge["data"]["stereotype"] = "import"
         assert not process_component_diagram(agentic_component_diagram).relationships
 
     def test_missing_provision_cannot_turn_a_dependency_into_shorthand(self, real_component_diagram):
         wire = real_component_diagram["model"]
-        _set_stereotype(wire, "c1", "solution")
-        _edges_by_id(wire)["r1"]["data"]["stereotype"] = "uses"
-        incomplete = _add_dependency(wire, "incomplete", "ComponentProvidedInterface", "c2", "missing")
+        _data_of(wire, "c1")["stereotype"] = "solution"
+        _data_of(wire, "r1")["stereotype"] = "uses"
+        incomplete = _edge("incomplete", "ComponentProvidedInterface", "c2", "missing", [])
+        wire["edges"].append(incomplete)
         with pytest.raises(ConversionError, match="incomplete.*missing"):
             process_component_diagram(real_component_diagram)
         incomplete["source"] = "s1"
         assert process_component_diagram(real_component_diagram).validate()["success"]
 
     def test_plain_dependency_preserves_free_form_stereotype(self, real_component_diagram):
-        rel = _edges_by_id(real_component_diagram["model"])["r1"]
-        rel["data"]["stereotype"] = "import {permission: public}"
+        data = _data_of(real_component_diagram["model"], "r1")
+        data["stereotype"] = "import {permission: public}"
         model = process_component_diagram(real_component_diagram)
-        out = _edges_by_id(component_object_to_json(model))["r1"]
-        assert out["data"]["stereotype"] == rel["data"]["stereotype"]
+        assert _data_of(component_object_to_json(model), "r1")["stereotype"] == data["stereotype"]
 
     def test_plain_dependency_exports_its_uses_stereotype(self):
         agent = AgenticComponent("Client", agent_category=AgentCategory.SOLUTION)
@@ -459,20 +450,19 @@ class TestRoundTrip:
         model = ComponentModel("m", components={agent, tool}, relationships={dependency})
 
         wire = component_object_to_json(model)
-        relationship, = wire["edges"]
-        assert relationship["data"]["stereotype"] == "«USES»"
+        edge, = wire["edges"]
+        assert edge["data"]["stereotype"] == "«USES»"
         rebuilt = process_component_diagram({"model": wire})
-        edge, = rebuilt.agentic_edges()
-        assert edge.kind is AgenticEdgeKind.USES
+        agentic, = rebuilt.agentic_edges()
+        assert agentic.kind is AgenticEdgeKind.USES
         assert rebuilt.validate()["success"]
 
     def test_skill_round_trips_with_an_extra_role_stereotype(self, skill_component_diagram):
-        _set_stereotype(skill_component_diagram["model"], "c-skill", "skill solution")
+        _data_of(skill_component_diagram["model"], "c-skill")["stereotype"] = "skill solution"
         model = process_component_diagram(skill_component_diagram)
         skill, = (component for component in model.components if isinstance(component, Skill))
         assert skill.stereotypes == ["solution"]
-        out = _nodes_by_id(component_object_to_json(model))
-        assert out["c-skill"]["data"]["stereotype"] == "skill solution"
+        assert _data_of(component_object_to_json(model), "c-skill")["stereotype"] == "skill solution"
 
     def test_json_rejects_conflicting_agent_roles(self, agentic_component_diagram):
         model = process_component_diagram(agentic_component_diagram)
@@ -480,7 +470,7 @@ class TestRoundTrip:
         agent.stereotypes.append("none")
         with pytest.raises(ConversionError, match="OrchestratorAgent.*agent role"):
             component_object_to_json(model)
-        _set_stereotype(agentic_component_diagram["model"], "elem-orchestrator-agent", "none solution")
+        _data_of(agentic_component_diagram["model"], "elem-orchestrator-agent")["stereotype"] = "none solution"
         with pytest.raises(ConversionError, match="elem-orchestrator-agent.*agent role"):
             process_component_diagram(agentic_component_diagram)
 
@@ -504,15 +494,13 @@ class TestRoundTrip:
             component_model_to_code(model)
 
     def test_json_rejects_an_ambiguous_agentic_edge_stereotype(self, agentic_component_diagram):
-        rel = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
-        rel["data"]["stereotype"] = "submits «SUPERVISES»,audited"
+        _data_of(agentic_component_diagram["model"], "rel-submits")["stereotype"] = "submits «SUPERVISES»,audited"
         with pytest.raises(ConversionError, match="rel-submits.*kind"):
             process_component_diagram(agentic_component_diagram)
 
     @pytest.mark.parametrize("kind", ["has", "delegates", "revises", "granted", "implements"])
     def test_retired_token_has_no_agentic_semantics(self, real_component_diagram, kind):
-        rel = _edges_by_id(real_component_diagram["model"])["r1"]
-        rel["data"]["stereotype"] = kind
+        _data_of(real_component_diagram["model"], "r1")["stereotype"] = kind
         model = process_component_diagram(real_component_diagram)
         dependency, = (edge for edge in model.relationships if edge.layout["id"] == "r1")
         assert type(dependency) is ComponentDependency
@@ -521,22 +509,24 @@ class TestRoundTrip:
     def test_legacy_has_and_revises_load_as_their_successor_kinds(self, agentic_component_diagram):
         # The released bug_fixing template linked agents to skills with «has» and coder to reviewer with «revises».
         wire = agentic_component_diagram["model"]
-        wire["nodes"].append(_node("elem-skill", "component", 700, 0, 160, 80, {"name": "Search", "stereotype": "skill"}))
-        _edges_by_id(wire)["rel-submits"]["data"]["stereotype"] = "revises"
-        _add_dependency(wire, "rel-has", "ComponentDependency", "elem-orchestrator-agent", "elem-skill", "«has»")
+        wire["nodes"].append(_node("elem-skill", "component", 700, 100, 160, 80,
+                                   {"name": "Search", "stereotype": "skill", "isComponentHeaderShown": True}))
+        _data_of(wire, "rel-submits")["stereotype"] = "revises"
+        wire["edges"].append(_edge("rel-has", "ComponentDependency", "elem-orchestrator-agent", "elem-skill",
+                                   [], stereotype="«has»"))
 
         model = process_component_diagram(agentic_component_diagram)
         kinds = {edge.layout["id"]: edge.kind for edge in model.agentic_edges()}
         assert kinds == {"rel-submits": AgenticEdgeKind.SUBMITS, "rel-has": AgenticEdgeKind.KNOWS}
         assert model.validate()["success"]
-        edges = _edges_by_id(component_object_to_json(model))
-        assert edges["rel-submits"]["data"]["stereotype"] == "submits"
-        assert edges["rel-has"]["data"]["stereotype"] == "knows"
+        out = component_object_to_json(model)
+        assert _data_of(out, "rel-submits")["stereotype"] == "submits"
+        assert _data_of(out, "rel-has")["stereotype"] == "knows"
 
     def test_legacy_revises_outside_its_successor_roles_stays_plain(self, agentic_component_diagram):
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-worker-agent", "solution")
-        _edges_by_id(wire)["rel-submits"]["data"]["stereotype"] = "revises"
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        _data_of(wire, "rel-submits")["stereotype"] = "revises"
 
         model = process_component_diagram(agentic_component_diagram)
         dependency, = model.relationships
@@ -553,9 +543,9 @@ class TestRoundTrip:
     ):
         # Stored diagrams from before the permission API still carry the suffix; the editor strips it.
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-orchestrator-agent", source_role)
-        _set_stereotype(wire, "elem-worker-agent", target_role)
-        _edges_by_id(wire)["rel-submits"]["data"]["stereotype"] = f"{stereotype} {{permission: repo:merge}}"
+        _data_of(wire, "elem-orchestrator-agent")["stereotype"] = source_role
+        _data_of(wire, "elem-worker-agent")["stereotype"] = target_role
+        _data_of(wire, "rel-submits")["stereotype"] = f"{stereotype} {{permission: repo:merge}}"
 
         model = process_component_diagram(agentic_component_diagram)
         edge, = model.agentic_edges()
@@ -567,37 +557,33 @@ class TestRoundTrip:
     @pytest.mark.parametrize("direction", ["directed", "reciprocal"])
     def test_explicit_collaboration_direction_round_trips_in_json(self, agentic_component_diagram, direction):
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-worker-agent", "solution")
-        _edges_by_id(wire)["rel-submits"]["data"].update(
-            stereotype="collaborates review", collaborationDirection=direction,
-        )
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        _data_of(wire, "rel-submits").update(stereotype="collaborates review", collaborationDirection=direction)
 
         model = process_component_diagram(agentic_component_diagram)
         assert model.validate()["success"]
-        assert _semantic_edges(component_object_to_json(model)) == _semantic_edges(wire)
+        assert _edges_by_id(component_object_to_json(model)) == _edges_by_id(wire)
 
     @pytest.mark.parametrize("direction", [None, "", "DIRECTED", "bidirectional", False, []])
     def test_invalid_collaboration_direction_is_rejected(self, agentic_component_diagram, direction):
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-worker-agent", "solution")
-        _edges_by_id(wire)["rel-submits"]["data"].update(
-            stereotype="collaborates", collaborationDirection=direction,
-        )
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        _data_of(wire, "rel-submits").update(stereotype="collaborates", collaborationDirection=direction)
 
         with pytest.raises(ConversionError, match="rel-submits.*collaborationDirection"):
             process_component_diagram(agentic_component_diagram)
 
-    @pytest.mark.parametrize(("relationship_type", "stereotype"), [
+    @pytest.mark.parametrize(("edge_type", "stereotype"), [
         ("ComponentDependency", "submits"),
         ("ComponentDependency", "«use»"),
         ("ComponentProvidedInterface", "collaborates"),
     ])
     def test_collaboration_direction_is_rejected_on_other_relationships(
-        self, agentic_component_diagram, relationship_type, stereotype,
+        self, agentic_component_diagram, edge_type, stereotype,
     ):
-        rel = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
-        rel["type"] = relationship_type
-        rel["data"].update(stereotype=stereotype, collaborationDirection="directed")
+        edge = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
+        edge["type"] = edge_type
+        edge["data"].update(stereotype=stereotype, collaborationDirection="directed")
 
         with pytest.raises(ConversionError, match="rel-submits.*collaborationDirection.*COLLABORATES"):
             process_component_diagram(agentic_component_diagram)
@@ -605,10 +591,11 @@ class TestRoundTrip:
     def test_legacy_reverse_collaboration_pair_loads_as_one_collaboration(self, agentic_component_diagram):
         # The pre-direction editor derived a two-way BPMN hand-off as two direction-less edges.
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-worker-agent", "solution")
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
         edge = _edges_by_id(wire)["rel-submits"]
         edge["data"]["stereotype"] = "collaborates"
-        wire["edges"].append({**edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"]})
+        wire["edges"].append({**edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
+                              "data": dict(edge["data"])})
 
         model = process_component_diagram(agentic_component_diagram)
         collaboration, = model.agentic_edges()
@@ -619,10 +606,11 @@ class TestRoundTrip:
 
     def test_directed_reverse_collaboration_pair_is_still_a_duplicate(self, agentic_component_diagram):
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-worker-agent", "solution")
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
         edge = _edges_by_id(wire)["rel-submits"]
         edge["data"].update(stereotype="collaborates", collaborationDirection="directed")
-        wire["edges"].append({**edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"]})
+        wire["edges"].append({**edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
+                              "data": dict(edge["data"])})
 
         model = process_component_diagram(agentic_component_diagram)
         assert len(model.agentic_edges()) == 2
@@ -635,10 +623,8 @@ class TestRoundTrip:
     ])
     def test_invalid_binding_reference_is_reported(self, real_component_diagram, binding):
         wire = real_component_diagram["model"]
-        _set_stereotype(wire, "c1", "solution")
-        r1 = _edges_by_id(wire)["r1"]
-        r1["data"]["stereotype"] = "uses"
-        r1["data"]["interfaceBinding"] = binding
+        _data_of(wire, "c1")["stereotype"] = "solution"
+        _data_of(wire, "r1").update(stereotype="uses", interfaceBinding=binding)
         with pytest.raises(ConversionError, match="r1.*interfaceBinding"):
             process_component_diagram(real_component_diagram)
 
@@ -652,15 +638,14 @@ class TestRoundTrip:
     ])
     def test_dependency_stereotype_round_trips(self, agentic_component_diagram, stereotype, source_role, target_stereotype):
         wire = agentic_component_diagram["model"]
-        _set_stereotype(wire, "elem-orchestrator-agent", source_role)
-        _set_stereotype(wire, "elem-worker-agent", target_stereotype)
-        _edges_by_id(wire)["rel-submits"]["data"]["stereotype"] = stereotype
+        _data_of(wire, "elem-orchestrator-agent")["stereotype"] = source_role
+        _data_of(wire, "elem-worker-agent")["stereotype"] = target_stereotype
+        _data_of(wire, "rel-submits")["stereotype"] = stereotype
         model = process_component_diagram(agentic_component_diagram)
         edge, = model.agentic_edges()
         assert edge.kind is AgenticEdgeKind(stereotype)
         assert model.validate()["success"]
-        assert _semantic_edges(component_object_to_json(model)) == _semantic_edges(wire)
-
+        assert _edges_by_id(component_object_to_json(model)) == _edges_by_id(wire)
     def test_real_diagram_ids_survive(self, real_component_diagram):
         model = process_component_diagram(real_component_diagram)
         out = component_object_to_json(model)
@@ -791,6 +776,44 @@ class TestStereotypeHelpers:
 # component_buml_to_json exec wrapper
 # ---------------------------------------------------------------------------
 
+# B-UML written by the 8.10 exporter with the retired profile: «has», «revises»,
+# «delegates», «implements», a permission and a two-way collaboration.
+DATA = pathlib.Path(__file__).parent / "data"
+LEGACY_COMPONENT_FILE = (DATA / "legacy_component_profile.py").read_text(encoding="utf-8")
+LEGACY_PROJECT_FILE = (DATA / "legacy_component_project.py").read_text(encoding="utf-8")
+LEGACY_READ_AS = {
+    "has": "knows", "revises": "submits", "revises-peer": "revises", "delegates": "delegates",
+    "implements": "implements", "collab": "collaborates", "uses": "uses", "supervises": "supervises",
+}
+
+
+def _legacy_component_wire() -> dict:
+    """The JSON diagram the legacy fixtures were exported from."""
+    def component(name, stereotype):
+        return _node(name.lower(), "component", 0, 0, 100, 80,
+                     {"name": name, "stereotype": stereotype, "isComponentHeaderShown": True})
+
+    def dependency(edge_id, source, target, stereotype):
+        return _edge(edge_id, "ComponentDependency", source, target, [], stereotype=stereotype)
+
+    nodes = [component("Coder", "solution"), component("Tester", "solution"), component("Lead", "supervision"),
+             component("Search", "skill"), component("Git", "tool")]
+    edges = [
+        dependency("has", "coder", "search", "has"), dependency("revises", "coder", "lead", "revises"),
+        dependency("revises-peer", "coder", "tester", "revises"), dependency("delegates", "lead", "coder", "delegates"),
+        dependency("implements", "git", "search", "implements"),
+        dependency("collab", "coder", "tester", "collaborates"),
+        dependency("collab-back", "tester", "coder", "collaborates"),
+        dependency("uses", "coder", "git", "uses {permission: repo:write}"),
+        dependency("supervises", "lead", "coder", "supervises"),
+    ]
+    return _diagram("Legacy", nodes, edges)
+
+
+def _stereotypes_by_id(diagram: dict) -> dict:
+    return {edge["id"]: edge["data"].get("stereotype") for edge in diagram["edges"]}
+
+
 class TestComponentBumlToJson:
     def test_round_trips_via_builder(self, real_component_diagram):
         """Full pipeline: JSON -> ComponentModel -> .py source -> JSON."""
@@ -806,6 +829,87 @@ class TestComponentBumlToJson:
     def test_exec_failure_raises_conversion_error(self):
         with pytest.raises(ConversionError):
             component_buml_to_json("raise NameError('boom')")
+
+    def test_removed_kind_in_python_is_read_like_the_json_importer(self):
+        # HAS becomes KNOWS only towards a Skill; elsewhere it stays a plain «has» dependency.
+        source = (
+            "coder = AgenticComponent(name='Coder', agent_category=AgentCategory.SOLUTION)\n"
+            "search = Skill(name='Search')\n"
+            "git = Tool(name='Git')\n"
+            "component_model = AgenticComponentModel(name='M')\n"
+            "component_model.add_component(coder)\n"
+            "component_model.add_component(search)\n"
+            "component_model.add_component(git)\n"
+            "component_model.add_relationship(AgenticEdge("
+            "source=coder, target=search, kind=AgenticEdgeKind.HAS, name='to_skill'))\n"
+            "component_model.add_relationship(AgenticEdge("
+            "source=coder, target=git, kind=AgenticEdgeKind.HAS, name='to_tool'))\n"
+        )
+        warnings = []
+        edges = component_buml_to_json(source, warnings)["edges"]
+        assert {e["data"]["name"]: e["data"]["stereotype"] for e in edges} == {"to_skill": "knows", "to_tool": "has"}
+        assert len(warnings) == 2
+
+    def test_legacy_file_reads_like_the_json_importer(self):
+        # Every construct the 8.10 exporter writes for the retired profile, read by both importers.
+        warnings = []
+        result = component_buml_to_json(LEGACY_COMPONENT_FILE, warnings)
+        assert _stereotypes_by_id(result) == LEGACY_READ_AS
+        json_result = component_object_to_json(process_component_diagram(_legacy_component_wire()))
+        assert _stereotypes_by_id(json_result) == LEGACY_READ_AS
+        assert "permission" not in str(result).lower()
+        assert len(warnings) == 8
+        assert all(w.endswith("(saved with an older Component profile)") for w in warnings)
+        assert any("HAS of 'Coder' -> 'Search' as KNOWS" in w for w in warnings)
+        assert any("REVISES of 'Coder' -> 'Tester' as a plain dependency" in w for w in warnings)
+        assert any("collaborations between 'Coder' and 'Tester'" in w for w in warnings)
+
+    def test_legacy_granted_permission_and_model_permissions_are_dropped(self):
+        source = (
+            "lead = AgenticComponent(name='Lead', agent_category=AgentCategory.SUPERVISION)\n"
+            "merge = Permission(name='merge', scope='repo:merge')\n"
+            "component_model = AgenticComponentModel(name='M', permissions=[merge])\n"
+            "component_model.add_component(lead)\n"
+            "component_model.add_permission(merge)\n"
+            "grant = AgenticEdge(source=lead, target=merge, kind=AgenticEdgeKind.GRANTED)\n"
+            "grant.layout = {'id': 'grant'}\n"
+            "component_model.add_relationship(grant)\n"
+        )
+        warnings = []
+        result = component_buml_to_json(source, warnings)
+        assert result["nodes"] and result["edges"] == []
+        assert ["merge" in w for w in warnings] == [True, True]
+        assert "GRANTED dependency 'Lead' -> 'merge'" in warnings[1]
+
+    def test_legacy_project_imports_every_diagram(self):
+        warnings = []
+        project = project_to_json(LEGACY_PROJECT_FILE, warnings)
+        component, = project["diagrams"]["ComponentDiagram"]
+        assert _stereotypes_by_id(component["model"]) == LEGACY_READ_AS
+        classes = project["diagrams"]["ClassDiagram"][0]["model"]["nodes"]
+        assert "Book" in {node["data"]["name"] for node in classes}
+        assert len(warnings) == 8
+
+    def test_a_component_section_that_does_not_load_is_skipped(self):
+        broken = LEGACY_PROJECT_FILE.replace("AgenticEdgeKind.SUPERVISES", "AgenticEdgeKind.OVERSEES")
+        warnings = []
+        project = project_to_json(broken, warnings)
+        classes = project["diagrams"]["ClassDiagram"][0]["model"]["nodes"]
+        assert "Book" in {node["data"]["name"] for node in classes}
+        component, = project["diagrams"]["ComponentDiagram"]
+        assert component["model"]["nodes"] == []
+        skipped, = warnings  # not what the section read before it failed
+        assert skipped.startswith("Skipped the Component diagram")
+        assert "'AgenticEdgeKind' has no attribute 'OVERSEES'" in skipped
+
+    def test_legacy_file_warnings_reach_the_import_response(self, client):
+        response = client.post("/besser_api/get-json-model", files={
+            "buml_file": ("legacy.py", LEGACY_COMPONENT_FILE.encode(), "text/plain"),
+        })
+        assert response.status_code == 200, response.text
+        warnings = response.json()["warnings"]
+        assert len(warnings) == 8
+        assert {w["code"] for w in warnings} == {"buml-import-repaired"}
 
     def test_missing_model_raises_conversion_error(self):
         with pytest.raises(ConversionError) as exc_info:

@@ -380,9 +380,8 @@ class TestGenerateOutput:
     def test_generate_alloy_rejects_an_untranslatable_class_diagram(self, client, class_diagram_input):
         """An attribute type without an Alloy translation is a client error."""
         payload = copy.deepcopy({**class_diagram_input, "generator": "alloy"})
-        author_name = next(attr for node in payload["model"]["nodes"]
-                           for attr in node["data"]["attributes"] if attr["id"] == "attr-1")
-        author_name["attributeType"] = "time"
+        rows = [row for node in payload["model"]["nodes"] for row in node["data"].get("attributes", [])]
+        next(row for row in rows if row["id"] == "attr-1")["attributeType"] = "time"
         response = client.post("/besser_api/generate-output", json=payload)
         assert response.status_code == 400
         assert "Attributes of type 'time' are not supported" in response.json()["detail"]

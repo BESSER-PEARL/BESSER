@@ -13,6 +13,7 @@ between a node and its parent.
 from besser.BUML.metamodel.ocl.ocl import (
     BooleanLiteralExpression,
     DateLiteralExpression,
+    EnumLiteralExpression,
     IfExp,
     InfixOperator,
     IntegerLiteralExpression,
@@ -121,6 +122,8 @@ def _render(node, parent_prec: int) -> str:
         return f"'{node.value}'"
     if isinstance(node, DateLiteralExpression):
         return str(node.value)
+    if isinstance(node, EnumLiteralExpression):
+        return f"{node.type.name}::{node.value.name}"
     # Fallback for bare structural-model objects (Property leaked from an
     # un-wrapped visitor) and anything else with a ``name``.
     if hasattr(node, "name"):

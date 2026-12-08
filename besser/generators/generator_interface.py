@@ -1,3 +1,5 @@
+import contextlib
+import copy
 import functools
 import os
 from abc import ABC, abstractmethod
@@ -52,7 +54,7 @@ def _one_run(generate: Callable) -> Callable:
         self.ai_llm = None
         self._in_run = True
         try:
-            with trace_run():
+            with trace_run(), self._placeholders_pruned():
                 return generate(self, *args, **kwargs)
         finally:
             self._in_run = False
@@ -123,6 +125,32 @@ class GeneratorInterface(ABC):
     def _without_secrets(self, files: dict[str, bytes]) -> dict[str, bytes]:
         """``files`` as the record holds them: it stays with the code, even once a secret has moved out of it."""
         return files
+
+    @contextlib.contextmanager
+    def _placeholders_pruned(self):
+        """Run with ``self.model`` as ``DomainModel.without_placeholders()``: the classes and enumeration
+        literals named ``"..."`` (hidden from the editor's diagram) are not generated. The model given to
+        the generator is put back afterwards and never modified.
+
+        ``generate()`` is wrapped by it; a generator's other public method that reads the model uses it too.
+        """
+        original = getattr(self, "model", None)
+        if not isinstance(original, DomainModel) or not original.has_placeholders():
+            yield
+            return
+        original_gui = getattr(self, "gui_model", None)
+        try:
+            # A GUI model refers to the classes of the domain model: copying it in the same pass makes it
+            # refer to the copies, which are the ones generated.
+            copies: dict = {}
+            self.model = original.without_placeholders(copies)
+            if original_gui is not None:
+                self.gui_model = copy.deepcopy(original_gui, copies)
+            yield
+        finally:
+            self.model = original
+            if original_gui is not None:
+                self.gui_model = original_gui
 
     @property
     def traced_files(self) -> dict[str, FileTrace]:

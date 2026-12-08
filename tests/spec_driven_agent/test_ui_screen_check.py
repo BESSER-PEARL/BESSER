@@ -387,6 +387,39 @@ def test_a_crash_caused_elsewhere_names_its_cause():
     assert ui_probe._screen_findings(cdn, False)[0][0].endswith("(an external script could not load without a network)")
 
 
+def test_a_backend_the_screen_could_not_reach_is_not_checked_not_a_screen_problem():
+    """The check's own backend was down: nothing was learned about the screen."""
+    down = {"rendered": True, "idle": True, "requests": [
+        {"method": "GET", "url": "http://localhost:8000/order/", "status": 502, "own": True, "unreachable": True}]}
+
+    parts, coverage, candidate = ui_probe._screen_findings(down, False)
+
+    assert (parts, candidate) == ([], "")
+    assert coverage == ["the backend was not reachable for GET /order/"]
+    message = f"screen warning: [frontend] route /orders: not checked: {coverage[0]}"
+    assert user_sentence(message).startswith("Part of the app's screens could not be checked")
+
+
+def test_screens_not_checked_merge_into_one_line_of_a_long_list():
+    from besser.spec_driven_agent.validation.user_wording import summary_lines, user_finding
+
+    messages = [f"screen warning: [frontend] route /r{n}: not checked: the backend was not reachable for GET /x/"
+                for n in range(6)]
+    entries = [(user_finding(message), user_finding(message).sentence) for message in messages]
+
+    assert summary_lines(entries, 8) == (["Part of the app's screens could not be checked in a browser (6 findings); "
+                                          "the run's detailed report says what was not covered."], 6)
+
+
+def test_a_backend_that_answered_with_an_error_is_still_a_screen_finding():
+    answered = {"rendered": True, "idle": True, "requests": [
+        {"method": "GET", "url": "http://localhost:8000/order/", "status": 500, "own": True}]}
+
+    parts, coverage, _ = ui_probe._screen_findings(answered, False)
+
+    assert parts == ["GET /order/ answered 500 from the app's backend"] and coverage == []
+
+
 # ------------------------------------------------------------------ the sandbox
 
 

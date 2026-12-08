@@ -10,6 +10,7 @@ real GitHub API.
 import asyncio
 import os
 import re
+import shutil
 import tempfile
 import time
 
@@ -61,9 +62,11 @@ class _FakeGitHubService:
     during the call, which is exactly what the endpoint does in practice.
     """
 
-    def __init__(self, *, branches=None, get_branches_404=False, default_branch="main", repo_files=None):
+    def __init__(self, *, branches=None, get_branches_404=False, default_branch="main", repo_files=None,
+                 tree=None):
         self._branches = ["main"] if branches is None else branches
         self._repo_files = repo_files or {}
+        self._tree = tree or {}
         self._default_branch = default_branch
         self._get_branches_404 = get_branches_404
         self.created = False
@@ -104,7 +107,7 @@ class _FakeGitHubService:
         return "a" * 40
 
     async def get_tree_entries(self, owner, repo_name, commit_sha):
-        return {}
+        return {path: {"mode": "100644", "type": "blob", "sha": "0" * 40} for path in self._tree}
 
     async def get_file_content(self, owner, repo_name, file_path, branch="main", ref=None):
         content = self._repo_files.get(file_path)
@@ -146,6 +149,7 @@ class _FakeGitHubService:
             branch=branch,
             preserve_existing_files=preserve_existing_files,
             base_commit_sha=base_commit_sha,
+            keep_path=keep_path,
         )
         readme = os.path.join(directory_path, "README.md")
         if os.path.isfile(readme):
@@ -298,6 +302,48 @@ class TestPushSmartToGitHub:
         r = _post(body)  # no X-GitHub-Session header
         assert r.status_code == 401
 
+    def test_files_the_apps_gitignore_excludes_are_not_pushed(self, monkeypatch):
+        """Gap G46: BESSER pushes of the quiz app committed web_app/backend/data/uploads/* (pdf, docx,
+        json) and pockindle@e9264fd a cache folder whose own .gitignore says ``*``: the push copied
+        every file but build folders, whatever the app's .gitignore files said."""
+        run_id = "9" * 32
+        tmp = _seed_run(run_id, with_secret_env=False)
+        files = {
+            ".gitignore": "data/uploads/\n*.pdf\n",
+            "data/uploads/a.json": "{}",
+            "data/seed.json": "{}",
+            "docs/manual.pdf": "%PDF",
+            "web_app/frontend/.gitignore": "/coverage\n.eslintcache\n",
+            "web_app/frontend/coverage/lcov.info": "TN:",
+            "web_app/frontend/.eslintcache": "[]",
+            "web_app/frontend/src/App.tsx": "export {};",
+            ".cache/.gitignore": "*\n",
+            ".cache/state": "x",
+        }
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)) or tmp, exist_ok=True)
+            with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        fake = _FakeGitHubService()
+        _install(monkeypatch, fake)
+
+        body = {
+            "run_id": run_id,
+            "projectExport": _project_export(),
+            "deploy_config": {"repo_name": "my-generated-app"},
+        }
+        r = _post(body, headers={"X-GitHub-Session": "sess"})
+        assert r.status_code == 200, r.text
+
+        pushed = fake.push["files"]
+        for kept in ("main.py", ".gitignore", "data/seed.json", "web_app/frontend/.gitignore",
+                     "web_app/frontend/src/App.tsx", ".besser_recipe.json"):
+            assert kept in pushed, kept
+        for left_out in ("data/uploads/a.json", "docs/manual.pdf", "web_app/frontend/coverage/lcov.info",
+                         "web_app/frontend/.eslintcache", ".cache/state", ".cache/.gitignore"):
+            assert left_out not in pushed, left_out
+        assert not any(path == ".git" or path.startswith(".git/") for path in pushed)
+
     def test_model_and_diagrams_land_in_pushed_dir(self, monkeypatch):
         run_id = "c" * 32
         _seed_run(run_id)
@@ -416,8 +462,8 @@ class TestPushSmartToGitHub:
         with open(os.path.join(tmp, "README.md"), encoding="utf-8") as fh:
             assert "besser:begin" not in fh.read()
 
-    def test_push_to_a_private_repo_does_not_link_the_editor_to_its_model(self, monkeypatch):
-        # The editor reads ?buml= files without a token, so the link cannot open a private repo's model.
+    def test_push_to_a_private_repo_links_the_editor_to_its_model_for_those_with_access(self, monkeypatch):
+        # The editor opens a private repo's ?buml= file through the user's GitHub sign-in.
         run_id = "4" * 32
         _seed_run(run_id)
         fake = _FakeGitHubService()
@@ -431,9 +477,10 @@ class TestPushSmartToGitHub:
         r = _post(body, headers={"X-GitHub-Session": "sess"})
         assert r.status_code == 200, r.text
         readme = fake.push["readme"]
-        assert "?buml=" not in readme
+        assert ("https://editor.besser-pearl.org/?buml=https://github.com/test-owner/my-generated-app/"
+                "blob/main/buml/domain_model.py") in readme
         assert "**Continue from GitHub**" in readme
-        assert "This repository is private" in readme
+        assert "This repository is private" in readme and "signed in to GitHub" in readme
 
     def test_readme_names_where_the_trace_is_kept_when_the_project_has_one(self, monkeypatch):
         run_id = "5" * 32
@@ -537,6 +584,56 @@ class TestPushSmartToGitHub:
             "/.agent-trace/** linguist-generated=true\n"
         )
 
+    @pytest.mark.skipif(not hasattr(os, "fwalk"), reason="closed only where os.fwalk exists (the Linux host)")
+    def test_a_carried_run_file_swapped_for_a_link_is_not_pushed(self, monkeypatch, tmp_path):
+        # The backend holds every server secret, and what it copies is pushed to GitHub.
+        secret = tmp_path / "server-secret.txt"
+        secret.write_text("SERVER-SECRET", encoding="utf-8")
+        run_id = "9" * 32
+        carried = os.path.join(_seed_run(run_id), ".besser_attribution.json")
+        fake = _FakeGitHubService()
+        _install(monkeypatch, fake)
+        pushed = {}
+        real_push = fake.push_directory_to_repo
+
+        async def push_and_read(owner, repo_name, directory_path, **kwargs):
+            path = os.path.join(directory_path, ".besser_attribution.json")
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    pushed["attribution"] = fh.read()
+            return await real_push(owner, repo_name, directory_path, **kwargs)
+
+        fake.push_directory_to_repo = push_and_read
+
+        # The run's shell swaps the file for a link just as the backend copies it.
+        def swap():
+            if not os.path.islink(carried):
+                os.remove(carried)
+                os.symlink(secret, carried)
+
+        real_copy2, real_open = shutil.copy2, os.open
+
+        def copy2(src, dst, *args, **kwargs):
+            if os.path.basename(src) == ".besser_attribution.json":
+                swap()
+            return real_copy2(src, dst, *args, **kwargs)
+
+        def open_(path, flags, *args, **kwargs):
+            if path == ".besser_attribution.json" and kwargs.get("dir_fd") is not None and not flags & os.O_CREAT:
+                swap()
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "copy2", copy2)
+        monkeypatch.setattr(os, "open", open_)
+
+        body = {"run_id": run_id, "projectExport": _project_export(),
+                "deploy_config": {"repo_name": "my-generated-app"}}
+        r = _post(body, headers={"X-GitHub-Session": "sess"})
+        # The copy refuses the link, so the push fails and nothing leaves the server.
+        assert r.status_code == 500, r.text
+        assert os.path.islink(carried)
+        assert pushed == {}
+
 
 class TestMarkGenerated:
     def _workdir(self, tmp_path, *names):
@@ -614,3 +711,59 @@ class TestMarkGenerated:
             pytest.skip("symlinks are not available")
         repo_model.mark_generated(workdir, CARRIED_RUN_FILES)
         assert outside.read_text(encoding="utf-8") == "* text=auto\n"
+
+
+def test_the_gitignore_besser_writes_keeps_an_env_template_in_the_push(monkeypatch):
+    """BESSER's own .gitignore excludes ``.env.*``: applied at push, it would drop the
+    ``.env.example`` a generated README tells the user to copy."""
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+
+    run_id = "8" * 32
+    tmp = _seed_run(run_id, with_secret_env=False)
+    for rel, text in ((".gitignore", LLMOrchestrator._GITIGNORE), (".env", "DEBUG=1\n"),
+                      (".env.example", "DATABASE_URL=sqlite:///app.db\n"), (".env.local", "DEBUG=0\n")):
+        with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    fake = _FakeGitHubService()
+    _install(monkeypatch, fake)
+
+    r = _post({"run_id": run_id, "projectExport": _project_export(),
+               "deploy_config": {"repo_name": "my-generated-app"}}, headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200, r.text
+    assert ".env.example" in fake.push["files"]
+    assert ".env" not in fake.push["files"] and ".env.local" not in fake.push["files"]
+
+
+def test_a_file_the_repo_already_tracks_is_pushed_although_the_gitignore_matches_it(monkeypatch):
+    """git commits changes to a tracked file its .gitignore matches. An app whose .gitignore predates
+    ``!.env.example`` had its tracked ``.env.example`` frozen: the agent's edits were never pushed."""
+    run_id = "7" * 32
+    tmp = _seed_run(run_id, with_secret_env=False)
+    for rel, text in ((".gitignore", ".env\n.env.*\n*.log\n"),
+                      (".env.example", "API_URL=\nNEW_VAR=\n"),
+                      (".env.local", "DEBUG=0\n"), ("server.log", "x\n"),
+                      (".env", "OPENAI_API_KEY=sk-ant-REALSECRET0123456789abcdefghij\n")):
+        with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    # The repo tracks the template, and (by mistake) its .env: a populated .env is still never pushed.
+    fake = _FakeGitHubService(tree=["main.py", ".gitignore", ".env.example", ".env"])
+    _install(monkeypatch, fake)
+
+    r = _post({"run_id": run_id, "projectExport": _project_export(),
+               "deploy_config": {"repo_name": "my-generated-app", "use_existing": True}},
+              headers={"X-GitHub-Session": "sess"})
+    assert r.status_code == 200, r.text
+    pushed = fake.push["files"]
+    assert ".env.example" in pushed
+    for left_out in (".env.local", "server.log", ".env"):
+        assert left_out not in pushed, left_out
+
+
+@pytest.mark.xfail(strict=True, reason="libgit2 1.9.7: '!name' in a deeper .gitignore does not re-include "
+                                        "a file a shallower one excludes by a glob; git does")
+def test_a_deeper_gitignore_can_re_include_a_file_by_name(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    (tmp_path / "sub" / ".gitignore").write_text("!keep.db\n", encoding="utf-8")
+    (tmp_path / "sub" / "keep.db").write_text("x", encoding="utf-8")
+    assert github_sync._gitignored_files(str(tmp_path)) == set()

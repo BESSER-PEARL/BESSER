@@ -3,6 +3,8 @@
 #   smartgen-worker  the Spec-Driven Agent worker: backend plus the toolchains
 #                    Phase 3 compiles with, the headless Chromium its screen
 #                    check opens pages in, and bubblewrap for run_command.
+# A third, all-in-one, packs the backend with the editor and the modeling agent
+# into one image (docker/all-in-one/README.md).
 # docker build --target backend|smartgen-worker. Without --target the last
 # stage (the worker) is built.
 
@@ -103,6 +105,82 @@ ENV BESSER_BUILD_SHA=${GIT_SHA}
 EXPOSE 9000
 
 CMD ["python", "-m", "besser.utilities.web_modeling_editor.backend.backend"]
+
+
+# all-in-one: the editor, the backend and the modeling agent behind one nginx,
+# for on-prem demos and teaching (docker/all-in-one/README.md). Built from two
+# named contexts besides this repo:
+#   docker build --target all-in-one \
+#     --build-context editor=besser/utilities/web_modeling_editor/frontend \
+#     --build-context modeling-agent=<modeling-agent checkout> -t besser .
+# The editor is built once for http://localhost:8080; the entrypoint rewrites
+# that origin to PUBLIC_URL at start.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS aio-editor
+ARG TRUST_EXTRA_CAS=0
+# node-gyp, for native modules without a prebuilt binary for this platform.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY --from=editor . .
+ENV DEPLOYMENT_URL=http://localhost:8080 \
+    BACKEND_URL=http://localhost:8080/besser_api \
+    UML_BOT_WS_URL=ws://localhost:8080/agent \
+    NODE_OPTIONS=--max-old-space-size=5120
+RUN --mount=type=bind,source=ca-certs-extra,target=/tmp/ca-certs-extra \
+    if [ "$TRUST_EXTRA_CAS" = "1" ]; then \
+        cat /tmp/ca-certs-extra/*.crt > /tmp/extra-ca.pem \
+        && export NODE_EXTRA_CA_CERTS=/tmp/extra-ca.pem; \
+    fi \
+    && npm ci --no-audit --no-fund \
+    && npm run build
+
+
+# The agent gets its own virtualenv: its pins (langchain, chromadb, BAF) are
+# not besser's. Same base image as python-deps, so the venv copies across.
+FROM python:3.12-slim AS aio-agent
+ARG TRUST_EXTRA_CAS=0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/modeling-agent
+COPY --from=modeling-agent requirements.txt ./
+RUN --mount=type=bind,source=ca-certs-extra,target=/tmp/ca-certs-extra \
+    if [ "$TRUST_EXTRA_CAS" = "1" ]; then \
+        cat /etc/ssl/certs/ca-certificates.crt /tmp/ca-certs-extra/*.crt > /tmp/ca.pem \
+        && export PIP_CERT=/tmp/ca.pem; \
+    fi \
+    && python -m venv /opt/agent-venv \
+    && /opt/agent-venv/bin/pip install --no-cache-dir setuptools -r requirements.txt \
+    && if [ -f /tmp/ca.pem ]; then export SSL_CERT_FILE=/tmp/ca.pem; fi \
+    && /opt/agent-venv/bin/python -m nltk.downloader -d /opt/agent-venv/nltk_data punkt punkt_tab
+COPY --from=modeling-agent . .
+# The vendored BAF websocket fix, as in the agent's own Dockerfile.
+RUN cp patches/websocket_platform.py \
+        /opt/agent-venv/lib/python3.12/site-packages/baf/platforms/websocket/websocket_platform.py \
+    && /opt/agent-venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation -e . \
+    && rm -rf ca-certs-extra .git
+
+
+FROM backend AS all-in-one
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nginx-light \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=aio-editor /build/build /opt/editor/build
+RUN mv /opt/editor/build/webapp /opt/editor/webapp.pristine
+COPY --from=aio-agent /opt/agent-venv /opt/agent-venv
+COPY --from=aio-agent /opt/modeling-agent /opt/modeling-agent
+COPY docker/all-in-one/nginx.conf /etc/nginx/nginx.conf
+COPY --chmod=0755 docker/all-in-one/entrypoint.sh /usr/local/bin/besser-all-in-one
+
+ENV PUBLIC_URL=http://localhost:8080 \
+    BESSER_DATA_DIR=/data
+VOLUME /data
+EXPOSE 80
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1/', timeout=4)"
+CMD ["besser-all-in-one"]
 
 
 FROM python-deps AS smartgen-worker

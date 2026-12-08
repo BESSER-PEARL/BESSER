@@ -151,6 +151,29 @@ class SimulationLimitsResponse(ResponseModel):
     editorQuotaEnabled: bool = False
 
 
+class AppHostDeployResponse(ResponseModel):
+    """A test-link deploy the app host accepted; the editor keeps ``name`` and ``key`` with the project."""
+    name: str
+    key: str
+    url: str
+    status: Literal["deploying"]
+    lifetime_hours: int
+    # What may not work behind the test link; the app is deployed anyway. Only a run's app has any.
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AppHostStatusResponse(ResponseModel):
+    """A test app's state on the app host; ``not_found`` once it expired or was removed."""
+    name: str
+    status: Literal["deploying", "ready", "failed", "not_found"]
+    url: str | None = None
+    # Unix times (seconds) of the app host's removal and of the deploy; set when ready.
+    expires: int | None = None
+    deployed_at: int | None = None
+    # Why the deploy failed (the app host cuts it to 500 characters).
+    error: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # Knowledge Graph (KG) endpoints
 #
@@ -250,3 +273,10 @@ class KGRefinementResponse(ResponseModel):
     pendingOrphanClassification: KGPendingOrphanClassification | None = None
     exportedAt: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     version: str = "1.0.0"
+
+
+class GitHubFileContentResponse(ResponseModel):
+    """Response of ``GET /github/file``: a repository file read with the user's GitHub sign-in."""
+    path: str = Field(description="The file's path in the repository.")
+    ref: str = Field(description="The branch, tag or commit the file was read at.")
+    content: str = Field(description="The file's text.")

@@ -67,6 +67,11 @@ Dynamic data tables with:
   its literals
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
+- Values shown by their attribute's type (``formatValue`` in
+  ``runtime/humanize.ts``): a date, datetime or time in the browser's locale,
+  a boolean as Yes/No (empty when not set), an enumeration literal as words
+  (``inProgress`` reads "In progress"). The cells, column filters and dialog
+  selects show the same label; sorting, filtering and the API keep the raw value
 - Pagination
 - Add/Edit modals with form validation; an empty field of an ``is_optional``
   attribute (``"nullable": true`` in ``formColumns``) is saved as ``null``, not

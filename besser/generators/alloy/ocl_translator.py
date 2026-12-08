@@ -4,8 +4,8 @@ Translation of OCL invariants into Alloy formulas.
 :class:`OclToAlloy` translates the B-OCL AST of each invariant (built by
 :func:`~besser.BUML.notations.ocl.api.parse_ocl`) and resolves every name through an
 :class:`AlloySpecification`, so the formulas use the same names as the signatures and fields of
-the specification.  Enumeration literals ``Enumeration::Literal`` are not in the B-OCL grammar
-yet, so invariants using them cannot be translated.
+the specification.  An enumeration literal ``Enumeration::Literal`` becomes the singleton
+signature of that value.
 
 Constructs without a faithful translation raise :class:`UnsupportedOclError` rather than being
 approximated: e.g. real division, arithmetic on collections, ``size()`` or ``=`` on Bags
@@ -28,6 +28,7 @@ from datetime import date
 from besser.BUML.metamodel.ocl.ocl import (
     BooleanLiteralExpression,
     DateLiteralExpression,
+    EnumLiteralExpression,
     IfExp,
     InfixOperator,
     IntegerLiteralExpression,
@@ -163,6 +164,9 @@ class OclToAlloy:
             return self._boolean(node)
         if isinstance(node, StringLiteralExpression):
             return self._string(node)
+        if isinstance(node, EnumLiteralExpression):
+            enumeration = node.type.name
+            return Term(self._spec.enumeration_value(enumeration, node.value.name), enumeration)
         if isinstance(node, DateLiteralExpression):
             raise UnsupportedOclError(
                 f"Date expression '{node.value}' is not supported in the current version of the Alloy translation"
@@ -265,7 +269,7 @@ class OclToAlloy:
             )
         enumerations = {enumeration.name for enumeration in self._model.get_enumerations()}
         if {left.type, right.type} & enumerations and "Str" in (left.type, right.type):
-            # Enumeration literals are not in the B-OCL grammar: a string is not one, and would never be equal
+            # A string is not an enumeration literal (write Enumeration::LITERAL): they would never be equal
             raise UnsupportedOclError(
                 f"'{pretty_print(node)}' is not supported: enumerations cannot be compared with strings in the "
                 "current version of the Alloy translation"

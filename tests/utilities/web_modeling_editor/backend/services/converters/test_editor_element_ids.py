@@ -63,13 +63,12 @@ QUANTUM = _diagram({"cols": [["H", 1], ["•", "X"], ["Swap", "Swap"]], "gateMet
 def _node(node_id, node_type, name, parent=None, **data):
     node = {"id": node_id, "type": node_type, "position": {"x": 0, "y": 0}, "width": 100, "height": 100,
             "data": {"name": name, **data}}
-    if parent:
-        node["parentId"] = parent
-    return node
+    return {**node, "parentId": parent} if parent else node
 
 
 def _edge(edge_id, edge_type, source, target):
-    return {"id": edge_id, "type": edge_type, "source": source, "target": target, "data": {"points": []}}
+    return {"id": edge_id, "type": edge_type, "source": source, "target": target,
+            "sourceHandle": "Right", "targetHandle": "Left", "data": {"name": "", "points": []}}
 
 
 DEPLOYMENT = _diagram({"version": "4.0.0", "type": "DeploymentDiagram", "nodes": [
@@ -79,8 +78,8 @@ DEPLOYMENT = _diagram({"version": "4.0.0", "type": "DeploymentDiagram", "nodes":
 ], "edges": [_edge("path-1", "DeploymentAssociation", "node-1", "node-2")]},
     "deployment-diagram", "Cloud")
 COMPONENT = _diagram({"version": "4.0.0", "type": "ComponentDiagram", "nodes": [
-    _node("component-1", "component", "Orders"),
-    _node("component-2", "component", "Billing"),
+    _node("component-1", "component", "Orders", stereotype=""),
+    _node("component-2", "component", "Billing", stereotype=""),
 ], "edges": [_edge("dep-1", "ComponentDependency", "component-1", "component-2")]},
     "component-diagram", "Parts")
 
@@ -109,9 +108,8 @@ def _editor_ids(model_json: dict) -> set:
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
-            for key in ("elements", "relationships", "components"):
-                if isinstance(value.get(key), dict):
-                    ids.update(value[key])
+            if isinstance(value.get("components"), dict):  # an agent diagram's intents, tools, ...
+                ids.update(value["components"])
             if isinstance(value.get("id"), str):
                 ids.add(value["id"])
             pending.extend(value.values())
@@ -134,6 +132,10 @@ def test_the_ids_are_editor_ids_unique_in_the_model(kind):
     assert set(ids) <= _editor_ids(model_json)
 
 
+def _ids(items) -> set:
+    return {item["id"] for item in items}
+
+
 def _with_id(model, metaclass_name):
     return {e.name: e.id for e in _own_elements(model) if type(e).__name__ == metaclass_name}
 
@@ -143,11 +145,11 @@ def test_the_elements_the_editor_traces_have_their_ids():
     agent, agent_json = models["agent"]
     states = {n["data"]["name"]: n["id"] for n in agent_json["nodes"] if n["type"] == "AgentState"}
     assert _with_id(agent, "AgentState") == states
-    intents = {e["name"]: e_id for e_id, e in (agent_json.get("components") or {}).items()
-               if e["type"] == "AgentIntent"}
+    intents = {c["name"]: c_id for c_id, c in agent_json.get("components", {}).items() if c["type"] == "AgentIntent"}
+    intents.update({n["data"]["name"]: n["id"] for n in agent_json["nodes"] if n["type"] == "AgentIntent"})
     assert _with_id(agent, "Intent") == intents
     transitions = [e for e in _own_elements(agent) if type(e).__name__ == "Transition"]
-    assert transitions and all(t.id in {edge["id"] for edge in agent_json["edges"]} for t in transitions)
+    assert transitions and all(t.id in _ids(agent_json["edges"]) for t in transitions)
 
     gui, gui_json = models["gui"]
     pages = {page["id"] for page in gui_json["pages"]}
@@ -245,5 +247,5 @@ def test_a_model_converted_back_to_json_keeps_the_editor_ids(kind):
     back = to_json(model)
     back = back.get("model", back)
     kept = {e.id for e in _own_elements(model) if e.id} | ({model.id} if getattr(model, "id", None) else set())
-    assert kept <= {node["id"] for node in back["nodes"]} | {edge["id"] for edge in back["edges"]}
+    assert kept <= _ids(back["nodes"]) | _ids(back["edges"])
     assert kept <= _editor_ids(model_json)

@@ -139,7 +139,7 @@ def test_a_defect_the_run_made_before_phase2_is_not_the_previous_versions(tmp_pa
     if change == "tree":
         (tmp_path / "main_api.py").write_text("from sql_alchemy import Order\n", encoding="utf-8")
     else:
-        orch._model_sync_classes = ["Invoice"]
+        orch._model_sync_deltas = {"new_classes": [{"name": "Invoice"}]}
 
     orch._modify_opening_issues([])
     [issue] = orch._promote_fix_target_findings([ValidationIssue("blocker", _STARTUP)])

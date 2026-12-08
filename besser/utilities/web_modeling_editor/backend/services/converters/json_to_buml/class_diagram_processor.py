@@ -11,6 +11,10 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    generalization_layout_key,
+    type_layout_key,
+)
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
@@ -37,9 +41,6 @@ from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     VALID_PRIMITIVE_TYPES,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
-    is_valid_element_id,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     absolute_bounds,
@@ -138,6 +139,8 @@ def _build_type_lookup(domain_model: DomainModel) -> dict[str, Class | Enumerati
 
 def _resolve_type(type_name: str, type_lookup: dict[str, Class | Enumeration]) -> Type:
     """Resolve a type name to a metamodel type object."""
+    if not isinstance(type_name, str):
+        raise ConversionError(f"Invalid type {type_name!r}: a type must be given as a string.")
     resolved = type_lookup.get(type_name)
     if resolved is not None:
         return resolved
@@ -159,6 +162,16 @@ def _rows(data: dict, key: str, owner: str) -> list[dict]:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ConversionError(f"'{key}' of '{owner}' must be a list of objects.")
     return rows
+
+
+def _text_field(row: dict, key: str, owner: str) -> str:
+    """``row[key]`` as a string: absent / null is empty, any other non-string is a ``ConversionError``."""
+    value = row.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConversionError(f"'{key}' of a row of '{owner}' must be a string.")
+    return value
 
 
 def _class_v4_kind(node: dict) -> str:
@@ -200,7 +213,8 @@ def _process_enumerations(
         # Comments are top-level ``comment`` nodes in v4 (``Comments`` is
         # the legacy spelling); the body text lives on ``data.name``.
         if node_type in COMMENT_NODE_TYPES:
-            comment_text = (data.get("name") or "").strip()
+            comment_text = data.get("name")
+            comment_text = comment_text.strip() if isinstance(comment_text, str) else ""
             comment_elements[node_id] = comment_text
             continue
 
@@ -245,7 +259,7 @@ def _process_enumerations(
         except ValueError as e:
             raise ConversionError(str(e))
 
-        layout_positions[element_name] = _node_layout(node, nodes_by_id)
+        layout_positions[type_layout_key(enum)] = _node_layout(node, nodes_by_id)
 
 
 def _process_classes(
@@ -297,7 +311,7 @@ def _process_classes(
         except ValueError as e:
             raise ConversionError(str(e))
         class_id_to_class[node_id] = cls
-        layout_positions[class_name] = _node_layout(node, nodes_by_id)
+        layout_positions[type_layout_key(cls)] = _node_layout(node, nodes_by_id)
 
     # Rebuild lookup so class-typed cross-references resolve in pass 2.
     type_lookup = _build_type_lookup(domain_model)
@@ -312,7 +326,8 @@ def _process_classes(
 
         data = node_data(node)
         class_name = (data.get("name") or "").strip()
-        cls = domain_model.get_class_by_name(class_name)
+        # By id, not by name: several placeholder classes ("...") share a name.
+        cls = class_id_to_class.get(node.get("id"))
         if not cls:
             continue
 
@@ -323,7 +338,7 @@ def _process_classes(
             # inline parsing is no longer needed at this layer; the
             # editor migrator normalises it.
             visibility = attr.get("visibility", "public")
-            name = (attr.get("name") or "").strip()
+            name = _text_field(attr, "name", class_name).strip()
             attr_type = attr.get("attributeType")
             if attr_type is None:
                 # Legacy fallback: parse from name string. Mirrors what the
@@ -331,7 +346,7 @@ def _process_classes(
                 # warning-free path for callers that already produce v4
                 # rows without ``attributeType``.
                 visibility, name, attr_type = parse_attribute(
-                    attr.get("name", ""), domain_model, type_lookup=type_lookup,
+                    _text_field(attr, "name", class_name), domain_model, type_lookup=type_lookup,
                 )
             is_optional = attr.get("isOptional", False)
             is_id = attr.get("isId", False)
@@ -360,7 +375,7 @@ def _process_classes(
 
         for method in _rows(data, "methods", class_name):
             visibility, name, parameters, return_type = parse_method(
-                method.get("name", ""), domain_model, type_lookup=type_lookup,
+                _text_field(method, "name", class_name), domain_model, type_lookup=type_lookup,
             )
 
             # v4 method rows carry structured fields written by the React
@@ -395,30 +410,27 @@ def _process_classes(
             # rows carry the return type *only* on ``attributeType``
             # (versionConverter's ``parseLegacyNameFormat`` path), so
             # consult it as a last resort — but only when neither
-            # ``returnType`` nor the legacy ``: type`` name suffix yielded
-            # one, and only when it resolves to a known type (older clients
-            # stored garbage like ``"int): any"`` in this field).
+            # ``returnType`` nor the legacy ``: type`` name suffix yielded one.
             structured_return = method.get("returnType")
             if not (isinstance(structured_return, str) and structured_return.strip()):
                 fallback_return = method.get("attributeType")
-                if (
-                    not return_type
-                    and isinstance(fallback_return, str)
-                    and (
-                        fallback_return.strip() in type_lookup
-                        or fallback_return.strip().lower() in VALID_PRIMITIVE_TYPES
-                    )
-                ):
-                    structured_return = fallback_return
+                structured_return = fallback_return if not return_type else None
             if isinstance(structured_return, str) and structured_return.strip():
                 normalized_return = structured_return.strip()
                 # ``any`` is the frontend's "no explicit return type"
                 # default — treat it like the absent legacy ``: type``
                 # suffix so generators don't grow spurious annotations.
                 if normalized_return.lower() != "any":
-                    return_type = VALID_PRIMITIVE_TYPES.get(
-                        normalized_return.lower(), normalized_return,
-                    )
+                    declared = VALID_PRIMITIVE_TYPES.get(normalized_return.lower(), normalized_return)
+                    # A deleted class or an old signature fragment ("int): any")
+                    # must not fail the whole diagram, as on development.
+                    try:
+                        _resolve_type(declared, type_lookup)
+                        return_type = declared
+                    except ConversionError:
+                        logger.warning(
+                            "Ignoring unresolvable return type %r on method %r", normalized_return, name,
+                        )
 
             method_code = method.get("code", "")
             method_name_is_malformed = (
@@ -559,6 +571,7 @@ def _process_relationships(
     nodes: list[dict],
     edges: list[dict],
     domain_model: DomainModel,
+    class_id_to_class: dict[str, Class],
     layout_positions: dict[str, Any],
     comment_elements: dict[str, str],
     comment_links: dict[str, list[str]],
@@ -616,8 +629,9 @@ def _process_relationships(
             all_warnings.append(f"Skipped relationship '{rel_id}': source or target node not found.")
             continue
 
-        source_class = domain_model.get_class_by_name(node_data(source_node).get("name", ""))
-        target_class = domain_model.get_class_by_name(node_data(target_node).get("name", ""))
+        # By id, not by name: several placeholder classes ("...") share a name.
+        source_class = class_id_to_class.get(source_id)
+        target_class = class_id_to_class.get(target_id)
         if not source_class or not target_class:
             logger.warning("Skipping relationship %s: classes not found in domain model.", rel_id)
             all_warnings.append(f"Skipped relationship '{rel_id}': source or target class not in domain model.")
@@ -736,6 +750,9 @@ def _process_relationships(
                     f"Inheritance cycle: '{source_class.name}' cannot inherit from "
                     f"'{target_class.name}', which already inherits from it."
                 )
+            if any(g.general is target_class and g.specific is source_class
+                   for g in domain_model.generalizations):
+                continue  # the same inheritance drawn twice is one generalization
             generalization = Generalization(
                 general=target_class, specific=source_class,
                 timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
@@ -750,7 +767,7 @@ def _process_relationships(
             if edge.get("targetHandle"):
                 gen_layout["target_direction"] = edge["targetHandle"]
             if gen_layout:
-                layout_positions[f"gen_{source_class.name}_{target_class.name}"] = gen_layout
+                layout_positions[generalization_layout_key(source_class, target_class)] = gen_layout
 
     return association_class_candidates, association_by_id
 
@@ -760,6 +777,7 @@ def _process_association_classes(
     association_by_id: dict[str, BinaryAssociation],
     nodes: list[dict],
     domain_model: DomainModel,
+    class_id_to_class: dict[str, Class],
     all_warnings: list[str],
 ) -> None:
     """Promote regular classes to association classes where linked."""
@@ -769,7 +787,7 @@ def _process_association_classes(
         if not node:
             continue
         class_name = node_data(node).get("name", "")
-        class_obj = domain_model.get_class_by_name(class_name)
+        class_obj = class_id_to_class.get(class_id)
         if not class_obj:
             continue
 
@@ -844,6 +862,8 @@ def _ocl_box_to_full_text(
     raw = ocl_row.get("expression") or ocl_row.get("constraint")
     if not raw:
         return None
+    if not isinstance(raw, str):
+        raise ConversionError("An OCL constraint 'expression' must be a string.")
 
     def reject(code: str, reason: str) -> None:
         warnings.append(reason)
@@ -1071,12 +1091,10 @@ def _process_constraints(
             continue
         all_warnings.extend(warnings)
         # A box holding a single constraint is that constraint, so it carries
-        # the box's id and timestamp. Boxes with several blocks are split into
-        # separate constraints, which keep their own creation times and no id.
+        # the box's id and timestamp; split boxes keep their own creation times and no id.
         box_timestamp = parse_iso_timestamp(row.get("timestamp"))
         if len(routing) == 1:
-            if is_valid_element_id(row.get("id")):
-                routing[0][1].id = row.get("id")
+            routing[0][1].id = row.get("id")
             if box_timestamp is not None:
                 routing[0][1].timestamp = box_timestamp
         for issue in parser_issues:
@@ -1163,13 +1181,13 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
     type_lookup = _build_type_lookup(domain_model)
 
     association_class_candidates, association_by_id = _process_relationships(
-        nodes, edges, domain_model, layout_positions,
+        nodes, edges, domain_model, class_id_to_class, layout_positions,
         comment_elements, comment_links, all_warnings,
     )
 
     _process_association_classes(
         association_class_candidates, association_by_id,
-        nodes, domain_model, all_warnings,
+        nodes, domain_model, class_id_to_class, all_warnings,
     )
 
     _process_constraints(
@@ -1186,7 +1204,8 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
                 linked_node = nodes_by_id.get(linked_node_id)
                 if not linked_node:
                     continue
-                element_name = node_data(linked_node).get("name", "").strip()
+                linked_name = node_data(linked_node).get("name")
+                element_name = linked_name.strip() if isinstance(linked_name, str) else ""
                 type_obj = type_lookup.get(element_name)
                 if isinstance(type_obj, Class):
                     if not type_obj.metadata:

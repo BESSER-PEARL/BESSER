@@ -96,6 +96,8 @@ without an error; it is still enforced by the application-level validators of th
 generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased and kept to
 30 characters. Column quoting and literal rendering follow the dialect (for example
 ``[inPrint] = 1`` on SQL Server). Pass ``ocl_check_constraints=False`` to leave them out.
+An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` is a ``UNIQUE`` column instead, with
+or without this option (see :doc:`alchemy`).
 
 Output
 ------

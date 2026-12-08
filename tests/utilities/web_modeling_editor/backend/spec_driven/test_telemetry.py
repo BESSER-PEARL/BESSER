@@ -131,6 +131,23 @@ class TestRecordEventGating:
         telemetry.record_event("../../etc/passwd", "P1", "prompt", {})
         assert os.listdir(str(telemetry_env)) == []
 
+    @pytest.mark.parametrize("session", ["s1", "-", "__", "Ab-9_z", "x" * 64])
+    def test_every_valid_session_writes_inside_the_store(self, telemetry_env, session):
+        telemetry.record_event(session, "P1", "prompt", {})
+        assert os.listdir(str(telemetry_env)) == [f"{session}.jsonl"]
+        assert len(_read_events(telemetry_env, session)) == 1
+
+    def test_a_session_file_linked_outside_the_store_is_not_followed(self, telemetry_env, tmp_path_factory):
+        """The resolved path must stay in the store, so a planted link is refused, not appended to."""
+        outside = tmp_path_factory.mktemp("outside") / "target.txt"
+        outside.write_text("", encoding="utf-8")
+        try:
+            os.symlink(outside, telemetry_env / "s1.jsonl")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        telemetry.record_event("s1", "P1", "prompt", {"text": "hi"})
+        assert outside.read_text(encoding="utf-8") == ""
+
     def test_unknown_kind_dropped(self, telemetry_env):
         telemetry.record_event("s1", "P1", "surveillance", {})
         assert os.listdir(str(telemetry_env)) == []

@@ -12,7 +12,7 @@ from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_ut
 
 def _name_box(box_id, name, class_name):
     return {"id": box_id, "type": "UserModelName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
-            "data": {"name": name, "classId": None, "className": class_name, "attributes": [], "methods": []}}
+            "data": {"name": name, "attributes": [], "methods": [], "className": class_name}}
 
 
 def _link(link_id, source, target):
@@ -57,12 +57,12 @@ def test_container_names_skip_names_already_in_use():
 def test_profiles_do_not_leak_into_each_other():
     reinjected = reinject_hidden_containers(_two_profiles())
     model = reinjected["model"]
-    boxes = {node["id"]: node["data"] for node in model["nodes"]}
+    data_of = {node["id"]: node["data"] for node in model["nodes"]}
     children_of: dict[str, set[str]] = {}
     for edge in model["edges"]:
         source, target = edge["source"], edge["target"]
-        if boxes[source]["className"] == "Accessibility":
-            children_of.setdefault(source, set()).add(boxes[target]["name"])
+        if data_of[source]["className"] == "Accessibility":
+            children_of.setdefault(source, set()).add(data_of[target]["name"])
     assert sorted(map(sorted, children_of.values())) == [["blind"], ["deaf"]]
 
     # The object model keeps one object per name, so nothing is merged across profiles.

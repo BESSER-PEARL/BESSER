@@ -39,6 +39,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from besser.spec_driven_agent.state.agent_trace import TRACE_DIRNAME
+from besser.utilities.path_utils import safe_join
 from besser.utilities.provenance import PROVENANCE_FILENAME
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
@@ -158,9 +159,10 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
             + ', "payload": ' + serialized_payload
             + "}"
         )
-        path = os.path.join(directory, f"{session}.jsonl")
-        with _LOCK, open(path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        path = safe_join(directory, f"{session}.jsonl")
+        with _LOCK:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
     except Exception:  # pragma: no cover — must never affect a caller
         logger.debug("Could not record telemetry event", exc_info=True)
 

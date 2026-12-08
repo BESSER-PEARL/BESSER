@@ -22,7 +22,11 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.generators.settings import subprocess_timeout
-from besser.generators.structural_utils import normalize_method_code
+from besser.generators.sql_alchemy.ocl_check_constraints import (
+    constraint_name,
+    get_unique_invariants,
+)
+from besser.generators.structural_utils import external_id_key, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
@@ -192,6 +196,23 @@ class DjangoGenerator(GeneratorInterface):
         return {**files, settings: _SECRET_KEY_LINE.sub(lambda _: _RECORDED_SECRET_KEY, files[settings], count=1)}
 
     ## DjangoGeneratorModelsFile:
+    @staticmethod
+    def get_external_id_keys(model: DomainModel, fkeys: dict, one_to_one: dict) -> dict:
+        """Class name -> (fields of its external-id key, see ``external_id_key``; the
+        ``UniqueConstraint`` name when there are two or more fields, else ``None``).
+
+        A key field may be a foreign key or one-to-one field the class holds.
+        """
+        keys, used_names = {}, set()
+        for cls in sorted(model.get_classes(), key=lambda c: c.name):
+            fk_ends = {end.name for end in cls.association_ends()
+                       if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
+                       or one_to_one.get(end.owner.name) == cls.name}
+            fields = [member.name for member in external_id_key(cls, fk_ends)]
+            name = constraint_name(cls.name, "_".join(fields), used_names, prefix="uq") if len(fields) > 1 else None
+            keys[cls.name] = (fields, name)
+        return keys
+
     def generate_models(self):
 
         """
@@ -238,13 +259,20 @@ class DjangoGenerator(GeneratorInterface):
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
         constraints_map = build_constraints_map(self.model)
+        # Every class has a table of its own (multi-table inheritance).
+        unique_fields = {}
+        for _, attribute in get_unique_invariants(self.model, list(self.model.get_classes())):
+            unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
 
         generated_code = template.render(model=self.model,
                                          sort_by_timestamp=sort_by_timestamp,
                                          one_to_one = self.one_to_one,
                                          many_to_many = self.many_to_many,
                                          fkeys = self.fkeys,
-                                         constraints_map = constraints_map)
+                                         constraints_map = constraints_map,
+                                         unique_fields=unique_fields,
+                                         external_id_keys=self.get_external_id_keys(
+                                             self.model, self.fkeys, self.one_to_one))
         self._write_rendered(file_path, generated_code)
 
     ## DjangoGeneratorURLsFile:

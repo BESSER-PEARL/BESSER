@@ -260,14 +260,23 @@ def _names_handler(task: str, endpoint: ActionEndpoint) -> bool:
     )
 
 
+def _names_handler_exactly(task: str, endpoint: ActionEndpoint) -> bool:
+    """``task`` names the handler function or its route, not only the action's word."""
+    return endpoint.route in task or re.search(rf"\b{re.escape(endpoint.function)}\b", task) is not None
+
+
 def merge_action_tasks(tasks: list, endpoints: list[ActionEndpoint]) -> list:
-    """Fold exact single-action planner duplicates into stable harness tasks.
+    """Fold planner duplicates of action tasks into the stable harness tasks.
 
     Only our explicit source-derived ACTION HANDOFF mapping qualifies, and only
     when the planner's own text names the handler itself (``_names_handler``):
     a task that merely uses the action's name stays its own checklist item.
-    Keep all planner detail as ``planning_notes``; leave multi-action tasks
-    and unrelated deterministic checks untouched.
+    A task mapped to several actions folds only when it names every handler
+    function or route: "approve for orders and invoices" names a word two
+    handlers share. Kept apart, such a copy stayed open after the harness
+    tasks it restates were done and verified.
+    Keep all planner detail as ``planning_notes``; leave unrelated
+    deterministic checks untouched.
     The canonical task text stays stable for checkpoint verifier reattachment.
     """
     known = {_endpoint_key(item): item for item in endpoints}
@@ -295,12 +304,14 @@ def merge_action_tasks(tasks: list, endpoints: list[ActionEndpoint]) -> list:
             )
             if marker + ";" in handoff or marker + "." in handoff:
                 matches.append(key)
-        if len(matches) != 1 or matches[0] not in anchors or not _names_handler(planned, known[matches[0]]):
+        names = _names_handler if len(matches) == 1 else _names_handler_exactly
+        if not matches or any(key not in anchors or not names(planned, known[key]) for key in matches):
             merged.append(item)
             continue
-        notes = anchors[matches[0]]["planning_notes"]
-        if item not in notes:
-            notes.append(item)
+        for key in matches:
+            notes = anchors[key]["planning_notes"]
+            if item not in notes:
+                notes.append(item)
     return merged
 
 

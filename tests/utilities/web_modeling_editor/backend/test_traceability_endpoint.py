@@ -15,6 +15,11 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import Con
 URL = "/besser_api/traceability/generate-output"
 
 
+def _classes(model: dict) -> dict:
+    """Node id -> name of the plain classes of a v4 class diagram."""
+    return {n["id"]: n["data"]["name"] for n in model["nodes"] if n["type"] == "class" and not n["data"].get("stereotype")}
+
+
 @pytest.fixture
 def payload(library_book_author_model):
     return {
@@ -45,8 +50,7 @@ def test_trace_links_each_class_to_its_definition_line(payload, traced):
     trace = traced["trace"]
     lines = base64.b64decode(traced["contentBase64"]).decode("utf-8").split("\n")
     artifacts = {a["id"]: a for a in trace["artifacts"]}
-    class_ids = {n["id"]: n["data"]["name"] for n in payload["model"]["nodes"]
-                 if n["type"] == "class" and (n["data"].get("stereotype") or "").lower() != "enumeration"}
+    class_ids = _classes(payload["model"])
     linked = {}
     for link in trace["traceLinks"]:
         source, target = artifacts[link["sourceId"]], artifacts[link["targetId"]]
@@ -196,8 +200,7 @@ def test_backend_trace_covers_its_files_and_points_at_their_lines(payload, trace
     files = {a["path"]: a for a in artifacts.values() if a["type"] == "CodeArtifact" and "startLine" not in a}
     # Every generated text file is in the trace (the provenance note is added to the ZIP, not generated).
     assert set(files) == set(entries) - {"BESSER_GENERATION.md"}
-    classes = {n["id"]: n["data"]["name"] for n in payload["model"]["nodes"]
-                 if n["type"] == "class" and (n["data"].get("stereotype") or "").lower() != "enumeration"}
+    classes = _classes(payload["model"])
     whole_files, lines = {}, {}
     for link in trace["traceLinks"]:
         source, target = artifacts[link["sourceId"]], artifacts[link["targetId"]]

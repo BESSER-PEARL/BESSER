@@ -308,10 +308,10 @@ class SupabaseGenerator(GeneratorInterface):
     def _build_safe_enums(self):
         """Pre-sanitize enums for the template. Skips enums with no literals."""
         safe = []
-        for enum in self.model.get_enumerations():
+        for enum in sorted(self.model.get_enumerations(), key=lambda e: e.name):
             if not enum.literals:
                 continue
-            literals = list(enum.literals)
+            literals = sort_by_timestamp(enum.literals)
             safe.append({
                 "element": enum,
                 "name": self._safe_ident(enum.name.lower()),

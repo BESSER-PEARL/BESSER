@@ -112,11 +112,38 @@ The structural metamodel performs validation at multiple levels:
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
   `Association Navigability`_).
+- **Placeholders**: a class or an enumeration literal named ``"..."`` is kept in the model but
+  ignored by ``DomainModel.validate()`` and by the code generators (see `Placeholders`_).
 
 .. code-block:: python
 
     result = domain_model.validate()
     # result contains errors and warnings about the model structure
+
+Placeholders
+~~~~~~~~~~~~
+
+The web editor names a class or an enumeration literal ``"..."`` to show that the diagram hides elements,
+for instance the subclasses of a specialization tree. ``PLACEHOLDER_NAME`` is that name and
+``NamedElement.is_placeholder`` tells whether an element carries it. Several classes can share the name,
+one per hidden part of the diagram.
+
+A placeholder stays in the model, so the diagram converts back unchanged. Validation and the code
+generators do not see it: ``DomainModel.without_placeholders()`` returns the model itself when it has none,
+and otherwise a copy without the ``"..."`` classes (and the generalizations and associations that reach
+them) and without the ``"..."`` literals. The model it is called on is not modified.
+
+.. code-block:: python
+
+    kind = Enumeration(name="Kind", literals={EnumerationLiteral(name="WILD"), EnumerationLiteral(name="...")})
+    model = DomainModel(name="Zoo", types={Class(name="Animal"), Class(name="..."), Class(name="..."), kind})
+
+    model.validate()                     # no error: "..." is not checked
+    visible = model.without_placeholders()
+    [c.name for c in visible.get_classes()]   # ['Animal']
+    [l.name for l in visible.get_type_by_name("Kind").literals]   # ['WILD']
+
+An enumeration whose only literal is ``"..."`` has no literals left and gets the *Empty enumeration* warning.
 
 .. _structural-design-checks:
 

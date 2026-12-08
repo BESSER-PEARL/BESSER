@@ -13,9 +13,9 @@ from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_ut
 )
 
 
-def _box(node_id, name, class_name, rows):
-    return {"id": node_id, "type": "UserModelName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
-            "data": {"name": name, "classId": None, "className": class_name, "attributes": rows, "methods": []}}
+def _node(node_id, data):
+    return {"id": node_id, "type": "UserModelName", "position": {"x": 0, "y": 0},
+            "width": 200, "height": 100, "data": data}
 
 
 def _model(name_row="name = Alice Smith"):
@@ -24,8 +24,9 @@ def _model(name_row="name = Alice Smith"):
         "version": "4.0.0",
         "type": "UserDiagram",
         "nodes": [
-            _box("u", "Alice Smith", "User", [{"id": "un", "name": name_row, "attributeOperator": "=="}]),
-            _box("d", "low vision", "Disability", []),
+            _node("u", {"className": "User", "name": "Alice Smith",
+                        "attributes": [{"id": "un", "name": name_row}], "methods": []}),
+            _node("d", {"className": "Disability", "name": "low vision", "attributes": [], "methods": []}),
         ],
         "edges": [
             {"id": "l", "type": "UserModelLink", "source": "u", "target": "d",

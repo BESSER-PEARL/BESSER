@@ -352,8 +352,12 @@ def _resolve_references(value, previous, *, in_path=False, in_header=False, reda
 
     def resolve(match):
         index = int(match.group(1))
-        if index >= len(previous) or previous[index] is _NO_JSON:
-            raise ValueError(f"response {index} has no preceding JSON value to reference")
+        if index >= len(previous):
+            what = (f"response {index} is this request's own" if index == len(previous)
+                    else f"no earlier request has index {index}")
+            raise ValueError(f"{what}; a reference reads only an earlier request's response")
+        if previous[index] is _NO_JSON:
+            raise ValueError(f"response {index} has no JSON value to reference")
         body, path = previous[index], match.group(2) or ""
         read = _reference_path(body, path)
         if read != path and notes is not None:
@@ -391,15 +395,28 @@ def _expected_shown(value, previous):
     return _scrub(copy.deepcopy(_walk(body, read)), (), _path_names(read))
 
 
-def _same_literal(actual, expected):
+def _json_scalar(text):
+    """The number, boolean or null ``text`` is exactly the JSON of (``"0"``, ``"1.5"``, ``"false"``), else ``text``."""
+    try:
+        value = json.loads(text) if text == text.strip() else text
+    except ValueError:
+        return text
+    return value if value is None or isinstance(value, (bool, int, float)) else text
+
+
+def _same_literal(actual, expected, *, text_scalars=False):
+    # Some providers send each scalar of an open-typed tool value as its JSON text ("0", "false"):
+    # with ``text_scalars``, such text matches the number, boolean or null it spells.
+    if text_scalars and isinstance(expected, str) and not isinstance(actual, str):
+        expected = _json_scalar(expected)
     if isinstance(actual, bool) or isinstance(expected, bool):
         return type(actual) is type(expected) and actual == expected
     if isinstance(expected, dict):
         return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
-            _same_literal(actual[key], item) for key, item in expected.items())
+            _same_literal(actual[key], item, text_scalars=text_scalars) for key, item in expected.items())
     if isinstance(expected, list):
         return isinstance(actual, list) and len(actual) == len(expected) and all(
-            _same_literal(a, b) for a, b in zip(actual, expected))
+            _same_literal(a, b, text_scalars=text_scalars) for a, b in zip(actual, expected))
     return actual == expected
 
 
@@ -699,16 +716,17 @@ async def _run_requests(app, requests):
                         try:
                             actual = _json_path(body, path)
                             # Braces that name no earlier value are part of the text: the
-                            # value as written is accepted too.
-                            if _same_literal(actual, written):
+                            # value as written is accepted too. Only that may be a provider's JSON
+                            # text: a referenced value is the app's own and compared strictly.
+                            if _same_literal(actual, written, text_scalars=True):
                                 continue
                             resolved_notes: list[str] = []
                             try:
                                 resolved = _resolve_references(written, previous, notes=resolved_notes)
-                                unresolved = False
-                            except ValueError:
+                                unresolved = None
+                            except ValueError as exc:
                                 # Braces that resolve to nothing: the expectation is the text as written.
-                                resolved, unresolved = written, True
+                                resolved, unresolved = written, str(exc)
                             notes.extend(resolved_notes)
                             if not _same_literal(actual, resolved):
                                 # A message is a string: redact the response values before quoting
@@ -718,7 +736,10 @@ async def _run_requests(app, requests):
                                 if expected_value != written:
                                     expected_value = _scrub(expected_value, (), names)
                                 actual = _scrub(actual, (), names)
-                                item["failures"].append(f"{path}: expected {_bounded(expected_value)!r}, got {_bounded(actual)!r}")
+                                failure = f"{path}: expected {_bounded(expected_value)!r}, got {_bounded(actual)!r}"
+                                if unresolved:
+                                    failure += f"; compared as text, since its reference did not resolve: {unresolved}"
+                                item["failures"].append(failure)
                         except ValueError as exc:
                             item["failures"].append(str(exc))
                 except Exception as exc:

@@ -143,3 +143,14 @@ def test_object_completeness_warning_for_inherited_attributes():
     assert len(result["warnings"]) == 1
     assert "obj_child" in result["warnings"][0]
     assert "ChildClass" in result["warnings"][0]
+
+
+def test_link_between_objects_with_spaces_in_their_names():
+    """The editor allows spaces and hyphens in object names; the link name must stay valid."""
+    left = Object(name="object 1", classifier=class1, slots=[])
+    right = Object(name="object-2", classifier=class2, slots=[])
+    left.end2 = right
+    links = [end.owner for end in left.link_ends()]
+    assert len(links) == 1
+    assert links[0].name == "object_1_to_object_2"
+    assert {end.object for end in links[0].connections} == {left, right}

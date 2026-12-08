@@ -21,30 +21,24 @@ from tests.utilities.web_modeling_editor.backend.services.validators.alloy.utils
 
 
 def _book_diagram(invariant: str) -> DiagramInput:
-    """A v4 class diagram with ``Book(title: str, pages: int)`` and the OCL invariant *invariant* on ``Book``."""
+    """A class diagram with ``Book(title: str, pages: int)`` and the OCL invariant *invariant* on ``Book``."""
     return DiagramInput(title="Books", model={
         "version": "4.0.0",
         "type": "ClassDiagram",
-        "nodes": [{
-            "id": "cls-book", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
-            "data": {
-                "name": "Book", "stereotype": None, "methods": [],
-                "attributes": [
-                    {"id": "attr-title", "name": "title", "visibility": "public", "attributeType": "str"},
-                    {"id": "attr-pages", "name": "pages", "visibility": "public", "attributeType": "int"},
-                ],
-                "oclConstraints": [
-                    {"id": "ocl-pages", "name": "pages", "expression": f"context Book inv pages: {invariant}"},
-                ],
-            },
-        }],
-        "edges": [],
+        "nodes": [
+            {"id": "cls-book", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+             "data": {"name": "Book", "methods": [], "attributes": [
+                 {"id": "attr-title", "name": "title", "visibility": "public", "attributeType": "str"},
+                 {"id": "attr-pages", "name": "pages", "visibility": "public", "attributeType": "int"},
+             ]}},
+            {"id": "ocl-pages", "type": "ClassOCLConstraint", "position": {"x": 200, "y": 0}, "width": 200,
+             "height": 80, "data": {"name": "", "expression": f"context Book inv pages: {invariant}"}},
+        ],
+        "edges": [
+            {"id": "r-pages", "type": "ClassOCLLink", "source": "ocl-pages", "target": "cls-book",
+             "data": {"points": []}},
+        ],
     })
-
-
-def _object_names(object_diagram: dict) -> list[str]:
-    """The names of the objects of the v4 object diagram *object_diagram*."""
-    return [node["data"]["name"] for node in object_diagram["nodes"] if node["type"] == "objectName"]
 
 
 @pytest.fixture
@@ -178,19 +172,21 @@ def test_heartbeats_while_the_analyzer_runs(monkeypatch, contradictory_diagram, 
 def test_object_diagram_of_a_consistent_diagram(consistent_diagram, slots):
     events = _events(generate_object_diagram(consistent_diagram, slots=slots))
     object_diagram = events[-1]["object_model"]
+    names = [node["data"]["name"] for node in object_diagram["nodes"] if node["type"] == "objectName"]
     assert events[-1]["isValid"] is True
-    assert "Book_0" in _object_names(object_diagram)  # Alloy numbers the atoms of a signature from 0
+    assert "Book_0" in names  # Alloy numbers the atoms of a signature from 0
 
 
 @needs_alloy
 def test_object_diagram_of_a_class_named_class(consistent_diagram, slots):
     """Class is the editor's default class name; its objects used to be dropped silently."""
-    book = consistent_diagram.model["nodes"][0]["data"]
-    book["name"] = "Class"
-    book["oclConstraints"][0]["expression"] = "context Class inv pages: self.pages > 0"
+    book, constraint = consistent_diagram.model["nodes"]
+    book["data"]["name"] = "Class"
+    constraint["data"]["expression"] = "context Class inv pages: self.pages > 0"
     events = _events(generate_object_diagram(consistent_diagram, slots=slots))
+    nodes = events[-1]["object_model"]["nodes"]
     assert events[-1]["isValid"] is True
-    assert "Class_0" in _object_names(events[-1]["object_model"])
+    assert "Class_0" in [node["data"]["name"] for node in nodes if node["type"] == "objectName"]
 
 
 @needs_alloy

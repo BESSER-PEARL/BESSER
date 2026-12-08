@@ -66,4 +66,5 @@ def test_an_owner_holding_the_definition_header_words_still_imports(tmp_path):
 
     assert imported["owner"] == "Ada # PROJECT DEFINITION #"
     (diagram,) = imported["diagrams"]["ClassDiagram"]
-    assert [n["data"]["name"] for n in diagram["model"]["nodes"] if n["type"] == "class"] == ["Book"]
+    assert [n["data"]["name"] for n in diagram["model"]["nodes"]
+            if n["type"] == "class" and not n["data"].get("stereotype")] == ["Book"]

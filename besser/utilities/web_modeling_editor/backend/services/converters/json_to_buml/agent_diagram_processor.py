@@ -174,7 +174,8 @@ def _build_body_from_action_elements(body_name, action_element_ids, elements,
             continue
 
         action_type = _resolve_action_type(element)
-        content = element.get("name", "")
+        content = element.get("name")
+        content = content if isinstance(content, str) else ""
 
         if action_type == "TextReplyAction":
             msg = sanitize_text(content)
@@ -320,7 +321,8 @@ def _build_body_from_action_elements(body_name, action_element_ids, elements,
             action_added = True
 
         elif action_type == "WebSocketReplyOptionsAction":
-            opts_raw = element.get("ws_options", "")
+            opts_raw = element.get("ws_options")
+            opts_raw = opts_raw if isinstance(opts_raw, str) else ""
             options = [o.strip() for o in opts_raw.split('\n') if o.strip()]
             options_label = (element.get("ws_options_label") or "").strip() or None
             body.add_action(WebSocketReplyOptions(options=options, label=options_label))
@@ -532,7 +534,8 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
         is_custom = (
             ndata.get("transitionType") == "custom"
             or ndata.get("condition") == "custom_transition"
-            or (isinstance(custom.get("event"), str) and custom.get("event"))
+            # The editor leaves an idle ``custom: {event: "None"}`` on predefined transitions.
+            or (isinstance(custom.get("event"), str) and custom.get("event") not in ("", "None"))
             or (isinstance(custom.get("condition"), list) and any(
                 isinstance(c, str) and c.strip() for c in custom["condition"]
             ))
@@ -551,6 +554,12 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
                 or "None"
             )
             cond = custom.get("condition")
+            if not (isinstance(cond, list) and cond):
+                # Older shapes keep the conditions on the edge data, as development read them.
+                cond = next(
+                    (c for c in (ndata.get("conditions"), ndata.get("condition")) if isinstance(c, list) and c),
+                    cond,
+                )
             if not isinstance(cond, list):
                 cond = ndata.get("customConditions")
             if not isinstance(cond, list):
@@ -577,10 +586,20 @@ def _normalise_agent_transitions(edges: list[dict]) -> list[dict]:
                 or "when_intent_matched"
             )
             block = {"predefinedType": predefined_type}
+            # An intent name or file type stored only as ``conditionValue`` (older
+            # shapes) still names it, as on development.
+            legacy_value = next(
+                (v for v in (predefined.get("conditionValue"), ndata.get("conditionValue")) if isinstance(v, str) and v),
+                None,
+            )
             intent_name = predefined.get("intentName") or ndata.get("intentName")
+            if not intent_name and predefined_type == "when_intent_matched":
+                intent_name = legacy_value or intent_name
             if intent_name is not None:
                 block["intentName"] = intent_name
             file_type = predefined.get("fileType") or ndata.get("fileType")
+            if not file_type and predefined_type == "when_file_received":
+                file_type = legacy_value or file_type
             if file_type is not None:
                 block["fileType"] = file_type
             form_gui_id = predefined.get("formGuiId") or ndata.get("formGuiId")
@@ -622,7 +641,7 @@ _FILE_MIME_MAP = {
 
 
 def process_agent_diagram(json_data, warnings: list | None = None):
-    """Process an Agent Diagram in the v4 wire shape and return the validated Agent.
+    """Process an Agent Diagram in the v4 wire shape and return an Agent, validated.
 
     Canvas: ``model.nodes`` (``AgentState`` with inline ``data.bodies`` /
     ``data.fallbackBodies`` action rows, ``comment``) and ``model.edges``
@@ -834,9 +853,12 @@ def process_agent_diagram(json_data, warnings: list | None = None):
             )
             # The LLM is referenced by name; an empty value means "resolve the
             # agent default at codegen time".
-            rag_llm_name = sanitize_text((element.get("llm_name") or element.get("llm") or "").strip()) or ""
+            rag_llm_raw = element.get("llm_name") or element.get("llm") or ""
+            rag_llm_name = sanitize_text(rag_llm_raw.strip()) if isinstance(rag_llm_raw, str) else ""
             rag_llm_prompt_raw = element.get("llm_prompt") or element.get("llmPrompt") or ""
-            rag_llm_prompt = sanitize_text(rag_llm_prompt_raw.strip()) or None
+            rag_llm_prompt = (
+                sanitize_text(rag_llm_prompt_raw.strip()) if isinstance(rag_llm_prompt_raw, str) else ""
+            ) or None
             raw_k = element.get("k")
             try:
                 rag_k = int(raw_k) if raw_k is not None else 4
@@ -1000,9 +1022,9 @@ def process_agent_diagram(json_data, warnings: list | None = None):
                 source_id, target_id,
             )
             continue
+
         # The transition this edge adds takes its id.
         transitions_before = len(source_state.transitions)
-
         edge_data = edge.get("data") or {}
         predefined_block = edge_data.get("predefined") or {}
         custom_block = edge_data.get("custom") or {}

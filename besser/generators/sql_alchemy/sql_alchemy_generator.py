@@ -5,9 +5,14 @@ from besser.BUML.metamodel.structural import AssociationClass, DomainModel
 from besser.generators import GeneratorInterface
 from besser.generators.default_literals import register_default_literals
 from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints
+from besser.generators.sql_alchemy.ocl_check_constraints import (
+    constraint_name,
+    get_check_constraints,
+    get_unique_invariants,
+)
 from besser.generators.structural_utils import (
     end_hidden_by_attribute,
+    external_id_key,
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
@@ -55,7 +60,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
     KEY_STRING_TYPE = "String_(255)"
 
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
-
+    
     # Reserved names that conflict with template imports and definitions.
     # These names cannot be used for classes, enumerations, attributes, or associations.
     RESERVED_NAMES = {
@@ -70,7 +75,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         "Column_",          # sqlalchemy.Column
         "ForeignKey_",      # sqlalchemy.ForeignKey
         "Mapped_",          # sqlalchemy.orm.Mapped
-
+        
         # SQLAlchemy type aliases (underscore suffix)
         "Boolean_",         # sqlalchemy.Boolean
         "String_",          # sqlalchemy.String
@@ -181,37 +186,77 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 concrete_parents.append(class_.name)
         return concrete_parents
 
+    @staticmethod
+    def get_external_id_keys(classes: list, concrete_parents: list, fkeys: dict, ids: dict) -> tuple[dict, dict]:
+        """The external-id key of each class, as column names, and the tables that need a composite constraint.
+
+        Returns ``(keys, composite_keys)``: ``keys`` maps a class name to the columns of its
+        key (see ``external_id_key``; a one-column key is written as ``unique=True``), and
+        ``composite_keys`` maps the name of a class with a table to ``(columns, constraint name)``
+        for each key of two or more columns its table holds: its own, and that of a tableless
+        (``AbstractConcreteBase``) parent, whose columns are copied into each direct child's table.
+        An association end in a key is its foreign-key column; the primary key is left out.
+        """
+        keys = {}
+        for cls in classes:
+            fk_ends = {end.name for end in cls.association_ends() if fkeys.get(end.owner.name) == [cls.name, end.name]}
+            keys[cls.name] = [
+                member.name if member.owner is cls else f"{member.name}_id"
+                for member in external_id_key(cls, fk_ends)
+                if not (member.owner is cls and member.name == ids.get(cls.name))
+            ]
+        composite_keys, used_names = {}, set()
+        for cls in sorted(classes, key=lambda c: c.name):
+            if cls.name in concrete_parents:
+                continue
+            owners = [cls] + sorted((p for p in cls.parents() if p.name in concrete_parents), key=lambda p: p.name)
+            composite = [keys[owner.name] for owner in owners if len(keys[owner.name]) > 1]
+            if composite:
+                composite_keys[cls.name] = [
+                    (columns, constraint_name(cls.name, "_".join(columns), used_names, prefix="uq"))
+                    for columns in composite
+                ]
+        return keys, composite_keys
+
+    def get_unique_invariants(self) -> list:
+        """The OCL invariants this generator enforces as a unique column, as ``(constraint, attribute)``
+        pairs (see ``ocl_check_constraints.get_unique_invariants``). A tableless parent's are left out."""
+        classes, asso_classes = self.separate_classes()
+        concrete_parents = self.get_concrete_table_inheritance()
+        return get_unique_invariants(self.model, [cls for cls in classes if cls.name not in concrete_parents]
+                                     + asso_classes)
+
     def validate_model(self):
         """
         Validates that the model doesn't use reserved names for classes, enumerations, or attributes.
-
+        
         Raises:
             ValueError: If any reserved names are found in the model.
         """
         conflicts = []
-
+        
         # Check class names
         for cls in self.model.get_classes():
             if cls.name in self.RESERVED_NAMES:
                 conflicts.append(f"Class name '{cls.name}' is reserved and cannot be used.")
-
+            
             # Check attribute names within classes
             for attr in cls.attributes:
                 if attr.name in self.RESERVED_NAMES:
                     conflicts.append(
                         f"Attribute name '{attr.name}' in class '{cls.name}' is reserved and cannot be used."
                     )
-
+        
         # Check enumeration names
         for enum in self.model.get_enumerations():
             if enum.name in self.RESERVED_NAMES:
                 conflicts.append(f"Enumeration name '{enum.name}' is reserved and cannot be used.")
-
+        
         # Check association names
         for association in self.model.associations:
             if association.name in self.RESERVED_NAMES:
                 conflicts.append(f"Association name '{association.name}' is reserved and cannot be used.")
-
+        
         if conflicts:
             error_message = "SQLAlchemy code generation failed due to reserved name conflicts:\n" + "\n".join(
                 f"  - {conflict}" for conflict in conflicts
@@ -259,6 +304,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             ocl_check_constraints (bool, optional): Translate simple OCL invariants of the model
             (comparisons of an attribute with a literal, joined by ``and``) into ``CheckConstraint``
             table arguments. Untranslatable constraints are skipped. Defaults to the generator's option.
+            An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` makes a unique column either way.
 
         Returns:
             None, but stores the generated code as a file named sql_alchemy.py
@@ -269,7 +315,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             ocl_check_constraints = self.ocl_check_constraints
         if dbms not in self.VALID_DBMS:
             raise ValueError(f"Invalid DBMS. Valid options are {', '.join(self.VALID_DBMS)}.")
-
+        
         # Validate the model for reserved name conflicts
         self.validate_model()
 
@@ -278,6 +324,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
+        external_id_keys, composite_keys = self.get_external_id_keys(
+            classes + asso_classes, concrete_parents, get_foreign_keys(self.model), self.get_ids())
+        unique_attributes = {}
+        for _, attribute in self.get_unique_invariants():
+            unique_attributes.setdefault(attribute.owner.name, set()).add(attribute.name)
 
         check_constraints = {}
         if ocl_check_constraints:
@@ -312,6 +363,9 @@ class SQLAlchemyGenerator(GeneratorInterface):
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
             check_constraints=check_constraints,
+            external_id_keys=external_id_keys,
+            composite_keys=composite_keys,
+            unique_attributes=unique_attributes,
         )
         self._write_traced("sql_alchemy.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="sql_alchemy.py"))

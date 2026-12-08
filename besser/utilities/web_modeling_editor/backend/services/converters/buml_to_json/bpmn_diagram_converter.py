@@ -197,6 +197,7 @@ def bpmn_object_to_json(model: BPMNModel) -> dict:
     ``interactive``, ``assessments``)."""
     nodes: list = []
     edges: list = []
+
     # Per-call id map: stable round-trip ids (the element's id, else the layout stash); fresh uuids otherwise.
     id_map: dict = {}
     grid = _GridLayout()

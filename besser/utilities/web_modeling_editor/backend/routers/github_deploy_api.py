@@ -13,6 +13,7 @@ import re
 import tempfile
 import uuid
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
@@ -27,7 +28,7 @@ from besser.utilities.buml_code_builder import (
     gui_model_to_code,
 )
 from besser.utilities.buml_code_builder.common import safe_var_name
-from besser.utilities.path_utils import is_repo_json_path
+from besser.utilities.path_utils import is_repo_json_path, safe_join
 from besser.utilities.provenance import readme_about, write_generation_provenance
 from besser.utilities.secret_redaction import redact_credentials, sanitize_config
 from besser.utilities.web_modeling_editor.backend.config import get_generator_info
@@ -38,6 +39,7 @@ from besser.utilities.web_modeling_editor.backend.dependencies import (
 from besser.utilities.web_modeling_editor.backend.models.responses import (
     CommitStatus,
     DeployToGitHubResponse,
+    GitHubFileContentResponse,
     ResponseModel,
 )
 from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
@@ -51,6 +53,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 from besser.utilities.web_modeling_editor.backend.services.deployment import (
     render_blueprint,
     repo_model,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment.app_host import (
+    is_configured as app_host_configured,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     create_github_service,
@@ -75,6 +80,7 @@ from besser.utilities.web_modeling_editor.backend.services.utils.agent_generatio
     collect_agents_from_diagrams,
     extract_openai_api_key,
     normalize_personalization_mapping,
+    require_agent_when_gui_needs_one,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     generate_user_profile_document,
@@ -252,6 +258,7 @@ async def deploy_webapp_to_github(
                 )
 
             existing_suffix = await _read_existing_chatbot_service_suffix(github, username, repo_name)
+            service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
             with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
                 generator_info = get_generator_info("agent")
@@ -274,7 +281,7 @@ async def deploy_webapp_to_github(
                     repo_name,
                     agent_model=agent_model,
                     agent_config=agent_config,
-                    service_suffix=existing_suffix,
+                    service_suffix=service_suffix,
                 )
 
                 reused_repo = False
@@ -324,7 +331,7 @@ async def deploy_webapp_to_github(
                 os.makedirs(buml_dir, exist_ok=True)
                 try:
                     agent_slug_name = agent_slug(agent_model.name)
-                    agent_model_to_code(agent_model, os.path.join(buml_dir, f"agent_model_{agent_slug_name}.py"))
+                    agent_model_to_code(agent_model, safe_join(buml_dir, f"agent_model_{agent_slug_name}.py"))
                 except Exception:
                     logger.warning("Failed to export agent B-UML model — continuing without it", exc_info=True)
 
@@ -369,9 +376,9 @@ async def deploy_webapp_to_github(
 
                 deployment_urls = github.get_deployment_urls(username, repo_name)
                 is_first_deploy = existing_suffix is None
+                chatbot_service_name = _fit_chatbot_service_name(repo_name, service_suffix)
+                deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                 if existing_suffix:
-                    chatbot_service_name = _fit_chatbot_service_name(repo_name, existing_suffix)
-                    deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                     deployment_urls["render_dashboard"] = "https://dashboard.render.com/blueprints"
 
                 action = "updated" if reused_repo else "created"
@@ -422,6 +429,7 @@ async def deploy_webapp_to_github(
                 _get_all("AgentDiagram"),
                 default_config=settings_config,
             )
+            require_agent_when_gui_needs_one(agent_models, _get_all("AgentDiagram"))
             for name, cfg in agent_configs.items():
                 logger.debug(
                     "Resolved agent_config for %s: %s",
@@ -432,10 +440,10 @@ async def deploy_webapp_to_github(
         # Try to reuse the service suffix from a previous deployment so
         # redeploys don't create a fresh set of zombie Render services.
         # On a brand-new repo (or if the existing render.yaml can't be read)
-        # ``_add_deployment_configs`` will fall back to a random UUID suffix —
-        # that's the right behavior for a first deploy since the hostname is
-        # not yet taken on Render.
+        # a random suffix is minted — that's the right behavior for a first
+        # deploy since the hostname is not yet taken on Render.
         existing_suffix = await _read_existing_service_suffix(github, username, repo_name)
+        service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
         # Generate web app
         with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
@@ -460,7 +468,7 @@ async def deploy_webapp_to_github(
                 repo_name,
                 agent_models=agent_models,
                 agent_configs=agent_configs,
-                service_suffix=existing_suffix,
+                service_suffix=service_suffix,
             )
 
             # Determine whether to reuse an existing repo or create a new one
@@ -512,7 +520,7 @@ async def deploy_webapp_to_github(
                 gui_model_to_code(model=gui_model, file_path=os.path.join(buml_dir, "gui_model.py"), domain_model=buml_model)
                 for ag in agent_models:
                     slug = agent_slug(ag.name)
-                    agent_model_to_code(ag, os.path.join(buml_dir, f"agent_model_{slug}.py"))
+                    agent_model_to_code(ag, safe_join(buml_dir, f"agent_model_{slug}.py"))
             except Exception:
                 logger.warning("Failed to export B-UML models — continuing without them", exc_info=True)
 
@@ -562,24 +570,16 @@ async def deploy_webapp_to_github(
 
             # Build deployment URLs. On a redeploy (existing_suffix was reused)
             # Render's blueprint webhook picks up the push automatically — the
-            # user doesn't need to click "Create Blueprint" again. In that case
-            # we also surface a direct link to the live frontend so the dialog
-            # can jump straight there instead of sending them back through the
-            # blueprint-creation flow.
+            # user doesn't need to click "Create Blueprint" again, so the dialog
+            # can jump straight to the live frontend instead of sending them back
+            # through the blueprint-creation flow.
             deployment_urls = github.get_deployment_urls(username, repo_name)
             is_first_deploy = existing_suffix is None
-            app_host = repo_name.replace("_", "-")
-            # Mirror the suffix fallback used inside ``_add_deployment_configs``:
-            # if this was a first deploy we can't know the suffix the generator
-            # rolled, so we only populate the live URL on redeploys where it's
-            # stable. The frontend falls back to the ``render`` URL otherwise.
+            # The names render.yaml gives the services, so also right on a first deploy.
+            names = render_blueprint.ServiceNames.for_app(repo_name, service_suffix)
+            deployment_urls["live_frontend"] = f"https://{names.frontend}.onrender.com"
+            deployment_urls["live_backend"] = f"https://{names.backend}.onrender.com"
             if existing_suffix:
-                deployment_urls["live_frontend"] = (
-                    f"https://{app_host}-frontend-{existing_suffix}.onrender.com"
-                )
-                deployment_urls["live_backend"] = (
-                    f"https://{app_host}-backend-{existing_suffix}.onrender.com"
-                )
                 # Point the user at the blueprint list so they can click into
                 # their project's blueprint and hit "Manual Sync" — the single
                 # reliable button that redeploys every service at once.
@@ -1434,6 +1434,71 @@ async def check_file_exists(
         raise HTTPException(status_code=500, detail="An internal error occurred while checking file existence.")
 
 
+# Hosts of the file links ``GET /github/file`` reads: a page ``/blob/`` URL and a raw file URL.
+GITHUB_WEB_HOSTS = frozenset({"github.com", "www.github.com"})
+GITHUB_RAW_HOST = "raw.githubusercontent.com"
+# Most ref/path splits of a link ``GET /github/file`` tries (one GitHub request each).
+MAX_FILE_REF_SPLITS = 8
+_GITHUB_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _github_file_link(url: str) -> tuple[str, str, list[str]]:
+    """``(owner, repo, segments)`` of a GitHub file link, ``segments`` being ``<ref...>/<path...>``.
+
+    Only github.com ``/blob/`` and raw.githubusercontent.com links are read, so
+    the backend only ever asks the GitHub API, never the user's URL.
+    """
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username or parts.password:
+        raise HTTPException(status_code=400, detail="Only https GitHub file links can be opened.")
+    segments = [unquote(s) for s in parts.path.split("/") if s]
+    if host in GITHUB_WEB_HOSTS:
+        if len(segments) < 5 or segments[2] != "blob":
+            raise HTTPException(status_code=400, detail="A github.com link must point to a file (/<owner>/<repo>/blob/<ref>/<path>).")
+        owner, repo, rest = segments[0], segments[1], segments[3:]
+    elif host == GITHUB_RAW_HOST:
+        if len(segments) < 4:
+            raise HTTPException(status_code=400, detail="A raw.githubusercontent.com link must point to a file.")
+        owner, repo, rest = segments[0], segments[1], segments[2:]
+    else:
+        raise HTTPException(status_code=400, detail="Only github.com and raw.githubusercontent.com file links can be opened.")
+    if not (_GITHUB_NAME.match(owner) and _GITHUB_NAME.match(repo)) or any(s in (".", "..") for s in rest):
+        raise HTTPException(status_code=400, detail="The link does not name a GitHub repository file.")
+    return owner, repo, rest
+
+
+@router.get("/file", response_model=GitHubFileContentResponse)
+async def read_github_file(
+    github_sessions: GitHubSessionsDep,
+    url: str = Query(..., max_length=2048, description="A github.com /blob/ or raw.githubusercontent.com file link"),
+    github_session: str | None = Header(None, alias="X-GitHub-Session"),
+):
+    """A repository file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repo's model.
+
+    A branch name may hold slashes, so the link's ``<ref>/<path>`` is split
+    from the shortest ref on, up to ``MAX_FILE_REF_SPLITS`` tries. 404 when no
+    split names a file the user can read.
+    """
+    owner, repo, rest = _github_file_link(url)
+    github = _github_for(github_sessions, github_session)
+    try:
+        for split in range(1, min(len(rest), MAX_FILE_REF_SPLITS + 1)):
+            ref, path = "/".join(rest[:split]), "/".join(rest[split:])
+            file_data = await github.get_file_content(owner, repo, path, ref=ref)
+            if file_data is not None:
+                return GitHubFileContentResponse(path=path, ref=ref, content=file_data.get("content") or "")
+    except httpx.HTTPStatusError as exc:
+        raise _github_status_error(exc, "read_github_file") from exc
+    except (UnicodeDecodeError, AttributeError):
+        # Not UTF-8 text, or a directory (the contents API answers a list).
+        raise HTTPException(status_code=422, detail="The link does not point to a text file.")
+    except Exception:
+        logger.exception("Unexpected error reading a file from GitHub")
+        raise HTTPException(status_code=500, detail="An internal error occurred while reading the file.")
+    raise HTTPException(status_code=404, detail="File not found, or your GitHub account has no access to it.")
+
+
 
 class GitHubContentItem(ResponseModel):
     """Item in a repository directory."""
@@ -1847,6 +1912,16 @@ class RepoSummaryResponse(ResponseModel):
     # Every file in the repo holding a BESSER project, ``model_path`` first
     # when it was found first; more than one lets the user pick.
     model_paths: list[str] = []
+    # True when the model was pushed by an editor that predates the v4 format: the counts
+    # above are empty, and opening the repo in the editor upgrades it (push again to keep it).
+    legacy_format: bool = False
+    message: str | None = None
+
+
+_LEGACY_REPO_MESSAGE = (
+    "This repository's model was saved by an older BESSER editor (legacy v3 format). "
+    "Open it in the BESSER web editor, which upgrades it to the current format, then push again."
+)
 
 
 @router.get("/repo-summary", response_model=RepoSummaryResponse)
@@ -1877,11 +1952,14 @@ async def get_repo_summary(
         found = next((m for m in models if m[0] == model_path), None) if model_path else (models[0] if models else None)
         if found is None:
             return RepoSummaryResponse(has_model=False, branch=branch, head_sha=head, last_commit=last_commit)
-        return RepoSummaryResponse(
+        summary = RepoSummaryResponse(
             has_model=True, branch=branch, head_sha=head, last_commit=last_commit,
             model_path=found[0], model_paths=[path for path, _ in models],
             **repo_model.summarize(found[1]),
         )
+        if summary.legacy_format:
+            summary.message = _LEGACY_REPO_MESSAGE
+        return summary
     except httpx.HTTPStatusError as exc:
         raise _github_status_error(exc, "get_repo_summary") from exc
     except Exception:
@@ -2105,11 +2183,13 @@ async def _pull_request_body(github, owner: str, repo: str, base: str, head: str
 class AppCapabilitiesResponse(ResponseModel):
     """Server features the editor switches on; read once per page load."""
     go_live: bool
+    # Test links on the app host (``routers/app_host_router.py``).
+    app_host: bool
 
 
 @router.get("/app/capabilities", response_model=AppCapabilitiesResponse)
 async def get_app_capabilities(settings: SettingsDep):
-    return AppCapabilitiesResponse(go_live=settings.deploy_from_repo)
+    return AppCapabilitiesResponse(go_live=settings.deploy_from_repo, app_host=app_host_configured(settings))
 
 
 class GoLiveRequest(BaseModel):
@@ -2295,3 +2375,4 @@ async def create_gist_from_project(
     except Exception:
         logger.exception("Unexpected error creating GitHub Gist")
         raise HTTPException(status_code=500, detail="An internal error occurred while creating the Gist.")
+

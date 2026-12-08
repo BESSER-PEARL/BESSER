@@ -54,6 +54,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     _SNAPSHOT_IGNORED_DIRS,
     _SNAPSHOT_STAGING_DIR,
     _WRITE_TOOLS_ON_RECORD,
+    FINISH_NOW_DETAIL,
     _tool_use_blocks,
 )
 from besser.spec_driven_agent.pipeline.repair_scope import edit_scope, named_locations
@@ -98,7 +99,12 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.spec_driven_agent.validation.toolchain import (
     _toolchain_commands_for,
 )
-from besser.utilities.workspace_fs import copytree_plain, is_plain_entry, walk_plain
+from besser.utilities.workspace_fs import (
+    copy_plain_file,
+    copytree_plain,
+    is_plain_entry,
+    walk_plain,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -384,6 +390,8 @@ class Phase3RepairMixin:
 
         Best-effort: a failing listener never stops the repair loop.
         """
+        # A round settles checklist items from the current tree.
+        self._report_checklist()
         if not self.on_findings:
             return
         try:
@@ -476,6 +484,11 @@ class Phase3RepairMixin:
                 "Phase 3: auto_fix_issues=False — issues recorded, no LLM fix loop."
             )
             self._phase3_exit_reason = "auto-fix disabled"
+            return
+        # The user asked the run to stop working: its findings are reported, not repaired.
+        if self._phase2_stop_detail == FINISH_NOW_DETAIL:
+            logger.info("Phase 3: %s - issues recorded, no LLM fix loop.", FINISH_NOW_DETAIL)
+            self._phase3_exit_reason = FINISH_NOW_DETAIL
             return
 
         # Auto-fix only consumes BLOCKER issues. Style notes (truncation
@@ -1189,9 +1202,11 @@ class Phase3RepairMixin:
                  if all(named.values()) else None)
         self.executor.set_edit_scope(scope)
         self._trace.write(EVENT_EDIT_SCOPE, allowed=sorted(scope) if scope is not None else None)
+        self._fixing_blockers = True
         try:
             return self._phase3_fix_turns(blockers, is_first_attempt, named, scope)
         finally:
+            self._fixing_blockers = False
             self.executor.set_edit_scope(None)
 
     def _phase3_fix_turns(self, blockers: list[ValidationIssue], is_first_attempt: bool,
@@ -1314,11 +1329,13 @@ class Phase3RepairMixin:
             )
             prompt_parts.extend(excerpts)
 
+        setup_only = all(issue.message.startswith("verification setup:") for issue in blockers)
         prompt_parts.append("")
         prompt_parts.append(
             "Resolve authorized dependency setup by installing with run_command, then "
-            "validate_app; resolve missing evidence using current exact citations"
-            + (" or test_api" if self._test_api_offered else "") + ". Do not manufacture source changes to "
+            "validate_app" + ("" if setup_only else "; resolve missing evidence using current exact citations"
+                              + (" or test_api" if self._test_api_offered else ""))
+            + ". Do not manufacture source changes to "
             "satisfy bookkeeping; make an edit only if behavior is actually missing. "
             "The harness will recheck evidence when this attempt ends."
             if verification_only else
@@ -1329,6 +1346,8 @@ class Phase3RepairMixin:
             "is fine, but you are not done until defects are repaired and verified. "
             "An evidence/citation error alone does not justify changing correct code."
         )
+        prompt_parts.append("Act only on the blockers listed above; once validate_app reports no blocker, "
+                            "end this attempt.")
         if scope is not None:
             listed = sorted(scope)
             shown = listed[:_FIX_PROMPT_MAX_SCOPE_FILES]
@@ -1669,7 +1688,7 @@ class Phase3RepairMixin:
                     copytree_plain(src, dst, _SNAPSHOT_IGNORED_DIRS)
                 else:
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(src, dst)
+                    copy_plain_file(src, dst, root=self.output_dir, dst_root=self.output_dir)
             os.makedirs(staging_path, exist_ok=True)
 
             if os.path.exists(snapshot_path):
@@ -1697,7 +1716,8 @@ class Phase3RepairMixin:
         deliverable.
         """
         snapshot_path = os.path.join(self.output_dir, _SNAPSHOT_DIR)
-        if not os.path.isdir(snapshot_path):
+        # The run's shell can replace the snapshot with a link (to /proc/self, say).
+        if not os.path.isdir(snapshot_path) or not is_plain_entry(snapshot_path):
             logger.warning("No snapshot to restore from")
             return False
 
@@ -1718,15 +1738,9 @@ class Phase3RepairMixin:
                 os.replace(src, dst)
                 moved.append((src, dst))
 
-            for item in os.listdir(snapshot_path):
-                src = os.path.join(snapshot_path, item)
-                dst = os.path.join(self.output_dir, item)
-                if not is_plain_entry(src):
-                    continue
-                if os.path.isdir(src):
-                    copytree_plain(src, dst)
-                else:
-                    shutil.copy2(src, dst)
+            # One copy of the snapshot folder itself, not of each entry by
+            # path: a link swapped in for it later is not followed either.
+            copytree_plain(snapshot_path, self.output_dir, dirs_exist_ok=True)
         except Exception as e:
             logger.error("Rollback failed, reverting to the pre-rollback tree: %s", e)
             try:

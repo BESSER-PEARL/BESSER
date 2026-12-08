@@ -10,12 +10,8 @@ import copy
 
 import pytest
 
-from besser.utilities.buml_code_builder.component_model_builder import (
-    component_model_to_code,
-)
-from besser.utilities.buml_code_builder.deployment_model_builder import (
-    deployment_model_to_code,
-)
+from besser.utilities.buml_code_builder.component_model_builder import component_model_to_code
+from besser.utilities.buml_code_builder.deployment_model_builder import deployment_model_to_code
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.component_diagram_converter import (
     component_buml_to_json,
     component_object_to_json,
@@ -30,9 +26,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.deployment_diagram_processor import (
     process_deployment_diagram,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import (
-    ConversionError,
-)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 
 def _node(node_id, node_type, x, y, width, height, data, parent=None):
@@ -186,12 +180,12 @@ class TestDeploymentIdentity:
         _assert_identity(original, deployment_buml_to_json(source))
 
     def test_permission_suffix_does_not_change_deployment_locality(self, deployment_diagram):
-        host = next(node for node in deployment_diagram["model"]["nodes"] if node["id"] == "host")
-        host["data"]["stereotype"] = "device {permission: external, repo:read}"
+        _node_named(deployment_diagram, "host")["data"]["stereotype"] = (
+            "device {permission: external, repo:read}"
+        )
         model = process_deployment_diagram(deployment_diagram)
         output = deployment_object_to_json(model)
-        host_out = next(node for node in output["nodes"] if node["id"] == "host")
-        assert host_out["data"]["stereotype"] == "device"
+        assert _by_id(output["nodes"])["host"]["data"]["stereotype"] == "device"
 
     def test_invalid_association_raises_instead_of_being_dropped(self, deployment_diagram):
         deployment_diagram["model"]["edges"].append(_edge(

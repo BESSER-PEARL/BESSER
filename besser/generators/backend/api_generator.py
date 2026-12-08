@@ -43,6 +43,7 @@ from besser.BUML.metamodel.structural import AssociationClass, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
+from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.default_literals import register_default_literals
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
@@ -306,7 +307,12 @@ def generate_modular_api(
 
     # database.py: engine/session setup shared by main_api.py and every router.
     database_template = env.get_template("database.py.j2")
-    write("database.py", database_template.render(name=model.name))
+    # The OCL rules the schemas cannot check are checked by database.py before each commit.
+    invariants = [
+        {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(inv["expression"])}
+        for inv in collect_invariants(model)
+    ]
+    write("database.py", database_template.render(name=model.name, invariants=invariants))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.

@@ -217,7 +217,8 @@ def test_the_spec_driven_push_writes_ids_only_when_the_deployment_turns_it_on(tm
 
 def _with_ocl_box(text: str) -> dict:
     diagram = _diagram()
-    next(node for node in diagram["model"]["nodes"] if node["id"] == "ocl")["data"]["expression"] = text
+    ocl = next(node for node in diagram["model"]["nodes"] if node["id"] == "ocl")
+    ocl["data"]["expression"] = text
     return diagram
 
 

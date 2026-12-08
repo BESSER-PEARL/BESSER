@@ -483,8 +483,9 @@ def test_a_quote_that_is_not_in_the_file_is_unverified(evidence):
 
 
 def test_missing_and_partial_are_not_touched_by_the_check():
+    shown = {"operation": "web_app/backend/routers/booking.py", "outcome": "saves a booking without an employee"}
     out = ledger.verify_evidence(
-        [_verdict("missing"), _verdict("partial")], FIXTURE,
+        [_verdict("missing"), {**_verdict("partial"), ledger.COUNTEREXAMPLE: shown}], FIXTURE,
     )
     assert [v["status"] for v in out] == ["missing", "partial"]
 

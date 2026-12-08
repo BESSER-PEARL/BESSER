@@ -7,7 +7,7 @@ import { useTableContext } from "../../contexts/TableContext";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
-import { humanize } from "../runtime/humanize";
+import { formatValue, humanize } from "../runtime/humanize";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import "./TableComponent.css";
@@ -81,22 +81,6 @@ interface Props {
 const EMPTY_COLUMNS: any[] = [];
 const EMPTY_FILTERS: Record<string, string> = {};
 
-const formatCellValue = (value: any): string => {
-  if (value === null || value === undefined) {
-    return "";
-  }
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (value instanceof Date) {
-    return value.toLocaleString();
-  }
-  return JSON.stringify(value);
-};
-
 // Helper to get value from nested path (e.g., customer.age)
 const getNestedValue = (obj: any, path: string): any => {
   return path.split('.').reduce((current, key) => current?.[key], obj);
@@ -142,6 +126,8 @@ export const TableComponent: React.FC<Props> = ({
     [dataBinding?.filter_expression, dataBinding?.filter]
   );
   const [sortConfig, setSortConfig] = useState<{ field: string; direction: 'asc' | 'desc' } | null>(null);
+  // The bound class as a reader names it: "ProgressEntry" -> "Progress entry"
+  const entityLabel = humanize(dataBinding?.entity || "");
 
   // Fetch table data from backend
   const fetchTableData = async () => {
@@ -594,9 +580,9 @@ export const TableComponent: React.FC<Props> = ({
       if (Array.isArray(related)) {
         return related.map((item: any) => item?.[col.lookupField!]).filter((v: any) => v !== null && v !== undefined).join(', ');
       }
-      return formatCellValue(related && typeof related === 'object' ? related[col.lookupField] : related);
+      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.type);
     }
-    return formatCellValue(formValues[col.field]);
+    return formatValue(formValues[col.field], col.type);
   };
 
   useEffect(() => {
@@ -896,7 +882,7 @@ export const TableComponent: React.FC<Props> = ({
               gap: '6px',
             }}
             type="button"
-            title={`Add ${dataBinding?.entity || 'Register'}`}
+            title={`Add ${entityLabel || 'Register'}`}
             onClick={() => {
               setModalMode('add');
               setEditRowData(null);
@@ -908,7 +894,7 @@ export const TableComponent: React.FC<Props> = ({
               <rect x="9" y="5.5" width="2" height="9" rx="1" fill="white"/>
               <rect x="5.5" y="9" width="9" height="2" rx="1" fill="white"/>
             </svg>
-            {`Add ${dataBinding?.entity || 'Register'}`}
+            {`Add ${entityLabel || 'Register'}`}
           </button>
         </div>
       )}
@@ -950,7 +936,7 @@ export const TableComponent: React.FC<Props> = ({
             >
               <div style={{ marginBottom: "16px", paddingRight: "28px" }}>
                 <h4 style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
-                  {modalMode === 'edit' ? `Edit ${dataBinding?.entity || 'Register'}` : `Add ${dataBinding?.entity || 'Register'}`}
+                  {modalMode === 'edit' ? `Edit ${entityLabel || 'Register'}` : `Add ${entityLabel || 'Register'}`}
                 </h4>
                 <div style={{ marginTop: "3px", fontSize: "13px", color: "#64748b" }}>
                   Fields marked <span style={{ color: "#ef4444" }}>*</span> are required
@@ -1377,7 +1363,7 @@ export const TableComponent: React.FC<Props> = ({
                                             <option value="">-- Select {linkField.name} --</option>
                                             {linkField.options.map((option: string) => (
                                               <option key={option} value={option}>
-                                                {option}
+                                                {humanize(option)}
                                               </option>
                                             ))}
                                           </select>
@@ -1503,7 +1489,7 @@ export const TableComponent: React.FC<Props> = ({
                           <option value="">-- Select {col.label} --</option>
                           {col.options.map((option: string) => (
                             <option key={option} value={option}>
-                              {option}
+                              {humanize(option)}
                             </option>
                           ))}
                         </select>
@@ -1626,7 +1612,7 @@ export const TableComponent: React.FC<Props> = ({
                       cursor: "pointer",
                       boxShadow: "0 1px 2px rgba(37,99,235,0.4)",
                     }}
-                  >{modalMode === 'edit' ? 'Save changes' : `Add ${dataBinding?.entity || ''}`}</button>
+                  >{modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
                 </div>
               </form>
               <button
@@ -1666,7 +1652,7 @@ export const TableComponent: React.FC<Props> = ({
             backgroundColor: "#f8fafc",
           }}
         >
-          {resolvedOptions.emptyText || `No data available for ${dataBinding?.entity || "this table"}.`}
+          {resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`}
         </div>
       ) : (
         <div className="table-scroll">
@@ -1792,9 +1778,9 @@ export const TableComponent: React.FC<Props> = ({
                           overflow: "hidden",
                           maxWidth: "200px",
                         }}
-                        title={formatCellValue(cellValue)}
+                        title={formatValue(cellValue, column.type)}
                       >
-                        {formatCellValue(cellValue)}
+                        {formatValue(cellValue, column.type)}
                       </td>
                     );
                   })}
@@ -1849,7 +1835,7 @@ export const TableComponent: React.FC<Props> = ({
                           title="Remove"
                           onClick={() => {
                             // Same confirmation as CrudButton: a delete cannot be undone
-                            if (window.confirm(`Delete this ${dataBinding?.entity || "row"}? This cannot be undone.`)) {
+                            if (window.confirm(`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`)) {
                               deleteRow(row);
                             }
                           }}

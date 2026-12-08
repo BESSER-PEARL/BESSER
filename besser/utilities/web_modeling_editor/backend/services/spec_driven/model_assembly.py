@@ -575,21 +575,15 @@ def _collect_diagrams_of_type(
 
 
 def _element_ids(diagram: DiagramInput) -> set:
-    """The ids of a v4 class diagram's nodes, their attribute / method rows and its edges:
-    the ids a GUI binds its screens to."""
-    model = diagram.model if isinstance(diagram.model, dict) else {}
-    ids: set = set()
-    for key in ("nodes", "edges"):
-        for item in model.get(key) or []:
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("id"), str):
-                ids.add(item["id"])
-            raw_data = item.get("data")
-            data: dict = raw_data if isinstance(raw_data, dict) else {}
-            for row_key in ("attributes", "methods"):
-                ids.update(row["id"] for row in data.get(row_key) or []
-                           if isinstance(row, dict) and isinstance(row.get("id"), str))
+    """The ids of a class diagram's classes and their attribute and method rows."""
+    nodes = (diagram.model or {}).get("nodes") if isinstance(diagram.model, dict) else None
+    ids = set()
+    for node in nodes if isinstance(nodes, list) else ():
+        if not isinstance(node, dict):
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        rows = [*(data.get("attributes") or []), *(data.get("methods") or [])]
+        ids.update(item.get("id") for item in (node, *rows) if isinstance(item, dict) and item.get("id"))
     return ids
 
 

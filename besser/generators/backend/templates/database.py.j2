@@ -6,6 +6,12 @@ from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sql_alchemy import Base, _configure_sqlite_engine
+{% if invariants %}
+import operator
+from sqlalchemy import event, inspect as sa_inspect, select
+from sqlalchemy.orm import selectinload
+import sql_alchemy as _models
+{% endif %}
 
 logger = logging.getLogger(__name__)
 
@@ -81,3 +87,176 @@ def integrity_error_detail(exc) -> str:
     if "foreign key constraint" in lowered:
         return "The record refers to a record that does not exist, or another record still refers to it"
     return re.split(r"\n|\s*DETAIL:", driver_text, maxsplit=1)[0]
+{% if invariants %}
+
+
+############################################
+#
+#   Model rules checked before each commit
+#
+############################################
+
+# The OCL rules of the model that span associations; pydantic_classes.py checks the others.
+# Each is (class, rule name, OCL, check): the check is true when the rule holds for a record.
+OCL_INVARIANTS = [
+{% for inv in invariants %}
+    (_models.{{ inv.class_name }}, {{ inv.name_repr }}, {{ inv.expression_repr }},
+     lambda obj: {{ inv.python }}),
+{% endfor %}
+]
+_RULE_CLASSES = tuple({rule[0] for rule in OCL_INVARIANTS})
+
+
+def _coll(value):
+    """A navigation as a list: OCL treats one value as a one-element collection."""
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple, set)) else [value]
+
+
+def _nav(value, name):
+    """``value.name``; from several records, the values of all of them, as OCL collects."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, set)):
+        return [item for record in value for item in _coll(getattr(record, name))]
+    return getattr(value, name)
+
+
+def _is_unique(records, name):
+    keys = [getattr(record, name) for record in records]
+    keys = [id(key) if hasattr(key, "_sa_instance_state") else ("value", key) for key in keys]
+    return len(keys) == len(set(keys))
+
+
+_ORDER = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+
+
+class _Undefined(Exception):
+    """An ordering comparison met an empty value: OCL leaves the rule undefined for that record."""
+
+
+def _cmp(left, op, right):
+    if left is None or right is None:
+        raise _Undefined
+    return _ORDER[op](left, right)
+
+
+def _gone(record):
+    state = sa_inspect(record)
+    return state.deleted or state.detached or state.was_deleted
+
+
+def _related(relationship):
+    target = relationship.mapper.class_
+    return any(issubclass(target, cls) or issubclass(cls, target) for cls in _RULE_CLASSES)
+
+
+def _neighbours(record):
+    """The records directly linked to ``record`` that a rule may be about."""
+    for relationship in sa_inspect(record).mapper.relationships:
+        if _related(relationship):
+            yield from _coll(getattr(record, relationship.key))
+
+
+def _linked(records):
+    """Every record directly linked to one of ``records``."""
+    for record in records:
+        for relationship in sa_inspect(record).mapper.relationships:
+            yield from _coll(getattr(record, relationship.key))
+
+
+def _preload(session, records):
+    """Load the links of ``records`` with a few queries per class, not one per record and link."""
+    ids = {}
+    for record in records:
+        state = sa_inspect(record)
+        if state.identity is not None and len(state.identity) == 1 and not _gone(record):
+            ids.setdefault(state.mapper, set()).add(state.identity[0])
+    for mapper, keys in ids.items():
+        keys = sorted(keys, key=repr)
+        for start in range(0, len(keys), 500):
+            session.execute(
+                select(mapper.class_).where(mapper.primary_key[0].in_(keys[start:start + 500]))
+                .options(selectinload("*")).execution_options(populate_existing=True)
+            ).scalars().all()
+
+
+def _former_links(session, record):
+    """``(class, key)`` of each record a changed foreign key of ``record`` pointed to: losing the
+    link may break a rule of that record."""
+    state = sa_inspect(record)
+    for relationship in state.mapper.relationships:
+        if relationship.direction.name != "MANYTOONE" or len(relationship.local_columns) != 1:
+            continue
+        if not _related(relationship):
+            continue
+        column = next(iter(relationship.local_columns))
+        attribute = state.mapper.get_property_by_column(column).key
+        for old in state.attrs[attribute].history.deleted:
+            if old is not None:
+                yield relationship.mapper.class_, old
+
+
+@event.listens_for(SessionLocal, "before_flush")
+def _remember_changes(session, flush_context, instances):
+    """Keep the records this flush writes, those a deleted record was linked to, and those a
+    changed link pointed to: the rules are checked on them at commit."""
+    changed = session.info.setdefault("ocl_changed", [])
+    changed.extend(session.new)
+    changed.extend(session.dirty)
+    former = session.info.setdefault("ocl_former_links", set())
+    for record in session.dirty:
+        former.update(_former_links(session, record))
+    for record in session.deleted:
+        changed.extend(_neighbours(record))
+
+
+@event.listens_for(SessionLocal, "do_orm_execute")
+def _remember_link_writes(state):
+    """Links written with SQL statements (many-to-many) are not on any changed record: note the table."""
+    table = getattr(state.statement, "table", None)
+    if (state.is_insert or state.is_delete or state.is_update) and table is not None:
+        state.session.info.setdefault("ocl_link_tables", set()).add(table.name)
+
+
+@event.listens_for(SessionLocal, "before_commit")
+def _check_invariants(session):
+    """Refuse a commit (HTTP 422) that leaves a record it changed, or one linked to it, breaking a rule.
+
+    Checks reach one link away from what the request changed: a rule that a change further
+    away breaks is not caught.
+    """
+    session.flush()
+    changed = session.info.pop("ocl_changed", [])
+    former = session.info.pop("ocl_former_links", set())
+    link_tables = session.info.pop("ocl_link_tables", set())
+    if link_tables:
+        changed.extend(
+            record for record in session.identity_map.values()
+            if any(r.secondary is not None and r.secondary.name in link_tables
+                   for r in sa_inspect(record).mapper.relationships)
+        )
+    # Links written with SQL statements are not in the loaded collections: read them again.
+    session.expire_all()
+    changed.extend(record for record in (session.get(cls, key) for cls, key in former) if record is not None)
+    records = {id(record): record for record in changed if not _gone(record)}
+    _preload(session, records.values())
+    neighbours = {id(n): n for record in records.values() for n in _neighbours(record)
+                  if id(n) not in records and not _gone(n)}
+    _preload(session, neighbours.values())
+    # A rule of a neighbour may read one link further: load those links in one go too.
+    _preload(session, _linked(neighbours.values()))
+    records.update(neighbours)
+    for record in records.values():
+        for cls, name, ocl, check in OCL_INVARIANTS:
+            if not isinstance(record, cls):
+                continue
+            try:
+                holds = check(record)
+            except _Undefined:
+                continue
+            if not holds:
+                key = ", ".join(str(part) for part in sa_inspect(record).identity or ())
+                raise HTTPException(status_code=422, detail=f"{type(record).__name__} {key} breaks the rule {name}: {ocl}")
+{% endif %}

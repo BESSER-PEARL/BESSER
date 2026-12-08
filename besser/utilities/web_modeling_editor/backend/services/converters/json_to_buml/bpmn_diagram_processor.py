@@ -13,8 +13,8 @@ so the converters define the internal stash shape — see
 
 Design points:
 
-* **Identity is by object**: WME ids ride in ``element.layout`` so the
-  converter pair can round-trip them (and the generator can reuse them as XML ids).
+* **Identity is by object**: WME ids ride in ``element.layout`` so the converter
+  pair can round-trip them (and the generator can reuse them as XML ids).
   Each element and flow also takes its WME id as ``Element.id``, the id a trace
   refers to it by; the metamodel's own rules never read it.
 * **Layout is opaque**: ``BPMNElement.layout`` carries the WME position / size /
@@ -342,7 +342,6 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
 
     # --- Pass 1: build node objects (no containment yet) -------------------
     raw_by_id: dict = {n.get("id"): n for n in nodes if n.get("id")}
-    editor_ids = EditorIds()
     obj_by_id: dict = {}
     pools: list = []  # (node_id, Participant) — preserves JSON order
 

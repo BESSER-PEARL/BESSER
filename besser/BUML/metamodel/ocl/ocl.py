@@ -5,6 +5,8 @@ from besser.BUML.metamodel.structural import (
     Class,
     Constraint,
     DateType,
+    Enumeration,
+    EnumerationLiteral,
     FloatType,
     IntegerType,
     Property,
@@ -604,6 +606,28 @@ class StringLiteralExpression(LiteralExpression):
 
     def __repr__(self):
         return f'StringLiteralExpression({self.value})'
+
+class EnumLiteralExpression(LiteralExpression):
+    """ An enumeration literal, ``Enumeration::LITERAL`` (OCL 2.4 EnumLiteralExp)
+
+    Args:
+        name (str): the name of the expression
+        value (EnumerationLiteral): the literal; its owner is the expression's type
+
+    Raises:
+        ValueError: if the literal does not belong to an enumeration
+    """
+
+    def __init__(self, name: str, value: EnumerationLiteral):
+        if not isinstance(getattr(value, "owner", None), Enumeration):
+            raise ValueError(f"Enumeration literal {value!r} has no enumeration")
+        super().__init__(name, type=value.owner, value=value)
+
+    def __str__(self) -> str:
+        return f"{self.type.name}::{self.value.name}"
+
+    def __repr__(self):
+        return f'EnumLiteralExpression({self})'
 
 class InfixOperator:
     """ A class to define Infinix Operator Expression

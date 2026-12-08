@@ -535,8 +535,8 @@ def _emit_module_node(module, parent_id: str, x: int, y: int, nodes: list) -> st
         data={"name": module.name, "attributes": attrs},
         position={"x": x, "y": y},
         parent_id=parent_id,
-        width=200,
-        height=120,
+        width=110,
+        height=110,
     ))
     return node_id
 
@@ -650,8 +650,9 @@ def _emit_nn_container(nn: NN, y_base: int, nodes: list, edges: list,
 
     prev_id: str | None = None
     for i, module in enumerate(nn.modules):
-        x = container_x + 20 + i * step
-        y = y_base + 60
+        # Relative to the container (``parentId``), left to right inside it.
+        x = 20 + i * step
+        y = 60
         module_type = type(module).__name__
         if module_type == 'NN' and sub_nn_ids and id(module) in sub_nn_ids:
             element_id = _emit_nn_reference_node(
@@ -794,12 +795,12 @@ def _parse_nn_buml_ast(content: str, nn_module):
             for a in node.args:
                 if isinstance(a, ast.Starred):
                     raise ValueError(
-                        "Positional *args unpacking is not supported in NN BUML."
+                        "Positional *args unpacking is not supported in NN BUML; pass arguments explicitly."
                     )
             for kw in node.keywords:
                 if kw.arg is None:
                     raise ValueError(
-                        "**kwargs unpacking is not supported in NN BUML."
+                        "**kwargs unpacking is not supported in NN BUML; pass keyword arguments explicitly."
                     )
             args = [_eval(a, env) for a in node.args]
             kwargs = {kw.arg: _eval(kw.value, env) for kw in node.keywords}

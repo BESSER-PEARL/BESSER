@@ -1527,6 +1527,26 @@ class TestProjectBuilder:
         assert isinstance(recreated, Project)
         assert any(isinstance(m, BPMNModel) for m in recreated.models)
 
+    def test_several_bpmn_models_keep_their_titles(self, tmp_path):
+        """With more than one BPMN model each section carries a numbered,
+        titled header, which project_to_json reads back as the diagram title."""
+        from tests.bpmn_models import _gateway_model
+        from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.project_converter import (
+            project_to_json,
+        )
+        first, second = _poolless_model(), _gateway_model()
+        first.name, second.name = "OrderFlow", "Approval"
+        project = Project(name="Flows", models=[DomainModel(name="D", types={Class(name="C")}), first, second],
+                          owner="tester", metadata=Metadata(description="two flows"))
+
+        file_path = str(tmp_path / "flows.py")
+        project_to_code(project, file_path)
+        with open(file_path, "r", encoding="utf-8") as f:
+            diagrams = project_to_json(f.read())["diagrams"]["BPMN"]
+
+        assert [d["title"] for d in diagrams] == ["OrderFlow", "Approval"]
+        assert all(d["model"]["nodes"] for d in diagrams)
+
     def test_owner_in_code(self, tmp_path):
         """Owner field appears in generated project code."""
         project = self._build_simple_project()

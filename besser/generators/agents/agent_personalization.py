@@ -400,12 +400,23 @@ def explanation_text_batch(texts, style, model=DEFAULT_OPENAI_MODEL, openai_api_
         rewritten[index] = result
     return rewritten
 
+def adapts_content_to_profile(config) -> bool:
+    """Whether the replies are adapted to the user profile: only when the profile's
+    *Adapt content to this user profile* rule is on **and** the profile model was sent.
+
+    The editor sends the profile model with every personalization (other rules do not
+    need it), so its presence alone does not ask for content adaptation.
+    """
+    config = flatten_agent_config_structure(config or {})
+    return config.get('adaptContentToUserProfile') is True and isinstance(config.get('userProfileModel'), dict)
+
+
 def personalization_uses_llm(config) -> bool:
     """Whether :func:`configure_agent` asks an LLM for ``config``.
 
     It does when the config translates the agent (``agentLanguage``), restyles its replies
-    (``agentStyle``, ``languageComplexity``, ``sentenceLength``) or adapts them to a user profile
-    model (``userProfileModel``): the conditions under which ``configure_agent`` calls OpenAI
+    (``agentStyle``, ``languageComplexity``, ``sentenceLength``) or adapts them to the user profile
+    (``adaptContentToUserProfile`` with a ``userProfileModel``): the conditions under which ``configure_agent`` calls OpenAI
     (and raises without an API key). Any other personalization (an avatar, modalities) changes no text.
 
     Args:
@@ -419,7 +430,7 @@ def personalization_uses_llm(config) -> bool:
         config.get('agentLanguage', 'none') not in ('none', 'original') and 'agentLanguage' in config
         or any(key in config and config[key] != 'original'
                for key in ('agentStyle', 'conversationalTone', 'explanationStyle', 'languageComplexity', 'sentenceLength'))
-        or isinstance(config.get('userProfileModel'), dict)
+        or adapts_content_to_profile(config)
     )
 
 
@@ -646,7 +657,7 @@ def replace_reply_batch(messages: list[str], config: dict, openai_api_key: str =
             config=config,
         )
         personalized_messages = _keep_markdown_markup(previous_messages, personalized_messages, markdown_flags)
-    if isinstance(config.get('userProfileModel'), dict):
+    if adapts_content_to_profile(config):
         if not openai_api_key:
             raise RuntimeError(
                 f"OpenAI API key is required for agent personalization. Set '{OPENAI_API_KEY_ENV_VAR}' "
@@ -714,7 +725,10 @@ def replace_content_profile_batch(messages: list[str], config: dict, openai_api_
     system_prompt = (
         "You personalize agent replies for a single user based on a provided profile. "
         "The reply and semantics should only be changed, when original content would contradict profile data. Keep information accurate, and return only "
-        "the rewritten reply text and do not use any kind of formatting."
+        "the rewritten reply text and do not use any kind of formatting. "
+        "Never change the language of a reply: keep every reply in the language it is written in, even when the "
+        "profile says the user speaks other languages (translation is a separate setting). Do not change the tone "
+        "or the style either."
     )
 
     personalized_messages: list[str] = list(messages)

@@ -433,6 +433,10 @@ def _state_rows(diagram_model, state_name, key="bodies"):
     return state["data"][key]
 
 
+def _edge(diagram, edge_id):
+    return next(e for e in diagram["model"]["edges"] if e["id"] == edge_id)
+
+
 def _to_code(agent, tmp_path, name="agent.py"):
     code_path = os.path.join(str(tmp_path), name)
     agent_model_to_code(agent, code_path)
@@ -603,10 +607,6 @@ def test_gui_reply_without_agent_gui_is_rejected():
     del diagram["model"]["components"]["gui-1"]
     with pytest.raises(ValueError, match="GUIReplyAction references GUI 'signup'"):
         process_agent_diagram(diagram)
-
-
-def _edge(diagram, edge_id):
-    return next(edge for edge in diagram["model"]["edges"] if edge["id"] == edge_id)
 
 
 def test_intent_matched_transition_without_intent_is_rejected():

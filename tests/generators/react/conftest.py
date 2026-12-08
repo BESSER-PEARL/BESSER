@@ -14,8 +14,8 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 
 
 def class_diagram(classes, associations=()):
-    """v4 class diagram JSON (``{nodes, edges}``). ``classes`` = {Name: [(attr, type), ...]}, an
-    attribute optionally with a dict of extra fields (``{"isExternalId": True}``);
+    """v4 class diagram JSON (``{nodes, edges}``). ``classes`` = {Name: [(attr, type), ...]},
+    an attribute optionally with a dict of extra fields (``{"isExternalId": True}``);
     the class id is ``cls-<Name>`` and an attribute id ``attr-<Name>-<attr>``.
     ``associations`` = [(name, (Class, role, multiplicity), (Class, role, multiplicity)), ...]."""
     nodes = []
@@ -39,12 +39,9 @@ def class_diagram(classes, associations=()):
         {
             "id": f"rel-{name}", "type": "ClassBidirectional",
             "source": f"cls-{source[0]}", "target": f"cls-{target[0]}",
-            "data": {
-                "name": name,
-                "sourceRole": source[1], "sourceMultiplicity": source[2],
-                "targetRole": target[1], "targetMultiplicity": target[2],
-                "points": [],
-            },
+            "sourceHandle": "right", "targetHandle": "left",
+            "data": {"name": name, "sourceRole": source[1], "sourceMultiplicity": source[2],
+                     "targetRole": target[1], "targetMultiplicity": target[2], "points": []},
         }
         for name, source, target in associations
     ]
@@ -93,8 +90,7 @@ def build_app(tmp_path):
         for association, class_name in (link_classes or {}).items():
             class_json["edges"].append({
                 "id": f"link-{class_name}", "type": "ClassLinkRel",
-                "source": f"rel-{association}", "target": f"cls-{class_name}",
-                "data": {"name": "", "points": []},
+                "source": f"rel-{association}", "target": f"cls-{class_name}", "data": {"points": []},
             })
         project_gui = gui_json(pages)
         domain = process_class_diagram({"title": "Domain", "model": class_json})

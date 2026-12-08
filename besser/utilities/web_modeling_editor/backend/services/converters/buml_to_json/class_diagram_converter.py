@@ -64,6 +64,8 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
     element_id_taker,
+    generalization_layout_key,
+    type_layout_key,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.multiplicity_parser import (
     format_multiplicity_label,
@@ -424,7 +426,7 @@ def class_buml_to_json(domain_model):
         )
         class_id_map[type_obj] = node_id
 
-        saved_bounds = layout_positions.get(type_obj.name)
+        saved_bounds = layout_positions.get(type_layout_key(type_obj))
 
         attribute_rows: list = []
         method_rows: list = []
@@ -501,7 +503,6 @@ def class_buml_to_json(domain_model):
     # ``data.expression`` so the ingest side re-derives the context class
     # from the text itself (the link is purely visual).
     def _emit_constraint_node(c, anchor_class) -> None:
-        # The constraint's own id (the box it came from) keeps a trace that refers to it valid.
         node_id = take_id(c)
         data = {
             "name": c.name,
@@ -626,7 +627,7 @@ def class_buml_to_json(domain_model):
             or generalization.specific not in class_id_map
         ):
             continue
-        gen_key = f"gen_{generalization.specific.name}_{generalization.general.name}"
+        gen_key = generalization_layout_key(generalization.specific, generalization.general)
         saved_gen = layout_positions.get(gen_key) or {}
         edge = make_edge(
             edge_id=take_id(generalization),

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "besser"
-version = "8.11.0"
+version = "9.0.0"
 description = "BESSER"
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "Luxembourg Institute of Science and Technology"}]

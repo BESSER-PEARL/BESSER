@@ -72,9 +72,9 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     """Convert a StateMachine metamodel instance to the v4 wire shape."""
     nodes: list = []
     edges: list = []
+
     # States, transitions and code-block bodies keep their ids (the editor's, when the machine came from it).
     take_id = element_id_taker()
-
     states_x = -550
     states_y = -300
     code_blocks_x = -970
@@ -109,9 +109,9 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
 
     created_code_blocks: dict = {}
 
-    def _emit_code_block(name: str, source: str, element=None) -> None:
+    def _emit_code_block(name: str, source: str, code_block_id: str = None) -> None:
         nonlocal code_blocks_x
-        code_block_id = take_id(element) if element is not None else str(uuid.uuid4())
+        code_block_id = code_block_id or str(uuid.uuid4())
         cleaned = "\n".join(line.rstrip() for line in source.splitlines() if line.strip())
         nodes.append(make_node(
             node_id=code_block_id,
@@ -135,7 +135,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
         if not source_code and getattr(body, "code", None):
             source_code = body.code
         if source_code:
-            _emit_code_block(name, source_code, body)
+            _emit_code_block(name, source_code, take_id(body))
 
     for name, event in all_events.items():
         if name in created_code_blocks:
@@ -206,8 +206,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
             edge_data: dict = {"name": event_var, "points": []}
             event_params = getattr(transition, '_event_params', None)
             if event_params:
-                # As the editor sent them: an ordered list of strings (or a legacy dict).
-                edge_data["params"] = event_params
+                edge_data["params"] = str(event_params)
             if transition.conditions:
                 cond = transition.conditions[0]
                 if cond.name in created_code_blocks:

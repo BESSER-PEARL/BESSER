@@ -133,5 +133,8 @@ OCL constraint support details
   validators.
 - Constraints that involve collections or relationships (``->size()``,
   ``->collect()``, ``->sum()``, …) cannot be enforced on a Create payload; the
-  generator emits an explanatory ``# NOTE:`` comment instead of broken code, and
-  every emitted validator is syntax-checked before it is written.
+  generator emits an explanatory ``# TODO:`` comment instead of broken code, and
+  every emitted validator is syntax-checked before it is written. Under the
+  :doc:`backend` generator, the ``database.py`` it generates checks many of these
+  rules before each commit, and the comment says so instead (see "Model Rules
+  Across Associations" there).

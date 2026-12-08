@@ -354,7 +354,8 @@ def test_a_modify_run_that_fails_records_its_own_facts_and_no_error_text(tmp_pat
     assert run["counts"]["turns"] == 2 and run["counts"]["tool_calls"] == 1 and run["counts"]["files_written"] == 1
     assert run["estimated_cost_usd"] == recipe["usage"]["estimated_cost_usd"] == 0.07
     text = json.dumps(run)
-    for leaked in (_HOST, "org-Zx9Q81", "/srv/runs", "404"):
+    # The error's own words, not a bare "404": a random run id or hash can contain those digits.
+    for leaked in (_HOST, "org-Zx9Q81", "/srv/runs", "Error code: 404", "model not found"):
         assert leaked not in text, leaked
     assert run["stop_message"] == "The model provider failed, so the output may be incomplete."
 
@@ -647,6 +648,33 @@ def test_a_run_that_only_changed_a_binary_file_changed_a_file(tmp_path, orchestr
         assert ("- Changed: nothing" in fh.read()) is not changed
 
 
+def test_a_file_that_ends_the_run_as_it_started_is_not_listed_as_changed(tmp_path, orchestrator, monkeypatch):
+    """BESSER rewrote a README the agent had edited back to the seed's text, and the done event still
+    listed it among the files the run changed."""
+    class _EditsAndRestores(_Orchestrator):
+        def _finish(self, method):
+            out = super()._finish(method)
+            recipe_path = os.path.join(out, ".besser_recipe.json")
+            recipe = json.load(open(recipe_path, encoding="utf-8"))
+            recipe["tool_calls"] = [{"tool": "modify_file", "input": {"path": "app/main.py"}},
+                                    {"tool": "write_file", "input": {"path": "NEW.md"}}]
+            with open(recipe_path, "w", encoding="utf-8") as fh:
+                json.dump(recipe, fh)
+            return out
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _EditsAndRestores)
+    base_id = "a" * 32
+    base_dir = _make_base_dir(tmp_path)
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
+                                   runtime=current_runtime(), base_run_id=base_id, mode="modify")
+    done = _parse(asyncio.run(seed._collect_frames(runner))[-1])
+
+    assert done["changedFiles"] == ["NEW.md"] and done["changedFileCount"] == 1
+
+
 # ---- Open items across runs ----
 
 def test_open_items_keep_their_id_and_record_when_they_opened_and_closed():
@@ -680,6 +708,27 @@ def test_open_items_keep_their_id_and_record_when_they_opened_and_closed():
     assert reopened["state"] == "not_met" and "closed_in_run" not in reopened and reopened["first_seen_run"] == r1
 
 
+def test_an_open_item_whose_checklist_item_this_run_dropped_is_dropped_not_closed():
+    """An edit dropped the seeded item of an open rule as out of scope; the ledger recorded it as
+    closed in that run, although nothing was done or checked."""
+    task = "Report the modeled rule 'lines_at_least_1' of Order - OCL: context Order inv lines_at_least_1"
+    seed = [{"id": "oi-0123456789ab", "kind": "check", "state": "not_confirmed",
+             "what": f"A planned change could not be confirmed as done: {task} (the agent marked it done)",
+             "first_seen_run": "1" * 32, "last_seen_run": "1" * 32},
+            {"id": "oi-ba9876543210", "kind": "requirement", "state": "not_met", "what": "Orders can be exported",
+             "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    dropped = [{"id": 1, "text": task + ". Never refuse creating an Order.", "reason": "Out of scope for this edit."}]
+
+    ledger = {entry["id"]: entry for entry in runner_module.open_items_ledger({}, seed, "2" * 32, dropped)}
+
+    assert ledger["oi-0123456789ab"]["state"] == "dropped"
+    assert ledger["oi-0123456789ab"]["reason"] == "Out of scope for this edit."
+    assert "closed_in_run" not in ledger["oi-0123456789ab"]
+    assert (ledger["oi-ba9876543210"]["state"], ledger["oi-ba9876543210"]["closed_in_run"]) == ("closed", "2" * 32)
+    again = {entry["id"]: entry for entry in runner_module.open_items_ledger({}, list(ledger.values()), "3" * 32)}
+    assert again["oi-0123456789ab"]["state"] == "dropped" and again["oi-0123456789ab"]["reason"]
+
+
 def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator):
     base_dir = _make_base_dir(tmp_path)
     recipe_path = os.path.join(base_dir, ".besser_recipe.json")
@@ -694,6 +743,78 @@ def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator)
         [carried] = json.load(fh)["open_items"]
     assert carried["id"] == "oi-0123456789ab"
     assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.run_id)
+
+
+def test_a_cancelled_edit_leaves_the_requirements_and_open_items_of_its_seed_as_they_were(tmp_path, orchestrator):
+    """A cancelled edit recorded an empty requirement ledger and closed every open item of its seed
+    unchecked, so the next edit started from nothing and reported its own two requirements only."""
+    base_dir = _make_base_dir(tmp_path)
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    requirements = [{"id": 1, "text": "Orders list their items", "kind": "data", "status": "missing"}]
+    open_items = [{"id": "oi-0123456789ab", "kind": "requirement", "state": "not_met",
+                   "what": "Orders list their items", "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    recipe.update({"instructions": "build the shop", "requirements": requirements, "open_items": open_items})
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    _Orchestrator.stop_reason = "cancelled"
+    runner, run = _modify_from(tmp_path, base_dir)
+    assert run["outcome"] == "cancelled"
+
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        written = json.load(fh)
+    assert written["open_items"] == open_items
+    carried = {"instructions": "build the shop", "requirements": requirements}
+    assert written[runner_module.CARRIED_REQUIREMENTS] == carried
+
+    # A cancelled edit of a cancelled edit still carries the last ledger that was not cancelled.
+    runner, _ = _modify_from(tmp_path, runner.temp_dir, "e" * 32)
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        written = json.load(fh)
+    assert written[runner_module.CARRIED_REQUIREMENTS] == carried and written["open_items"] == open_items
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_a_cancel_keeps_the_seed_ledger_only_when_it_cut_the_edit_short(tmp_path, monkeypatch, interrupted):
+    """Review of a7e894b61: a cancel that landed after Phase 3 had finished every check still restored
+    the seed's open items and requirements, so what the finished edit built and checked was dropped."""
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _BlockedOrchestrator)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    monkeypatch.setattr(_BlockedOrchestrator, "interrupted", interrupted)
+    monkeypatch.setattr(_BlockedOrchestrator, "severity", "warning")
+    monkeypatch.setattr(_BlockedOrchestrator, "prefix", "validation unverified: the boot check")
+    base_dir = _make_base_dir(tmp_path)
+    recipe_path = os.path.join(base_dir, ".besser_recipe.json")
+    recipe = json.load(open(recipe_path, encoding="utf-8"))
+    open_items = [{"id": "oi-0123456789ab", "kind": "requirement", "state": "not_met",
+                   "what": "Orders list their items", "first_seen_run": "1" * 32, "last_seen_run": "1" * 32}]
+    recipe.update({"instructions": "build the shop", "open_items": open_items,
+                   "requirements": [{"id": 1, "text": "Orders list their items", "kind": "data", "status": "missing"}]})
+    with open(recipe_path, "w", encoding="utf-8") as fh:
+        json.dump(recipe, fh)
+    base_id = "a" * 32
+    asyncio.run(current_runtime().registry.put(base_id, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    _BlockedOrchestrator.stop_reason, _BlockedOrchestrator.cancel = "completed", asyncio.Event()
+    try:
+        runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id), runtime=current_runtime(),
+                                       base_run_id=base_id, mode="modify",
+                                       reserved_cancel_event=_BlockedOrchestrator.cancel)
+        done = _parse(asyncio.run(seed._collect_frames(runner))[-1])
+    finally:
+        _BlockedOrchestrator.cancel = None
+
+    assert (done["cancelled"], done["incomplete"]) == (True, interrupted)
+    with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
+        written = json.load(fh)
+    if interrupted:
+        assert written["open_items"] == open_items and runner_module.CARRIED_REQUIREMENTS in written
+    else:
+        # Every check ran to the end: this edit's ledger stands.
+        assert runner_module.CARRIED_REQUIREMENTS not in written
+        seed_item = next(i for i in written["open_items"] if i["id"] == "oi-0123456789ab")
+        assert (seed_item["state"], seed_item["closed_in_run"]) == ("closed", runner.run_id)
 
 
 def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(tmp_path, orchestrator):
@@ -758,3 +879,172 @@ def test_the_trace_records_copy_of_the_run_is_redacted_like_the_recipe(orchestra
               encoding="utf-8") as fh:
         record = fh.read()
     assert "Library" in record and key not in record
+
+
+
+def test_the_section_counts_the_workflows_that_ran_against_the_app():
+    """Run e7f2b1ad's section said ``completed`` and nothing about workflows: none had run."""
+    orchestrator = SimpleNamespace(_api_scenarios={
+        "named:create": {"report": {"status": "passed"}},
+        "named:refuse": {"report": {"status": "failed"}},
+        "named:offline": {"report": {"status": "unverified"}},
+    })
+    section = run_record.run_section(run_record.RunFacts(), orchestrator, provider="openai", models=[],
+                                     request_chars=1)
+    assert section["workflows_run"] == 2
+    assert run_record.run_section(run_record.RunFacts(), SimpleNamespace(), provider="openai", models=[],
+                                  request_chars=1)["workflows_run"] == 0
+
+
+def test_the_workflows_an_edit_replayed_on_the_delivered_tree_ran_against_the_app():
+    """An edit that replayed the previous version's passing workflows said no test workflow ran."""
+    orchestrator = SimpleNamespace(_api_scenarios={}, _replayed_seed_workflows=[
+        {"scenario": {}, "report": {"status": "passed"}, "revision": "r"}])
+    section = run_record.run_section(run_record.RunFacts(), orchestrator, provider="openai", models=[],
+                                     request_chars=1)
+    assert section["workflows_run"] == 1
+
+
+def test_the_section_splits_tokens_and_cost_by_phase(monkeypatch):
+    """Run e7f2b1ad's recipe had one usage total: which phase spent its $0.30 (the requirement
+    judge in validation, on the planning model) could only be read off the event stream."""
+    import itertools
+
+    from besser.spec_driven_agent.providers.llm_client import UsageTracker
+
+    clock = itertools.count(100, 10)
+    monkeypatch.setattr(run_record.time, "monotonic", lambda: next(clock))
+    tracker = UsageTracker("claude-sonnet-5-5", billed=True)
+
+    def call(inp, out, cache_read=0, model=None):
+        tracker.record(SimpleNamespace(input_tokens=inp, output_tokens=out, cache_creation_input_tokens=0,
+                                       cache_read_input_tokens=cache_read), model=model)
+
+    facts = run_record.RunFacts()
+    facts.saw_phase("select", None)  # the first event comes before the client exists
+    call(3000, 100, model="claude-haiku-5-5")
+    facts.saw_phase("generate", tracker)
+    facts.saw_phase("generate", tracker)  # a phase's later events do not move its start
+    facts.saw_phase("gap", tracker)
+    call(5000, 400, model="claude-haiku-5-5")
+    facts.saw_phase("validate", tracker)
+    call(40000, 2000, model="claude-haiku-5-5")
+    call(10, 500, cache_read=20000)
+
+    usage = run_record.run_section(facts, SimpleNamespace(), provider="anthropic", models=[], request_chars=1,
+                                   usage=tracker)["phase_usage"]
+    assert list(usage) == ["select", "generate", "plan", "validate"]
+    assert usage["select"] == {"api_calls": 1, "input_tokens": 3000, "output_tokens": 100,
+                               "cache_creation_tokens": 0, "cache_read_tokens": 0, "estimated_cost_usd": 0.00035}
+    assert usage["generate"]["api_calls"] == 0 and usage["generate"]["estimated_cost_usd"] == 0
+    assert usage["plan"]["input_tokens"] == 5000 and usage["plan"]["output_tokens"] == 400
+    assert usage["validate"]["api_calls"] == 2 and usage["validate"]["cache_read_tokens"] == 20000
+    assert usage["validate"]["input_tokens"] == 40010
+    assert round(sum(phase["estimated_cost_usd"] for phase in usage.values()), 6) == round(tracker.estimated_cost, 6)
+
+
+def test_a_run_records_its_usage_per_phase(orchestrator):
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+
+    assert run["phase_usage"] and set(run["phase_usage"]) <= set(run["phase_seconds"])
+    assert set(run["phase_usage"]["select"]) == {"api_calls", "input_tokens", "output_tokens",
+                                                 "cache_creation_tokens", "cache_read_tokens",
+                                                 "estimated_cost_usd"}
+
+
+def test_the_packaging_readme_rewrite_follows_a_renamed_project(tmp_path, monkeypatch):
+    """Review of ef9f2fe9a: the README BESSER wrote kept the previous project name after a rename."""
+    from besser.spec_driven_agent.repair.scaffold_repair import ensure_run_instructions
+    from tests.spec_driven_agent.test_run_instructions import _backend
+
+    class _Seeded(_Orchestrator):
+        _seed_app_name = "Order Desk"
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Seeded)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    base_dir = _make_base_dir(tmp_path)
+    _backend(type(tmp_path)(base_dir))
+    ensure_run_instructions(base_dir, app_name="Order Desk")
+    request = _build_request(mode="modify", base_run_id="a" * 32)
+    request.project.name = "Order Hub"
+    asyncio.run(current_runtime().registry.put("a" * 32, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(request, runtime=current_runtime(), base_run_id="a" * 32, mode="modify")
+    _run(runner)
+
+    with open(os.path.join(runner.temp_dir, "README.md"), encoding="utf-8") as fh:
+        assert fh.readline().strip() == "# Order Hub"
+
+
+class _FinishedEarly(_Orchestrator):
+    """Phase 2 ended by "Finish now" with one checklist item done, one open and one dropped."""
+
+    stop_reason = "validation_required"
+    tasks = [{"id": 1, "text": "Restyle the order list.", "done": True},
+             {"id": 2, "text": "Add a footer with the shop's address.", "done": False},
+             {"id": 3, "text": "Add a sitemap.", "done": False, "dropped": "not asked for"}]
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        from besser.spec_driven_agent.pipeline.orchestrator import FINISH_NOW_DETAIL
+
+        self._phase2_stop_detail = FINISH_NOW_DETAIL
+        self.executor = SimpleNamespace(task_snapshot=lambda: [dict(task) for task in type(self).tasks])
+
+
+def test_a_run_finished_early_records_the_users_request_and_what_was_not_done(monkeypatch):
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _FinishedEarly)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    done = [_parse(frame) for frame in asyncio.run(seed._collect_frames(runner))][-1]
+    run = done["recipe"]["run"]
+
+    assert done["finishedEarly"] is True and done["cancelled"] is False
+    assert run["stopped_by"] == "finished early at the user's request"
+    assert run["stop_message"].startswith("The run finished early at the user's request")
+    assert run["outcome"] == "completed_unverified"
+    assert run["not_done"] == [{"id": 2, "text": "Add a footer with the shop's address."}]
+    entry = asyncio.run(current_runtime().registry.get(done["runId"]))
+    [summary_path] = [os.path.join(folder, "BESSER_GENERATION.md") for folder, _, names in os.walk(entry.temp_dir)
+                      if "BESSER_GENERATION.md" in names]
+    summary = open(summary_path, encoding="utf-8").read()
+    assert "ended: finished early at the user's request" in summary
+    assert "- Not done: `Add a footer with the shop's address.`" in summary
+
+
+def test_a_run_finished_early_whose_checks_closed_every_item_is_completed(monkeypatch):
+    monkeypatch.setattr(_FinishedEarly, "stop_reason", "completed")  # Phase 3 found the checklist closed
+    monkeypatch.setattr(_FinishedEarly, "tasks", [{"id": 1, "text": "Restyle the order list.", "done": True}])
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _FinishedEarly)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+
+    assert run["stopped_by"] == "finished early at the user's request"
+    assert run["outcome"] == "completed" and run["not_done"] == []
+
+
+def test_a_run_not_finished_early_lists_no_items(orchestrator):
+    run = _run(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+    assert run["not_done"] is None
+
+
+def test_the_runs_finish_now_request_reaches_its_orchestrator(monkeypatch):
+    seen: list[bool] = []
+
+    class _Asked(_Orchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.should_finish, self.run_id = kwargs["should_finish"], kwargs["run_id"]
+
+        def run(self, instructions):
+            seen.append(self.should_finish())
+            current_runtime().active_runs.finish_event(self.run_id).set()
+            seen.append(self.should_finish())
+            return super().run(instructions)
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Asked)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    _run(runner)
+    assert seen == [False, True]

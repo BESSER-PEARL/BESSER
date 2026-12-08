@@ -197,8 +197,8 @@ Generate database schemas, APIs, and data formats:
    :maxdepth: 1
 
    generators/sql
-   generators/supabase
    generators/alchemy
+   generators/supabase
    generators/json_schema
    generators/json_object
    generators/rdf

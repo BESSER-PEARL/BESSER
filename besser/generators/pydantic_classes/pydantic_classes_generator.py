@@ -8,7 +8,12 @@ from besser.generators import GeneratorInterface
 from besser.generators.default_literals import register_default_literals
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.pydantic_classes.ocl_utils import (
+    ENFORCED_AT_COMMIT_TEMPLATE,
+    ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE,
+    build_constraints_map,
+    format_enforced_at_commit_comment,
+)
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -41,11 +46,39 @@ class PydanticGenerator(GeneratorInterface):
     """
     regenerable = True
 
-    def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None):
+    def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None,
+                 rules_checked_at_commit: bool = False):
         super().__init__(model, output_dir)
-        self.domain_model = model
         self.backend = backend
+        # Set by BackendGenerator, whose database.py checks the rules collect_invariants translates.
+        self.rules_checked_at_commit = rules_checked_at_commit
         self.nested_creations = nested_creations
+
+    def _note_rules_checked_at_commit(self, constraints_map: dict) -> None:
+        """Replace the TODO of each skipped rule the backend's database.py checks before a commit,
+        or a unique column of its tables enforces."""
+        # Imported here: the backend package imports this generator.
+        from besser.generators.backend.ocl_invariants import collect_invariants
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
+        checked = {inv["name"] for inv in collect_invariants(self.domain_model)}
+        unique = {constraint.name for constraint, _ in SQLAlchemyGenerator(self.domain_model).get_unique_invariants()}
+        for entries in constraints_map.values():
+            for entry in entries:
+                name = entry.get("constraint_name")
+                if entry.get("skipped") and name in checked | unique:
+                    entry["comment_lines"] = format_enforced_at_commit_comment(
+                        name, " ".join(entry["constraint"].expression.split()),
+                        ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE if name in unique else ENFORCED_AT_COMMIT_TEMPLATE)
+
+    @property
+    def domain_model(self) -> DomainModel:
+        """DomainModel: The model being generated. It is ``model``, not a copy of it, so that the model
+        a run uses (without the "..." placeholders) is the one the generator reads."""
+        return self.model
+
+    @domain_model.setter
+    def domain_model(self, model: DomainModel):
+        self.model = model
 
     def generate(self):
         """
@@ -89,6 +122,8 @@ class PydanticGenerator(GeneratorInterface):
         constraints_map = build_constraints_map(
             self.domain_model, include_model_level=True, include_skipped=True
         )
+        if self.rules_checked_at_commit:
+            self._note_rules_checked_at_commit(constraints_map)
 
         class_names = {cls.name for cls in sorted_classes}
 

@@ -95,7 +95,6 @@ def component_object_to_json(model: ComponentModel) -> dict:
         raise ConversionError("\n".join(errors))
 
     id_map: dict = {}
-
     take_id = element_id_taker()
 
     def id_for(obj) -> str:
@@ -325,7 +324,7 @@ def _legacy_profile_names(warnings: list) -> dict:
             if not isinstance(relationship, _RetiredPermission):
                 super().add_relationship(relationship)
 
-    edge_kinds: dict[str, AgenticEdgeKind | str] = {kind.name: kind for kind in AgenticEdgeKind}
+    edge_kinds = {kind.name: kind for kind in AgenticEdgeKind}
     edge_kinds.update({kind.upper(): kind for kind in _RETIRED_EDGE_KINDS})
     return {
         "AgenticComponentModel": LegacyAgenticComponentModel,

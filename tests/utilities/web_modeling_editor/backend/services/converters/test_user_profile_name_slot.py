@@ -8,6 +8,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 )
 
 
+
 def test_user_name_attribute_becomes_a_slot():
     payload = {
         "title": "Profiles",
@@ -15,9 +16,12 @@ def test_user_name_attribute_becomes_a_slot():
             "version": "4.0.0",
             "type": "UserDiagram",
             "nodes": [{
-                "id": "u-user", "type": "UserModelName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
-                "data": {"name": "user_1", "classId": None, "className": "User", "methods": [],
-                         "attributes": [{"id": "a-name", "name": "name = Alice", "attributeOperator": "=="}]},
+                "id": "u-user", "type": "UserModelName", "position": {"x": 0, "y": 0},
+                "width": 200, "height": 100,
+                "data": {
+                    "name": "user_1", "className": "User", "methods": [],
+                    "attributes": [{"id": "a-name", "name": "name = Alice", "attributeOperator": "=="}],
+                },
             }],
             "edges": [],
         },

@@ -38,11 +38,12 @@ app = FastAPI(
     ]
 )
 
-# Enable CORS for all origins (for development)
+# Enable CORS for all origins (for development). Any origin is only safe without
+# credentials; to send cookies, list the frontend's origins and set allow_credentials=True.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # Or restrict to ["http://localhost:3000"]
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 
 Key = tuple[str, ...]
 
-_TOP_LEVEL_TYPES = {"Class", "AbstractClass", "Interface", "Enumeration", "AssociationClass"}
 _METHOD_NAME = re.compile(r"^\s*[+\-#~]?\s*([^(\s]+)")
 
 
@@ -44,45 +43,48 @@ def _method_name(label: str) -> str:
     return match.group(1) if match else label
 
 
-_CLASS_NODE_KINDS = {"abstract": "AbstractClass", "interface": "Interface", "enumeration": "Enumeration"}
+def _data(item: dict[str, Any]) -> dict[str, Any]:
+    data = item.get("data")
+    return data if isinstance(data, dict) else {}
 
 
 def _diagram_keys(model: dict[str, Any]) -> dict[Key, str]:
-    """Qualified-name key -> element id, for one imported class diagram (editor v4 JSON: ``class``
-    nodes with their attribute and method rows, ``ClassOCLConstraint`` nodes, and edges)."""
+    """Qualified-name key -> element id, for one imported class diagram (v4 editor JSON)."""
+    nodes = [node for node in model.get("nodes") or [] if isinstance(node, dict)]
+    names = {node.get("id"): _data(node).get("name", "") for node in nodes}
     keys: dict[Key, str] = {}
-    names: dict[str, str] = {}
-    for node in model.get("nodes") or []:
-        data = node.get("data") or {}
-        name = data.get("name") or ""
-        names[node.get("id")] = name
+    for node in nodes:
+        data, name = _data(node), _data(node).get("name", "")
         if node.get("type") == "ClassOCLConstraint":
             keys[("constraint", name)] = node["id"]
             continue
         if node.get("type") != "class":
             continue
-        kind = _CLASS_NODE_KINDS.get((data.get("stereotype") or "").strip().lower(), "Class")
-        if kind == "Class" and (data.get("stereotype") or "").strip().lower() == "oclconstraint":
-            keys[("constraint", name)] = node["id"]
-            continue
         keys[("type", name)] = node["id"]
-        member = "literal" if kind == "Enumeration" else "attribute"
+        member = "literal" if (data.get("stereotype") or "").strip().lower() == "enumeration" else "attribute"
         for row in data.get("attributes") or []:
             if isinstance(row, dict) and row.get("id"):
                 keys[(member, name, row.get("name", ""))] = row["id"]
         for row in data.get("methods") or []:
             if isinstance(row, dict) and row.get("id"):
                 keys[("method", name, _method_name(row.get("name", "")))] = row["id"]
+        for row in data.get("oclConstraints") or []:
+            if isinstance(row, dict) and row.get("id") and row.get("name"):
+                keys[("constraint", row["name"])] = row["id"]
     for edge in model.get("edges") or []:
-        ends = [names.get(edge.get(side), "") for side in ("source", "target")]
+        if not isinstance(edge, dict) or edge.get("source") not in names or edge.get("target") not in names:
+            continue
+        ends = [names[edge["source"]], names[edge["target"]]]
         if edge.get("type") == "ClassInheritance":
             keys[("generalization", *ends)] = edge["id"]
-        elif str(edge.get("type", "")).startswith("Class") and edge.get("type") not in ("ClassOCLLink", "ClassLinkRel"):
-            name = (edge.get("data") or {}).get("name")
-            if name:
-                keys[("association", name)] = edge["id"]
+        elif edge.get("type") in _ASSOCIATION_EDGE_TYPES:
+            if _data(edge).get("name"):
+                keys[("association", _data(edge)["name"])] = edge["id"]
             keys[("association-ends", *sorted(ends))] = edge["id"]
     return keys
+
+
+_ASSOCIATION_EDGE_TYPES = {"ClassBidirectional", "ClassUnidirectional", "ClassAggregation", "ClassComposition"}
 
 
 def _artifact_keys(artifact: ModelArtifact) -> list[Key]:
@@ -127,17 +129,13 @@ _CLASS_DIAGRAM = "ClassDiagram"
 
 
 def _ids_in(model: Any) -> set[str]:
-    """Every id an imported diagram's JSON holds: the keys of its ``elements`` and ``relationships``
-    and every ``id`` value, at any depth (a GUI's pages and components carry theirs in ``id`` and
-    ``attributes.id``)."""
+    """Every ``id`` value an imported diagram's JSON holds, at any depth: its nodes, edges, rows and
+    components (a GUI's pages and components carry theirs in ``id`` and ``attributes.id``)."""
     ids: set[str] = set()
     pending = [model]
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
-            for key in ("elements", "relationships"):
-                if isinstance(value.get(key), dict):
-                    ids.update(k for k in value[key] if isinstance(k, str))
             if isinstance(value.get("id"), str):
                 ids.add(value["id"])
             pending.extend(value.values())
@@ -157,27 +155,27 @@ _MATCHED_BY_NAME = {"AgentDiagram", "StateMachineDiagram"}
 
 
 def _named_elements(model: dict[str, Any]):
-    """``(type, name, id, data)`` of the canvas nodes and the off-canvas agent components."""
+    """``(id, editor type, fields)`` of the canvas nodes (fields in ``data``) and the agent components."""
     for node in model.get("nodes") or []:
         if isinstance(node, dict):
-            data = node.get("data") or {}
-            yield node.get("type"), data.get("name"), node.get("id"), data
-    for component_id, component in (model.get("components") or {}).items():
+            yield node.get("id"), node.get("type"), _data(node)
+    components = model.get("components")
+    for component_id, component in (components.items() if isinstance(components, dict) else ()):
         if isinstance(component, dict):
-            yield component.get("type"), component.get("name"), component.get("id") or component_id, component
+            yield component.get("id") or component_id, component.get("type"), component
 
 
 def _named_keys(model: dict[str, Any]) -> dict[Key, str]:
     """(metaclass, name) -> element id, for the elements whose name is the only one of their kind."""
     keys: dict[Key, str] = {}
     ambiguous: set[Key] = set()
-    for element_type, name, element_id, data in _named_elements(model):
+    for element_id, element_type, fields in _named_elements(model):
         metaclass = _NAMED_ELEMENT_TYPES.get(element_type)
-        if metaclass == "AgentState" and data.get("stateType") == "reasoning":
+        if metaclass == "AgentState" and fields.get("stateType") == "reasoning":
             metaclass = "ReasoningState"
-        if metaclass is None or not name:
+        if metaclass is None or not fields.get("name"):
             continue
-        key = (metaclass, name)
+        key = (metaclass, fields["name"])
         if key in keys:
             ambiguous.add(key)
         keys[key] = element_id

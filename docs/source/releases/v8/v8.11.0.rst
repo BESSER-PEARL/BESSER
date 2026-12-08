@@ -320,6 +320,14 @@ Spec-Driven Agent
   message changed stays retired in later runs. ``open_items`` keeps what each
   run left open under an id that stays the same from run to run
   (`#858 <https://github.com/BESSER-PEARL/BESSER/pull/858>`_).
+* **An edit run stops when its work is done.** An edit run that has changed
+  the app and then makes no further change gets one reminder after 12 tool
+  calls (close the finished items, check with ``validate_app``) and moves to
+  its final checks after 24. A test script the run writes for itself does not
+  count as a change. In an edit run whose tasks are all outside the backend,
+  the prompt no longer asks the agent to boot and exercise the backend. The
+  run's record lists files changed from the shell and new files nothing uses
+  (`#866 <https://github.com/BESSER-PEARL/BESSER/pull/866>`_).
 * **History eviction, off by default.** ``BESSER_LLM_HISTORY_EVICTION``
   replaces stale file bodies in older messages by stubs. On recorded runs it
   sent 7.5% fewer input characters but cost about 2% more on a provider that
@@ -434,6 +442,32 @@ Fixes
   triggers a shortcut, and Cmd+S, P and D no longer open the browser's own
   dialog behind the editor's
   (`WME #319 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/319>`_).
+* **Diagrams keep their zoom and position.** A class, object, state machine,
+  agent, user, BPMN, component or deployment diagram keeps its zoom and scroll
+  position when you switch tabs or come back from the GUI, quantum or knowledge
+  graph editor. The view is kept for the browser session, not across a reload
+  (`WME #322 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/322>`_).
+* **Deploying to Render.** A deploy of a project already saved on GitHub no
+  longer fails because the repository name is taken: it proposes the project's
+  own repository when the signed-in user owns it. After a first deploy the
+  result shows a link to the app or agent, which goes live a few minutes after
+  the blueprint is applied on Render
+  (`WME #322 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/322>`_,
+  `#860 <https://github.com/BESSER-PEARL/BESSER/pull/860>`_).
+* **The assistant drawer.** *See GUI* closes the drawer, so the GUI editor it
+  opens is visible, and the status no longer says "Connecting..." while the
+  assistant is connected
+  (`WME #322 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/322>`_).
+* **A button's label shown twice.** A GUI button saved with both its own text
+  and a text element inside it got its label twice in the generated app. The
+  label is now read once, also for projects already saved that way
+  (`#860 <https://github.com/BESSER-PEARL/BESSER/pull/860>`_).
+* **Classes and enumeration literals named "..." are ignored.** The editor uses
+  the name for elements hidden from the diagram. The quality check reported it as
+  an invalid identifier, a second one as a duplicate name, and generators wrote
+  it into the code. The model keeps these elements, so the diagram converts back
+  unchanged, while validation and every generator work on the model without them
+  (`#864 <https://github.com/BESSER-PEARL/BESSER/issues/864>`_).
 * **Smaller fixes.** The SQL generator writes its DDL as UTF-8, so a class
   named "Bücher" no longer breaks on Windows; a CNOT converts back as the
   editor draws it; a project whose owner contains "PROJECT DEFINITION" imports
@@ -442,7 +476,10 @@ Fixes
   (`WME #296 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/296>`_);
   GUI personalization on a server without an OpenAI key answers ``500`` with the
   reason instead of ``400``
-  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_).
+  (`#819 <https://github.com/BESSER-PEARL/BESSER/pull/819>`_);
+  a class whose name begins with a symbol exports to B-UML code that imports
+  back
+  (`#867 <https://github.com/BESSER-PEARL/BESSER/pull/867>`_).
 
 Upgrade notes
 -------------

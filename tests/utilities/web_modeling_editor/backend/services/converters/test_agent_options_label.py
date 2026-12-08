@@ -14,27 +14,17 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 )
 
 
-def _node(node_id, type_, data):
-    return {"id": node_id, "type": type_, "position": {"x": 0, "y": 0}, "width": 160, "height": 80,
-            "data": data}
-
-
 def _diagram(label):
-    """A v4 agent diagram: an options reply (with ``ws_options_label`` when given), then 'done'."""
-    options_row = {"id": "a-opt", "name": "Reply Options", "actionType": "WebSocketReplyOptionsAction",
-                   "replyType": "ws_options", "ws_options": "Oui\nNon",
-                   **({"ws_options_label": label} if label is not None else {})}
-    nodes = [
-        _node("init", "StateInitialNode", {"name": ""}),
-        _node("s-ask", "AgentState", {"name": "ask", "bodies": [options_row]}),
-        _node("s-done", "AgentState", {"name": "done", "bodies": []}),
-    ]
-    edges = [
-        {"id": "r-init", "type": "AgentStateTransitionInit", "source": "init", "target": "s-ask",
-         "data": {"points": []}},
-        {"id": "r-next", "type": "AgentStateTransition", "source": "s-ask", "target": "s-done",
-         "data": {"transitionType": "predefined", "predefined": {"predefinedType": "auto"}, "points": []}},
-    ]
+    def state(node_id, name, actions, initial=False):
+        return {"id": node_id, "type": "AgentState", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                "data": {"name": name, "initial": initial, "stateType": "standard",
+                         "bodies": actions, "fallbackBodies": []}}
+
+    options = {"id": "a-opt", "name": "Reply Options", "actionType": "WebSocketReplyOptionsAction",
+               "ws_options": "Oui\nNon", **({"ws_options_label": label} if label is not None else {})}
+    nodes = [state("s-ask", "ask", [options], initial=True), state("s-done", "done", [])]
+    edges = [{"id": "r-next", "type": "AgentStateTransition", "source": "s-ask", "target": "s-done",
+              "data": {"transitionType": "predefined", "predefined": {"predefinedType": "auto"}}}]
     return {"title": "Quiz", "model": {"version": "4.0.0", "type": "AgentDiagram", "nodes": nodes, "edges": edges}}
 
 
@@ -49,15 +39,14 @@ def test_label_is_read_from_the_editor_json():
 
 
 def test_label_survives_code_and_json_roundtrip(tmp_path):
-    """The label round-trips as the v4 action row's ``ws_options_label`` (diagram schema 1.2.0)."""
     agent = process_agent_diagram(_diagram("Choisissez"))
     code_path = os.path.join(str(tmp_path), "agent.py")
     agent_model_to_code(agent, code_path)
     with open(code_path, encoding="utf-8") as handle:
         json_model = agent_buml_to_json(handle.read())
 
-    state = next(node for node in json_model["nodes"] if node["data"].get("name") == "ask")
-    options = next(row for row in state["data"]["bodies"] if row.get("actionType") == "WebSocketReplyOptionsAction")
+    rows = (row for node in json_model["nodes"] for row in node["data"].get("bodies", []))
+    options = next(row for row in rows if row.get("actionType") == "WebSocketReplyOptionsAction")
     assert options["ws_options"] == "Oui\nNon"
     assert options["ws_options_label"] == "Choisissez"
 
@@ -92,11 +81,3 @@ def test_label_is_personalized_but_the_buttons_are_not_restyled(mock_chat):
     options = _options_action(agent)
     assert options.label == "CHOOSE"
     assert options.options == ["Oui", "Non"]
-
-
-def test_the_v4_schema_accepts_the_label():
-    from besser.utilities.web_modeling_editor.backend.models.diagram_v4 import DiagramModelV4
-
-    model = _diagram("Choisissez")["model"]
-    model["title"] = "Quiz"
-    DiagramModelV4.model_validate(model)

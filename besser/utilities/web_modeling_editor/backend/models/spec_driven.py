@@ -424,6 +424,15 @@ class RepoRecap(ResponseModel):
     commit_count: int
 
 
+class RunModelResponse(ResponseModel):
+    """Body of ``GET /besser_api/spec-driven/download/{run_id}/model``."""
+
+    run_id: str
+    # The run's project with the class diagram its model sync changed: the generation
+    # request's project, which the push puts in the editor's envelope before it writes it.
+    project_export: dict
+
+
 class PushSmartToGitHubResponse(ResponseModel):
     """Response of ``POST /besser_api/spec-driven/push-to-github``."""
 
@@ -707,6 +716,8 @@ class SpecDrivenFeaturesResponse(ResponseModel):
     event_replay_enabled: bool
     cancel_abandoned_runs: bool
     disconnected_grace_seconds: int
+    finish_now_enabled: bool = Field(
+        description="POST /spec-driven/finish/{run_id} is served: a run can be told to finish now.")
 
 
 class CatalogModelResponse(ResponseModel):

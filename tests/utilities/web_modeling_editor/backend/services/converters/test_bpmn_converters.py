@@ -431,40 +431,79 @@ class TestRoundTripIdentity:
         json2 = bpmn_object_to_json(_reprocess(json1))
         assert {n["id"] for n in _nodes(json1)} == {n["id"] for n in _nodes(json2)}
 
+    @pytest.mark.parametrize(
+        "fixture_fn",
+        [simple_process_fixture, pool_lane_fixture, subprocess_fixture, artifact_fixture,
+         data_elements_fixture, lambda: two_pool_collaboration_fixture()],
+    )
+    def test_load_bearing_fields_preserved(self, fixture_fn):
+        json_in = fixture_fn()
+        json_out = bpmn_object_to_json(process_bpmn_diagram(json_in))
+        assert _signature(json_in) == _signature(json_out)
+
+
+def _signature(payload):
+    """The load-bearing fields of every node and edge. ``isDefault`` only means
+    something on a sequence flow; the converter omits it when false."""
+    nodes = sorted(
+        (n["id"], n["type"], _data(n).get("name"), n.get("parentId"),
+         _data(n).get("taskType"), _data(n).get("marker"),
+         _data(n).get("eventType"), _data(n).get("gatewayType"))
+        for n in _nodes(payload)
+    )
+    edges = sorted(
+        (e["id"], e["type"], (e.get("data") or {}).get("name") or "",
+         bool((e.get("data") or {}).get("isDefault")) if e["type"] == "BPMNSequenceFlow" else None,
+         e["source"], e["target"])
+        for e in _edges(payload)
+    )
+    return nodes, edges
+
 
 # ---------------------------------------------------------------------------
-# Event mapping table  (bpmn_event_mapping.py is unmodified)
+# Event mapping -- every row of Appendix A, both directions
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize(
-    "event_cls, wire, direction, definition",
-    [
-        (StartEvent, "default", EventDirection.CATCH, EventDefinitionType.NONE),
-        (StartEvent, "message", EventDirection.CATCH, EventDefinitionType.MESSAGE),
-        (StartEvent, "timer", EventDirection.CATCH, EventDefinitionType.TIMER),
-        (EndEvent, "default", EventDirection.THROW, EventDefinitionType.NONE),
-        (EndEvent, "terminate", EventDirection.THROW, EventDefinitionType.TERMINATE),
-        (IntermediateEvent, "default", EventDirection.CATCH, EventDefinitionType.NONE),
-        (IntermediateEvent, "message-catch", EventDirection.CATCH, EventDefinitionType.MESSAGE),
-        (IntermediateEvent, "timer-throw", EventDirection.THROW, EventDefinitionType.TIMER),
-    ],
-)
+# (event_class, wire eventType, expected_direction, expected_definition)
+_APPENDIX_A_ROWS = [
+    (StartEvent, "default", EventDirection.CATCH, EventDefinitionType.NONE),
+    (StartEvent, "message", EventDirection.CATCH, EventDefinitionType.MESSAGE),
+    (StartEvent, "timer", EventDirection.CATCH, EventDefinitionType.TIMER),
+    (StartEvent, "conditional", EventDirection.CATCH, EventDefinitionType.CONDITIONAL),
+    (StartEvent, "signal", EventDirection.CATCH, EventDefinitionType.SIGNAL),
+    (StartEvent, "escalation", EventDirection.CATCH, EventDefinitionType.ESCALATION),
+    (StartEvent, "error", EventDirection.CATCH, EventDefinitionType.ERROR),
+    (StartEvent, "compensation", EventDirection.CATCH, EventDefinitionType.COMPENSATION),
+    (StartEvent, "link", EventDirection.CATCH, EventDefinitionType.LINK),
+    (EndEvent, "default", EventDirection.THROW, EventDefinitionType.NONE),
+    (EndEvent, "message", EventDirection.THROW, EventDefinitionType.MESSAGE),
+    (EndEvent, "escalation", EventDirection.THROW, EventDefinitionType.ESCALATION),
+    (EndEvent, "error", EventDirection.THROW, EventDefinitionType.ERROR),
+    (EndEvent, "compensation", EventDirection.THROW, EventDefinitionType.COMPENSATION),
+    (EndEvent, "signal", EventDirection.THROW, EventDefinitionType.SIGNAL),
+    (EndEvent, "terminate", EventDirection.THROW, EventDefinitionType.TERMINATE),
+    (IntermediateEvent, "default", EventDirection.CATCH, EventDefinitionType.NONE),
+    (IntermediateEvent, "message-catch", EventDirection.CATCH, EventDefinitionType.MESSAGE),
+    (IntermediateEvent, "message-throw", EventDirection.THROW, EventDefinitionType.MESSAGE),
+    (IntermediateEvent, "timer-catch", EventDirection.CATCH, EventDefinitionType.TIMER),
+    (IntermediateEvent, "timer-throw", EventDirection.THROW, EventDefinitionType.TIMER),
+    (IntermediateEvent, "conditional-catch", EventDirection.CATCH, EventDefinitionType.CONDITIONAL),
+    (IntermediateEvent, "escalation-throw", EventDirection.THROW, EventDefinitionType.ESCALATION),
+    (IntermediateEvent, "link-catch", EventDirection.CATCH, EventDefinitionType.LINK),
+    (IntermediateEvent, "link-throw", EventDirection.THROW, EventDefinitionType.LINK),
+    (IntermediateEvent, "compensation-throw", EventDirection.THROW, EventDefinitionType.COMPENSATION),
+    (IntermediateEvent, "signal-catch", EventDirection.CATCH, EventDefinitionType.SIGNAL),
+    (IntermediateEvent, "signal-throw", EventDirection.THROW, EventDefinitionType.SIGNAL),
+]
+
+
+@pytest.mark.parametrize("event_cls, wire, direction, definition", _APPENDIX_A_ROWS)
 def test_parse_event_type_table(event_cls, wire, direction, definition):
     assert parse_event_type(event_cls, wire) == (direction, definition)
 
 
-@pytest.mark.parametrize(
-    "event_cls, wire",
-    [
-        (StartEvent, "default"),
-        (StartEvent, "message"),
-        (EndEvent, "terminate"),
-        (IntermediateEvent, "message-catch"),
-        (IntermediateEvent, "timer-throw"),
-    ],
-)
-def test_serialise_event_type_round_trip(event_cls, wire):
-    direction, definition = parse_event_type(event_cls, wire)
+@pytest.mark.parametrize("event_cls, wire, direction, definition", _APPENDIX_A_ROWS)
+def test_serialise_event_type_round_trip(event_cls, wire, direction, definition):
     event = event_cls(name="e", direction=direction, event_definition=definition)
     assert serialise_event_type(event) == wire
 

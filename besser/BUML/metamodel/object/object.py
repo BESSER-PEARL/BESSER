@@ -1,4 +1,5 @@
 import datetime
+import re
 
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
@@ -268,9 +269,15 @@ class Object(Instance):
         return False
 
     def _create_link(self, src_end, tgt_end, target, association):
-        """Create a link between the source end and the target object."""
+        """Create a link between the source end and the target object.
+
+        The link is named after the two objects. Object names may contain
+        spaces or hyphens (the editor allows them) but a link name may not,
+        so they become underscores in the link name only.
+        """
+        link_name = re.sub(r"[\s-]", "_", f"{self.name_}_to_{target.name_}")
         Link(
-            name=f"{self.name_}_to_{target.name}",
+            name=link_name,
             association=association,
             connections=[
                 LinkEnd(name=src_end.name, association_end=src_end, object=self),

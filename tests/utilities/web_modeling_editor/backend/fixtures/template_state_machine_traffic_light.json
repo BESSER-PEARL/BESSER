@@ -210,7 +210,9 @@
         "targetRole": "",
         "isManuallyLayouted": false,
         "messages": [],
-        "params": ["{60}"],
+        "params": [
+          "{60}"
+        ],
         "points": [
           {
             "x": -390,
@@ -247,7 +249,9 @@
         "targetRole": "",
         "isManuallyLayouted": false,
         "messages": [],
-        "params": ["{20}"],
+        "params": [
+          "{20}"
+        ],
         "points": [
           {
             "x": 90,
@@ -284,7 +288,9 @@
         "targetRole": "",
         "isManuallyLayouted": false,
         "messages": [],
-        "params": ["{3}"],
+        "params": [
+          "{3}"
+        ],
         "points": [
           {
             "x": 430,

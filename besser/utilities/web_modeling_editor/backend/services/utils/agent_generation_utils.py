@@ -446,6 +446,22 @@ def agent_without_states_message(title: Any) -> str:
     return f"Agent diagram '{title or 'Agent'}' has no states: add at least one state to generate the agent."
 
 
+def require_agent_when_gui_needs_one(agent_models: list[Any], agent_diagrams: list[Any]) -> None:
+    """Raise a 400 when a GUI that uses agent components ends up with no agent because
+    every agent diagram it could have used has no states.
+
+    ``collect_agents_from_diagrams`` skips such a diagram so that one agent still being
+    drawn does not block the others. When nothing else is left the app would ship with
+    non-functional agent components, so say which diagram to finish instead.
+    """
+    if agent_models:
+        return
+    for entry in agent_diagrams or []:
+        entry_dict = entry.model_dump() if hasattr(entry, "model_dump") else entry
+        if isinstance(entry_dict, dict) and agent_diagram_without_states(entry_dict.get("model")):
+            raise HTTPException(status_code=400, detail=agent_without_states_message(entry_dict.get("title")))
+
+
 def collect_agents_from_diagrams(
     agent_diagrams: list[Any],
     default_config: Any = None,

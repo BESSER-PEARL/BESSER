@@ -105,7 +105,6 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     edges = [e for e in (model_data.get("edges") or []) if isinstance(e, dict)]
     name = json_data.get("title") or "Generated_Component_Model"
 
-    # Elements and relationships take their editor id: the id a trace refers to them by.
     editor_ids = EditorIds()
     objects_by_id = _build_nodes(nodes, editor_ids)
     _reconstruct_containment(nodes, objects_by_id)
@@ -224,8 +223,7 @@ def _reconstruct_containment(nodes: list, objects_by_id: dict) -> None:
 
 
 def _build_relationships(edges: list, objects_by_id: dict, editor_ids: EditorIds) -> list:
-    """Pass 3 — build relationship objects from the ``edges`` list, after all
-    referenced elements exist. AgenticEdge dispatch happens here."""
+    """Pass 3: build relationships after all referenced elements exist."""
     out: list = []
     dangling_ownership = []
     for edge in edges:
@@ -237,7 +235,7 @@ def _build_relationships(edges: list, objects_by_id: dict, editor_ids: EditorIds
                 f"Could not build Component relationship '{edge_id}': {exc}"
             ) from exc
         if obj is None:
-            if edge.get("type") in _OWNERSHIP_EDGE_TYPES:
+            if _is_interface_edge(edge.get("type")):
                 dangling_ownership.append(edge)
             continue
         layout = edge_layout(edge)
@@ -249,19 +247,18 @@ def _build_relationships(edges: list, objects_by_id: dict, editor_ids: EditorIds
         # Skipping one of these links could turn an ambiguous dependency into shorthand.
         capabilities = [rel for rel in out if isinstance(rel, AgenticEdge)
                         and rel.kind in (AgenticEdgeKind.KNOWS, AgenticEdgeKind.USES)]
-        owners = {("provided", rel.target) for rel in capabilities}
-        owners.update(("required", rel.source) for rel in capabilities)
+        owners = {(True, rel.target) for rel in capabilities}
+        owners.update((False, rel.source) for rel in capabilities)
         for edge in dangling_ownership:
             owner = objects_by_id.get(edge.get("source"))
-            side = "provided" if edge.get("type") == "ComponentProvidedInterface" else "required"
-            if owner is not None and (side, owner) in owners:
+            if (edge.get("type") == "ComponentProvidedInterface", owner) in owners:
                 raise ConversionError(f"Component relationship '{edge.get('id')}' on '{owner.name}' "
                                       f"references missing capability interface '{edge.get('target')}'.")
     return drop_legacy_reverse_collaborations(out)
 
 
-# Edges that attach an interface to the component that provides or requires it.
-_OWNERSHIP_EDGE_TYPES = frozenset({"ComponentProvidedInterface", *COMPONENT_REQUIRED_INTERFACE_EDGE_TYPES})
+def _is_interface_edge(edge_type) -> bool:
+    return edge_type == "ComponentProvidedInterface" or edge_type in COMPONENT_REQUIRED_INTERFACE_EDGE_TYPES
 
 
 def _build_component_relationship(edge: dict, objects_by_id: dict) -> ComponentRelationship | None:
@@ -270,13 +267,12 @@ def _build_component_relationship(edge: dict, objects_by_id: dict) -> ComponentR
     Branches on the edge ``type`` and (for ``ComponentDependency``) on the
     agentic-edge kind in ``data.stereotype``. A plain relationship keeps its
     stereotype (e.g. «use») verbatim in ``stereotypes``; an AgenticEdge keeps
-    the tokens besides its kind, plus ``data.interfaceBinding`` (KNOWS / USES)
-    and ``data.collaborationDirection`` (COLLABORATES).
+    the tokens besides its kind. ``data.interfaceBinding`` and
+    ``data.collaborationDirection`` set the AgenticEdge's binding and direction.
     """
-    edge_id = str(edge.get("id"))
+    edge_id = edge.get("id")
     edge_type = edge.get("type")
-    raw_data = edge.get("data")
-    data: dict = raw_data if isinstance(raw_data, dict) else {}
+    data = edge.get("data") if isinstance(edge.get("data"), dict) else {}
     name = data.get("name") or data.get("label") or ""
     stereotype = data.get("stereotype") or ""
     if not isinstance(stereotype, str):
@@ -291,8 +287,7 @@ def _build_component_relationship(edge: dict, objects_by_id: dict) -> ComponentR
                        edge_id, stereotype)
         stereotype = _PERMISSION_SUFFIX.sub(" ", stereotype)
 
-    has_binding = "interfaceBinding" in data
-    if has_binding and kind is None:
+    if "interfaceBinding" in data and kind is None:
         raise ValueError("interfaceBinding belongs on a KNOWS or USES dependency.")
 
     collaboration_direction = None
@@ -328,7 +323,7 @@ def _build_component_relationship(edge: dict, objects_by_id: dict) -> ComponentR
             name=name,
             stereotypes=agentic_edge_extra_tokens(stereotype, kind),
             interface_binding=(_resolve_interface_binding(data["interfaceBinding"], objects_by_id)
-                               if has_binding else None),
+                               if "interfaceBinding" in data else None),
             collaboration_direction=collaboration_direction,
         )
 
@@ -360,7 +355,7 @@ def _migrate_legacy_edge_kind(edge_id: str, stereotype: str, edge: dict, objects
 
 
 def _resolve_interface_binding(binding, objects_by_id: dict) -> tuple[Interface, Interface]:
-    """Resolve the required and provided interface node ids of a dependency."""
+    """Resolve the required and provided interface node IDs of a dependency."""
     if not isinstance(binding, dict):
         raise TypeError("interfaceBinding must be an object with required and provided interface IDs.")
     required_id = binding.get("required")
@@ -370,5 +365,5 @@ def _resolve_interface_binding(binding, objects_by_id: dict) -> tuple[Interface,
     required = objects_by_id.get(required_id)
     provided = objects_by_id.get(provided_id)
     if not isinstance(required, Interface) or not isinstance(provided, Interface):
-        raise ValueError("interfaceBinding required and provided IDs must refer to ComponentInterface elements.")
+        raise ValueError("interfaceBinding required and provided IDs must refer to componentInterface nodes.")
     return required, provided

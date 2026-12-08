@@ -577,3 +577,27 @@ def test_postgresql_keeps_quoting_mixed_case_names(tmpdir):
     output_dir = tmpdir.mkdir("output")
     SQLGenerator(model=_brand_model(), output_dir=str(output_dir), sql_dialect="postgresql").generate()
     assert '\t"createdAt" DATE NOT NULL,' in _read_sql(output_dir, "postgresql")
+
+
+@pytest.mark.parametrize("check_constraints", [True, False])
+def test_a_unique_invariant_becomes_a_unique_column_in_the_ddl(tmpdir, check_constraints):
+    import sqlite3
+
+    customer = Class(name="Customer", attributes={Property(name="login", type=StringType)})
+    model = DomainModel(name="Shop", types={customer}, constraints={Constraint(
+        name="uniqueLogin", context=customer, language="OCL",
+        expression="context Customer inv uniqueLogin: Customer.allInstances()->isUnique(login)")})
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=model, output_dir=str(output_dir), sql_dialect="sqlite",
+                 ocl_check_constraints=check_constraints).generate()
+    ddl = _read_sql(output_dir, "sqlite")
+    assert "UNIQUE (login)" in ddl
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(ddl)
+        conn.execute("INSERT INTO customer (login) VALUES ('ann')")
+        conn.execute("INSERT INTO customer (login) VALUES ('bob')")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO customer (login) VALUES ('ann')")
+    finally:
+        conn.close()

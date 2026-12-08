@@ -35,12 +35,14 @@ from besser.spec_driven_agent.planning.agent_wiring import (
 from besser.spec_driven_agent.planning.gap_analyzer import (
     _placement_advice,
     derived_attribute_tasks,
+    derived_attributes,
 )
 from besser.spec_driven_agent.planning.model_rules import (
     RENAMED,
     is_dropped_by_model_change,
 )
 from besser.spec_driven_agent.planning.requested_routes import requested_route_tasks
+from besser.spec_driven_agent.planning.stack_metadata import routed_frontend_framework
 from besser.spec_driven_agent.planning.target import entity_requirements
 from besser.spec_driven_agent.state.tracing import (
     EVENT_REQUIREMENT_CITED,
@@ -71,6 +73,8 @@ logger = logging.getLogger(__name__)
 
 # Frontend source larger than this is a bundle, not a screen (frontend_contract's cap).
 _FRONTEND_SOURCE_MAX_BYTES = 1_000_000
+# Sources of a single-page app; a server's page templates are not among them.
+_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 
 
 # Focused re-judge rounds per judged source: the first, and one more for files it left out.
@@ -135,6 +139,56 @@ def _citation_outcome(verdicts: list[dict], checked: list[dict]) -> dict:
             reason = _check_reason(str(item.get("note") or ""))[1:-1]
             failures[str(item.get("id"))] = item.get(_requirements_ledger.EVIDENCE_UNLOCATED) or reason[:120]
     return {"citations": {"claimed": len(claimed), "verified": len(claimed) - len(failures)}, "failures": failures}
+
+
+# The value a generated column of a derived attribute without a model default starts with
+# (sql_alchemy helpers.py.j2); other types start as null.
+_TYPE_ZERO = {"int": 0, "float": 0, "str": "", "string": "", "bool": False}
+
+
+def _evidence_holds(evidence) -> bool:
+    try:
+        return bool(evidence())
+    except Exception:
+        return False  # The evidence could not be read: not shown.
+
+
+def _computed_value_read(record: dict, class_name: str, attribute: str, default) -> bool:
+    """A 2xx response of ``record`` on ``class_name``'s routes holds ``attribute`` with a value
+    other than null and ``default``, and no request of the workflow sent that attribute."""
+    def values(node):
+        if isinstance(node, dict):
+            if attribute in node:
+                yield node[attribute]
+            for value in node.values():
+                yield from values(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from values(value)
+
+    requests = (record.get("scenario") or {}).get("requests") or []
+    if any(attribute in json.dumps(request.get("json") or request.get("form") or {}, default=str)
+           for request in requests if isinstance(request, dict)):
+        return False
+    owner = class_name.lower()
+    for response in record["report"].get("responses") or []:
+        status = response.get("status") if isinstance(response, dict) else None
+        segments = [part.replace("-", "").replace("_", "").lower()
+                    for part in str(response.get("path", "") if isinstance(response, dict) else "").split("?")[0].split("/")
+                    if part]
+        if (isinstance(status, int) and 200 <= status < 300 and owner in segments[:2]
+                and not response.get("truncated")
+                and any(value is not None and value != default for value in values(response.get("json")))):
+            return True
+    return False
+
+
+def _asserted(scenario: dict, response: dict) -> bool:
+    """The workflow step behind ``response`` checked its result: an expected status or value."""
+    requests = scenario.get("requests") if isinstance(scenario, dict) else None
+    index = response.get("index")
+    request = requests[index] if isinstance(requests, list) and type(index) is int and 0 <= index < len(requests) else None
+    return isinstance(request, dict) and ("expected_status" in request or bool(request.get("expected_fields")))
 
 
 def _judge_outcome(requirements: list[dict], verdicts: list[dict] | None) -> dict:
@@ -212,17 +266,26 @@ class RequirementChecksMixin:
                     return True
         return False
 
-    def _routed_entity_pages(self) -> dict[str, bool]:
-        """{class: has a frontend page} for each model class with a backend route
-        (acceptance matrix), association classes left out: they are edited inline."""
+    def _has_script_frontend_files(self) -> bool:
+        """A ``package.json`` or a script or component source: what a single-page app is made of."""
+        for root, files in walk_app_tree(self.output_dir):
+            if os.path.relpath(root, self.output_dir).replace("\\", "/").startswith(".besser_"):
+                continue
+            if any(name == "package.json" or name.endswith(_SCRIPT_FRONTEND_EXTS) for name in files):
+                return True
+        return False
+
+    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool]:
+        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``) holds} for each model class
+        with a backend route, association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
         from besser.spec_driven_agent.validation.acceptance import (
             build_acceptance_matrix,
         )
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
-        matrix = build_acceptance_matrix(self.output_dir, self.domain_model) or {}
-        return {cls: bool(cells.get("page")) for cls, cells in sorted(matrix.items())
+        matrix = build_acceptance_matrix(self.output_dir, self.domain_model, screens=cell == "screen") or {}
+        return {cls: cells.get(cell) is True for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -233,7 +296,9 @@ class RequirementChecksMixin:
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            return {"text": self._frontend_task_text(), "verify": self._has_frontend_files}
+            # Only a routed stack naming a script framework rules out server templates as its pages.
+            return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
+                    if routed_frontend_framework(self._unsupported_stack) else self._has_frontend_files}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))
@@ -257,16 +322,18 @@ class RequirementChecksMixin:
                 task["verify"] = verify
 
     def _frontend_has_entity_screen(self) -> bool:
-        """Frontend files exist, at least one routed class has a page, and the app
-        renders a route that can serve home (files alone, if no class is routed).
+        """Frontend files exist, at least one routed class has a screen (a component named
+        for it, or a generic one its metadata drives: a file that only links to or names
+        the class is none), and the app renders a route that can serve home (files alone,
+        if no class is routed).
 
         The route check: an ``entities.js`` naming every class marks each one as a
         page in the matrix, before any screen exists (r10-p81, r11-p81).
         """
         if not self._has_frontend_files():
             return False
-        pages = self._routed_entity_pages()
-        return not pages or (any(pages.values()) and self._frontend_route_serves_home())
+        screens = self._routed_entity_pages("screen")
+        return not screens or (any(screens.values()) and self._frontend_route_serves_home())
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
@@ -331,11 +398,19 @@ class RequirementChecksMixin:
             # The requirements judge checks it in Phase 3 (agent_data); a modify
             # run's app already has an agent, so only the judge applies there.
             tasks.append(AGENT_DOMAIN_TASK.format(agent=self.agent_model.name))
-        tasks.extend(action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
-        # No other check covers these two kinds of item (see _collect_task_issues).
-        tasks.extend({"text": text, "unchecked": True} for text in self._unenforced_rule_tasks())
+        # Its check only shows the handler is no longer a stub; the item asks for a test of it.
+        tasks.extend({**task, "evidence": lambda key=task["_action_contract"]: self._action_route_tested(key)}
+                     for task in action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
+        # Only a passing workflow's checked result verifies these two kinds of item (see
+        # _collect_task_issues). An edit does not seed again one the previous run verified.
+        settled = self._seed_verified_tasks() if self._modify_mode else frozenset()
+        rules = self._unenforced_rule_tasks()
+        self._settled_seed_items = [text for text in rules if text in settled]
+        tasks.extend({"text": text, "unchecked": True, "evidence": lambda text=text: self._rule_refusal_seen(text)}
+                     for text in rules if text not in settled)
         if not self._modify_mode and self._scaffold_family() == "fastapi":
-            tasks.extend({"text": text, "unchecked": True} for text in derived_attribute_tasks(self.domain_model))
+            tasks.extend({"text": text, "unchecked": True, "evidence": self._derived_attributes_read}
+                         for text in derived_attribute_tasks(self.domain_model))
             # A path the user wrote must exist verbatim, whatever the planner judged.
             tasks.extend(requested_route_tasks(
                 self.output_dir, _requirements_ledger.original_request(self._instructions)))
@@ -389,13 +464,21 @@ class RequirementChecksMixin:
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
-        # every item from the current tree first, never from a claim.
+        # every item from the current tree first, never from a claim. An item
+        # with a check is judged on the tree the run ends with, not where it closed.
+        self.executor.reopen_unverifiable_tasks()
         self.executor.autoclose_verified_tasks()
+        self.executor.close_finished_blocked_tasks()
         issues = []
         stubs: list[str] | None = None  # the ``action contract:`` findings, read once if needed
         for task in self.executor.open_tasks() + self.executor.blocked_tasks():
             if task["text"] in verified_conversion_texts:
                 task.update(done=True, blocked=False, verification="evidence_checked")
+                task.pop("blocked_reason", None)
+                continue
+            if task.get("unchecked") and task.get("evidence") is not None and _evidence_holds(task["evidence"]):
+                # A passing workflow showed what it asks, whether or not the agent closed it.
+                task.update(done=True, blocked=False, verification="verified")
                 task.pop("blocked_reason", None)
                 continue
             text = task["text"]  # Verbatim: the fix prompt cites a requirement's exact text by id.
@@ -420,14 +503,75 @@ class RequirementChecksMixin:
                 f"task unverified: task {task['id']} was not confirmed: {text}.{blocked} "
                 f"{_named_file_edits(task, self.output_dir)}Nothing closed it; the other checks still cover the app."
             )
-        # An item seeded unchecked has no other check: a close on the model's word alone is said.
+        # A closed item whose check needs a test as well: verified only by a passing one.
+        for task in self.executor.settle_evidence():
+            if task.get("unchecked"):
+                continue  # said below
+            called = " ".join(task.get("_action_contract", ())[2:4]) or "its route"
+            issues.append(
+                f"task unverified: task {task['id']} was implemented, not tested: {task['text']}. "
+                f"No passing test_api scenario called {called} on the current source."
+            )
+        # An item seeded unchecked that no passing workflow showed: a close on the model's word alone is said.
         for task in self.executor.unverified_tasks():
             if task.get("unchecked"):
                 issues.append(
                     f"task unverified: task {task['id']} was closed by the agent, not checked: "
-                    f"{task['text']}. No other check covers this item."
+                    f"{task['text']}. No passing workflow showed it."
+                )
+        # Any other item closed on the model's word, with no check and no evidence: said once,
+        # the items the model added itself apart from the planned ones.
+        word_only, added_word_only = [], []
+        for task in self.executor.unverified_tasks():
+            if (task.get("unchecked") or task.get("verify") is not None or task.get("evidence") is not None
+                    or task.get("verification", "unverified") != "unverified"):
+                continue
+            if task.get("blocked_reason"):  # closed by close_finished_blocked_tasks: its own line, with its reason
+                issues.append(
+                    f"task unverified: task {task['id']} was not confirmed: {task['text']}. A file it names was "
+                    f"deleted after the agent recorded the item as blocked ({task['blocked_reason']}). "
+                    "No check confirmed the rest."
+                )
+            else:
+                (added_word_only if task.get("added") else word_only).append(task["id"])
+        for ids, whose in ((word_only, ""), (added_word_only, " the agent added")):
+            if ids:
+                issues.append(
+                    f"task unverified: {len(ids)} checklist item{'s' if len(ids) > 1 else ''}{whose} "
+                    f"{'were' if len(ids) > 1 else 'was'} closed with no check: {', '.join(map(str, ids))}. "
+                    "No check showed their work."
                 )
         return issues
+
+    def _passing_workflows(self) -> list[dict]:
+        """The ``test_api`` records, a modify run's replayed ones included, that passed on the current source."""
+        revision = self._workspace_revision()
+        return [record for record in [*self._api_scenarios.values(), *self._replayed_seed_workflows]
+                if record["revision"] == revision and record["report"].get("status") == "passed"]
+
+    def _rule_refusal_seen(self, text: str) -> bool:
+        """A passing workflow step expected a refusal and got one whose body names a modeled rule
+        ``text`` quotes: the refusal that rule's checklist item asks for."""
+        names = [constraint.name for constraint in getattr(self.domain_model, "constraints", None) or []
+                 if f"'{constraint.name}'" in text]
+        for record in self._passing_workflows() if names else ():
+            for response in record["report"].get("responses") or []:
+                status = response.get("status") if isinstance(response, dict) else None
+                if (isinstance(status, int) and 400 <= status < 500 and _asserted(record["scenario"], response)
+                        and any(name in json.dumps(response.get("json", response.get("text")), default=str)
+                                for name in names)):
+                    return True
+        return False
+
+    def _derived_attributes_read(self) -> bool:
+        """A passing workflow read each derived attribute of the model with a value its default
+        cannot give, in a response of its class's routes, and never sent it: it was computed."""
+        records = self._passing_workflows()
+        for cls, attr in derived_attributes(self.domain_model):
+            default = attr.default_value if attr.default_value is not None else _TYPE_ZERO.get(attr.type.name)
+            if not any(_computed_value_read(record, cls.name, attr.name, default) for record in records):
+                return False
+        return bool(records)
 
     def _unenforced_rule_tasks(self) -> list[str]:
         """One task per modeled OCL rule the generators could not enforce.
@@ -440,14 +584,25 @@ class RequirementChecksMixin:
         """
         if self._scaffold_family() != "fastapi" or self.domain_model is None:
             return []
+        from besser.generators.backend.ocl_invariants import collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
         from besser.spec_driven_agent.planning.model_rules import (
             deferred_collection_minimum,
         )
+        # The modular backend's database.py checks these, and its unique columns refuse a
+        # duplicate, before each commit.
+        checked_at_commit = set()
+        if self._generator_used in self._COMMIT_CHECKING_GENERATORS:
+            checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
+                                 | {constraint.name for constraint, _ in
+                                    SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
             if context is None or getattr(constraint, "language", "OCL") != "OCL":
+                continue
+            if constraint.name in checked_at_commit:
                 continue
             try:
                 parsed = parse_ocl_constraint(constraint, self.domain_model)
@@ -479,8 +634,8 @@ class RequirementChecksMixin:
                 # at removal, its related records could never be deleted or moved.
                 tasks.append(
                     f"Report the modeled rule '{constraint.name}' of {cls} - OCL: "
-                    f"{constraint.expression}. Each {end.type.name} belongs to one {cls} and needs it "
-                    f"first, so a {cls} exists before any of its {end.name}: never refuse creating or "
+                    f"{constraint.expression}. Each {end.type.name} needs a {cls} first, so a {cls} "
+                    f"can exist before any of its {end.name}: never refuse creating or "
                     f"editing a {cls}, or deleting or moving one of its {end.name}, because of this "
                     f"minimum, and show a {cls} below it as incomplete wherever it is listed. A later "
                     f"step that needs a complete {cls} (submitting, confirming or starting it) may "
@@ -585,8 +740,40 @@ class RequirementChecksMixin:
         return (
             f"{instructions}\n\n"
             "## Requirements the user stated (each is verified after generation)\n\n"
-            f"{_requirements_ledger.render_requirements(requirements)}"
+            f"{self._rendered_requirements(requirements)}"
         )
+
+    def _rendered_requirements(self, requirements: list[dict]) -> str:
+        """``R<n>.`` lines for the planner and the Phase 2 prompt; in an edit, those the previous
+        run delivered come last, introduced as work done rather than work to do."""
+        to_do, delivered = self._split_delivered(requirements)
+        if not delivered:
+            return _requirements_ledger.render_requirements(requirements)
+        return "\n\n".join(filter(None, [
+            _requirements_ledger.render_requirements(to_do),
+            "Delivered by the previous run: keep them working, and plan no task for them unless the new "
+            "request changes them.\n\n"
+            + _requirements_ledger.render_requirements(delivered),
+        ]))
+
+    def _split_delivered(self, requirements: list[dict]) -> tuple[list[dict], list[dict]]:
+        """``requirements`` split into those to plan and those the previous run delivered: in an
+        edit, its "implemented" verdicts whose cited files, and the files they rest on, are
+        unchanged since, and that no message changed. Phase 3 still judges them all.
+
+        None is delivered when the verdicts were not given on the seeded tree, or when the model
+        changed: a file the code depends on outside the cited files' imports (the backend under a
+        frontend citation) can then have changed without the fingerprint showing it."""
+        change = getattr(self, "_model_change", None)
+        if not self._previous_verdicts_on_seed or self._model_sync_deltas or (
+                change is not None and (change.changes or change.removed or change.added or change.renamed)):
+            return list(requirements), []
+        delivered_ids = {item["id"] for item in self._previous_verdicts or []
+                         if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids
+                         and not item.get(_requirements_ledger.RETIRED_IN_RUN)
+                         and item["status"] == "implemented" and self._fingerprint_unchanged(item)}
+        return ([item for item in requirements if item["id"] not in delivered_ids],
+                [item for item in requirements if item["id"] in delivered_ids])
 
     def _requirements_for_validation(self) -> list[dict]:
         """Keep rejected model rules as obligations, independent of LLM extraction.
@@ -838,7 +1025,9 @@ class RequirementChecksMixin:
 
         Only a verified "implemented" replaces a verdict as it is: the focused digest omits
         most of the app, so a missing/partial from it proves no absence, except about a
-        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole. Otherwise the
+        refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial or
+        missing about a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
+        outlive an answer that is unverified or an uncited implemented. Otherwise the
         CHECKED first verdict keeps its status and takes the re-judge's citation (when it
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
@@ -847,12 +1036,16 @@ class RequirementChecksMixin:
         files = _requirements_ledger._source_files(self.output_dir)
         checked = {item["id"]: item for item in self._requirement_verdicts}
         first = dict(checked)
+        # The files named first, then those the requirement is about by the app's structure.
+        structure = _requirements_ledger.structural_files(self.output_dir)
         focus = {rid: [*unseen.get(rid, []), *checked[rid].get("inspection_paths", []),
-                       *_requirements_ledger.cited_paths(checked[rid].get("evidence"))] for rid in sorted(unknown_ids)}
+                       *_requirements_ledger.cited_paths(checked[rid].get("evidence")),
+                       *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in sorted(unknown_ids)}
         replacements: dict[int, dict] = {}
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
             focus_paths = _requirements_ledger.focus_paths_in_turn(list(focus.values()))
-            shown_files = _requirements_ledger.resolved_focus_paths(files, focus_paths)
+            shown_files = _requirements_ledger.resolved_focus_paths(
+                _requirements_ledger._source_files(self.output_dir, structural=True), focus_paths)
             focused_digest, gaps, shown = _requirements_ledger.build_app_digest_details(
                 self.output_dir, focus_paths=focus_paths)
             to_rejudge = [item for item in requirements if item["id"] in focus]
@@ -874,16 +1067,29 @@ class RequirementChecksMixin:
                 if rid in valid_ids:
                     replacements[rid] = item
                     continue
+                gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
                 base = {key: value for key, value in first[rid].items()
                         if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS, _requirements_ledger.EVIDENCE_UNLOCATED,
-                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED)}
+                                       _requirements_ledger.CITED_FRAGMENT_LINES, _requirements_ledger.EVIDENCE_REFUTED,
+                                       _requirements_ledger.GAP_NOT_SHOWN, _requirements_ledger.COUNTEREXAMPLE)}
                 cited = bool(_requirements_ledger.render_evidence(item.get("evidence")).strip(": "))
                 # Its own "implemented" is kept and re-checked, so the reason is about its citation.
-                # Its missing or partial settles a refuted citation, whose file it was shown whole.
+                # Its missing or partial settles a refuted citation, whose file it was shown whole;
+                # its partial or missing settles a first partial that showed no gap, as a partial whose
+                # counterexample is checked again below. An uncited "implemented"
+                # or an "unverified" replaces a first partial: the later round does not confirm it.
                 status = ("implemented" if item.get("status") == "implemented" and cited
                           else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
                           and item.get("status") in ("missing", "partial")
+                          else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
+                          else "unverified" if (base["status"] == "partial" or gap_not_shown)
+                          and item.get("status") in ("unverified", "implemented")
                           else base["status"])
+                from_answer = status in ("missing", "partial") and (
+                    gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
+                counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
+                if counterexample and status in ("missing", "partial"):
+                    base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
                 # Without a citation of its own the first one stays, and so does why it failed.
                 reason = "" if cited else _check_reason(str(first[rid].get("note") or ""))
                 replacements[rid] = {**base, "status": status,
@@ -1010,8 +1216,18 @@ class RequirementChecksMixin:
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
+        # A request that says something and extracted to nothing is asked once more.
+        found_nothing = (self._requirements == [] and follow_up is None
+                         and bool(_requirements_ledger.original_request(instructions).strip()))
+        if found_nothing and self._requirement_extraction_attempts < 2 and self._verification_call_allowed():
+            logger.warning("Requirements ledger: the extraction found no requirement in the request; asking once more")
+            self._requirements = None
+            return self._extract_requirements(instructions)
         if self._requirements is not None:
-            self._requirements_source = "extracted"
+            if found_nothing:
+                logger.warning("Requirements ledger: the extraction found no requirement in the request twice")
+            self._requirements_source = (_requirements_ledger.EXTRACTION_RETURNED_NOTHING if found_nothing
+                                         else "extracted")
             after = self._safe_usage_counters()
             # The extraction's own tokens, so the run trace can give the
             # RequirementExtraction its LLM call (and not count them twice).

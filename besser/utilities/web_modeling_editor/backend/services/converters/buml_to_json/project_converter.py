@@ -175,7 +175,7 @@ def empty_model(diagram_type: str) -> dict[str, Any]:
     """
     if diagram_type == "GUINoCodeDiagram":
         return {
-            "version": "3.0.0",
+            "version": "0.21.13",
             "type": diagram_type,
             "size": {"width": 1400, "height": 740},
             "pages": [],
@@ -653,7 +653,7 @@ def project_to_json(content: str, warnings: list[str] | None = None) -> dict[str
     model_names = re.findall(r'\b(\w+)\b', model_match.group(1))
     logger.debug("Detected model names in project: %s", model_names)
 
-    # Extract project metadata from the project definition (``project_code``), not from the
+    # Extract project metadata from the project definition, not from the
     # first Metadata(...) / owner= of some model section above it.
     project_name = (_project_display_name(project_code)
                     or _string_kwarg(r'Project\s*\(\s*name', project_code) or "Unnamed Project")

@@ -65,6 +65,22 @@ reminder, with its open checklist items, and the handoff comes no earlier than
 the next turn; a source change starts a new stretch, with its own reminder.
 After 40 calls without a source change it is reminded to implement.
 
+A modify run that has changed the app is also held to its edits. A change to
+the app is a landed write, or a shell edit as ``shell_edited_files`` sees one,
+to a file there at the start, a file a checklist item names, or a new file the
+app names by path (an import, a quoted path, or its file name with suffix, in one
+of those files or in a new file named so); a new file nothing names that way (a
+check script the run wrote for itself, even one called ``run.mjs`` while a
+README says "run") is not one, and neither is new command output. After 12 tool
+calls with no change to the app the model is reminded, once per stretch, with
+its open checklist items, to close the finished ones, that ``validate_app`` is
+the check, and that the run moves on to its final checks if it changes nothing
+more. After 24 such calls Phase 2 hands off (``stop_detail`` starts ``edit
+handoff``); Phase 3 still builds, boots and checks the app. A file's first read
+since the last change to the app prepares the next edit and is not counted; a
+repeat read is. A run still reading before its first change, and a create run,
+are not counted.
+
 The model is told what is left. When half, three quarters and nine tenths of
 Phase 2's share (of the tool calls, the time or the spend, whichever is
 furthest along) are used, a short reminder after that turn's tool results gives
@@ -105,6 +121,31 @@ checked, not thrown away. Writing the recipe, report and checkpoint and packing
 the download start no command and take seconds; they may end a few seconds past
 the cap, which the watchdog's grace (``BESSER_LLM_WATCHDOG_GRACE_SECONDS``)
 covers.
+
+The run card says what the run is doing in every phase (the ``step`` event,
+see :doc:`api`): planning, each Phase 2 turn named from its tool calls (reading
+the code, editing a named file and the checklist item that names it, running
+the app's checks, testing it through its API, running a command the agent
+wrote), and each Phase 3 check, judge call and fix attempt. No sentence quotes
+the model's own text. The agent's checklist reaches the card as the
+``checklist`` event, with each item's state.
+
+.. _spec-driven-finish-now:
+
+**Finish now.** ``POST /besser_api/spec-driven/finish/{run_id}`` tells a run to
+stop working and go to its final checks with what it has. Phase 2 reads the
+request at its next turn boundary (the tool calls of the turn in progress still
+run) and hands off to Phase 3 the way the edit handoff does, with the stop
+detail ``finished early at the user's request``; Phase 3 then validates and
+packages the result as usual, but makes no repair turn even when auto-fix is
+on: its findings, unfinished checklist items among them, are reported as they
+are. It
+works for create and edit runs and changes nothing once Phase 3 has started.
+The run record's ``stopped_by`` is ``finished early at the user's request`` and
+its ``not_done`` lists the checklist items neither done nor dropped;
+``BESSER_GENERATION.md`` says the same (``ended: finished early at the user's
+request`` and a ``Not done`` line), and the ``done`` event carries
+``finishedEarly: true``. Unlike a cancel, the result is checked.
 
 A cancellation — from ``POST /besser_api/spec-driven/cancel/{run_id}``, a closed
 connection, the abandonment timer or the runtime watchdog — takes effect at
@@ -667,9 +708,14 @@ keys, always in this order:
 - ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
-  ``output limit`` or ``handed off to validation``), ``stop_message`` (the run
-  card's sentence for that ending, without its variable parts), ``outcome`` and
-  ``outcome_before_no_change`` (see ``changed_files``).
+  ``output limit``, ``handed off to validation`` or ``finished early at the
+  user's request``), ``stop_message`` (the run card's sentence for that ending,
+  without its variable parts), ``outcome`` and ``outcome_before_no_change``
+  (see ``changed_files``). ``not_done`` lists, for a run finished early at the
+  user's request (see :ref:`Finish now <spec-driven-finish-now>`), the checklist items
+  neither done nor dropped as ``{id, text}`` (at most 20); ``null`` on any
+  other run. Such a run's ``outcome`` is never ``completed`` while one of them
+  is left.
   ``turn limit`` means the customization loop made every tool call of the
   budget (auto-fix off, so no share was kept) or reached the runaway guard on
   turns; ``time limit`` and ``cost limit`` mean the cap itself, never only
@@ -684,6 +730,13 @@ keys, always in this order:
 - ``duration_seconds``, ``phase_seconds`` (``select``, ``generate``, ``plan``,
   ``customise``, ``validate``; ``validate`` starts with Phase 3 and includes its
   fix loop) and ``estimated_cost_usd``.
+- ``phase_usage``: what each of those phases spent, from the usage counters when
+  the run's event stream announced it to the next phase's: ``api_calls``,
+  ``input_tokens``, ``output_tokens``, ``cache_creation_tokens``,
+  ``cache_read_tokens`` (the ``usage`` names) and ``estimated_cost_usd``, all
+  models together (the requirement judge's calls on the planning model are in
+  ``validate``). A resumed run counts its own phases only: the seeded cost is in
+  none of them.
 - ``counts``: ``turns``, ``tool_calls``, ``files_written``, ``files_edited``,
   ``blockers`` (the unresolved blockers the run left, also when a limit or a
   cancel cut it short; the end log line carries the same count) and
@@ -709,15 +762,21 @@ keys, always in this order:
   started), ``records`` (no record could be created through the API) or
   ``build`` (the frontend was never built). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
-  and changes neither the outcome nor the ``stop_message``. It is also true for
-  ``runtime`` with the reason ``no check can start this kind of backend`` (a
-  server no check starts, see :ref:`spec-driven-not-verified`): the outcome stays
-  as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
+  and changes neither the outcome nor the ``stop_message``. ``runtime`` with the
+  reason ``no check can start this kind of backend`` (a server no check starts, see
+  :ref:`spec-driven-not-verified`), or ``no check can run this kind of program`` (a
+  command-line tool or another program), is a limit of the kind of program, not a
+  server setting: it carries ``"kind_limit": true`` and ``configured_off`` false. The
+  outcome stays as it is, and a run with nothing else to say gets the ``stop_message`` ``The app
   was generated, but its runtime could not be checked: no check can start this
   kind of backend.`` A finished run with
   another entry and no blocker ends ``completed_unverified``, and its
   ``stop_message`` names them: ``The app was generated, but it was not checked
   against your request (too little time was left).``
+- ``workflows_run``: the API workflows that ran against the app (passed or
+  failed), a modify run's replayed ones that passed included. 0 means no requirement was confirmed by running the app; the outcome
+  does not count it (see :ref:`spec-driven-not-verified`), and
+  ``BESSER_GENERATION.md`` then has a *Not run* line.
 - ``lines``: the lines of the delivered files by author, as in the run's Agent
   Trace record: ``total``, ``generator``, ``ai``, ``human``, ``unknown``,
   ``package_manager``, ``ai_external``, and ``ai_this_run`` (the part of ``ai``
@@ -756,10 +815,12 @@ item keeps its id from run to run; ``kind`` is the verification report's
 (``requirement``, ``check``, ``api_workflow``); ``state`` is ``not_met``,
 ``failed`` or ``not_confirmed`` (the report's checked-and-not-met, ran-and-failed
 and not-confirmed items, uncapped), ``blocker`` (a blocker the report lists no item
-for) or ``closed``. A modify run carries its seed's entries on: one it no longer
-has is ``closed`` with ``closed_in_run``, and one that comes back is open again
-and keeps its ``first_seen_run``. Open entries come first, then the ones closed
-by this run, then older closed ones, at most 100 in all, each ``what`` at most 200
+for), ``dropped`` or ``closed``. A modify run carries its seed's entries on: one it no longer
+has is ``closed`` with ``closed_in_run``, unless it names a checklist item this
+run dropped: then it is ``dropped`` with that item's ``reason``, since nothing did
+or checked it. One that comes back is open again and keeps its ``first_seen_run``.
+Open entries come first, then the ones dropped or closed by this run, then older
+dropped and closed ones, at most 100 in all, each ``what`` at most 200
 characters. ``BESSER_GENERATION.md`` and ``AGENTS.md`` still list each run's own.
 
 The recipe's ``secret_findings`` is the number of secrets packaging redacted or
@@ -875,6 +936,16 @@ that passed on the previous version once on the delivered tree, unless the run
 kept one under the same id. One that fails now is ``regression to confirm: api
 scenario <id> passed on the previous version and fails now: ...``: not confirmed,
 never a blocker and never repaired, since the requested change may have meant it.
+One that passes and created a record it read back settles a create the startup
+check could not try on that route, as a workflow of the run does.
+One whose first failing request is about what this run's request removed or
+renamed is instead retired by the request (``api_scenarios_retired`` with
+``retired_by: request``) and left out of the report: a class the model change
+removed or renamed named in its path, an attribute of it in its body on a path
+naming its class, or a file
+the run removed that a requirement the request replaces cited, or that a checklist
+item of this run deleted with ``delete_file`` and then closed, named in its path
+(an item that only names the file does not retire it).
 None is run when the delivered tree's backend does not start (that is reported on
 its own, also when the previous version already had that failure). One whose
 backend folder the delivered tree no longer has is dropped, with a log line.

@@ -19,15 +19,21 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     project_to_json,
 )
 
-from .utils_gui_binding_tests import attribute_row, class_diagram, enumeration_node, import_gui
+from .utils_gui_binding_tests import class_diagram, import_gui
 
 
 def _task_classes():
     """Task(title: str, status: Status [0..1], priority: str [0..1]) with Status = Open | Closed."""
     class_json = class_diagram("Task", [("title", "str"), ("status", "Status"), ("priority", "str")])
-    attribute_row(class_json, "Task", "status")["isOptional"] = True
-    attribute_row(class_json, "Task", "priority")["isOptional"] = True
-    class_json["nodes"].append(enumeration_node("Status", ["Open", "Closed"]))
+    for row in class_json["nodes"][0]["data"]["attributes"]:
+        row["isOptional"] = row["name"] in ("status", "priority")
+    class_json["nodes"].append({
+        "id": "enum-Status", "type": "class", "position": {"x": 400, "y": 0}, "width": 200, "height": 100,
+        "data": {"name": "Status", "stereotype": "Enumeration", "methods": [], "attributes": [
+            {"id": "lit-open", "name": "Open", "visibility": "public", "attributeType": "str"},
+            {"id": "lit-closed", "name": "Closed", "visibility": "public", "attributeType": "str"},
+        ]},
+    })
     return class_json
 
 

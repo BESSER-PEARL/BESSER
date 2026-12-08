@@ -557,13 +557,13 @@ def process_nn_diagram(json_data):
 
     nodes = (model_data or {}).get('nodes') or []
     edges = (model_data or {}).get('edges') or []
-    # Networks (containers), layers, tensor ops and datasets take the id of the editor node they
-    # are built from: the id a trace refers to them by.
-    editor_ids = EditorIds()
     if not isinstance(nodes, list):
         nodes = []
     if not isinstance(edges, list):
         edges = []
+    # Networks (containers), layers, tensor ops and datasets take the id of the editor element they
+    # are built from: the id a trace refers to them by.
+    editor_ids = EditorIds()
 
     # Step 1: identify all NNContainer nodes, with their optional
     # ``data.input_var`` / ``data.return_vars`` (the NN's forward signature).
@@ -788,10 +788,10 @@ def process_nn_diagram(json_data):
             f"NN diagram contains {len(test_nodes)} TestDataset elements; "
             f"only one is supported per NN model"
         )
-    for dataset_nodes, add in ((train_nodes, main_nn.add_train_data), (test_nodes, main_nn.add_test_data)):
-        if dataset_nodes:
-            dataset = create_dataset(dataset_nodes[0])
-            editor_ids.assign(dataset, dataset_nodes[0].get('id'))
+    for nodes_of_kind, add in ((train_nodes, main_nn.add_train_data), (test_nodes, main_nn.add_test_data)):
+        if nodes_of_kind:
+            dataset = create_dataset(nodes_of_kind[0])
+            editor_ids.assign(dataset, nodes_of_kind[0].get('id'))
             add(dataset)
 
     main_nn.validate(raise_exception=True)

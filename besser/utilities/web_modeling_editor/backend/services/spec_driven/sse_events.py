@@ -298,6 +298,17 @@ class UpdatedModel(BaseModel):
     changes: list[str] = Field(default_factory=list)
 
 
+class LeftToAgentFile(BaseModel):
+    """A generated file a modify run's regeneration could not bring up to the model change, so
+    the agent applied it by hand. ``reason``: ``edits_conflict`` (earlier edits overlap the change),
+    ``edited_without_stored_output`` (an edited file of an app with no stored generator output),
+    ``no_longer_generated``, ``class_renamed``, ``still_in_use`` (no longer generated, but another
+    file uses it) or ``not_checked`` (binary, too large, a link or not writable)."""
+
+    path: str
+    reason: str
+
+
 class DoneEvent(BaseSseEvent):
     """Terminal event on successful completion.
 
@@ -415,6 +426,9 @@ class DoneEvent(BaseSseEvent):
     changedFiles: list[str] = Field(default_factory=list)
     changedFileCount: int = 0
     modelChanges: list[str] = Field(default_factory=list)
+    # The generated files the model change was left to the agent for, and why (modify runs only,
+    # capped like ``changedFiles``). Additive.
+    leftToAgent: list[LeftToAgentFile] = Field(default_factory=list)
     # Set only when model sync changed the project model; older editors ignore it. Additive.
     updatedModel: Optional[UpdatedModel] = None
 

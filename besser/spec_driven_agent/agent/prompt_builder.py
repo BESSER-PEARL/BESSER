@@ -1240,8 +1240,8 @@ def api_client_section(output_dir: str, max_chars: int = API_CLIENT_SECTION_CHAR
         "Each function returns the plain record, list or count (the response wrappers below never reach "
         "the caller) and throws an ApiError with `status`, `message` and `fields`. Call a route you add "
         "yourself with `apiRequest(method, path, { query, body })` from the same file; a fetch or axios "
-        "call to a route the client covers is reported. Never edit these generated files: regenerating "
-        "rewrites them.\n\n" + "\n".join(lines)
+        "call to a route the client covers is reported. The write tools refuse these generated files: "
+        "regenerating rewrites them.\n\n" + "\n".join(lines)
     )
     return (text + ("\n" + _CRUD_LEGEND if uses_crud else "")), covered
 

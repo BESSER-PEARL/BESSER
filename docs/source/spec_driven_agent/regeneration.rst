@@ -41,9 +41,18 @@ Before Phase 2 of a modify run, when all of these hold:
   web app only the part derived from the domain model alone is regenerated:
   ``web_app/backend/`` (with ``api_contract.json`` and ``API.md``) and the typed
   client ``web_app/frontend/src/api/generated/``, with the app's name the run
-  gave the generator. Its pages and components need the GUI model, which a model
-  change does not bring: they are left as they are, and the agent's note says
-  so. The other generators are not regenerated yet.
+  gave the generator. Its existing pages and components are left as they are,
+  and the agent's note says so. The other generators are not regenerated yet.
+
+A web app also gets the page of each screen the GUI model gained since the
+previous run, whether or not the class model changed: a page the GUI model
+generates, that the app does not have and that the previous run did not deliver
+(a page deleted since stays deleted). The page, and any runtime component it
+needs that the app lacks, are written as the generator writes them. Its import
+and route go into ``src/App.tsx`` after the app's last generated page import and
+page route, so an App.tsx the agent edited keeps its edits. Without those lines
+the agent gets them to add. A hand-written navigation is the agent's: the note
+asks it to list the new screen there.
 
 A new app and a modify run whose model did not change behave exactly as
 before.
@@ -95,7 +104,7 @@ The stored generator output (format 1)::
 
 ``files`` is the generator's text, exactly as written. ``pending`` lists the
 files an earlier run left to the agent: they keep an older base on purpose
-(see below). ``model`` is the class diagram the files came from: the diagram
+until they carry that model change (see below). ``model`` is the class diagram the files came from: the diagram
 the run received, or the model-synced one when model sync changed it. Only a
 store written in that run gets one. A store over 1.5 MB is not written, and a
 larger one is not read.
@@ -157,7 +166,12 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
 #. **Check the base.** When the store comes from the same BESSER and carries
    its diagram, its files must be what the generator writes for that diagram;
    files an earlier run left to the agent (``pending``) are exempt, since they
-   keep an older base. This relies on the generator writing the same bytes for
+   keep an older base. A pending file that now names every element the change
+   it was left with added (the elements of the stored diagram no pending file's
+   old base names) takes the generator's output for that diagram as its base:
+   the agent's version of that change is then an edit like any other, and the
+   new change merges around it. Without this step such a file conflicted with
+   every later model change and went to the agent each time. This relies on the generator writing the same bytes for
    the same model in every process, BAL method bodies included, and on the
    model-synced diagram listing each class's attributes, and each enumeration's
    literals, in the order the generators read them (an element the sync added
@@ -186,7 +200,9 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
    Each file gets one of the outcomes in the table below.
 #. **Update the records.** The written files are credited to the generator,
    and the store becomes the new output. A file left to the agent keeps its
-   old base.
+   old base, so a change it left out is not read as removed on purpose. The
+   files left to the agent, with why, go in the recipe (``left_to_agent``) and
+   on the run card (``leftToAgent``).
 #. **Hand over to the agent.** Its inventory gets a "Regenerated files"
    section, and the same note leads the Phase 2 issues.
 #. **Check the result.** Phase 3 runs as for any run, including the
@@ -241,6 +257,11 @@ What happens to each file
        file.
    * - Not text BESSER can read (binary, too large, a link)
      - Left alone and reported.
+   * - In the generated API client (``src/api/generated/``), edited where the
+       model change lands
+     - Replaced by the new output: the client is the generator's, and the
+       write tools refuse to edit it. The agent's note quotes the hand-written
+       lines that went, to call from its own code with ``apiRequest``.
 
 Example: a clean merge
 ~~~~~~~~~~~~~~~~~~~~~~

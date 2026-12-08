@@ -10,6 +10,7 @@ import re
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
+from besser.BUML.metamodel.structural import ValidationIssue
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     BPMN_DIAGRAM_TYPES,
     DEPLOYMENT_DIAGRAM_TYPE,
@@ -47,6 +48,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_nn_diagram,
     process_object_diagram,
     process_state_machine,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    is_valid_element_id,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
@@ -103,6 +107,37 @@ def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
     return unnamed, missing
 
 
+def _diagram_element_ids(model: dict) -> set[str]:
+    """The ids of the diagram's nodes, edges and node rows (attributes, methods, OCL rows, ...)."""
+    ids = set()
+    items = [item for key in ("nodes", "edges") if isinstance(model.get(key), list) for item in model[key]]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ids.add(item.get("id"))
+        data = item.get("data")
+        for rows in (data.values() if isinstance(data, dict) else ()):
+            if isinstance(rows, list):
+                ids.update(row.get("id") for row in rows if isinstance(row, dict))
+    return {i for i in ids if is_valid_element_id(i)}
+
+
+def _findings(result: dict, diagram_ids: set[str]) -> list[dict]:
+    """One finding per message of the result's lists, pointing at the elements of the diagram it names."""
+    findings = []
+    for key, severity in (("errors", "error"), ("invalid_constraints", "error"),
+                          ("warnings", "warning"), ("valid_constraints", "info")):
+        for message in result.get(key) or []:
+            element_ids = [i for i in getattr(message, "element_ids", ()) if i in diagram_ids]
+            findings.append({"message": str(message), "severity": severity, "elementIds": element_ids})
+    return findings
+
+
+def _about(error: Exception) -> list[ValidationIssue]:
+    """The lines of a conversion error, each pointing at the elements the error is about."""
+    return [ValidationIssue(line, *getattr(error, "element_ids", ())) for line in str(error).splitlines()]
+
+
 @router.post("/validate-diagram", response_model=ValidationResponse)
 @handle_endpoint_errors("validate_diagram")
 async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlotsDep, settings: SettingsDep):
@@ -113,8 +148,16 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     1. Converts JSON to BUML (construction validation)
     2. Calls .validate() method on the model for structured metamodel validation
     3. For ClassDiagram/ObjectDiagram/UserDiagram: runs OCL constraint checks if conversion succeeded
-    4. Returns unified validation results with errors, warnings, and OCL results
+    4. Returns unified validation results with errors, warnings, and OCL results; ``findings``
+       repeats each message with the ids of the diagram elements it is about
     """
+    result = await _validation_result(input_data, kg_slots, settings)
+    result["findings"] = _findings(result, _diagram_element_ids(input_data.model or {}))
+    return result
+
+
+async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> dict:
+    """The validation response of ``validate_diagram`` without its ``findings``."""
     diagram_type = input_data.model.get("type") if input_data.model else None
     validation_errors = []
     validation_warnings = []
@@ -124,9 +167,9 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         # modeling agent builds, have none. The editor adds the missing rows.
         unnamed, missing_user_name_fields = _unnamed_users(input_data.model)
         if unnamed:
-            validation_warnings.append(
-                "One or more User profiles have no name. Enter a name for each User profile."
-            )
+            validation_warnings.append(ValidationIssue(
+                "One or more User profiles have no name. Enter a name for each User profile.", *unnamed
+            ))
     buml_model = None
     object_model = None
 
@@ -287,11 +330,11 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         # Structured conversion errors (e.g. malformed multiplicity strings).
         # These are expected user-input problems, not server bugs.
         logger.warning("Conversion error during validation: %s", e)
-        validation_errors.extend(str(e).splitlines())
+        validation_errors.extend(_about(e))
     except ValueError as e:
         # Construction validation errors (from BUML creation setters)
         logger.warning("Construction validation error: %s", e)
-        validation_errors.extend(str(e).splitlines())
+        validation_errors.extend(_about(e))
     except Exception:
         # A bug, not a problem with the diagram: the message describes our
         # internals and helps nobody drawing a diagram. Traceback to the log, one

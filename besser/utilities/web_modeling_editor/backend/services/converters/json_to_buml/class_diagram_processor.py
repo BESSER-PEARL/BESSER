@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    errors_about,
     generalization_layout_key,
     type_layout_key,
 )
@@ -36,6 +37,7 @@ from besser.BUML.metamodel.structural import (
     PrimitiveDataType,
     Property,
     Type,
+    ValidationIssue,
 )
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
@@ -226,7 +228,8 @@ def _process_enumerations(
         element_name = (data.get("name") or "").strip()
         if not element_name or any(char.isspace() for char in element_name):
             raise ConversionError(
-                f"Invalid enumeration name: '{element_name}'. Names cannot contain whitespace or be empty."
+                f"Invalid enumeration name: '{element_name}'. Names cannot contain whitespace or be empty.",
+                element_ids=(node_id,),
             )
 
         literals = []
@@ -235,11 +238,13 @@ def _process_enumerations(
             literal_name = (literal.get("name") or "").strip()
             if not literal_name:
                 raise ConversionError(
-                    f"Empty enumeration literal name in '{element_name}'."
+                    f"Empty enumeration literal name in '{element_name}'.",
+                    element_ids=(literal.get("id"), node_id),
                 )
             if literal_name in seen_literal_names:
                 raise ConversionError(
-                    f"Duplicate enumeration literal '{literal_name}' in '{element_name}'."
+                    f"Duplicate enumeration literal '{literal_name}' in '{element_name}'.",
+                    element_ids=(literal.get("id"), node_id),
                 )
             seen_literal_names.add(literal_name)
             literals.append(EnumerationLiteral(
@@ -257,7 +262,7 @@ def _process_enumerations(
         try:
             domain_model.add_type(enum)
         except ValueError as e:
-            raise ConversionError(str(e))
+            raise ConversionError(str(e), element_ids=(node_id,))
 
         layout_positions[type_layout_key(enum)] = _node_layout(node, nodes_by_id)
 
@@ -291,7 +296,8 @@ def _process_classes(
         class_name = (data.get("name") or "").strip()
         if not class_name or any(char.isspace() for char in class_name):
             raise ConversionError(
-                f"Invalid class name: '{class_name}'. Names cannot contain whitespace or be empty."
+                f"Invalid class name: '{class_name}'. Names cannot contain whitespace or be empty.",
+                element_ids=(node_id,),
             )
 
         is_abstract = kind == "AbstractClass"
@@ -309,7 +315,7 @@ def _process_classes(
             )
             domain_model.add_type(cls)
         except ValueError as e:
-            raise ConversionError(str(e))
+            raise ConversionError(str(e), element_ids=(node_id,))
         class_id_to_class[node_id] = cls
         layout_positions[type_layout_key(cls)] = _node_layout(node, nodes_by_id)
 
@@ -358,20 +364,22 @@ def _process_classes(
                 continue
             if name in attribute_names:
                 raise ConversionError(
-                    f"Duplicate attribute name '{name}' found in class '{class_name}'"
+                    f"Duplicate attribute name '{name}' found in class '{class_name}'",
+                    element_ids=(attr.get("id"), node.get("id")),
                 )
             attribute_names.add(name)
 
-            type_obj = _resolve_type(attr_type, type_lookup)
-            property_ = Property(
-                name=name, type=type_obj, visibility=visibility,
-                is_optional=is_optional, is_id=is_id,
-                is_external_id=is_external_id, is_derived=is_derived,
-                default_value=default_value,
-                timestamp=parse_iso_timestamp(attr.get("timestamp")),
-                id=attr.get("id"),
-            )
-            cls.add_attribute(property_)
+            with errors_about(attr.get("id"), node.get("id")):
+                type_obj = _resolve_type(attr_type, type_lookup)
+                property_ = Property(
+                    name=name, type=type_obj, visibility=visibility,
+                    is_optional=is_optional, is_id=is_id,
+                    is_external_id=is_external_id, is_derived=is_derived,
+                    default_value=default_value,
+                    timestamp=parse_iso_timestamp(attr.get("timestamp")),
+                    id=attr.get("id"),
+                )
+                cls.add_attribute(property_)
 
         for method in _rows(data, "methods", class_name):
             visibility, name, parameters, return_type = parse_method(
@@ -594,7 +602,7 @@ def _process_relationships(
 
         if not rel_type or not source_id or not target_id:
             logger.warning("Skipping relationship %s due to missing data.", rel_id)
-            all_warnings.append(f"Skipped relationship '{rel_id}': missing type, source, or target.")
+            all_warnings.append(ValidationIssue(f"Skipped relationship '{rel_id}': missing type, source, or target.", rel_id))
             continue
 
         # OCL link is visual-only; constraint data lives on the class node.
@@ -626,7 +634,7 @@ def _process_relationships(
         target_node = nodes_by_id.get(target_id)
         if not source_node or not target_node:
             logger.warning("Skipping relationship %s due to missing nodes.", rel_id)
-            all_warnings.append(f"Skipped relationship '{rel_id}': source or target node not found.")
+            all_warnings.append(ValidationIssue(f"Skipped relationship '{rel_id}': source or target node not found.", rel_id))
             continue
 
         # By id, not by name: several placeholder classes ("...") share a name.
@@ -634,7 +642,7 @@ def _process_relationships(
         target_class = class_id_to_class.get(target_id)
         if not source_class or not target_class:
             logger.warning("Skipping relationship %s: classes not found in domain model.", rel_id)
-            all_warnings.append(f"Skipped relationship '{rel_id}': source or target class not in domain model.")
+            all_warnings.append(ValidationIssue(f"Skipped relationship '{rel_id}': source or target class not in domain model.", rel_id))
             continue
 
         if rel_type in ("ClassBidirectional", "ClassUnidirectional", "ClassComposition", "ClassAggregation"):
@@ -658,10 +666,11 @@ def _process_relationships(
                     "Relationship %s: the part end of a composition must be navigable; made source navigable.",
                     rel_id,
                 )
-                all_warnings.append(
+                all_warnings.append(ValidationIssue(
                     f"Relationship '{rel_id}': the part (source) end of a composition must be navigable; "
-                    f"it was made navigable."
-                )
+                    f"it was made navigable.",
+                    rel_id,
+                ))
                 source_navigable = True
 
             # BinaryAssociation also rejects an association with no navigable
@@ -670,10 +679,11 @@ def _process_relationships(
                 logger.warning(
                     "Relationship %s has no navigable end; made target navigable.", rel_id
                 )
-                all_warnings.append(
+                all_warnings.append(ValidationIssue(
                     f"Relationship '{rel_id}': at least one end must be navigable but both were not; "
-                    f"the target end was made navigable."
-                )
+                    f"the target end was made navigable.",
+                    rel_id,
+                ))
                 target_navigable = True
 
             source_multiplicity = parse_multiplicity(edge_data.get("sourceMultiplicity", "1"))
@@ -748,7 +758,8 @@ def _process_relationships(
             if target_class in source_class.all_specializations():
                 raise ConversionError(
                     f"Inheritance cycle: '{source_class.name}' cannot inherit from "
-                    f"'{target_class.name}', which already inherits from it."
+                    f"'{target_class.name}', which already inherits from it.",
+                    element_ids=(rel_id,),
                 )
             if any(g.general is target_class and g.specific is source_class
                    for g in domain_model.generalizations):
@@ -866,7 +877,7 @@ def _ocl_box_to_full_text(
         raise ConversionError("An OCL constraint 'expression' must be a string.")
 
     def reject(code: str, reason: str) -> None:
-        warnings.append(reason)
+        warnings.append(ValidationIssue(reason, ocl_row.get("id")))
         if on_rejection is not None:
             on_rejection(code, reason)
 
@@ -1085,11 +1096,11 @@ def _process_constraints(
                 issues=parser_issues, source_blocks=source_blocks,
             )
         except (BOCLSyntaxError, ValueError) as e:
-            reason = f"Warning: Error processing OCL element {row.get('id')!r}: {e}"
+            reason = ValidationIssue(f"Warning: Error processing OCL element {row.get('id')!r}: {e}", row.get("id"))
             all_warnings.append(reason)
             conversion_issues.append({**provenance(row, owner_class), "code": "parse_error", "reason": reason})
             continue
-        all_warnings.extend(warnings)
+        all_warnings.extend(ValidationIssue(warning, row.get("id")) for warning in warnings)
         # A box holding a single constraint is that constraint, so it carries
         # the box's id and timestamp; split boxes keep their own creation times and no id.
         box_timestamp = parse_iso_timestamp(row.get("timestamp"))
@@ -1112,9 +1123,10 @@ def _process_constraints(
                 else:
                     method = method_by_qualified_name.get((class_name, method_name)) if method_name else None
                     if method is None:
-                        reason = (
+                        reason = ValidationIssue(
                             f"Warning: {kind} '{constraint.name}' targets unknown method "
-                            f"{class_name}::{method_name}; skipping."
+                            f"{class_name}::{method_name}; skipping.",
+                            row.get("id"),
                         )
                         all_warnings.append(reason)
                         conversion_issues.append({**origin, "code": "unknown_method", "reason": reason})
@@ -1124,16 +1136,17 @@ def _process_constraints(
                     else:
                         method.add_post(constraint)
             except ValueError as e:
-                reason = f"Warning: Could not attach {kind} '{constraint.name}': {e}"
+                reason = ValidationIssue(f"Warning: Could not attach {kind} '{constraint.name}': {e}", row.get("id"))
                 all_warnings.append(reason)
                 conversion_issues.append({**origin, "code": "attachment_error", "reason": reason})
 
     by_name: dict[str, Any] = {c.name: c for c in domain_model.constraints}
     for c, origin in extra_invariants:
         if c.name in by_name and by_name[c.name] is not c:
-            reason = (
+            reason = ValidationIssue(
                 f"Warning: duplicate constraint name {c.name!r} across OCL boxes; "
-                f"keeping the first occurrence."
+                f"keeping the first occurrence.",
+                origin["source"]["element_id"],
             )
             all_warnings.append(reason)
             conversion_issues.append({**origin, "code": "duplicate_name", "reason": reason})

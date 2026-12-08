@@ -18,24 +18,19 @@ idle = agent.new_state('idle', initial=True)
 '''
 
 
-def test_the_agent_flat_intermediate_carries_no_version_or_type():
-    flat = agent_diagram_converter._agent_buml_to_flat_json(AGENT_CODE)
-
-    assert "version" not in flat and "type" not in flat
-    assert set(flat) <= {"size", "elements", "components", "relationships", "config"}
-
-
-def test_the_flat_intermediate_of_an_unreadable_file_carries_no_version_or_type(monkeypatch):
+def test_the_partial_diagram_of_an_unreadable_file_is_v4(monkeypatch):
     def fail(*_args, **_kwargs):
         raise RuntimeError("unsupported statement")
 
     monkeypatch.setattr(agent_diagram_converter.uuid, "uuid4", fail)
     warnings = []
-    flat = agent_diagram_converter._agent_buml_to_flat_json(AGENT_CODE, warnings)
+    model = agent_buml_to_json(AGENT_CODE, warnings)
 
     assert warnings, "the error path was not taken"
 
-    assert "version" not in flat and "type" not in flat
+    assert model["version"] == "4.0.0"
+    assert "elements" not in model and "relationships" not in model
+    assert not is_legacy_v3_model(model, "AgentDiagram")
 
 
 def test_agent_buml_to_json_answers_v4():

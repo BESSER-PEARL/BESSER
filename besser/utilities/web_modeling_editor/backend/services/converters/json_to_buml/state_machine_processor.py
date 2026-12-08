@@ -172,7 +172,8 @@ def process_state_machine(json_data):
         try:
             state = sm.new_state(name=raw_name, initial=is_initial, final=is_final)
         except ValueError as e:
-            raise ConversionError(str(e)) from e
+            same_name = next((s.id for s in sm.states if s.name == raw_name), None)
+            raise ConversionError(str(e), element_ids=(node_id, same_name)) from e
         editor_ids.assign(state, node_id)
         states_by_id[node_id] = state
 

@@ -11,6 +11,10 @@ likewise).
 import logging
 
 from besser.BUML.metamodel.object import ObjectModel
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
+    EditorIds,
+    is_valid_element_id,
+)
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
@@ -20,7 +24,7 @@ from datetime import datetime, timedelta
 
 from besser.BUML.metamodel.object import Link, LinkEnd
 from besser.BUML.metamodel.object.builder import ObjectBuilder
-from besser.BUML.metamodel.structural import Metadata
+from besser.BUML.metamodel.structural import Element, Metadata
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
 )
@@ -178,6 +182,29 @@ def _append_description(element, text):
         element.metadata.description = text
 
 
+def _is_kind_of(classifier, end_type, domain_model) -> bool:
+    """True when *classifier* is *end_type* or its direct specialization."""
+    return classifier == end_type or any(
+        gen.specific == classifier and gen.general == end_type for gen in domain_model.generalizations
+    )
+
+
+def _link_end_pair(association, source_obj, target_obj, domain_model):
+    """``((end, source_obj), (end, target_obj))`` for a link drawn from *source_obj* to *target_obj*, or None.
+
+    The source's end comes first, so a link keeps the direction it was drawn in. The two objects take two
+    different ends, also on a self-association; ends are tried by name for a stable choice.
+    """
+    ends = sorted(association.ends, key=lambda end: end.name or "")
+    if len(ends) != 2:
+        return None
+    for source_end, target_end in (ends, ends[::-1]):
+        if (_is_kind_of(source_obj.classifier, source_end.type, domain_model)
+                and _is_kind_of(target_obj.classifier, target_end.type, domain_model)):
+            return (source_end, source_obj), (target_end, target_obj)
+    return None
+
+
 def process_object_diagram(json_data, domain_model):
     """Process an Object Diagram in the v4 wire shape and return an ObjectModel."""
     reject_unreadable_model(json_data, "ObjectDiagram")
@@ -209,6 +236,9 @@ def process_object_diagram(json_data, domain_model):
 
     # Track objects by node id for link creation.
     objects_by_id = {}
+    # Objects and links take the id of the editor element they are built from, so a
+    # validation finding can point at it.
+    link_ids = EditorIds()
 
     comment_nodes = {}
     comment_links = {}
@@ -371,10 +401,13 @@ def process_object_diagram(json_data, domain_model):
             obj = builder.build()
         except (TypeError, ValueError) as exc:
             raise ConversionError(
-                f"Object '{object_name}' (class '{class_obj.name}'): {exc}"
+                f"Object '{object_name}' (class '{class_obj.name}'): {exc}", element_ids=(node_id,)
             ) from exc
         logger.debug("Created object '%s' of class '%s'", object_name, class_obj.name)
 
+        if is_valid_element_id(node_id):
+            # ``obj.id = ...`` would set the value of an attribute named "id"; the setter sets the element id.
+            Element.id.fset(obj, node_id)
         object_model.add_object(obj)
         objects_by_id[node_id] = obj
 
@@ -407,7 +440,8 @@ def process_object_diagram(json_data, domain_model):
             target_obj = objects_by_id.get(target_id)
             if not source_obj or not target_obj:
                 raise ConversionError(
-                    f"Could not find objects for link '{link_name}'. Please ensure all objects in the link exist in the diagram."
+                    f"Could not find objects for link '{link_name}'. Please ensure all objects in the link exist in the diagram.",
+                    element_ids=(edge.get("id"),),
                 )
 
             association_obj = None
@@ -423,52 +457,35 @@ def process_object_diagram(json_data, domain_model):
                                 break
 
             if not association_obj:
-                for assoc in domain_model.associations:
-                    end_types = {end.type for end in assoc.ends}
-                    if (source_obj.classifier in end_types and target_obj.classifier in end_types):
-                        association_obj = assoc
-                        break
+                # Associations are a set: take them by name, so the same diagram always picks the same one.
+                association_obj = next(
+                    (assoc for assoc in sorted(domain_model.associations, key=lambda a: a.name or "")
+                     if _link_end_pair(assoc, source_obj, target_obj, domain_model)),
+                    None,
+                )
 
             if association_obj:
-                link_ends = []
-                for end in association_obj.ends:
-                    source_matches = False
-                    if end.type == source_obj.classifier:
-                        source_matches = True
-                    else:
-                        for gen in domain_model.generalizations:
-                            if gen.specific == source_obj.classifier and gen.general == end.type:
-                                source_matches = True
-                                break
-                    target_matches = False
-                    if end.type == target_obj.classifier:
-                        target_matches = True
-                    else:
-                        for gen in domain_model.generalizations:
-                            if gen.specific == target_obj.classifier and gen.general == end.type:
-                                target_matches = True
-                                break
-
-                    if source_matches:
-                        link_end = LinkEnd(name=f"{end.name}_end", association_end=end, object=source_obj)
-                        link_ends.append(link_end)
-                    elif target_matches:
-                        link_end = LinkEnd(name=f"{end.name}_end", association_end=end, object=target_obj)
-                        link_ends.append(link_end)
+                pair = _link_end_pair(association_obj, source_obj, target_obj, domain_model)
+                link_ends = [
+                    LinkEnd(name=f"{end.name}_end", association_end=end, object=obj) for end, obj in pair or ()
+                ]
 
                 if len(link_ends) == 2:
                     # Object names may be display names with spaces ("Alice Smith"); a link name may not.
                     link_display_name = link_name if link_name else sanitize_name(
                         f"{source_obj.name}_{target_obj.name}_link"
                     )
-                    Link(name=link_display_name, association=association_obj, connections=link_ends)
+                    link = Link(name=link_display_name, association=association_obj, connections=link_ends)
+                    link_ids.assign(link, edge.get("id"))
                 else:
                     raise ConversionError(
-                        f"Expected 2 link ends but got {len(link_ends)} for link '{link_name}'. There may be an issue with the association structure."
+                        f"Expected 2 link ends but got {len(link_ends)} for link '{link_name}'. There may be an issue with the association structure.",
+                        element_ids=(edge.get("id"),),
                     )
             else:
                 raise ConversionError(
-                    f"Could not find association for link '{link_name}'. Please ensure all links correspond to valid associations in the class diagram."
+                    f"Could not find association for link '{link_name}'. Please ensure all links correspond to valid associations in the class diagram.",
+                    element_ids=(edge.get("id"),),
                 )
 
     # Comments linked to objects are recorded on the object's class. A class of a

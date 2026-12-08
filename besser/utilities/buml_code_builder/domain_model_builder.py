@@ -764,7 +764,8 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
                 grouped_links.setdefault(key, set()).add(obj2_var)
 
         # Write assignments for each group
-        for (obj_var, end_name), targets in grouped_links.items():
+        # Links are a set: write them sorted, so the same model always gives the same file.
+        for (obj_var, end_name), targets in sorted(grouped_links.items()):
             if len(targets) == 1:
                 [single_target] = targets
                 f.write(f"{obj_var}.{end_name} = {single_target}\n")

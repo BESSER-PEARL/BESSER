@@ -863,6 +863,18 @@ Validation
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
   consistency checks as the editor's Refine KG dialog, reporting findings only.
+  The response lists its messages as strings in ``errors``, ``invalid_constraints``, ``warnings`` and
+  ``valid_constraints``, and repeats each of them, in that order, in ``findings``:
+  ``{message, severity, elementIds}``, ``severity`` being ``error`` (``errors``, ``invalid_constraints``),
+  ``warning`` or ``info`` (``valid_constraints``). ``elementIds`` are the ids of the submitted diagram's
+  nodes, edges or node rows (attributes, methods, OCL rows) the message is about, most specific first, so the
+  editor can select and centre them; it is empty when the check does not know the element or the element is
+  not on that diagram (an OCL constraint of an object diagram's reference class diagram). Class, object and
+  state machine diagrams carry ids: the conversion errors that name an element (duplicate or invalid names,
+  unknown attribute types, inheritance cycles, links), every ``DomainModel`` and ``ObjectModel`` check, OCL
+  results (the constraint, then its context class) and unnamed user profiles. The metamodel checks name their
+  elements through :class:`~besser.BUML.metamodel.structural.structural.ValidationIssue`, a ``str`` carrying
+  ``element_ids``.
 - ``POST /check-ocl`` -- **Deprecated.** Kept for backwards compatibility; delegates to ``/validate-diagram``.
 - ``POST /semantic-consistency-check`` -- Checks the satisfiability of a class diagram and its OCL constraints with
   the Alloy Analyzer (see :doc:`utilities/object_diagram_generator`)

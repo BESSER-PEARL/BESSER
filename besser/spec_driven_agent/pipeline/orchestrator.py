@@ -100,6 +100,9 @@ from besser.spec_driven_agent.planning.gap_analyzer import (
 from besser.spec_driven_agent.planning.action_inventory import (
     collect_action_endpoints, action_gap_tasks, action_implementation_issues, merge_action_tasks,
 )
+from besser.spec_driven_agent.providers.text_tool_calls import (
+    MarkupStreamFilter, without_tool_call_markup, written_tool_call,
+)
 from besser.spec_driven_agent.providers.llm_client import (
     ClaudeLLMClient,
     FROM_SCRATCH_MAX_TOKENS,
@@ -245,6 +248,7 @@ from besser.spec_driven_agent.state.tracing import (
     EVENT_RUN_START,
     EVENT_SNAPSHOT,
     EVENT_TARGET,
+    EVENT_TEXT_TOOL_CALL,
     EVENT_TOOL_CALL,
     EVENT_TURN_END,
     EVENT_TURN_START,
@@ -372,6 +376,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # How many times the end_turn checklist gate sends the model back to
     # its open items before letting the run finish anyway.
     _MAX_TASK_NUDGES = 2
+    # Times per run a reply that wrote a tool call as text is sent back for the
+    # real call; past it such a reply ends the turn like any text reply.
+    _MAX_TEXT_TOOL_CALL_RESENDS = 3
     # Executed calls with no source change and no new result before Phase 2
     # hands off, and with no source change before it is reminded to implement.
     _PHASE2_STAGNANT_CALLS = 20
@@ -794,6 +801,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # model back to its open task_list items (bounded by
         # ``_MAX_TASK_NUDGES`` so a stubborn model can't loop the budget).
         self._end_turn_task_nudges: int = 0
+        self._text_tool_call_resends: int = 0
         # An edit run's install of the backend's declared requirements did not complete.
         # Why a backend's requirements were not installed (a ``RUNTIME_DEPENDENCIES_*`` phrase), or None.
         self._requirements_not_installed: str | None = None
@@ -2367,6 +2375,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._stop_phase2_on_spend()
                 break
 
+            if self._resend_written_tool_call(response, messages, "phase2"):
+                continue
             if response["stop_reason"] == "end_turn":
                 # Checklist gate: the run is not done while gap-analysis
                 # items are open. Nudge the model back to work (bounded —
@@ -5862,8 +5872,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Capture LLM's text explanation
             for block in response.get("content", []):
                 if hasattr(block, "text") and block.text:
-                    llm_explanation = block.text
+                    llm_explanation = without_tool_call_markup(block.text)
 
+            if self._resend_written_tool_call(response, messages, "fix_cycle"):
+                continue
             stop_reason = response["stop_reason"]
             if stop_reason == "end_turn":
                 logger.info("Fix cycle completed after %d turns", turn + 1)
@@ -6180,18 +6192,52 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         collected_content = []
         stop_reason = "end_turn"
         refusal_category = None
+        shown = MarkupStreamFilter(self.on_text)
         for event in self.client.chat_stream(
             system=system, messages=messages, tools=self.tools,
         ):
             if event["type"] == "text_delta" and self.on_text:
-                self.on_text(event["text"])
+                shown.feed(event["text"])
             elif event["type"] == "message_done":
                 stop_reason = event.get("stop_reason", "end_turn")
                 refusal_category = event.get("refusal_category")
                 if event.get("content"):
                     collected_content = event["content"]
+        shown.close()
+        if shown.cut:
+            logger.warning("The reply's text held tool-call markup; kept out of the streamed text")
         return {"stop_reason": stop_reason, "content": collected_content,
                 "refusal_category": refusal_category}
+
+    def _resend_written_tool_call(self, response: dict, messages: list[dict], phase: str) -> bool:
+        """True when an end_turn reply wrote a tool call as text and the model was
+        asked to send it again (``messages`` extended); False otherwise.
+
+        Text is never executed, so without this the call is lost and the turn
+        counts as the model's last word. Bounded by ``_MAX_TEXT_TOOL_CALL_RESENDS``.
+        """
+        if response.get("stop_reason") != "end_turn":
+            return False
+        tool = written_tool_call(response.get("content"))
+        if tool is None:
+            return False
+        if self._text_tool_call_resends >= self._MAX_TEXT_TOOL_CALL_RESENDS:
+            logger.warning("%s: the reply wrote a %r call as text again; %d resend(s) spent, "
+                           "taking it as a text reply", phase, tool, self._text_tool_call_resends)
+            return False
+        self._text_tool_call_resends += 1
+        logger.warning("%s: the reply wrote a %r call as text, which does not run; asking for "
+                       "the real call (%d/%d)", phase, tool, self._text_tool_call_resends,
+                       self._MAX_TEXT_TOOL_CALL_RESENDS)
+        self._trace.write(EVENT_TEXT_TOOL_CALL, tool=tool, phase=phase,
+                          resend=self._text_tool_call_resends)
+        messages.append({"role": "assistant", "content": response["content"]})
+        messages.append({"role": "user", "content": [{"type": "text", "text": (
+            f"Your last reply wrote a call to `{tool}` as text (`<invoke name=...>` markup). "
+            "Text in a reply is never executed, so that call did not run and nothing changed. "
+            "Send it again as a real tool call through the tool-calling interface, with its "
+            "arguments as JSON. Never write a tool call in your reply text.")}]})
+        return True
 
     # ==================================================================
     # Loop detection

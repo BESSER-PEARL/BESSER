@@ -1429,6 +1429,8 @@ class Phase3RepairMixin:
             # turn may still execute its tools; it is not a new provider call.
             if self._phase3_stop_requested(check_turn_budget=False):
                 return edits
+            if self._resend_written_tool_call(response, messages, "phase3_fix"):
+                continue
             if response["stop_reason"] == "end_turn":
                 # Listed creates still unread get another turn while each
                 # reminder confirms at least one; otherwise the attempt ends.

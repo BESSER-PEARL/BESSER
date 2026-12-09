@@ -37,7 +37,7 @@
 </g>
 <g class="n k-d"><rect x="665" y="132" width="185" height="72" rx="6"/><text class="t" x="677" y="158">System prompt</text>
 <text class="s" x="677" y="173">model JSON, endpoints;</text>
-<text class="s" x="677" y="187">request outranks model</text>
+<text class="s" x="677" y="187">model sets structure</text>
 </g>
 <path class="e" d="M195,168.0 L228,168.0" marker-end="url(#create-run-a)"/>
 <path class="e" d="M413,168.0 L446,168.0" marker-end="url(#create-run-a)"/>

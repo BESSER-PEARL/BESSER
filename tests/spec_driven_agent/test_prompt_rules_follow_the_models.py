@@ -40,7 +40,7 @@ def test_a_run_without_those_models_gets_no_model_rules():
     assert "OCL constraints must run" not in prompt
     # Rule 6's cross-record part still applies to rules read from the request.
     assert "6. **Rules must run.**" in prompt and "shared transactional enforcement" in prompt
-    assert prompt.index("3. **The user's original") < prompt.index("6. **") < prompt.index("7. **")
+    assert prompt.index("3. **The model decides the structure") < prompt.index("6. **") < prompt.index("7. **")
 
 
 def test_each_model_brings_its_rule_under_its_own_number():

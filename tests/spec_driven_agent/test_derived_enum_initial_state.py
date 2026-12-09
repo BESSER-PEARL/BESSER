@@ -235,5 +235,8 @@ class TestPromptStatesTheSpecOutranksTheModel:
             model, None, None, inventory="Generator `None` produced 0 files:",
             instructions=HOTEL_SPEC, max_turns=10,
         )
-        assert "OUTRANKS the model" in prompt
-        assert "say so in your plan" in prompt
+        # Rule 3 now splits authority (proposal: the model decides structure): the
+        # spec still decides an initial value, and a disagreement is still disclosed.
+        assert "the user's specification decides the\n   behaviour" in prompt
+        assert "an initial or default value" in prompt
+        assert "name the model\n   element and the specification text" in prompt

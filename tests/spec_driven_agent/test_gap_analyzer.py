@@ -892,13 +892,15 @@ def test_two_status_dimensions_must_not_merge(planner_prompt):
     assert "never invented" in low
 
 
-def test_system_prompt_denies_the_model_authority_over_the_spec():
+def test_system_prompt_says_the_model_is_lossy_but_not_replaceable():
     """The analyser has to be told the model is lossy; otherwise a model
-    that omits a requirement reads as a requirement that does not exist."""
-    assert "THE DOMAIN MODEL IS NOT THE SPEC" in _SYSTEM_PROMPT
+    that omits a requirement reads as a requirement that does not exist.
+    What it lost is added on top of it, never by weakening a model element
+    (run a3985fd5 turned two associations into text columns)."""
     low = _SYSTEM_PROMPT.lower()
-    assert "the user request is the authority" in low
+    assert "what the model lost" in low
     assert "you are the only step that sees" in low
+    assert "never replace or weaken a model element" in low
 
 
 def test_full_spec_and_appended_ledger_reach_the_planner():

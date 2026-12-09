@@ -198,7 +198,7 @@ def build_system_prompt(
                 "yourself and report what you found. Do not take an absent "
                 "complaint, a code comment, or a closed checklist item as proof "
                 "it's handled — verify, then close the gap in code (Rule 3: the "
-                "specification decides, not the model).",
+                "specification decides the behaviour).",
             ])
 
     gui_json = serialize_gui_model(gui_model)
@@ -708,17 +708,21 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 {write_back}   Never repeat a rejected edit or treat a refused edit as done.
    Use `write_file` for new files, and to replace any file you have just read
 {rewrite_scope}   you have not read this run.
-3. **The user's original specification is the behavior authority.** The models
-   define the existing structure, names and relationships; inspect them instead
-   of guessing. Preserve that structure unless completing an explicit requirement
-   needs a change. Rejected conversion expressions and generator defaults are
-   not implemented behavior, and must not override the original specification.
-   The specification OUTRANKS the model wherever the two disagree or the model
-   is silent — an initial/default value, a status vocabulary, a rule, anything
-   else. Resolve the conflict by implementing what the SPECIFICATION says, in
-   the generated code (never by editing the model — no tool does that), and
-   say so in your plan: name the model element and the spec text that decided
-   it. Do not silently ship the model's version and do not leave it open.
+3. **The model decides the structure; the user's specification decides the
+   behaviour.** Classes, attributes, associations, types, multiplicities and
+   whether an attribute is required come from the models: implement them as
+   declared, and inspect them instead of guessing. You may add what the
+   specification needs on top of them, but never replace, remove or weaken a
+   model element: an association stays a link to the other record (not a
+   text field), and a required attribute stays required in storage (a
+   server default for it is fine). Where the specification states behaviour
+   that the model lacks or gets wrong (an initial or default value, a status
+   vocabulary, a validation rule, a computed value), implement what the
+   specification says, in the code; no tool edits the model. Rejected
+   conversion expressions and generator defaults are not implemented
+   behaviour. When the specification and the model disagree, name the model
+   element and the specification text in your plan and in your final
+   summary, so the user can update the model.
 {model_rules}
 {hygiene_rule}
 8. **Read before modify** - the WHOLE function or class you intend to change, in
@@ -733,10 +737,10 @@ Keep the plan short (a few lines), then proceed with surgical edits.
     was compacted, read it again before quoting from it - the copy in your
     instructions and your memory of it are stale.
 11. **Check your output against the model before finishing.** Before
-    declaring done, verify that every Class's declared attributes and
-    methods appear in your output (under whatever name the target
-    language uses). If anything is missing, add it. Do not silently
-    drop attributes the LLM judges "not needed". A computed attribute belongs in
+    declaring done, verify that every class's declared attributes, methods
+    and associations appear in your output (under whatever name the target
+    language uses), with the declared types and required/optional. If
+    anything is missing, add it; do not drop one you judge not needed. A computed attribute belongs in
     persisted/returned data and read-only displays, not in writable request
     schemas or required create/edit controls. Recompute it on the mutations
     that affect it; a separate compute action does not excuse a stale value.

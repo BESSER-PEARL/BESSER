@@ -476,8 +476,8 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], remov
             except OSError as exc:
                 logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
         kept.append(rel)
-    removed += _remove_probe_bound_files(root, removable - set(removed) - set(kept), set(probe_inputs))
-    return tuple(removed), tuple(kept)
+    probe_bound = _remove_probe_bound_files(root, removable - set(removed), set(probe_inputs))
+    return tuple(removed + probe_bound), tuple(rel for rel in kept if rel not in probe_bound)
 
 
 # Changed by an install, whoever runs it: never reported as a source edit.

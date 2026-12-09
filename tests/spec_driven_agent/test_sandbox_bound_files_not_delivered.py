@@ -288,3 +288,15 @@ def test_run_command_records_what_a_probe_command_reads(tmp_path):
         assert executor._run_command({"command": command}).get("error") is None
 
     assert executor.probe_inputs == {"probe_upload.json"}
+
+
+def test_a_script_that_loads_the_probe_by_the_run_folders_path_is_not_delivered(simple_library_book_model,
+                                                                                 tmp_path):
+    workspace = tmp_path / "besser_llm_0123abcd_x5"
+    script = ("import importlib.util\n"
+              f"spec = importlib.util.spec_from_file_location('p', r'{workspace}/.besser_probe.py')\n")
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, {"drive.py": script})
+
+    assert recipe["scratch_files_removed"] == ["drive.py"]
+    assert recipe["temporary_path_files"] == []
+    assert not (workspace / "drive.py").exists()

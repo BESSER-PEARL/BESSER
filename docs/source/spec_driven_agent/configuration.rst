@@ -162,6 +162,13 @@ See :doc:`runs` for how the caps are enforced.
 - ``BESSER_LLM_CALL_TIMEOUT_SECONDS`` (300) -- Per-request SDK timeout, so a
   stalled provider call cannot hang a turn indefinitely. Inside a run a call
   gets the run's time left when that is less (see :doc:`runs`).
+- ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (1800) -- How long later runs in the
+  same process skip a fallback-chain model that failed (see
+  :ref:`memory across runs <spec-driven-route-memory>`): a spent quota is skipped until the reset
+  time the provider names, else for this long; a model that timed out at the
+  gateway or was unknown twice within this time is skipped for this long.
+  ``0`` turns the memory off; a value that is not a whole number logs a
+  warning and gives the default. Read per call.
 - ``BESSER_LLM_WATCHDOG_GRACE_SECONDS`` (120) -- Extra time allowed on top of
   the request's ``max_runtime_seconds`` before the runner-level watchdog
   force-cancels a run. A backstop: LLM calls and commands already end by the

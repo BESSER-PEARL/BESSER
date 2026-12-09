@@ -118,6 +118,10 @@ ROWS = [
     ("llm_shell_session_max", "BESSER_LLM_SHELL_SESSION_MAX", 10,
      lambda: _old_env_int("BESSER_LLM_SHELL_SESSION_MAX", 10),
      lambda s: s.llm_shell_session_max),
+    # Added with the route memory (9 December 2026): "before" is the same reading.
+    ("llm_route_memory_seconds", "BESSER_LLM_ROUTE_MEMORY_SECONDS", 1800,
+     lambda: _old_env_int("BESSER_LLM_ROUTE_MEMORY_SECONDS", 1800),
+     lambda s: s.llm_route_memory_seconds),
     ("llm_screen_check", "BESSER_LLM_SCREEN_CHECK", True,
      lambda: _get("BESSER_LLM_SCREEN_CHECK", "1").strip().lower() not in ("0", "false", "no"),
      lambda s: s.llm_screen_check),
@@ -215,6 +219,7 @@ def test_a_malformed_import_time_number_still_fails_the_import(variable):
 @pytest.mark.parametrize("field, variable, default", [
     ("llm_shell_session_idle_seconds", "BESSER_LLM_SHELL_SESSION_IDLE_SECONDS", 900),
     ("llm_shell_session_max", "BESSER_LLM_SHELL_SESSION_MAX", 10),
+    ("llm_route_memory_seconds", "BESSER_LLM_ROUTE_MEMORY_SECONDS", 1800),
 ])
 def test_a_malformed_shell_session_number_warns_and_gives_the_default(clean_env, caplog, field, variable, default):
     clean_env.setenv(variable, "abc")

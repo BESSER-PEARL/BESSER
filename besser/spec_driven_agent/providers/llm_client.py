@@ -43,6 +43,7 @@ from besser.llm.retry import (
     backoff_seconds as _backoff_seconds,
     is_account_quota_exhausted as _is_account_quota_exhausted,
     is_quota_exhausted as _is_quota_exhausted,
+    quota_reset_seconds as _quota_reset_seconds,
     is_rate_limit as _is_rate_limit,  # noqa: F401 - imported from here by tests
     is_retryable_status as _is_retryable_status,
     status_code as _status_code,
@@ -60,6 +61,7 @@ from besser.spec_driven_agent.execution.deadline import (
     OUT_OF_TIME,
     current_deadline,
 )
+from besser.spec_driven_agent.providers import route_health
 from besser.spec_driven_agent.providers.model_settings import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     forced_tool_choice_supported,
@@ -862,6 +864,8 @@ _FAST_TRANSPORT_FAILURE_SECONDS = 10.0
 # A gateway that gave up waiting for the model (Cloudflare's 524 comes after ~125 s):
 # a slow one cost what a timeout costs.
 _TIMEOUT_STATUSES = {408, 504, 522, 524}
+# The longest a spent quota is remembered across runs, whatever reset time the provider names.
+_MAX_QUOTA_MEMORY_SECONDS = 7 * 24 * 3600
 
 
 def _is_transport_error(error: Exception) -> bool:
@@ -2102,6 +2106,8 @@ class OpenAIProvider(LLMProvider):
         auth = (default_headers or {}).get("Authorization", "")
         self._bearer = auth.removeprefix("Bearer ") if auth else api_key
         self._spent_accounts: set[tuple[str | None, str]] = set()
+        # Whether the first call looked up what earlier runs learned of the primary (route_health).
+        self._route_memory_read = False
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
@@ -2156,6 +2162,42 @@ class OpenAIProvider(LLMProvider):
     def _has_fallback(self) -> bool:
         return self._fallback_step < len(self._fallback_chain)
 
+    def _remember_failure(self, error: Exception) -> None:
+        """Tell later runs (``route_health``) that the current model failed a call with ``error``."""
+        seconds = AgentSettings().llm_route_memory_seconds
+        if seconds <= 0:
+            return
+        if _is_quota_exhausted(error):
+            until = min(_quota_reset_seconds(error) or seconds, _MAX_QUOTA_MEMORY_SECONDS)
+            route_health.mark_spent(self._base_url, self._bearer, self._model, until)
+            if _is_account_quota_exhausted(error):
+                route_health.mark_spent(self._base_url, self._bearer, None, until)
+        elif _status_code(error) in _TIMEOUT_STATUSES or _is_model_unavailable(error):
+            route_health.strike_unavailable(self._base_url, self._bearer, self._model, seconds)
+
+    def _remember_success(self) -> None:
+        """The current model answered: a mark an earlier run left on it no longer holds."""
+        route_health.clear(self._base_url, self._bearer, self._model,
+                           account=not has_free_marker(self._model.lower()))
+
+    def _skip_known_down_primary(self) -> None:
+        """Before a client's first call: start past a primary that an earlier run found spent or
+        down, when the chain has a step after it. A client without a chain (a run pinned to its
+        model) always asks its model."""
+        if self._route_memory_read:
+            return
+        self._route_memory_read = True
+        if self._on_fallback or not self._has_fallback():
+            return
+        known = route_health.known_down(self._base_url, self._bearer, self._model,
+                                        account=not has_free_marker(self._model.lower()))
+        if known:
+            self._usage.model_hops.append({"model": self._model, "reason": f"skipped_known_{known}",
+                                           "from_api_call": self._usage.api_calls + 1})
+            logger.warning("Model %s is skipped: an earlier run found it %s", self._model,
+                           "spent" if known == route_health.QUOTA else "unavailable")
+            self._activate_fallback(UpstreamLLMError(f"skipped: known {known}"), known=known)
+
     def _stream_chunks(self, kwargs: dict[str, Any]):
         """Send ``kwargs`` as a streamed request and yield its chunks, under the run's deadline."""
         kwargs = {**kwargs, "stream": True,
@@ -2202,12 +2244,16 @@ class OpenAIProvider(LLMProvider):
         SDK read timeout to write fails too; a stream sends bytes from the first token."""
         return self._route_kind(self._base_url) != "vendor"
 
-    def _activate_fallback(self, error: Exception, past_endpoint: str | None = None) -> bool:
+    def _activate_fallback(self, error: Exception, past_endpoint: str | None = None,
+                           known: str | None = None) -> bool:
         """Switch to the configured fallback endpoint, if any.
 
         ``past_endpoint``: skip the chain entries on this base URL. A rejected
         key is rejected for every model behind it, so only another endpoint
         (with its own credentials) can serve the call.
+
+        ``known``: the current model was not asked, because an earlier run
+        found it in this state (``route_health``); nothing new is learned.
 
         Returns True when the switch happened (caller should retry the
         call), False when no fallback is configured or it is already
@@ -2222,6 +2268,8 @@ class OpenAIProvider(LLMProvider):
             if _is_auth_error(error) and self._has_fallback():
                 raise deadline.reached(reason)
             return False
+        if known is None:
+            self._remember_failure(error)
         if past_endpoint is not None:
             while (self._fallback_step < len(self._fallback_chain)
                    and self._fallback_chain[self._fallback_step][0] == past_endpoint):
@@ -2231,9 +2279,17 @@ class OpenAIProvider(LLMProvider):
             self._spent_accounts.add((self._base_url, self._bearer))
         while self._fallback_step < len(self._fallback_chain):
             url, token, skipped = self._fallback_chain[self._fallback_step]
-            if (url, token or "fallback") not in self._spent_accounts or has_free_marker(skipped.lower()):
-                break
-            self._usage.model_hops.append({"model": skipped, "reason": "skipped_same_gateway_quota",
+            free = has_free_marker(skipped.lower())
+            if (url, token or "fallback") in self._spent_accounts and not free:
+                reason = "skipped_same_gateway_quota"
+            elif self._fallback_step == len(self._fallback_chain) - 1:
+                break  # the last resort is always asked
+            else:
+                state = route_health.known_down(url, token or "fallback", skipped, account=not free)
+                if state is None:
+                    break
+                reason = f"skipped_known_{state}"
+            self._usage.model_hops.append({"model": skipped, "reason": reason,
                                            "from_api_call": self._usage.api_calls + 1})
             self._fallback_step += 1
         if self._fallback_step >= len(self._fallback_chain):
@@ -2263,7 +2319,7 @@ class OpenAIProvider(LLMProvider):
         # instead of a generic "primary unavailable" (the daily quota is the
         # common cause on the free tier).
         self.fallback_reason = (
-            "quota_exhausted" if _is_quota_exhausted(error)
+            "quota_exhausted" if known == route_health.QUOTA or _is_quota_exhausted(error)
             else "key_rejected" if past_endpoint is not None
             else "unavailable"
         )
@@ -2311,6 +2367,8 @@ class OpenAIProvider(LLMProvider):
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         last_error = None
+        if not model_override:
+            self._skip_known_down_primary()
         effective_model = model_override or self._model
         if force_tool and effective_model in self._auto_tool_choice_models:
             return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
@@ -2360,6 +2418,8 @@ class OpenAIProvider(LLMProvider):
                     self._record_usage(reply.usage, api_messages, reply.text, reply.arguments,
                                        model=model_override)
                     self._check_whole(reply, attempt, started)
+                    if not model_override:
+                        self._remember_success()
                     return reply.result(tools)
 
                 with _guarded_request():
@@ -2389,6 +2449,8 @@ class OpenAIProvider(LLMProvider):
                         f": {redact_text(str(error), env_style=False, secrets=self._secrets)[0][:500]}"
                         if error else ""))
 
+                if not model_override:
+                    self._remember_success()
                 return _openai_response_to_common(response, tools)
 
             except Exception as e:
@@ -2486,6 +2548,7 @@ class OpenAIProvider(LLMProvider):
         ``shown_text`` is the text this call already streamed before a switch
         to the fallback endpoint, which must not be streamed again."""
         last_error = None
+        self._skip_known_down_primary()
         api_messages = _openai_messages_to_api(system, messages)
         openai_tools = _anthropic_tools_to_openai(tools) if tools else None
         shown = shown_text or _StreamedText()
@@ -2528,6 +2591,7 @@ class OpenAIProvider(LLMProvider):
 
                 self._record_usage(reply.usage, api_messages, reply.text, reply.arguments)
                 self._check_whole(reply, attempt, started)
+                self._remember_success()
                 yield {"type": "message_done", **reply.result(tools)}
                 return  # Success — exit retry loop
 

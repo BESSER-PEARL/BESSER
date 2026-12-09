@@ -161,6 +161,23 @@ models behind your back. The ``sponsored`` tier's chain is the self-hosted
 fallback endpoint alone, and a free-tier run that explicitly chose the
 fallback model has no chain: its outage is reported, not switched away from.
 
+.. _spec-driven-route-memory:
+
+What one run learns of the chain, the next runs of the same server process
+use. A model that answered with a spent quota is skipped until the reset time
+its message names ("Your limit resets at 2026-12-10T17:10:31Z"), at most a
+week, or for ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (30 minutes) when it names
+none; a spent plan of the account skips its billed models the same way. A
+model whose call failed twice within that time with a gateway timeout status
+(408, 504, 522, 524) or as an unknown model is skipped for that long. Only a
+real failure of a call marks a model; a skip does not renew a mark, and an
+answer from the model clears it. A route is the model on one endpoint with
+one token, so a user's own key is never skipped for the server's. The last
+step of the chain is always asked, and so is a model a run is pinned to (it
+has no chain). Each skip is a ``skipped_known_quota`` or
+``skipped_known_unavailable`` entry in the recipe's ``model_hops``. Each
+worker process keeps its own memory, and a restart clears it.
+
 Because the switch is sticky, a brief failure does not trigger it: a connection
 that fails within seconds (refused or reset) is retried on the same model with
 the usual backoff (exponential from 0.5 s, spread by +/-20% so runs throttled

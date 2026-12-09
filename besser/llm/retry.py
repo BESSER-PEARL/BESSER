@@ -101,6 +101,31 @@ def is_account_quota_exhausted(error: Exception) -> bool:
     )))
 
 
+# "Your limit resets at 2026-12-10T17:10:31.191Z" (Command Code's plan and weekly limits).
+_RESET_AT_RE = re.compile(
+    r"resets?\s+at\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)",
+    re.IGNORECASE)
+
+
+def quota_reset_seconds(error: Exception) -> float | None:
+    """Seconds until a spent quota resets, from the date and time the provider's message names.
+
+    None when it names none (a bare "resets at 00:00Z" is not taken as a date), or names
+    one that is not a date or already past.
+    """
+    match = _RESET_AT_RE.search(str(error))
+    if not match:
+        return None
+    try:
+        when = datetime.fromisoformat(match.group(1))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return seconds if seconds > 0 else None
+
+
 def retry_after_seconds(error: Exception) -> float | None:
     """Extract a server-provided ``Retry-After`` hint (seconds), if any.
 

@@ -121,6 +121,11 @@ class AgentSettings(LLMSettings):
     sponsored_llm_model: str = Field(
         "", validation_alias="BESSER_SPONSORED_LLM_MODEL",
         description="Default model of the sponsored tier. Read per call.")
+    llm_route_memory_seconds: int = Field(
+        1800, validation_alias="BESSER_LLM_ROUTE_MEMORY_SECONDS",
+        description="Seconds later runs in this process skip a fallback-chain model that failed: a spent "
+                    "quota (until the reset time it names, when it names one) or a second gateway timeout "
+                    "or unknown-model answer. 0 turns the memory off. Read per call.")
     sponsored_llm_token: SecretStr = Field(
         SecretStr(""), validation_alias="BESSER_SPONSORED_LLM_TOKEN",
         description="Bearer token of the sponsored tier endpoint. Read per call.")
@@ -179,7 +184,8 @@ class AgentSettings(LLMSettings):
         description="Phase 3 opens every screen of a built frontend in a headless browser; off for 0, "
                     "false or no. Read per call.")
 
-    @field_validator("llm_shell_session_idle_seconds", "llm_shell_session_max", mode="before")
+    @field_validator("llm_shell_session_idle_seconds", "llm_shell_session_max", "llm_route_memory_seconds",
+                     mode="before")
     @classmethod
     def _non_negative_or_warn(cls, value, info: ValidationInfo) -> int:
         """At least 0; a value that is not an integer logs a warning and gives the default."""

@@ -982,7 +982,10 @@ model), with each model's ``api_calls``, token counts, ``pricing`` and
 "reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
 ``key_rejected`` or ``unavailable``, plus a ``skipped_same_gateway_quota``
 entry for each chain model passed over without a request because its gateway
-account's plan was spent; and ``provider_reported_cost_usd`` with
+account's plan was spent, and a ``skipped_known_quota`` or
+``skipped_known_unavailable`` entry for each model (the run's first included)
+passed over because an earlier run of the same process found it spent or
+down (see :ref:`memory across runs <spec-driven-route-memory>`); and ``provider_reported_cost_usd`` with
 ``provider_reported_api_calls``, the sum of the costs the provider's responses
 carried (an aggregator's ``usage.cost``); and ``estimated_token_api_calls``,
 the calls the endpoint reported no usage for, whose tokens were guessed from

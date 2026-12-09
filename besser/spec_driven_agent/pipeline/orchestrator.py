@@ -171,7 +171,13 @@ from besser.spec_driven_agent.agent.tool_executor import (
     clip_bulk_body,
     ends_shell_session,
 )
-from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS, _SHELL_TOOLS, dumps_for_model
+from besser.spec_driven_agent.agent.tools import (
+    GENERATOR_TOOLS,
+    _SHELL_TOOLS,
+    dumps_for_model,
+    parse_tool_result,
+    tool_result_text,
+)
 from besser.spec_driven_agent.execution.deadline import CostCapReached, Deadline, fit_max_tokens, under_deadline
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
@@ -3058,10 +3064,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             block = blocks.get(result.get("tool_use_id"))
             if block is None or block.name != "read_file" or not isinstance(block.input, dict):
                 continue
-            try:
-                payload = json.loads(result.get("content", ""))
-            except (TypeError, ValueError):
-                continue
+            payload = parse_tool_result(result.get("content", ""))
             if not isinstance(payload, dict) or payload.get("error") or not isinstance(payload.get("content"), str):
                 continue
             content = payload["content"]
@@ -3416,7 +3419,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         cap = getattr(self, "_result_chars_cap", None)
         if cap is not None and tool_name != "read_file":
             clip_bulk_body(execution.payload, cap)
-        result = execution.to_json()
+        result = tool_result_text(tool_name, target_path or "", execution.payload)
         success = execution.succeeded
         # A call the server could not run is no step of the model's: neither _is_stuck nor the
         # per-file streak sees it, and Phase 2 stops on a run of them instead. A read between

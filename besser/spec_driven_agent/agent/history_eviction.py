@@ -45,7 +45,7 @@ import json
 import logging
 from typing import Any
 
-from besser.spec_driven_agent.agent.tools import dumps_for_model
+from besser.spec_driven_agent.agent.tools import dumps_for_model, parse_tool_result
 
 logger = logging.getLogger(__name__)
 
@@ -586,14 +586,10 @@ def _path_key(path: Any) -> str:
 
 
 def _parsed_result(block: Any) -> dict | None:
-    """A tool result's JSON object, or None (no result, or not a JSON object)."""
+    """A tool result's fields (a JSON object or a plain-text read), or None."""
     if block is None:
         return None
-    try:
-        result = json.loads(_stringify(_block_get(block, "content")))
-    except (TypeError, ValueError):
-        return None
-    return result if isinstance(result, dict) else None
+    return parse_tool_result(_stringify(_block_get(block, "content")))
 
 
 def _message_chars(message: Any) -> int:

@@ -200,7 +200,12 @@ fields (``exit_code``, ``error``, paths) and carries a ``<field>_clipped`` note
 saying how much it shows and how to get the rest.
 
 Every tool result reaches the model as JSON with non-ASCII text kept literal
-(``é``, not ``\u00e9``). ``list_files`` returns one ``<path> <size>`` line per
+(``é``, not ``\u00e9``), except a ``read_file`` result that shows lines: it is
+plain text, a header line such as ``[app.py lines 51-80 of 200, read_id 3:7]``
+(``, truncated`` when the read stops early) followed by the numbered lines and
+a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
+backslash and line break of the file was escaped, about 12% more tokens on
+generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
 file, skipping installed dependencies, build output and any directory holding
 a ``pyvenv.cfg`` (a virtualenv, whatever its name; it is named under
 ``not_listed``). Past 300 files it lists source files first and ends with a

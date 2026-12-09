@@ -10,6 +10,7 @@ Five categories:
 """
 
 import json
+import re
 from typing import Any
 
 from besser.generators.registry import agent_tools
@@ -86,8 +87,8 @@ FILE_TOOLS: list[dict[str, Any]] = [
             "Read a workspace file; without offset and limit, the whole file. Every line "
             "comes back as 'N| code' with N its 1-based line number (quote the code without "
             "the prefix). offset is a 0-based skip: offset=50, limit=30 shows lines 51-80. "
-            "Returns start_line, end_line and a read_id for replace_file_lines on the lines "
-            "shown."
+            "The first line names the lines shown and their read_id for replace_file_lines, "
+            "e.g. [app.py lines 51-80 of 200, read_id 3:7]."
         ),
         "input_schema": {
             "type": "object",
@@ -521,6 +522,67 @@ def dumps_for_model(value: Any) -> str:
     """
     text = json.dumps(value, default=str, ensure_ascii=False)
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+# A read_file result as the model reads it: a header line, the numbered lines, then a
+# ``[name: text]`` line per note. Plain text: inside a JSON string every quote,
+# backslash and line break of the file is escaped (about 12% more tokens on generated code).
+_READ_FIELDS = ("content", "read_id", "start_line", "end_line", "total_lines", "truncated", "lines_read")
+_READ_NOTES = ("hint", "ignored_arguments")
+_READ_HEADER = re.compile(
+    r"\[(?P<path>.*) lines (?P<start_line>\d+)-(?P<end_line>\d+)(?: of (?P<total_lines>\d+))?"
+    r"(?P<truncated>, truncated)?(?:, read_id (?P<read_id>[^\s\]]+))?\]")
+_READ_NOTE = re.compile(r"\[(?P<name>" + "|".join(_READ_NOTES) + r"): (?P<text>.*)\]")
+
+
+def tool_result_text(tool_name: str, path: str, payload: dict[str, Any]) -> str:
+    """A tool result as the model reads it: a read_file result that shows lines as plain
+    text (see ``parse_tool_result``), anything else as JSON."""
+    if (tool_name != "read_file" or not isinstance(payload.get("content"), str)
+            or not set(payload) <= {*_READ_FIELDS, *_READ_NOTES}
+            or not all(isinstance(payload.get(note, ""), str) for note in _READ_NOTES)):
+        return dumps_for_model(payload)
+    header = f"[{path.replace(chr(10), ' ')} lines {payload.get('start_line')}-{payload.get('end_line')}"
+    if "total_lines" in payload:
+        header += f" of {payload['total_lines']}"
+    if payload.get("truncated"):
+        header += ", truncated"
+    if payload.get("read_id"):
+        header += f", read_id {payload['read_id']}"
+    notes = [f"[{note}: {payload[note].replace(chr(10), ' ')}]" for note in _READ_NOTES if payload.get(note)]
+    return "\n".join([header + "]", payload["content"], *notes])
+
+
+def parse_tool_result(text: Any) -> dict[str, Any] | None:
+    """The fields of a tool result as the model was sent it (``tool_result_text``): a JSON
+    object, or a plain-text read_file result read back into its fields plus ``path``.
+    None for anything else."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if isinstance(value, dict):
+        return value
+    first, _, rest = text.partition("\n")
+    header = _READ_HEADER.fullmatch(first)
+    if header is None:
+        return None
+    lines = rest.split("\n")
+    notes: dict[str, str] = {}
+    while lines and (note := _READ_NOTE.fullmatch(lines[-1])) and note["name"] not in notes:
+        notes[note["name"]] = note["text"]
+        lines.pop()
+    result: dict[str, Any] = {"path": header["path"], "content": "\n".join(lines),
+                              "start_line": int(header["start_line"]), "end_line": int(header["end_line"])}
+    if header["total_lines"]:
+        result["total_lines"] = int(header["total_lines"])
+    if header["truncated"]:
+        result["truncated"] = True
+    if header["read_id"]:
+        result["read_id"] = header["read_id"]
+    return {**result, **dict(reversed(notes.items()))}
 
 
 def get_tools_for(

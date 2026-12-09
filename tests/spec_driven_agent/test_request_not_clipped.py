@@ -173,7 +173,9 @@ class TestGapAnalyserInventionList:
         """Twelve vivid feature nouns followed by a trailing "if the user
         asked" had the analyser inventing authentication work for requests
         that never mentioned it. The gate must come first; the enumeration
-        and the do-not-return-empty push stay."""
+        stays. The bullet's unscoped "do NOT return an empty array" went
+        (prompt audit 2026-12-09, F2): the empty-list rule lives in its own
+        bullet, scoped to what the request names."""
         from besser.spec_driven_agent.planning.gap_analyzer import _SYSTEM_PROMPT
 
         start = _SYSTEM_PROMPT.index("what the deterministic generator does NOT produce")
@@ -182,7 +184,8 @@ class TestGapAnalyserInventionList:
         for noun in ("authentication", "jwt", "payments", "email", "file upload"):
             assert noun in bullet, noun
             assert gate < bullet.index(noun), noun
-        assert "empty array" in bullet
+        assert "a concrete task for each missing one" in bullet
+        assert "empty array" not in bullet
 
 
 class TestPhase2CarriesTheRequestOnce:

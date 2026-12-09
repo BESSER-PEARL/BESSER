@@ -868,7 +868,7 @@ def latest_user_message(instructions: str) -> str:
 def _call_with_tool(llm_client, system: str, prompt: str, tool: dict, *,
                     use_planning_model: bool = True,
                     can_call: Callable[[], bool] | None = None,
-                    cache_messages: bool = False) -> dict | None:
+                    cache_system: bool = False) -> dict | None:
     """One forced tool call (planning model first, primary on error); the
     tool's input dict, or None when the call failed or returned nothing.
 
@@ -877,6 +877,7 @@ def _call_with_tool(llm_client, system: str, prompt: str, tool: dict, *,
     that just failed or came back empty; on a provider with no cheap
     sibling (``planning_model`` is already ``None``) this changes nothing.
     ``can_call`` is asked before the primary fallback, itself a paid call.
+    ``cache_system``: cache the tool and the system prompt (on a client that can), never the prompt.
     """
     structured = _chat_supports_kwargs(llm_client, "force_tool", "model_override")
     planning_model = (
@@ -887,8 +888,8 @@ def _call_with_tool(llm_client, system: str, prompt: str, tool: dict, *,
     def _chat(model_override):
         # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
         extra_kwargs = (
-            {"cache_messages": True}
-            if cache_messages and _chat_supports_kwargs(llm_client, "cache_messages")
+            {"cache_system": True}
+            if cache_system and _chat_supports_kwargs(llm_client, "cache_system")
             else {}
         )
         with fitted_output(llm_client, system, [tool], messages, model_override):
@@ -1794,11 +1795,15 @@ def _judge_once(llm_client, judge_prompt: str, by_id: dict[int, dict], *,
     """One judge call parsed into ``{id: verdict}``; empty when the call
     raised, came back with no tool call, or parsed to nothing usable. An
     ``instruction`` answer is an instruction verdict only where :func:`instruction_refused`
-    allows it; otherwise unverified, with the reason."""
+    allows it; otherwise unverified, with the reason.
+
+    The tool and the instructions, the same in every judge and re-judge call, are cached; the prompt
+    is not: a later call seldom sends it again (a rare retry goes to the primary model, a re-judge shows
+    other code, a later round another tree)."""
     payload = _call_with_tool(
         llm_client, _JUDGE_SYSTEM_PROMPT, judge_prompt, _SUBMIT_VERDICTS_TOOL,
         use_planning_model=use_planning_model, can_call=can_call,
-        cache_messages=True,
+        cache_system=True,
     )
     verdicts: dict[int, dict] = {}
     unread: set[str] = set()

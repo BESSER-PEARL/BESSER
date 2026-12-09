@@ -1124,17 +1124,19 @@ class ClaudeLLMClient(LLMProvider):
         force_tool: str | None = None,
         model_override: str | None = None,
         cache_messages: bool = False,
+        cache_system: bool = False,
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         effective_model = model_override or self._model
         # A forced call on a single message is a one-shot planning call
         # (routing, gap analysis): its prompt is unique, so a cache write
-        # is a 25% surcharge nothing reads back unless the caller opts in
-        # (``cache_messages=True`` for the judge's code digest across retries/batches).
-        cache_prefix = cache_messages or not (force_tool and len(messages) == 1)
+        # is a 25% surcharge nothing reads back unless the caller opts in.
+        # ``cache_system``: only the tools and system prompt, which later calls repeat (the judge's).
+        cache_prefix = cache_system or cache_messages or not (force_tool and len(messages) == 1)
         if force_tool and not forced_tool_choice_supported(effective_model):
             return self._chat_forced_via_auto(
-                system, messages, tools, force_tool, model_override, cache_prefix)
+                system, messages, tools, force_tool, model_override, cache_prefix,
+                cache_history=cache_messages or len(messages) != 1)
         extra: dict[str, Any] = {}
         if force_tool:
             extra["tool_choice"] = {"type": "tool", "name": force_tool}
@@ -1156,6 +1158,7 @@ class ClaudeLLMClient(LLMProvider):
         force_tool: str,
         model_override: str | None,
         cache_prefix: bool = True,
+        cache_history: bool = True,
     ) -> dict[str, Any]:
         """A forced call on a model that 400s on tool_choice tool/any.
 
@@ -1178,7 +1181,7 @@ class ClaudeLLMClient(LLMProvider):
         # sends it. Mark the last block of the real history as well: a
         # breakpoint only on the instruction caches a prefix nothing reads
         # back, and the whole conversation is then written twice.
-        history = _with_message_cache(messages) if cache_prefix else messages
+        history = _with_message_cache(messages) if cache_prefix and cache_history else messages
         for text in (instruction,
                      instruction + " Your previous reply did not call it."):
             request_messages = _with_trailing_instruction(history, text)

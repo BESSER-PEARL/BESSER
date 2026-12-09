@@ -1419,8 +1419,12 @@ FastAPI backend and a web app's backend and typed client have; without one,
 routers come first. The files that fit are shown in an order no edit changes
 (cited files, schemas, routers, other Python, pages and components, the rest,
 each by path), after the original request and before the previous round's
-feedback and the requirements, so a repeated judge call can reuse the cached
-prompt up to the first file that changed. When the whole app does not
+feedback and the requirements, so on a provider that caches any repeated prefix
+(OpenAI-compatible endpoints, vLLM, Ollama) a repeated judge call can reuse the
+prompt up to the first file that changed. Anthropic caches only up to a marked
+block: the judge's tool and instructions, the same in every judge and re-judge
+call, are marked; the prompt is not, since no later call sends it again and
+writing it costs a quarter more than sending it. When the whole app does not
 fit, a generator file the agent edited in under half of its lines is shown as
 its edits with three lines of context; the unchanged generator lines left out,
 and the places where generator lines were removed, are marked. A file over 1,500

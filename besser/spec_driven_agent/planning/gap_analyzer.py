@@ -980,15 +980,19 @@ def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
                 missing.append(norm)
         if missing:
             notes = []
+            offered = False
             for path in missing:
                 nearest = _nearest_existing(path, sorted(real))
+                offered = offered or bool(nearest)
                 notes.append(
                     f"{path} does not exist in the workspace"
                     + (f" (nearest existing: {', '.join(nearest)})" if nearest else "")
                 )
+            # Creating comes first: the task may be the one that adds the file.
             text = f"{text.rstrip().rstrip('.')}. NOTE: " + "; ".join(notes) + (
-                ". Do not search for it — edit the nearest existing file, or "
-                "create the file if the task genuinely needs a new one."
+                ". Create a missing file if this task adds it"
+                + ("; otherwise make the change in the nearest existing file named above" if offered else "")
+                + ". Do not search for it."
             )
             logger.info(
                 "Gap sanitizer flagged unresolved path(s) %s in task: %r",

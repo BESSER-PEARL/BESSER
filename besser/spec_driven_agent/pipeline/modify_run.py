@@ -327,6 +327,12 @@ def _first_failing(requests: list[dict], report: dict) -> int | None:
     return min((index for index in failing if type(index) is int and 0 <= index < len(requests)), default=None)
 
 
+def _failures_at(report: dict, index: int) -> list[str]:
+    """The failure messages of request ``index`` in a probe ``report``, sorted."""
+    return sorted(str(item.get("message")) for item in report.get("assertion_failures") or []
+                  if isinstance(item, dict) and item.get("index") == index)
+
+
 def _json_parts(value, keys: bool) -> list[str]:
     """The keys (``keys``) or the string values of a JSON value, at any depth."""
     if isinstance(value, dict):
@@ -448,6 +454,8 @@ class ModifyRunMixin:
         # generator name for its framing line).
         self._seed_generator_files_from_recipe()
         self._seed_workflows = load_workflows(self.output_dir)
+        # Before the model sync and regeneration change the tree.
+        self._seed_control_failures = self._replay_on_previous_version()
         # One routing call: does the request change the target, does it report a failure.
         self._route_modify_request()
         # Frame the run as editing an existing project. When the seed came
@@ -709,8 +717,10 @@ class ModifyRunMixin:
         show the backend does not start, which is reported on its own, and none after a cancel or once
         the checks are out of time), or it was saved without a status and claims nothing to compare
         with. ``passed``. ``retired``: it first fails on what this run's request removed or renamed, or
-        made required (``why``, ``_retired_by_request``). ``failed``: a regression. A replay is
-        kept per tree, so a re-check of the same tree, or of a restored one, does not boot it again."""
+        made required (``why``, ``_retired_by_request``). ``failed``: a regression, unless it fails
+        no earlier on the previous version's own tree run now (``_fails_on_previous_version``): then it
+        is ``carried``, with that ``why``. A replay is kept per tree, so a re-check of the same tree, or
+        of a restored one, does not boot it again."""
         if not self._seed_workflows:
             return []
         from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
@@ -747,9 +757,49 @@ class ModifyRunMixin:
             else:
                 why = self._retired_by_request(scenario["requests"], report)
                 outcome = "retired" if why else "failed"
+                if outcome == "failed" and self._fails_on_previous_version(workflow, report):
+                    outcome, why = "carried", "it fails on the previous version too when run now"
             self._seed_replay_reports[key] = report
             replays.append((outcome, workflow, report, why))
         return replays
+
+    def _replay_on_previous_version(self) -> dict[str, dict]:
+        """Each workflow that passed on the previous version, run on that version's tree as this run
+        finds it, before its model sync and regeneration change it: the first failing request of each
+        one that fails there now, and its failures. Such a workflow depends on more than the code (a
+        date it holds that is no longer today, say). One the probe could not run is left out, so its
+        failure stays a regression."""
+        if not self.enable_import_smoke_check:
+            return {}
+        from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
+
+        failures = {}
+        for workflow in self._seed_workflows:
+            if workflow["status"] != "passed":
+                continue
+            if not self._checks_allowed():
+                break
+            requests = workflow["scenario"]["requests"]
+            report = probe_api_scenario(self.output_dir, requests, backend=workflow["scenario"].get("backend"))
+            first = _first_failing(requests, report)
+            if report.get("boot") != "ok":
+                logger.info("Modify run: API workflow %r could not run on the previous version (%s): "
+                            "a failure on the changed tree stays a regression",
+                            workflow["scenario_id"], report.get("boot"))
+            elif report.get("status") != "passed" and first is not None:
+                failures[workflow["scenario_id"]] = {"index": first, "failures": _failures_at(report, first)}
+                logger.warning("Modify run: API workflow %r fails on the previous version too when run now "
+                               "(request %d first)", workflow["scenario_id"], first)
+        return failures
+
+    def _fails_on_previous_version(self, workflow: dict, report: dict) -> bool:
+        """Whether a workflow that fails on the current tree (``report``) failed on the previous version's
+        tree run now earlier, or at the same request the same way: no regression of this run."""
+        before = self._seed_control_failures.get(workflow["scenario_id"])
+        now = _first_failing(workflow["scenario"]["requests"], report)
+        if before is None or now is None:
+            return False
+        return before["index"] < now or (before["index"] == now and before["failures"] == _failures_at(report, now))
 
     @staticmethod
     def _seed_regression(workflow: dict, report: dict) -> str:
@@ -808,6 +858,8 @@ class ModifyRunMixin:
                 logger.info("Modify run: API workflow %r dropped: its backend %s is no longer in the app",
                             workflow["scenario_id"], workflow["scenario"].get("backend"))
             elif outcome in ("carried", "passed"):
+                if why:
+                    logger.warning("Modify run: API workflow %r is no regression: %s", workflow["scenario_id"], why)
                 self._carried_seed_workflows.append(workflow)
                 if outcome == "passed":
                     # It ran on the delivered tree: what it checked holds for this version.
@@ -1461,6 +1513,7 @@ class ModifyRunMixin:
             "model_sync_error": self._model_sync_error,
             "model_sync": self._model_sync,
             "seed_source_hashes": self._seed_source_hashes,
+            "seed_control_failures": self._seed_control_failures,
             "regenerated_files": self._regenerated_files,
             "left_to_agent": self._left_to_agent,
             "previous_verdicts": self._previous_verdicts,
@@ -1517,6 +1570,11 @@ class ModifyRunMixin:
             self._model_sync = sync
         hashes = state.get("seed_source_hashes")
         self._seed_source_hashes = hashes if isinstance(hashes, dict) else None
+        control = state.get("seed_control_failures")
+        self._seed_control_failures = {
+            key: value for key, value in control.items()
+            if isinstance(key, str) and isinstance(value, dict) and type(value.get("index")) is int
+            and isinstance(value.get("failures"), list)} if isinstance(control, dict) else {}
         self._regenerated_files = [
             p for p in state.get("regenerated_files") or [] if isinstance(p, str)]
         self._left_to_agent = [

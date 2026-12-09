@@ -912,6 +912,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._replayed_seed_workflows: list[dict] = []
         # Their replay reports in Phase 3 sweeps, by (tree revision, scenario id).
         self._seed_replay_reports: dict[tuple[str, str], dict] = {}
+        # Those that fail on the previous version's own tree now: their first failing request and its failures.
+        self._seed_control_failures: dict[str, dict] = {}
         # The harness's checklist items an earlier run verified that this edit does not seed again.
         self._settled_seed_items: list[str] = []
         # Model-sync during modify (class-diagram only). When a

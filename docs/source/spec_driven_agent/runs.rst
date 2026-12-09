@@ -1071,7 +1071,13 @@ recipe, and a modify run reads it back (a file over the bound, or one holding an
 invalid definition, is ignored). Every Phase 3 check and re-check of a modify
 run (not ``validate_app``) runs each workflow that passed on the previous version
 once on the tree it checks, unless the run kept one under the same id; a tree
-already checked, or one restored, is not run again. One that fails now is a
+already checked, or one restored, is not run again. Each is also run once at the
+start of the run on the previous version's own tree, before the run changes it
+(a resume keeps that result): one that fails there now too, at an earlier
+request than on the checked tree or at the same one the same way, depends on
+more than the code (a date it holds that is no longer today, say), and is no
+regression of this run; it counts as evidence of
+nothing and is kept for the next run. One that fails now is a
 blocker, ``regression: api scenario <id> passed on the previous version and fails
 now: ...``, with its failure, its requests (header values hidden) and what to do: the fix attempts work
 on it like any blocker, and an attempt that breaks such a workflow is not kept.
@@ -1116,8 +1122,9 @@ its own, also when the previous version already had that failure), and none afte
 a cancel or once the checks are out of time (asked before each one); those not run
 are kept for the next run. One whose
 backend folder the delivered tree no longer has is dropped, with a log line.
-Those that pass, or that no check could run (the backend did not boot, or the
-probe found nothing to start), are written again for the next run; one that
+Those that pass, that no check could run (the backend did not boot, or the
+probe found nothing to start), or that fail on the previous version too, are
+written again for the next run; one that
 failed is not. One saved without a status (its last pass was on an earlier tree
 of its run) is not replayed and is written again as it is.
 

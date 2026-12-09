@@ -949,3 +949,110 @@ def test_a_link_route_whose_class_has_its_own_attribute_of_that_name_stays_a_reg
     [issue] = orch._validation_issues
     assert issue.message.startswith("regression: api scenario relationship-link-unlink-paths")
     assert orch._retired_api_scenarios == []
+
+
+# Live run 2ec34a46 (9 December 2026, modify of c86449f8): the previous version's workflow
+# ``capacity-and-checkin`` created its "today" event with the date of the day it passed,
+# 2026-12-08, and checked in to it. Replayed the next day, the app's own rule "check-in only on
+# the event's day" answered 409, on the unchanged previous version too: a ``regression:`` blocker
+# that the change did not cause, handed to a fix attempt. Every probe runs on a fresh copy and
+# database, so no leftover data or order was involved. This app keeps that rule.
+_TODAY_RULE_APP = '''
+import datetime
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()
+EVENTS = {}
+
+
+@app.post("/event/")
+def create_event(body: dict):
+    event = {"id": len(EVENTS) + 1, "title": body["title"], "date": body["date"], "checkedIn": "NO"}
+    EVENTS[event["id"]] = event
+    return event
+
+
+@app.post("/event/{event_id}/check-in/")
+def check_in(event_id: int):
+    event = EVENTS[event_id]
+    if datetime.date.fromisoformat(event["date"][:10]) != datetime.date.today():
+        raise HTTPException(status_code=409, detail="Check-in is only allowed on the day of the event")
+    event["checkedIn"] = "YES"
+    return event
+
+
+@app.get("/event/{event_id}/")
+def read_event(event_id: int):
+    return EVENTS[event_id]
+'''
+
+
+def _date_pinned_workflow():
+    """Saved as passed on the day it ran: its "today" event holds that day's date, long gone."""
+    return {"scenario_id": "capacity-and-checkin", "status": "passed", "scenario": {"backend": None, "requests": [
+        {"method": "POST", "path": "/event/", "json": {"title": "Today Conf", "date": "2020-01-01T10:00:00"},
+         "expected_fields": {"title": "Today Conf"}},
+        {"method": "POST", "path": "/event/{{0.id}}/check-in/", "expected_status": 200},
+        {"method": "GET", "path": "/event/{{0.id}}/", "expected_fields": {"checkedIn": "YES"}}]}}
+
+
+@pytest.mark.parametrize("edit", ["unrelated", "breaks-create", "breaks-check-in"])
+def test_a_workflow_that_fails_on_the_previous_version_too_is_no_regression(tmp_path, monkeypatch, edit):
+    """Before: ``regression: api scenario capacity-and-checkin passed on the previous version and fails
+    now`` on a run whose edit had nothing to do with it. Now the previous version's own tree is run first:
+    a workflow that fails there no earlier and the same way is carried, not a blocker and not evidence. An
+    edit that makes it fail earlier (the event create), or otherwise (the check-in), is still a regression."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    backend = tmp_path / "web_app" / "backend"
+    backend.mkdir(parents=True)
+    (backend / "main_api.py").write_text(_TODAY_RULE_APP, encoding="utf-8")
+    (backend / "sql_alchemy.py").write_text("", encoding="utf-8")
+    workflow = _date_pinned_workflow()
+    save_workflows(str(tmp_path), [workflow])
+    orch = _orch(tmp_path)
+
+    def phase2(instructions, extra_issues=None):
+        # The run changes the tree, as the live run's regeneration and edit did.
+        source = _TODAY_RULE_APP + '\n\n@app.get("/venue/")\ndef venues():\n    return []\n'
+        if edit == "breaks-create":
+            source = source.replace('"title": body["title"]', '"title": body["name"]')
+        if edit == "breaks-check-in":
+            source = source.replace("status_code=409", "status_code=400")
+        (backend / "main_api.py").write_text(source, encoding="utf-8")
+
+    for name, stub in {"_validate_phase1_output": lambda: [], "_run_phase2": phase2,
+                       "_create_snapshot": lambda: None, "_remove_snapshot": lambda: None,
+                       "_run_phase3_validation": lambda: None}.items():
+        monkeypatch.setattr(orch, name, stub)
+
+    orch.modify("Make Venue.capacity required")
+
+    regressions = [i.message for i in orch._validation_issues if i.message.startswith("regression:")]
+    # What a Phase 3 sweep of the delivered tree adds (the live run's path).
+    swept = orch._seed_regression_issues([])
+    assert orch._replayed_seed_workflows == []
+    if edit == "unrelated":
+        assert regressions == [] and swept == [] and orch._seed_regressions == []
+        assert load_workflows(str(tmp_path)) == [workflow]
+    else:
+        assert len(regressions) == 1 and regressions[0].startswith("regression: api scenario capacity-and-checkin")
+        assert swept == regressions
+        assert load_workflows(str(tmp_path)) == []
+    # The check-in (request 1) is refused on the previous version's own tree too.
+    assert orch._seed_control_failures == {"capacity-and-checkin": {
+        "index": 1, "failures": ["expected HTTP 200, got 409"]}}
+
+
+def test_the_previous_versions_failures_survive_a_resume(tmp_path):
+    """A resume reads the workflows again on a tree the run already changed: the control result is kept."""
+    orch = _orch(tmp_path)
+    orch._modify_mode = True
+    control = {"capacity-and-checkin": {"index": 1, "failures": ["expected HTTP 200, got 409"]}}
+    orch._seed_control_failures = control
+    state = json.loads(json.dumps(orch._modify_checkpoint_state()))
+
+    resumed = _orch(tmp_path)
+    resumed._restore_modify_state(state)
+
+    assert resumed._seed_control_failures == control

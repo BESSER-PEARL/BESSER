@@ -1052,3 +1052,18 @@ def test_the_runs_finish_now_request_reaches_its_orchestrator(monkeypatch):
     runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
     _run(runner)
     assert seen == [False, True]
+
+
+def test_the_limits_are_the_loops_own_guards(orchestrator, monkeypatch):
+    """``limits.turns`` said 120, the request's max_turns, while the loop stops at four times that
+    many turns and tool calls (``_turn_guard``, ``_call_budget``; harness audit F10, 9 December 2026)."""
+    from besser.spec_driven_agent.pipeline.constants import _CALLS_PER_TURN
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+
+    monkeypatch.setattr(_Orchestrator, "_turn_guard", LLMOrchestrator._turn_guard, raising=False)
+    monkeypatch.setattr(_Orchestrator, "_call_budget", LLMOrchestrator._call_budget, raising=False)
+    request = _build_request()
+    run = _run(SmartGenerationRunner(request, runtime=current_runtime()))
+
+    assert run["limits"]["turns"] == request.max_turns * _CALLS_PER_TURN
+    assert run["limits"]["tool_calls"] == request.max_turns * _CALLS_PER_TURN

@@ -1603,6 +1603,7 @@ class Phase3RepairMixin:
             # replace at once, since it shows only the latest step.
             if turn > 1:
                 self._report_round_step(f"waiting for the model's repair reply (fix turn {turn})")
+            call_started = time.monotonic()
             try:
                 response, messages = self._infer_with_recovery(
                     messages,
@@ -1649,7 +1650,8 @@ class Phase3RepairMixin:
             # Repair calls can trigger the outage fallback too, as in Phase 2.
             self._notify_model_switch()
             self._trace_cost_update(self.total_turns, phase="phase3_fix")
-            self._trace.write(EVENT_TURN_END, turn=self.total_turns, phase="phase3_fix")
+            self._trace.write(EVENT_TURN_END, turn=self.total_turns, phase="phase3_fix",
+                              **self._turn_call_facts(response, call_started))
             # A stop can arrive while a provider request is in flight. Do not
             # apply its returned mutations after cancellation. The final allowed
             # turn may still execute its tools; it is not a new provider call.

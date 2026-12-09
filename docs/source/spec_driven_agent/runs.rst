@@ -817,7 +817,10 @@ keys, always in this order:
   aggregator's spelling such as ``vendor/m:free`` maps to the listed one), else
   the bare route name. The bare route name stays beside a named model: it stands
   for a model the route does not show.
-- ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
+- ``limits`` (``time_seconds``, ``cost_usd``, ``turns``: the turns after
+  which the loop stops, four times the request's ``max_turns``, and
+  ``tool_calls``: the run's work budget in tool calls, the same number),
+  ``stopped_by
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
   ``output limit``, ``context window``, ``harness unavailable``, ``handed off to validation`` or
@@ -979,7 +982,8 @@ was read from: the vendored table, the catalog's rates, or the built-in table
 model), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
 ``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
-"reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
+"reason", "from_api_call", "seconds"}`` (``seconds``: how long the call spent on
+the model it left) with ``reason`` ``quota_exhausted``,
 ``key_rejected`` or ``unavailable``, plus a ``skipped_same_gateway_quota``
 entry for each chain model passed over without a request because its gateway
 account's plan was spent, and a ``skipped_known_quota`` or

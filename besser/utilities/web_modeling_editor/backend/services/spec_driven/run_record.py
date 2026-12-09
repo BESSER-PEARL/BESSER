@@ -438,6 +438,14 @@ def _not_done(orchestrator: Any) -> list[dict]:
             if not task.get("done") and not task.get("dropped")][:_MAX_NOT_DONE]
 
 
+def _guard(orchestrator: Any, method: str, fallback: str | None) -> int | None:
+    """A limit the orchestrator enforces (``method()``), else its ``fallback`` attribute."""
+    read = getattr(orchestrator, method, None)
+    if callable(read):
+        return read()
+    return getattr(orchestrator, fallback, None) if fallback else None
+
+
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
                 request: Optional[str] = None, diagrams=(), usage: Any = None) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
@@ -480,7 +488,9 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "limits": {
             "time_seconds": getattr(orchestrator, "max_runtime_seconds", None),
             "cost_usd": getattr(orchestrator, "max_cost_usd", None),
-            "turns": getattr(orchestrator, "max_turns", None),
+            # The loop's own guards (4 x max_turns each), not the max_turns the request sent.
+            "turns": _guard(orchestrator, "_turn_guard", "max_turns"),
+            "tool_calls": _guard(orchestrator, "_call_budget", None),
         },
         "stopped_by": facts.stopped_by,
         "stop_message": facts.recorded_stop_message(),

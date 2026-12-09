@@ -2450,6 +2450,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             else:
                 self._work_steps.flush()
 
+            call_started = time.monotonic()
             try:
                 response, messages = self._infer_with_recovery(
                     messages,
@@ -2494,7 +2495,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._phase2_api_error = str(e)
                 self._phase2_quota_exhausted = _is_quota_exhausted(e)
                 break
-            self._trace.write(EVENT_TURN_END, turn=turn + 1)
+            self._trace.write(EVENT_TURN_END, turn=turn + 1, **self._turn_call_facts(response, call_started))
 
             # The call may have switched the client to its outage
             # fallback model mid-flight — surface that to the UI.
@@ -2888,6 +2889,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _tool_calls_executed(self) -> int:
         """Tool calls the model's turns executed in this run; Phase 1's generator run is not one."""
         return sum(1 for call in self.tool_calls_log if call.get("turn", 0) > 0)
+
+    def _turn_call_facts(self, response: dict, started: float) -> dict:
+        """What a ``turn_end`` records of the turn's model call: the model that served it (the
+        provider's name for it when known), its stop reason and the provider's finish reason,
+        and its seconds (recovery inside the turn and a fallback switch included)."""
+        usage = getattr(self.client, "usage", None)
+        return {"model": getattr(usage, "served_model", None) or getattr(self.client, "model", None),
+                "stop_reason": response.get("stop_reason"),
+                "finish_reason": response.get("provider_finish_reason"),
+                "seconds": round(time.monotonic() - started, 1)}
 
     def _call_budget(self) -> int:
         """The run's work budget in executed tool calls."""
@@ -6757,6 +6768,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         collected_content = []
         stop_reason = "end_turn"
         refusal_category = None
+        finish_reason = None
         shown = MarkupStreamFilter(self.on_text)
         for event in self.client.chat_stream(
             system=system, messages=messages, tools=self.tools,
@@ -6766,13 +6778,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             elif event["type"] == "message_done":
                 stop_reason = event.get("stop_reason", "end_turn")
                 refusal_category = event.get("refusal_category")
+                finish_reason = event.get("provider_finish_reason")
                 if event.get("content"):
                     collected_content = event["content"]
         shown.close()
         if shown.cut:
             logger.warning("The reply's text held tool-call markup; kept out of the streamed text")
         return {"stop_reason": stop_reason, "content": collected_content,
-                "refusal_category": refusal_category}
+                "refusal_category": refusal_category, "provider_finish_reason": finish_reason}
 
     def _resend_written_tool_call(self, response: dict, messages: list[dict], phase: str) -> bool:
         """True when an end_turn reply wrote a tool call as text and the model was

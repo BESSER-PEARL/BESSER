@@ -464,8 +464,8 @@ reading a trace and wondering why a run did what it did.
        decision (a ``target`` record with ``kind`` null and the description
        ``target undecided`` when the routing calls gave none), snapshot, rollback, regeneration and validation finding is
        appended to ``.besser_trace.jsonl`` in the workspace (events
-       ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start``,
-       ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
+       ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start`` /
+       ``turn_end``, ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
        ``checkpoint``, ``error``, ``target``, ``snapshot``, ``rollback``, ``regeneration``,
        ``validation_issue``, ``requirement_cited``, ``run_end``). ``run_start`` holds the start of
        the user's own request, not the modeling agent's notes. The Phase 2
@@ -473,7 +473,11 @@ reading a trace and wondering why a run did what it did.
        resolved to. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
-       with the cumulative token counters. Each paid call outside those loops
+       with the cumulative token counters; its ``turn_end`` names the
+       ``model`` that served the turn's call (the provider's name for it when
+       it sent one), its ``stop_reason``, the provider's ``finish_reason``
+       (OpenAI-compatible routes) and its ``seconds``, recovery and a fallback
+       switch included. Each paid call outside those loops
        writes one ``llm_call`` with its ``purpose`` (``routing``,
        ``routing_target``, ``model_deltas`` (a modify run's model sync; a
        modify run writes it and its ``routing`` record before its

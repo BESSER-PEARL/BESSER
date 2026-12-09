@@ -166,7 +166,8 @@ class UsageTracker:
         self._billing_model = model
         # Per billed model: counters, cost and rate; summed, plus the seed, they give estimated_cost.
         self._by_model: dict[str, dict[str, Any]] = {}
-        # Fallback switches, in order: {"model", "reason", "from_api_call"}.
+        # Fallback switches, in order: {"model", "reason", "from_api_call"}, and "seconds" on a switch:
+        # how long the call spent on the model it left. Skipped steps add {"model", "reason", "from_api_call"}.
         self.model_hops: list[dict[str, Any]] = []
         # A cost the provider's response itself reported (an aggregator's ``usage.cost``).
         self.provider_reported_cost_usd = 0.0
@@ -282,8 +283,9 @@ class UsageTracker:
             self.seeded_cost_usd += float(usd)
 
     def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None,
-                route_kind: "str | None" = None) -> None:
-        """Bill tokens recorded from now on at ``model``'s rate; ``reason`` is why the run switched to it.
+                route_kind: "str | None" = None, seconds: "float | None" = None) -> None:
+        """Bill tokens recorded from now on at ``model``'s rate; ``reason`` is why the run switched to it,
+        ``seconds`` how long the call spent on the model it left.
 
         Spend so far is kept: the counters are cumulative, so the difference
         between the old and new rate over them moves into the correction.
@@ -296,7 +298,10 @@ class UsageTracker:
         self.pricing = rates
         self._price = _price_record(rates, source, self.route_kind)
         self._billing_model = model
-        self.model_hops.append({"model": model, "reason": reason, "from_api_call": self.api_calls + 1})
+        hop: dict[str, Any] = {"model": model, "reason": reason, "from_api_call": self.api_calls + 1}
+        if seconds is not None:
+            hop["seconds"] = seconds
+        self.model_hops.append(hop)
         self._extra_cost_usd += before - self.estimated_cost
 
     @property
@@ -2114,6 +2119,8 @@ class OpenAIProvider(LLMProvider):
         self._quota_answers: dict[tuple[str | None, str], tuple[str, str]] = {}
         # Whether the first call looked up what earlier runs learned of the primary (route_health).
         self._route_memory_read = False
+        # When the current call started on the current model: a switch records the time it cost.
+        self._call_started = time.monotonic()
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
@@ -2357,7 +2364,8 @@ class OpenAIProvider(LLMProvider):
             else "unavailable"
         )
         route_kind = self._route_kind(base_url)
-        self._usage.reprice(fb_model, route_kind == "vendor", base_url, self.fallback_reason, route_kind=route_kind)
+        self._usage.reprice(fb_model, route_kind == "vendor", base_url, self.fallback_reason, route_kind=route_kind,
+                            seconds=round(time.monotonic() - self._call_started, 1))
         self._on_fallback = True
         return True
 
@@ -2400,6 +2408,7 @@ class OpenAIProvider(LLMProvider):
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         last_error = None
+        self._call_started = time.monotonic()
         if not model_override:
             self._skip_known_down_primary()
         effective_model = model_override or self._model
@@ -2581,6 +2590,7 @@ class OpenAIProvider(LLMProvider):
         ``shown_text`` is the text this call already streamed before a switch
         to the fallback endpoint, which must not be streamed again."""
         last_error = None
+        self._call_started = time.monotonic()
         self._skip_known_down_primary()
         api_messages = _openai_messages_to_api(system, messages)
         openai_tools = _anthropic_tools_to_openai(tools) if tools else None

@@ -85,6 +85,7 @@ from besser.spec_driven_agent.agent.edit_apply import (
     locate_anchored_span,
     locate_chunk,
     occurrence_locations,
+    replacement_spans,
     stray_gutter_line,
     strip_read_display,
 )
@@ -3750,7 +3751,7 @@ class ToolExecutor:
                 # so offsets never misalign with the untouched file.
                 disk_completed = (
                     outcome.completed_spans if buf == content
-                    else anchored_occurrences(content, new_text)
+                    else replacement_spans(content, new_text.replace("\r\n", "\n"))
                 )
                 disk_indent_shifted = outcome.indent_shifted if buf == content else (
                     outcome.matched_old_text in content

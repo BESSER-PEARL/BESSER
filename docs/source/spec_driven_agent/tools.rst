@@ -299,7 +299,9 @@ only, not a second one before finishing.
 one generated FastAPI backend and a fresh SQLite database. It is offered, and the
 prompts name it, only while the workspace holds such a backend (``main_api.py``
 next to ``sql_alchemy.py``), decided when Phase 2 and Phase 3 start, so the tool
-list does not change within a phase. Requests share state
+list does not change within a phase. ``requests`` sent as a string that is not
+valid JSON is refused before anything runs, with the parse error, its position
+and the text around it. Requests share state
 within a scenario; later requests may reference response JSON using
 ``{{0.room.id}}``. When the path is missing from a response that wraps the record
 under exactly one key (``{"todolist": {"id": 1}, "items_ids": []}``), ``{{0.id}}``

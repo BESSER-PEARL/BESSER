@@ -17,6 +17,7 @@ import copy
 import fnmatch
 import functools
 import hashlib
+import json
 import logging
 import os
 import posixpath
@@ -253,6 +254,21 @@ def _coerce_argument(value, declared: str):
     if declared == "object":
         return value if isinstance(value, dict) else _NOT_COERCIBLE
     return value
+
+
+def _requests_text_error(requests) -> str | None:
+    """Why test_api's ``requests`` is unusable when it arrived as text that is not
+    valid JSON (wrapped as ``[text]`` by ``_coerce_argument``), else None."""
+    if not (isinstance(requests, list) and len(requests) == 1 and isinstance(requests[0], str)):
+        return None
+    try:
+        json.loads(requests[0], strict=False)
+    except json.JSONDecodeError as exc:
+        near = exc.doc[max(0, exc.pos - 30):exc.pos + 30]
+        return (f"test_api was not run: requests arrived as a string, not an array, and the string is "
+                f"not valid JSON ({exc.msg} at line {exc.lineno} column {exc.colno}, char {exc.pos}, "
+                f"near {near!r}). Resend requests as a JSON array of request objects.")
+    return None
 
 
 def _normalize_arguments(
@@ -4515,6 +4531,9 @@ class ToolExecutor:
     def _test_api(self, args: dict) -> dict:
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
+        not_json = _requests_text_error(args.get("requests"))
+        if not_json:
+            return {"error": not_json}
         result = self.api_tester(args)
         if isinstance(result, dict) and result.get("status") == "passed" and args.get("action", "run") == "run":
             self._record_passing_check()

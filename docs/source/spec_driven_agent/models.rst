@@ -354,8 +354,9 @@ tier has a fallback chain the run switches to the next model at once, and
 without one it is retried twice before the run fails. A connection that fails
 within seconds gets the normal retries.
 
-On an OpenAI-compatible route other than a vendor's own API (the ``free`` and
-``sponsored`` tiers, a catalog gateway, a self-hosted server) every call is
+On an OpenAI-compatible route other than a vendor's own API (the ``free``
+tier, the ``sponsored`` tier unless it points at ``api.openai.com``, a catalog
+gateway such as ``pia``, a self-hosted server) every call is
 read as a stream, also those whose reply is not shown as it is written: the
 Phase 3 repair turns, the planning calls and the forced tool calls. The reply
 is assembled into the same text, tool calls and usage as before. A proxy such

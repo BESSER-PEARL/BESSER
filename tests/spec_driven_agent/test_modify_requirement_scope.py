@@ -1286,3 +1286,27 @@ def test_a_requirement_naming_what_the_model_change_removed_is_retired_not_a_reg
     planned = orch._planner_instructions(instructions)
     assert re.search(r"^R2\. .*do not bring back what they removed\)$", planned, re.M)
     assert re.search(r"^R4\. Suppliers have a fax number$", planned, re.M)
+
+
+def test_requirements_the_previous_run_never_judged_are_carried_and_judged_again(tmp_path, monkeypatch):
+    """A previous run whose judge never answered records its requirements unverified with no
+    evidence (run 2a886baa). The edit keeps that ledger, and judges them all again: no file
+    hash makes one of them "unchanged since the last check"."""
+    unjudged = [{"id": item["id"], "text": item["text"], "kind": item["kind"], "status": "unverified",
+                 "evidence": "", "note": "not judged: the requirements check returned no verdict"}
+                for item in PREVIOUS]
+    _seed(tmp_path, previous=unjudged)
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}))
+    calls = []
+
+    def judge(requirements, digest, client, **kwargs):
+        calls.append([item["id"] for item in requirements])
+        return [{**item, "note": "", "evidence": "", "status": "missing"} for item in requirements]
+
+    monkeypatch.setattr(ledger, "judge_coverage", judge)
+    orch._extract_requirements(orch._instructions)
+    issues = orch._collect_requirement_issues()
+
+    assert [item["text"] for item in orch._requirements] == [item["text"] for item in PREVIOUS] + [NEW["text"]]
+    assert calls == [[1, 2, 3, 4]]
+    assert [issue for issue in _blockers(issues)] == _about(issues, 4)

@@ -744,8 +744,8 @@ both while it runs and afterwards (see :doc:`../web_editor`):
   the tool calls of the fix attempt that followed, and on each re-check which
   blockers were fixed, which still fail and which are new. When a run goes
   back to a better earlier tree, the last round says so and lists what the
-  delivered app still has. A repair request is not streamed and can wait
-  minutes for the model's reply, so each later turn of a fix attempt is
+  delivered app still has. A repair reply is not shown as it is written and
+  can take minutes, so each later turn of a fix attempt is
   announced first with a ``step`` (``"Fix attempt 1: waiting for the model's
   repair reply (fix turn 2)"``); the first turn keeps the attempt's own
   ``"fixing N blockers"`` step, and a retry inside the same turn adds none.

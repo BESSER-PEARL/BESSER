@@ -1894,6 +1894,65 @@ def _openai_response_to_common(response, tools: list[dict] | None = None) -> dic
             "provider_finish_reason": finish_reason}
 
 
+class _StreamedReply:
+    """A streamed chat completion, gathered chunk by chunk: its text, tool calls, finish reason and usage."""
+
+    def __init__(self):
+        self.text = ""
+        # One slot per call, in arrival order; a delta goes to the slot of its index
+        # unless it starts another call: a new id AND a name (a gateway that omits
+        # the index or sends index 0 for every call). A new id alone is the same
+        # call (a gateway that re-mints the id on every argument chunk).
+        self.calls: list[dict] = []
+        self._slot_by_index: dict[Any, dict] = {}
+        self.finish_reason: str | None = None
+        self.usage = None
+
+    @property
+    def arguments(self) -> str:
+        return "".join(call["arguments"] for call in self.calls)
+
+    def add(self, chunk) -> str:
+        """Take one chunk; returns its text delta (``""`` when it has none)."""
+        # Gateways differ: a final usage-only chunk, usage on the last content chunk,
+        # or a running total on every chunk. The last one seen is the call's total in all three.
+        if getattr(chunk, "usage", None):
+            self.usage = chunk.usage
+        if not chunk.choices:
+            return ""
+        delta = chunk.choices[0].delta
+        if chunk.choices[0].finish_reason:
+            self.finish_reason = chunk.choices[0].finish_reason
+        for tc_delta in (delta.tool_calls if delta else None) or []:
+            idx = getattr(tc_delta, "index", None)
+            slot = self._slot_by_index.get(idx)
+            starts_call = bool(tc_delta.function and tc_delta.function.name)
+            if slot is None or (starts_call and tc_delta.id and slot["id"] and tc_delta.id != slot["id"]):
+                slot = {"id": "", "name": "", "arguments": ""}
+                self.calls.append(slot)
+                self._slot_by_index[idx] = slot
+            if tc_delta.id:
+                slot["id"] = tc_delta.id
+            if tc_delta.function:
+                if tc_delta.function.name:
+                    slot["name"] = tc_delta.function.name
+                if tc_delta.function.arguments:
+                    slot["arguments"] += tc_delta.function.arguments
+        text = (delta.content if delta else None) or ""
+        self.text += text
+        return text
+
+    def result(self, tools: list[dict] | None) -> dict[str, Any]:
+        """The reply in the common format, as ``_openai_response_to_common`` gives a plain one."""
+        content: list[Any] = [_TextBlock(text=self.text)] if self.text else []
+        tool_index = _tool_name_index(tools)
+        content.extend(_openai_tool_use_block(call["id"], call["name"], call["arguments"], tool_index)
+                       for call in self.calls)
+        return {"stop_reason": _openai_stop_reason(self.finish_reason, bool(self.calls)),
+                "content": _replayable_blocks(content, tools),
+                "provider_finish_reason": self.finish_reason}
+
+
 # ======================================================================
 # OpenAI provider
 # ======================================================================
@@ -2087,6 +2146,52 @@ class OpenAIProvider(LLMProvider):
     def _has_fallback(self) -> bool:
         return self._fallback_step < len(self._fallback_chain)
 
+    def _stream_chunks(self, kwargs: dict[str, Any]):
+        """Send ``kwargs`` as a streamed request and yield its chunks, under the run's deadline."""
+        kwargs = {**kwargs, "stream": True,
+                  # Without it, OpenAI sends no usage on a stream and the call escapes the cost cap.
+                  "stream_options": {"include_usage": True}}
+        with _guarded_request():  # returns once the response headers are in
+            stream = self._client.chat.completions.create(**kwargs)
+        try:
+            yield from _guarded(stream, stream)
+        finally:
+            # Release the HTTP connection even when reading raised.
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    def _check_whole(self, reply: _StreamedReply, attempt: int, started: float) -> None:
+        """Raise :class:`_IncompleteReply` when a stream that ended without a finish_reason may be cut.
+
+        A proxy may cut a stream mid-answer, but some gateways and local servers never
+        send a finish_reason, so a reply whose every call is whole (named, arguments a JSON
+        object) is still a turn; text alone cannot be told from a cut and is retried, then
+        taken on this endpoint's last attempt. A partial call is never taken."""
+        if reply.finish_reason is not None:
+            return
+        if _streamed_calls_are_whole(reply.calls):
+            logger.info("Stream ended without a finish_reason; its %d whole tool call(s) are the turn",
+                        len(reply.calls))
+        elif reply.calls or not reply.text or not (
+                attempt >= self._max_retries or _stop_retrying_transport(
+                    _IncompleteReply(), attempt, self._has_fallback(), time.monotonic() - started)):
+            raise _IncompleteReply("the stream ended before its finish_reason")
+        else:
+            logger.warning("Stream ended without a finish_reason on the last of %d attempts; "
+                           "its text is taken as the reply (it may be cut short)", attempt + 1)
+
+    def _streams_internally(self) -> bool:
+        """Whether ``chat()`` reads its reply as a stream: on every route but a vendor's own API.
+
+        A gateway or a self-hosted server may sit behind a proxy that answers 524 when no
+        byte arrives for about 125 s (Cloudflare), and a reply that takes longer than the
+        SDK read timeout to write fails too; a stream sends bytes from the first token."""
+        return self._route_kind(self._base_url) != "vendor"
+
     def _activate_fallback(self, error: Exception, past_endpoint: str | None = None) -> bool:
         """Switch to the configured fallback endpoint, if any.
 
@@ -2234,6 +2339,17 @@ class OpenAIProvider(LLMProvider):
                             effective_model
                         )
 
+                if self._streams_internally():
+                    reply = _StreamedReply()
+                    for chunk in self._stream_chunks(kwargs):
+                        if not model_override:
+                            self._usage.set_served_model(getattr(chunk, "model", None))
+                        reply.add(chunk)
+                    self._record_usage(reply.usage, api_messages, reply.text, reply.arguments,
+                                       model=model_override)
+                    self._check_whole(reply, attempt, started)
+                    return reply.result(tools)
+
                 with _guarded_request():
                     response = self._client.chat.completions.create(**kwargs)
 
@@ -2340,16 +2456,6 @@ class OpenAIProvider(LLMProvider):
                     tok_key: self._max_tokens,
                     "messages": api_messages,
                     **options,
-                    "stream": True,
-                    # OpenAI omits the usage object from streaming
-                    # responses by default. Without this flag, every
-                    # chunk has ``chunk.usage is None`` and the
-                    # ``UsageTracker.record(...)`` call below is never
-                    # reached — cost stays frozen at whatever the
-                    # non-streaming Phase 1 / gap-analyzer calls
-                    # already recorded. Requesting the usage chunk
-                    # restores per-turn cost tracking.
-                    "stream_options": {"include_usage": True},
                 }
                 # Per-model sampling; empty for models not in the registry.
                 kwargs.update(sampling_kwargs(self._model))
@@ -2364,112 +2470,20 @@ class OpenAIProvider(LLMProvider):
                             self._model
                         )
 
-                collected_text = ""
-                # One slot per call, in arrival order; a delta goes to the slot of its index
-                # unless it starts another call: a new id AND a name (a gateway that omits
-                # the index or sends index 0 for every call). A new id alone is the same
-                # call (a gateway that re-mints the id on every argument chunk).
-                tool_calls_accum: list[dict] = []
-                slot_by_index: dict[Any, dict] = {}
-                finish_reason = None
-                stream_usage = None
-
-                with _guarded_request():  # returns once the response headers are in
-                    stream = self._client.chat.completions.create(**kwargs)
-                try:
-                    for chunk in _guarded(stream, stream):
-                        # The served model name appears on every chunk
-                        # in a stream; capture once.
+                reply = _StreamedReply()
+                # Closed at once when the caller stops reading this generator, not when it is collected.
+                with contextlib.closing(self._stream_chunks(kwargs)) as chunks:
+                    for chunk in chunks:
+                        # The served model name appears on every chunk in a stream.
                         self._usage.set_served_model(getattr(chunk, "model", None))
-                        # Gateways differ: a final usage-only chunk, usage on the
-                        # last content chunk, or a running total on every chunk.
-                        # The last one seen is the call's total in all three.
-                        if getattr(chunk, "usage", None):
-                            stream_usage = chunk.usage
-                        if not chunk.choices:
-                            continue
+                        text = reply.add(chunk)
+                        visible = shown.delta(text) if text else ""
+                        if visible:
+                            yield {"type": "text_delta", "text": visible}
 
-                        delta = chunk.choices[0].delta
-                        fr = chunk.choices[0].finish_reason
-
-                        if fr:
-                            finish_reason = fr
-
-                        # Text content
-                        if delta and delta.content:
-                            collected_text += delta.content
-                            visible = shown.delta(delta.content)
-                            if visible:
-                                yield {"type": "text_delta", "text": visible}
-
-                        # Accumulate tool calls across chunks
-                        if delta and delta.tool_calls:
-                            for tc_delta in delta.tool_calls:
-                                idx = getattr(tc_delta, "index", None)
-                                slot = slot_by_index.get(idx)
-                                starts_call = bool(tc_delta.function and tc_delta.function.name)
-                                if slot is None or (starts_call and tc_delta.id and slot["id"]
-                                                    and tc_delta.id != slot["id"]):
-                                    slot = {"id": "", "name": "", "arguments": ""}
-                                    tool_calls_accum.append(slot)
-                                    slot_by_index[idx] = slot
-                                if tc_delta.id:
-                                    slot["id"] = tc_delta.id
-                                if tc_delta.function:
-                                    if tc_delta.function.name:
-                                        slot["name"] = tc_delta.function.name
-                                    if tc_delta.function.arguments:
-                                        slot["arguments"] += tc_delta.function.arguments
-                finally:
-                    # Ensure the underlying HTTP connection is released even
-                    # if iteration raises. The OpenAI SDK stream object
-                    # exposes ``close()``; fall back silently if missing.
-                    close_fn = getattr(stream, "close", None)
-                    if callable(close_fn):
-                        try:
-                            close_fn()
-                        except Exception:
-                            pass
-
-                self._record_usage(
-                    stream_usage, api_messages, collected_text,
-                    "".join(call["arguments"] for call in tool_calls_accum),
-                )
-                if finish_reason is None:
-                    # No finish_reason: a proxy may have cut the stream mid-answer. Some
-                    # gateways and local servers never send one, so a reply whose every
-                    # call is whole (named, arguments a JSON object) is still a turn;
-                    # text alone cannot be told from a cut and is retried, then taken on
-                    # this endpoint's last attempt. A partial call is never taken.
-                    if _streamed_calls_are_whole(tool_calls_accum):
-                        logger.info("Stream ended without a finish_reason; its %d whole tool call(s) are the turn",
-                                    len(tool_calls_accum))
-                    elif tool_calls_accum or not collected_text or not (
-                            attempt >= self._max_retries or _stop_retrying_transport(
-                                _IncompleteReply(), attempt, self._has_fallback(), time.monotonic() - started)):
-                        raise _IncompleteReply("the stream ended before its finish_reason")
-                    else:
-                        logger.warning("Stream ended without a finish_reason on the last of %d attempts; "
-                                       "its text is taken as the reply (it may be cut short)", attempt + 1)
-
-                # Build final content blocks
-                content: list[Any] = []
-                if collected_text:
-                    content.append(_TextBlock(text=collected_text))
-                tool_index = _tool_name_index(tools)
-                for tc_data in tool_calls_accum:
-                    content.append(_openai_tool_use_block(
-                        tc_data["id"], tc_data["name"], tc_data["arguments"], tool_index))
-
-                # Map finish_reason
-                stop_reason = _openai_stop_reason(finish_reason, bool(tool_calls_accum))
-
-                yield {
-                    "type": "message_done",
-                    "stop_reason": stop_reason,
-                    "content": _replayable_blocks(content, tools),
-                    "provider_finish_reason": finish_reason,
-                }
+                self._record_usage(reply.usage, api_messages, reply.text, reply.arguments)
+                self._check_whole(reply, attempt, started)
+                yield {"type": "message_done", **reply.result(tools)}
                 return  # Success — exit retry loop
 
             except Exception as e:

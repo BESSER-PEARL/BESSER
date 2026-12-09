@@ -320,6 +320,18 @@ tier has a fallback chain the run switches to the next model at once, and
 without one it is retried twice before the run fails. A connection that fails
 within seconds gets the normal retries.
 
+On an OpenAI-compatible route other than a vendor's own API (the ``free`` and
+``sponsored`` tiers, a catalog gateway, a self-hosted server) every call is
+read as a stream, also those whose reply is not shown as it is written: the
+Phase 3 repair turns, the planning calls and the forced tool calls. The reply
+is assembled into the same text, tool calls and usage as before. A proxy such
+as Cloudflare answers 524 when no byte reaches it for about 125 s, so a reply
+that a slow or self-hosted model needs minutes to write could not arrive as
+one plain response; a stream sends bytes from the first token. A queued
+request on a self-hosted server that serves one request at a time still sends
+no byte until its turn comes. OpenAI's own API, Mistral and Nebius keep
+plain requests.
+
 The planning model
 ------------------
 

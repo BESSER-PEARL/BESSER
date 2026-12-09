@@ -45,7 +45,7 @@ from besser.spec_driven_agent.planning.action_inventory import (
     format_action_inventory,
 )
 from besser.spec_driven_agent.agent.prompt_builder import DROPPED_RULES_NOTE, build_inventory
-from besser.spec_driven_agent.agent.tools import with_scope_widening
+from besser.spec_driven_agent.agent.tools import EDIT_RECOVERY_LADDER, with_scope_widening
 from besser.spec_driven_agent.planning.model_rules import DROPPED
 from besser.spec_driven_agent.planning.mutation_inventory import build_mutation_manifest, route_serves
 from besser.spec_driven_agent.model_serializer import serialize_domain_model, to_prompt_json
@@ -1513,9 +1513,7 @@ class Phase3RepairMixin:
             "The harness will recheck evidence when this attempt ends."
             if verification_only else
             "Fix actual code defects with modify_file, replace_file_lines, or write_file. "
-            "After repeated text matching failures, read the target block and use "
-            "replace_file_lines with its read_id and inclusive line numbers instead of "
-            "quoting old_text again. Reading first "
+            f"{EDIT_RECOVERY_LADDER} Reading first "
             "is fine, but you are not done until defects are repaired and verified. "
             "An evidence/citation error alone does not justify changing correct code."
         )

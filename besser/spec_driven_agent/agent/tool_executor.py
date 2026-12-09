@@ -50,6 +50,7 @@ from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAM
 from besser.spec_driven_agent.agent.tools import dumps_for_model
 from besser.spec_driven_agent.agent.tools import (
     INVALID_ARGUMENTS_KEY,
+    REWRITE_ACTION,
     get_all_tools_including_generators,
 )
 from besser.spec_driven_agent.execution.deadline import OUT_OF_TIME
@@ -2438,7 +2439,7 @@ class ToolExecutor:
             "or create a new router file and register it with include_router() in main_api.py. "
             "A str column is Text, which MySQL, SQL Server and Oracle cannot index: change it to "
             "String_(255) before adding index=True or unique=True to it. "
-            "NEVER rewrite these files — use modify_file for surgical edits."
+            "Change these files with modify_file; never replace one with a from-scratch rewrite."
         ),
         "generate_django": (
             "To add DRF: create a NEW serializers.py and viewsets.py, then modify urls.py to add router. "
@@ -2993,8 +2994,7 @@ class ToolExecutor:
         if (self._edit_recovery.get(path, 0) < 2 or self._frozen(path)
                 or self._unreadable_line(path)):
             return None
-        return ("Stop editing it piecemeal: call read_file on the WHOLE file (no offset/limit), "
-                "then write_file the complete file back with your change applied. Reproduce "
+        return (f"Stop editing it piecemeal: {REWRITE_ACTION}. Reproduce "
                 "every line you read - do not summarise, elide, or drop code you were not "
                 "asked to change.")
 

@@ -27,6 +27,7 @@ from besser.spec_driven_agent.model_serializer import (
 )
 from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.agent.runbook import runbook_section
+from besser.spec_driven_agent.agent.tools import EDIT_RECOVERY_LADDER
 from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
@@ -487,10 +488,7 @@ def build_system_prompt(
     # With a GUI design the pages are styled by design.css: a rewrite loses the
     # design, and a new stylesheet or theme competes with it.
     if design_system:
-        write_back = (
-            "   file, then `write_file` it back with your change applied (a designed page:\n"
-            "   `replace_file_lines` on the block instead). Never\n"
-        )
+        write_back = "   A designed page is the exception: `replace_file_lines` on the block instead.\n"
         rewrite_scope = "   in full, except a designed page (see Design system). Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER - through the design\n"
@@ -507,7 +505,7 @@ def build_system_prompt(
             "      no second stylesheet, no unstyled browser-default HTML."
         )
     else:
-        write_back = "   file, then `write_file` it back with your change applied. Never\n"
+        write_back = ""
         rewrite_scope = "   in full. Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER.** When the user names\n"
@@ -706,8 +704,8 @@ Keep the plan short (a few lines), then proceed with surgical edits.
    long as every `old_text` comes from your most recent read of that file. Once an
    edit is refused, go back to one edit per turn until one lands: a batch built on
    a stale view fails as a batch.
-   After two refused edits on one file, switch strategy: `read_file` the WHOLE
-{write_back}   repeat a rejected edit or treat a refused edit as done.
+   {EDIT_RECOVERY_LADDER}
+{write_back}   Never repeat a rejected edit or treat a refused edit as done.
    Use `write_file` for new files, and to replace any file you have just read
 {rewrite_scope}   you have not read this run.
 3. **The user's original specification is the behavior authority.** The models

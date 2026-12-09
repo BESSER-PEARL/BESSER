@@ -27,6 +27,15 @@ GENERATOR_TOOLS: list[dict[str, Any]] = [tool.schema() for tool in agent_tools()
 # File tools
 # ======================================================================
 
+# The edit-recovery ladder, in the order ToolExecutor._note_edit_outcome applies
+# it. Rule 2 and the Phase 3 fix prompt quote the ladder; rewrite_step quotes its
+# top rung. One wording, so no voice names a different next step.
+REWRITE_ACTION = ("call read_file on the WHOLE file (no offset/limit), then write_file the "
+                  "complete file back with your change applied")
+EDIT_RECOVERY_LADDER = ("When a refused edit returns a located_range, call replace_file_lines with "
+                        "its read_id instead of quoting old_text again; after two refused edits on "
+                        f"one file, {REWRITE_ACTION}.")
+
 # The write tools' argument for a file outside a fix attempt's files. Offered only
 # while an attempt's edits are limited (``with_scope_widening``), not on every turn.
 _NEEDED_FOR = {"type": "string", "description": (

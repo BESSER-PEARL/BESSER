@@ -93,10 +93,60 @@ def _text(value: Any) -> str:
     return re.sub(r"([\\`*_{}\[\]<>#!|])", r"\\\1", str(value)).replace("\r", " ").replace("\n", " ")
 
 
+def _summary_values(group: dict) -> dict:
+    """Collect only explicitly reported values for the demo-style summary."""
+    summary = {"age": [], "ethnicity": [], "gender": [], "tenure": [], "location": []}
+    ranges = {}
+    for characteristic in group.get("characteristics", []):
+        dimension = characteristic.get("dimension", "")
+        value = characteristic.get("values", "")
+        if not value:
+            continue
+        if dimension in ("Age_Range.minimum", "Age_Range.maximum"):
+            node_id = characteristic.get("id", "").rsplit(":", 1)[0]
+            ranges.setdefault(node_id, {})[dimension.rsplit(".", 1)[1]] = value
+        elif dimension in ("Ethnicity.value", "ethnicity", "ethnicities"):
+            summary["ethnicity"].append(value)
+        elif dimension in ("gender", "Personal_Information.gender", "genders"):
+            summary["gender"].append(value)
+        elif dimension in ("Tenure.years", "tenure", "averageTenure"):
+            summary["tenure"].append(value)
+        elif dimension in ("Location.value", "location", "locations"):
+            summary["location"].append(value)
+    for bounds in ranges.values():
+        minimum, maximum = bounds.get("minimum", ""), bounds.get("maximum", "")
+        if minimum and maximum:
+            summary["age"].append(f"{minimum}\u2013{maximum}")
+        elif minimum:
+            summary["age"].append(f"minimum {minimum}")
+        elif maximum:
+            summary["age"].append(f"maximum {maximum}")
+    details = group.get("details", {})
+    for key, name in (("ethnicities", "ethnicity"), ("genders", "gender"), ("locations", "location"), ("averageTenure", "tenure")):
+        if details.get(key):
+            summary[name].append(details[key])
+    if details.get("startingAgeRange") or details.get("endingAgeRange"):
+        minimum, maximum = details.get("startingAgeRange", ""), details.get("endingAgeRange", "")
+        summary["age"].append(f"{minimum}\u2013{maximum}" if minimum and maximum else f"minimum {minimum}" if minimum else f"maximum {maximum}")
+    return summary
+
+
+def _summary_table(groups: list) -> list:
+    headings = ["Name", "Type", "Age range", "Ethnicities", "Genders", "Team size", "Tenure (years)", "Start date", "Location"]
+    lines = ["## Teams summary", "", "| " + " | ".join(headings) + " |", "| " + " | ".join(["---"] * len(headings)) + " |"]
+    for group in groups:
+        values = _summary_values(group)
+        row = [group.get("name", ""), group.get("kind", ""), ', '.join(values['age']), ', '.join(values['ethnicity']), ', '.join(values['gender']), group.get("size", ""), ', '.join(values['tenure']), group.get("startDate", ""), ', '.join(values['location'])]
+        lines.append("| " + " | ".join(_text(value) if value else "-" for value in row) + " |")
+    return lines + [""]
+
+
 def team_card_markdown(document: dict) -> str:
     lines = [f"# Team Card: {_text(document['name'])}", ""]
     if document["description"]:
         lines += [_text(document["description"]), ""]
+    if document["groups"]:
+        lines += _summary_table(document["groups"])
     lines += ["## Teams and stakeholder groups", ""]
     if not document["groups"]:
         lines += ["No groups recorded.", ""]

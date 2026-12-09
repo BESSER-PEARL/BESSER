@@ -61,3 +61,26 @@ def test_standalone_participants_are_exported():
     assert document["participants"] == card["participants"]
     assert "Reviewer" in team_card_markdown(document)
     assert "location: Paris" in team_card_markdown(document)
+
+
+def test_demo_style_summary_uses_real_group_values_and_keeps_detail():
+    card = sample()
+    card["groups"][0]["name"] = "BESSER | team"
+    card["groups"][0]["characteristics"] = [
+        {"id": "age:minimum", "dimension": "Age_Range.minimum", "aggregation": "observedValues", "values": "25", "populationNote": ""},
+        {"id": "age:maximum", "dimension": "Age_Range.maximum", "aggregation": "observedValues", "values": "30", "populationNote": ""},
+        {"id": "eth:value", "dimension": "Ethnicity.value", "aggregation": "observedValues", "values": "French", "populationNote": ""},
+        {"id": "gender", "dimension": "gender", "aggregation": "countDistribution", "values": "Male #10", "populationNote": "Survey"},
+        {"id": "location:value", "dimension": "Location.value", "aggregation": "observedValues", "values": "Luxembourg", "populationNote": ""},
+        {"id": "tenure:years", "dimension": "Tenure.years", "aggregation": "observedValues", "values": "3", "populationNote": ""},
+        {"id": "language:level", "dimension": "Language.level", "aggregation": "observedValues", "values": "B2", "populationNote": ""},
+    ]
+    document = generate_team_card("Example", "", card)
+    markdown = team_card_markdown(document)
+    assert "## Teams summary" in markdown
+    assert "BESSER \\| team" in markdown
+    assert "25\u201330" in markdown
+    assert "French" in markdown and "Male \\#10" in markdown and "Luxembourg" in markdown
+    assert "Tenure (years)" in markdown
+    assert "Language.level" in markdown and "B2" in markdown
+    assert document["groups"][0]["characteristics"] == card["groups"][0]["characteristics"]

@@ -46,7 +46,7 @@ from besser.utilities.provenance import get_besser_version
 # dispatch gate can never disagree about which tools are shell tools.
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
 from besser.spec_driven_agent.agent.model_inspection import inspect_model
-from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote
+from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote, probe_input_files
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
 from besser.spec_driven_agent.agent.tools import (
@@ -1080,6 +1080,8 @@ class ToolExecutor:
         # Files the running app wrote under the backend during a shell command
         # (runbook.files_the_app_wrote): {path: [size, mtime_ns]}, left out of the output.
         self.command_app_files: dict[str, list[int]] = {}
+        # Files a ``.besser_probe.py`` command read as a request body or upload (``@body.json``).
+        self.probe_inputs: set[str] = set()
         # Delivered files a shell command changed by hand (reported, never a blocker).
         self.shell_edits = ShellEdits(workspace)
         # Called with each generator call's files and traced regions (the run
@@ -4363,6 +4365,7 @@ class ToolExecutor:
         extra: dict = {}
         self.command_app_files.update(
             files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
+        self.probe_inputs |= probe_input_files(command, os.path.relpath(start_dir, self.workspace))
         self.shell_edits.after_command(sources)
         self.drop_stale_check_credits()  # a command can edit the source as write_file does
         restored, not_restored = self._restore_guarded_records(records)

@@ -34,6 +34,7 @@ import inspect
 import json
 import logging
 import os
+import posixpath
 import re
 import stat
 from dataclasses import dataclass
@@ -63,6 +64,11 @@ _MAX_RUNTIME_RECORD_ENTRIES = 2000
 _MAX_SCRATCH_SCAN_BYTES = 1_000_000
 # Shell scripts at the workspace root are the only files the run-folder cleanup may delete.
 _HELPER_SCRIPT_SUFFIXES = (".sh", ".ps1", ".bat", ".cmd")
+# A root-level script that runs the probe may also be Python; its request bodies are data.
+_PROBE_SCRIPT_SUFFIXES = (".py",) + _HELPER_SCRIPT_SUFFIXES
+_PROBE_FIXTURE_SUFFIXES = (".json", ".csv", ".xml")
+# A file a probe command reads: a body ``@body.json`` or an upload ``-F "file=@cover.png"``.
+_PROBE_FILE_ARG_RE = re.compile(r"(?:^|(?<=[\s='\"]))@([\w.\-/]+)")
 
 # Environment kill switch (BESSER_LLM_SHELL_RUNBOOK). Default on whenever
 # shell tools are enabled; ``0`` gives the shell without the procedure (an
@@ -368,15 +374,81 @@ def _is_referenced(root: str, rel: str) -> bool:
     return False
 
 
-def remove_run_folder_bound_files(output_dir: str, written: Iterable[str],
-                                  removable: Iterable[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def probe_input_files(command: str, cwd: str) -> set[str]:
+    """Workspace-relative paths a ``.besser_probe.py`` command reads as a body or an upload;
+    ``cwd`` is the command's start folder relative to the workspace."""
+    if PROBE_FILENAME not in command:
+        return set()
+    found = set()
+    for match in _PROBE_FILE_ARG_RE.finditer(command):
+        rel = posixpath.normpath(posixpath.join(cwd.replace("\\", "/"), match.group(1)))
+        if is_plain_relpath(rel):
+            found.add(rel)
+    return found
+
+
+def _names_module(root: str, rel: str) -> bool:
+    """Whether another workspace file names ``rel`` or, for Python, its module (``import rel``)."""
+    stem, suffix = os.path.splitext(rel)
+    if suffix != ".py":
+        return _is_referenced(root, rel)
+    word = re.compile(r"(?<![\w.])" + re.escape(stem) + r"(?!\w)")
+    for folder, dirs, files in walk_plain(root):
+        dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS and not d.startswith(".")]
+        for other in files:
+            other_rel = os.path.relpath(os.path.join(folder, other), root).replace("\\", "/")
+            if other.startswith(".besser_") or other_rel == rel:
+                continue
+            text = _read_small_text(root, other_rel)
+            if text and word.search(text):
+                return True
+    return False
+
+
+def _remove_probe_bound_files(root: str, removable: set[str], probe_inputs: set[str]) -> list[str]:
+    """Delete the agent's root-level scripts that run ``.besser_probe.py``, then the request
+    bodies only they or a probe command read. The probe is not delivered, so neither works
+    outside this run. A file another file names is the app's, and is kept."""
+    removed: list[str] = []
+    fed = set(probe_inputs)
+    for rel in sorted(removable):
+        if (not is_plain_relpath(rel) or "/" in rel or not rel.lower().endswith(_PROBE_SCRIPT_SUFFIXES)
+                or rel.startswith(".")):
+            continue
+        text = _read_small_text(root, rel)
+        if not text or PROBE_FILENAME not in text or _names_module(root, rel):
+            continue
+        try:
+            remove_plain(os.path.join(root, rel), root=root)
+        except OSError as exc:
+            logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
+            continue
+        removed.append(rel)
+        fed |= {other for other in removable if "/" not in other
+                and re.search(r"(?<![\w.-])" + re.escape(other) + r"(?![\w.-])", text)}
+    for rel in sorted(fed & removable):
+        if ("/" in rel or not rel.lower().endswith(_PROBE_FIXTURE_SUFFIXES) or rel in _INSTALL_FILES
+                or rel.startswith(".") or _is_referenced(root, rel)):
+            continue
+        try:
+            remove_plain(os.path.join(root, rel), root=root)
+            removed.append(rel)
+        except OSError as exc:
+            logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
+    return removed
+
+
+def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], removable: Iterable[str],
+                                  probe_inputs: Iterable[str] = ()) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Sort the files in ``written`` that name the run's temporary workspace path.
 
     The folder is removed after the run, so such a file works only in this
     run's sandbox. One of ``removable`` (the agent's own writes) that is a
     shell script at the workspace root no other file names is deleted. Every other such
-    file is part of the app or used by it, and is kept. Returns ``(removed,
-    kept)``. Never raises.
+    file is part of the app or used by it, and is kept. The agent's scripts bound to the run
+    through ``.besser_probe.py``, and the bodies fed to it (``probe_inputs``: read by probe
+    commands), are deleted too: see ``_remove_probe_bound_files``. Returns ``(removed, kept)``.
+    Never raises.
     """
     root = os.path.realpath(output_dir)
     if not os.path.basename(root).startswith(RUN_DIR_PREFIX):
@@ -404,6 +476,7 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str],
             except OSError as exc:
                 logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
         kept.append(rel)
+    removed += _remove_probe_bound_files(root, removable - set(removed) - set(kept), set(probe_inputs))
     return tuple(removed), tuple(kept)
 
 

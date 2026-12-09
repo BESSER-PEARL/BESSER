@@ -163,3 +163,128 @@ def test_python_files_in_folders_are_kept_even_without_a_detected_backend(simple
 
     assert recipe["scratch_files_removed"] == []
     assert recipe["temporary_path_files"] == ["scripts/check.py", "server/tests/test_orders.py"]
+
+
+# Run 2a886baa (b05-n1) delivered drive_workflow.py and probe_upload.json at the root of the
+# download: the script loads .besser_probe.py, which is not delivered, and the JSON was a
+# request body fed to the probe (`req POST /uploadeddocument/ @probe_upload.json`).
+_DRIVE_WORKFLOW = '''#!/usr/bin/env python3
+"""Drive the full quiz workflow against the running backend via _probe_api()."""
+import importlib.util
+import os
+
+
+def _load_probe():
+    root = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(root, ".besser_probe.py")
+    spec = importlib.util.spec_from_file_location("besser_probe", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+P = _load_probe()
+'''
+_BODY = '{"documentType": "JSON", "filename": "quiz.json"}\n'
+
+
+def _probe_run(model, tmp_path, files, fed=(), seeded=()):
+    """``fed``: what probe_input_files read off the run's probe commands (tested below)."""
+    workspace = tmp_path / "besser_llm_0123abcd_x5"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "backend" / "main_api.py").write_text("app = None\n", encoding="utf-8")
+    for rel, text in seeded:
+        (workspace / rel).write_text(text, encoding="utf-8")
+    orchestrator = _orchestrator(model, workspace)
+    for rel, text in files.items():
+        (workspace / rel).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / rel).write_text(text, encoding="utf-8")
+    orchestrator.executor.probe_inputs = set(fed)
+    _written(orchestrator, *files)
+    return workspace, _recipe(orchestrator, workspace)
+
+
+def test_a_script_that_loads_the_probe_and_the_body_fed_to_the_probe_are_not_delivered(
+        simple_library_book_model, tmp_path):
+    files = {"drive_workflow.py": _DRIVE_WORKFLOW, "probe_upload.json": _BODY}
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, files,
+                                   fed=["probe_upload.json"])
+
+    assert recipe["scratch_files_removed"] == ["drive_workflow.py", "probe_upload.json"]
+    assert not (workspace / "drive_workflow.py").exists() and not (workspace / "probe_upload.json").exists()
+    assert not {"drive_workflow.py", "probe_upload.json"} & {e["path"] for e in recipe["output_files"]}
+
+
+def test_a_shell_script_running_the_probe_takes_the_fixture_only_it_names(simple_library_book_model, tmp_path):
+    files = {"smoke.sh": "#!/bin/sh\npython .besser_probe.py req POST /book @book_body.json\n",
+             "book_body.json": _BODY}
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, files)
+
+    assert recipe["scratch_files_removed"] == ["smoke.sh", "book_body.json"]
+    assert not (workspace / "book_body.json").exists()
+
+
+@pytest.mark.parametrize("files,fed,kept", [
+    pytest.param({"backend/smoke_probe.py": _DRIVE_WORKFLOW}, [], ["backend/smoke_probe.py"],
+                 id="not-at-the-root"),
+    pytest.param({"drive_workflow.py": _DRIVE_WORKFLOW, "run_all.py": "import drive_workflow\n"}, [],
+                 ["drive_workflow.py", "run_all.py"], id="imported-by-another-file"),
+    pytest.param({"probe_upload.json": _BODY, "backend/seed.py": "SEED = 'probe_upload.json'\n"},
+                 ["probe_upload.json"], ["probe_upload.json"], id="a-body-the-app-reads"),
+    pytest.param({"package.json": '{"name": "x"}\n'},
+                 ["package.json"], ["package.json"], id="a-manifest"),
+    pytest.param({"notes.md": "upload me\n"},
+                 ["notes.md"], ["notes.md"], id="not-a-data-file"),
+    pytest.param({"body.json": _BODY}, [], ["body.json"], id="fed-to-no-probe-command"),
+])
+def test_files_bound_to_the_probe_that_may_be_the_apps_are_kept(simple_library_book_model, tmp_path,
+                                                                 files, fed, kept):
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, files, fed)
+
+    assert recipe["scratch_files_removed"] == []
+    assert all((workspace / rel).exists() for rel in kept)
+
+
+def test_a_probe_script_the_run_did_not_write_is_kept(simple_library_book_model, tmp_path):
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, {},
+                                   seeded=[("drive_workflow.py", _DRIVE_WORKFLOW)])
+
+    assert recipe["scratch_files_removed"] == []
+    assert (workspace / "drive_workflow.py").exists()
+
+
+@pytest.mark.parametrize("command,cwd,expected", [
+    ("python .besser_probe.py req POST /book @body.json", ".", {"body.json"}),
+    ("python .besser_probe.py req POST /book '@body.json'", ".", {"body.json"}),
+    ('python .besser_probe.py req POST /book/upload -F "file=@cover.png" -F "title=x"', ".", {"cover.png"}),
+    ("python ../.besser_probe.py req POST /book @fixtures/b.json", "web_app", {"web_app/fixtures/b.json"}),
+    ("python .besser_probe.py req POST /book @../../etc/passwd", ".", set()),
+    ("curl -d @body.json http://localhost:8000/book", ".", set()),
+    ("python .besser_probe.py req GET /book -H 'Authorization: Bearer x@y.z'", ".", set()),
+])
+def test_probe_input_files_reads_bodies_and_uploads_of_probe_commands(command, cwd, expected):
+    from besser.spec_driven_agent.agent.runbook import probe_input_files
+
+    assert probe_input_files(command, cwd) == expected
+
+
+def test_run_command_records_what_a_probe_command_reads(tmp_path):
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    from besser.spec_driven_agent.execution.shell_session import ShellResult
+
+    class Shell:
+        cwd = ""
+
+        def relative_cwd(self):
+            return "."
+
+        def run(self, command, **kwargs):
+            return ShellResult(0, "", "", persistent=True)
+
+    executor = ToolExecutor(str(tmp_path), allow_shell=True)
+    executor._shell = Shell()
+    for command in ("python .besser_probe.py req POST /uploadeddocument/ @probe_upload.json",
+                    "curl -d @other.json http://localhost:8000/x"):
+        assert executor._run_command({"command": command}).get("error") is None
+
+    assert executor.probe_inputs == {"probe_upload.json"}

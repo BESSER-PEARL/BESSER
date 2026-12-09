@@ -7382,10 +7382,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         outcome = self._runtime_files
         written = self._written_paths() - self._files_at_start
         scratch, bound = remove_run_folder_bound_files(
-            self.output_dir, written, written - self.executor._generator_files)
+            self.output_dir, written, written - self.executor._generator_files, self.executor.probe_inputs)
         if scratch:
-            logger.warning("Removed %d helper script(s) the agent wrote that name the run folder's path; "
-                           "they work only inside this run: %s", len(scratch), ", ".join(scratch[:20]))
+            logger.warning("Removed %d helper file(s) the agent wrote that name the run folder's path or "
+                           "use .besser_probe.py; they work only inside this run: %s",
+                           len(scratch), ", ".join(scratch[:20]))
         self._scratch_files_removed += scratch
         temporary_paths = bound[:self._MAX_RECIPE_RUNTIME_FILES]
         return {
@@ -7396,7 +7397,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "runtime_files_not_removed": list(outcome.not_removed[:self._MAX_RECIPE_RUNTIME_FILES]),
             "runtime_files_not_removed_count": len(outcome.not_removed),
             "runtime_files_note": outcome.note,
-            # Written by the agent with the run folder's own path in it: works only in this run.
+            # Written by the agent with the run folder's own path in it, or for .besser_probe.py
+            # (which is not delivered): works only in this run.
             "scratch_files_removed": list(self._scratch_files_removed[:self._MAX_RECIPE_RUNTIME_FILES]),
             "scratch_files_removed_count": len(self._scratch_files_removed),
             # Kept: part of the app or used by it, but they name that temporary folder.

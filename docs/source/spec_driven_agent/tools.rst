@@ -85,7 +85,12 @@ workspace file through a symbolic link or special file. A ``generate_*`` tool is
 before it writes anything, when its output folder or a folder above it is a symbolic link, or
 when the folder already holds a link that leads outside the workspace, directly or through
 a link to another workspace folder (the interpreter links of a virtualenv, ``.venv/bin/python3``,
-are the exception), or holds a folder that cannot be listed. A call with a missing required argument, or
+are the exception), or holds a folder that cannot be listed. A call naming a tool
+the run does not offer is read as the offered tool it plainly means (another
+spelling such as ``WriteFile``, or a name other agents use: ``bash`` or ``shell``
+for ``run_command``, ``write`` for ``write_file``, ``edit`` or ``str_replace`` for
+``modify_file``), and only when that tool is offered; otherwise it is refused
+with the names of the tools the run can call. A call with a missing required argument, or
 arguments that are not valid JSON, returns a tool error naming the problem
 instead of running. Each argument is also checked against the type its tool's
 schema declares: a null optional argument counts as omitted, ``"12"`` or ``12.0``

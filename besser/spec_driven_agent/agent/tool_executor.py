@@ -2088,8 +2088,15 @@ class ToolExecutor:
 
         handler = self._handlers.get(tool_name)
         if not handler:
-            payload = {"error": f"Unknown tool: {tool_name}"}
-            return ToolExecutionResult("error", payload)
+            if offered_tools is not None:
+                callable_names = [tool["name"] for tool in offered_tools]
+            else:
+                callable_names = sorted(
+                    name for name in self._handlers if name not in self._locked_generators
+                    and (self.allow_shell or name not in _SHELL_TOOL_NAMES))
+            return ToolExecutionResult("error", {"error": (
+                f"Unknown tool: {tool_name}. Available tools: {', '.join(callable_names)}. "
+                "Call one of these by its exact name.")})
         if offered_tools is not None and not any(tool["name"] == tool_name for tool in offered_tools):
             return ToolExecutionResult("error", {"error": (
                 f"{tool_name} is not available in this phase. Choose a tool from the current menu."

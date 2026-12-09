@@ -1445,11 +1445,12 @@ def _lint_python(rel: str, content: str, contract: DataContract) -> list:
     findings += _coin_flip_outcome_issues(rel, content)
 
     # The generated method endpoints legitimately answer "executed" after
-    # actually running the modeled body (a ``_impl`` function call in the
-    # same file; body-less methods raise 501). Only
+    # actually running the modeled body (a static or class method calls its
+    # ``_impl`` function, an instance method awaits its ``wrapper``, both in
+    # the same file; body-less methods raise 501). Only
     # an "executed" with no execution machinery anywhere in the file is
     # the fake-success facade.
-    if "_impl(" not in content:
+    if "_impl(" not in content and "await wrapper(" not in content:
         for m in _FAKE_EXECUTED_RE.finditer(content):
             findings.append(Finding(
                 path=rel,

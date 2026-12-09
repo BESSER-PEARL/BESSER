@@ -1,0 +1,297 @@
+Version 9.0.0
+=============
+
+Major release with two big changes:
+
+* **A new diagram editor.** The canvas moves to React Flow and projects are
+  stored in the **v4** ``{nodes, edges}`` format. Projects saved before are
+  migrated in the browser, on their own.
+* **Try your generated app online.** *Deploy → Get a test link* puts the web
+  app of a project, or the app a Spec-Driven run wrote, online for testing,
+  with a live preview beside the editor.
+
+Read `Before you upgrade`_ before you deploy: the backend now refuses the old v3
+diagram format, and the modeling agent goes first, then the backend and the
+editor together.
+
+A new diagram editor
+--------------------
+
+Class, object, state machine, agent, user profile, neural network, BPMN,
+component, deployment and knowledge graph diagrams share one engine: continuous
+connection ports, edge routing around obstacles, undo per gesture, a compact
+properties pane, auto-layout and SVG/PNG export of every diagram. Old projects,
+exported files, templates and GitHub repositories open as before: the editor
+converts them to v4 when it loads them.
+
+.. admonition:: What changes on the canvas
+   :collapsible:
+
+   * Continuous connection ports, obstacle-aware edge routing that separates
+     parallel and reciprocal edges, undo per gesture, keyboard zoom and canvas
+     shortcuts.
+   * A compact properties pane that opens on a double click or the edit
+     button; canvas controls on a bar at the right edge.
+   * An auto-layout button that runs in a web worker and places edges on facing
+     sides; classes can be resized taller; an association class is added in one
+     click.
+   * SVG and PNG export of every shaped node, agent card and code block.
+   * The old Apollon engine is gone; the editor library ``@besser/wme`` (3.0.0)
+     is the React Flow library and is renamed to ``BesserEditor``.
+   * **Locks stored in the model.** A node, an edge or a whole diagram can be
+     locked (``locked: true``); the editor refuses every edit that would change
+     it and shares the lock with collaborators. The backend ignores the field.
+
+.. admonition:: Projects in the v4 format
+   :collapsible:
+
+   * Diagrams are stored as ``{nodes, edges}`` with the element data on
+     ``node.data``. Templates, the assistant's edits, traces, the GitHub
+     integration and the Spec-Driven runs all use it. The wire format of every
+     diagram type is in :doc:`../../migrations/uml-v4` (full detail in
+     ``docs/source/migrations/uml-v4-shape.md``).
+   * The editor keeps each diagram's canvas view, shows an element from *Your
+     model* and marks the assistant's changes along the new edges.
+   * BPMN, Component and Deployment diagrams travel as v4. BPMN has a
+     metamodel, a generator, a code builder, converters in both directions,
+     swimlanes, a flow legality check and BPMN 2.0 XML import and export, plus
+     agentic tasks, lanes, pools and gateways with a governance policy.
+     Component and Deployment diagrams gain interface bindings, stereotypes,
+     presets and agentic icons. A project's B-UML export has a BPMN section.
+   * Agent diagrams show A2A notation badges; the Knowledge Graph editor has the
+     same chrome as the other editors; traceability records v4 models under the
+     backend's element ids.
+
+Try your generated app online
+-----------------------------
+
+*Deploy → Get a test link* deploys the project's web app, or the app a
+Spec-Driven run wrote, to the BESSER app host and gives a link at
+``https://<name>.<apps domain>``, kept for a week by default. A preview panel
+beside the editor shows the running app and updates it after the next run. There
+is no account: the editor keeps the app's name and key with the project in this
+browser. Test links are for invented test data only, and the dialog says so.
+
+.. admonition:: How test links work and how to turn them on
+   :collapsible:
+
+   * The backend deploys through the app host's service and answers ``503``
+     until ``BESSER_APP_HOST_URL`` and ``BESSER_APP_HOST_TOKEN`` are set; the
+     lifetime is ``BESSER_APP_HOST_LIFETIME_HOURS`` (168 by default). See
+     *Test Links* in :doc:`../../web_editor_backend`.
+   * One project has one app, named by the backend and proven by its key (an
+     HMAC of the name under the token); the backend stores nothing.
+   * Each app runs in a sandbox with no outbound network. Deploys are limited
+     per client address per hour: behind a reverse proxy, set
+     ``FORWARDED_ALLOW_IPS`` to the proxy's address so each user gets their own
+     limit instead of one shared by everyone.
+   * A web app whose GUI needs an agent is refused with a clear message:
+     generated agents do not fit the app sandbox.
+   * Updating an app keeps its data when only the frontend changed.
+
+Before you upgrade
+------------------
+
+* **The backend refuses v3 diagram JSON** with HTTP **400**
+  (``LegacyDiagramFormatError``). API clients, scripts and CI jobs must send v4.
+* **Deploy the modeling agent first**, then the **backend and the editor
+  together**. Tabs open during the deploy must be reloaded: close every old
+  editor tab before working in a new one, so an old tab cannot save over a
+  migrated project.
+* **Keep the original file of any project you cannot lose.** The browser
+  migration takes a best-effort backup only.
+* **Users signed in to GitHub are signed out once.**
+* **Regenerated backends refuse more writes** (422 and 409, see below).
+
+.. admonition:: Upgrade details
+   :collapsible:
+
+   * **v3 diagram JSON.** Every endpoint that takes a diagram or a project
+     (conversion, generation, validation, export and the Spec-Driven
+     endpoints) reads the v4 shape only. A model in the v3
+     ``{elements, relationships}`` shape, also one nested in a project or an
+     agent configuration, is answered with HTTP 400 instead of being read.
+     :doc:`../../web_editor_backend` states the contract. To bring a stored v3
+     model to v4, open it in the editor once and export it again.
+   * **Deploy order.** The modeling agent reads both formats, so it can run
+     ahead of the other two. An editor that sends v4 to an old backend, or an
+     old editor that sends v3 to the new backend, does not work; an old tab
+     keeps sending v3 until it is reloaded.
+   * **Migration in the browser.** The first time the new editor opens a
+     project saved in the old format, it converts every diagram to v4. Before
+     that it copies the stored project into this browser's local storage only,
+     under ``besser_project_<id>_v3backup``. That copy is skipped when the
+     storage is nearly full, removed when the editor needs the space, and has
+     no restore button (restoring is a console snippet on the editor's
+     local-projects page). If a migrated project looks wrong, re-import the
+     original file. A diagram that cannot be migrated opens read-only and is
+     kept untouched in a project export; nothing is overwritten.
+   * **Imports, templates and files** in the old format are migrated the same
+     way when loaded, with no backup: the file you imported is the original.
+   * **GitHub sign-in.** It moves to local storage and is shared by every tab
+     until the backend's 24-hour session ends. The old per-tab sign-in is not
+     carried over.
+   * **Regenerated backends.** OCL invariants that navigate associations are
+     checked before each commit: a write that breaks one is answered with HTTP
+     422, also an edit of an old row that already breaks it. A
+     ``C.allInstances()->isUnique(attr)`` rule becomes a unique column, and
+     several external ids on one class become one composite unique key: a
+     duplicate is answered with HTTP 409.
+   * **Python API.** The metamodel gains BPMN, reply actions and richer GUI
+     inputs.
+
+More in this release
+--------------------
+
+.. admonition:: Spec-Driven Agent
+   :collapsible:
+
+   * **An edit run changes the model itself** (#886, #902): its model sync adds
+     enumerations, classes, attributes, associations and optionality changes,
+     regenerates, and tells the agent which code is already written (on live
+     CRM edit chains, 43% cheaper and without the merge conflicts hand-edits
+     caused). Runs end with a typed outcome, a check that did not run is
+     reported as such, an edit that breaks an earlier acceptance check is
+     blocked, and the requirements judge must cite the code it relies on.
+   * A tool call the model writes as reply text (MiniMax markup) is sent back
+     to it as a tool call instead of being shown on the run card (#901).
+   * **Finish now.** The running run card stops the run without a repair turn
+     and keeps what it has; a stopped run that wrote files keeps its result as
+     the base of the next edit.
+   * **Checklist and steps.** The run card says what the agent does and
+     streams its checklist. A blocked item counts as unfinished work, items
+     closed with no check are listed as not confirmed, and the run records the
+     tokens and cost of each phase.
+   * **Model offer.** An edit run that synced attributes or enum literals into
+     the model, or found the code drifting from it, offers the changed model on
+     its run card. *Not now* folds the offer and is remembered.
+   * **Resume** an interrupted run from its run card; open a repository from
+     the first-run landing.
+   * **Change target.** Once a project has a generated app, the assistant's
+     **Changes go to** chip sends the next change to the model or to the app,
+     and a question about the app is answered instead of starting a run.
+   * **Stricter checks.** A requirement is confirmed by an API call only
+     through a step that checked its result; a method button's parameters are
+     checked against its handler; workflows replayed by an edit count as
+     evidence; credentials are redacted from a run's kept model; the app's
+     ``.gitignore`` applies when a run is pushed.
+
+.. admonition:: Generators and generated apps
+   :collapsible:
+
+   * A ``TestCaseGenerator`` (*Python Test Cases* in the Generate menu), Django
+     OCL validation through ``clean()`` and a Supabase generator.
+   * New GUI input, alert and form components in the React generator; tables
+     show each value by its attribute's type.
+   * Agent reply actions and an optional per-agent YAML configuration
+     (``config_yaml`` of the BAF generator, ``configYaml`` from the editor).
+   * OCL enumeration literals (``Enumeration::LITERAL``) parse.
+   * **Spring Boot projects come with real tests**: a JUnit 5 + MockMvc CRUD
+     round trip per entity controller (#898). The *Python Test Cases*
+     generator stays Python-only.
+   * **Spring Boot method bodies** (#897): a method implemented by a state
+     machine gets a state enum, a saved state and a transition switch; a
+     Python or BAL body is no longer pasted into Java (the method throws
+     ``UnsupportedOperationException`` with a TODO); a Java body is kept.
+     What could not be translated is listed in ``GENERATION_WARNINGS.md``.
+
+.. admonition:: Modeling assistant and agents
+   :collapsible:
+
+   * Asking the assistant to make an attribute the identifier or primary key
+     now changes the model, and an edit with nothing to change says so instead
+     of confirming (modeling-agent #121).
+   * The assistant flags an identifier only where the user states one,
+     respells enumeration literals only in an empty project, fits a grid nested
+     in a card and reads a one-way association as directed.
+   * Agents get reasoning primitives and several named LLMs; the initial state
+     is a property; profile boxes link across hidden containers; the
+     personalization editor is translated into Luxembourgish, German, French,
+     Spanish and Catalan.
+   * An agent is adapted to a user profile's content only when the profile
+     asks for it (*Adapt content to this user profile*). Content adaptation no
+     longer changes the language, tone or style of a reply, and agent
+     components added after personalizing reach every variant.
+
+.. admonition:: Editor, GitHub and running BESSER
+   :collapsible:
+
+   * **The whole editor in one container**: ``docker run -p 8080:80 -v
+     besser-data:/data ghcr.io/besser-pearl/besser`` runs the editor, its
+     backend and the modeling assistant behind one port
+     (:doc:`../../web_editor_all_in_one`).
+   * A ``?buml=`` link to a file in a **private GitHub repository** asks for
+     the GitHub sign-in and then opens the model.
+   * The repository summary flags a repository pushed in the old format with
+     ``legacy_format: true``; opening it in the editor upgrades it.
+   * Importing B-UML or a project ``.py`` into a diagram that exists keeps its
+     layout; a new diagram is laid out without overlap.
+   * The crash screen offers a backup download of every stored project, asks
+     before a reset deletes them and can open without the last project.
+   * **Quality check results point at the model** (#896): each finding names
+     the elements it is about (``findings`` in the validation response, beside
+     the old string lists); the editor lists them in a panel, and a click
+     selects and centres the element. Class, object and state machine
+     diagrams carry element ids; other diagram types list findings without
+     them.
+   * An old editor tab can no longer save over a migrated diagram: the new tab
+     keeps its copy and asks to reload the other tab. *Free up space* lists
+     projects without writing backups, and counts a project's backup in its
+     size.
+
+.. admonition:: Fixes
+   :collapsible:
+
+   * **Converters answer a bad model with 400**, not 500 or an empty answer:
+     malformed diagrams, inheritance cycles, non-list rows, unknown BPMN edge
+     types, v3 diagrams and agent configurations. An agent diagram without
+     states is reported; when a GUI needs an agent and none has states, Docker
+     Compose, web app generation and deploy answer a clear 400.
+   * **Round trips.** Class descriptions, method contracts, association
+     orientation, class layout, object diagrams, diagram titles and ids,
+     project names with spaces, a class named ``Project``, A2A wiring, guarded
+     transitions, the default LLM and neural network metrics and sub-networks
+     survive a B-UML or project ``.py`` export and import.
+   * **Generators.** Django ``clean()`` keeps methods on their own lines; a
+     neural network with a sub-network generates in sequence; the agent
+     simulator gates custom code under every action-row key; a class is keyed
+     by its own external ids, never a subset.
+   * **Spec-Driven runs** find a GUI's class diagram by v4 element ids, close a
+     blocked checklist item only when its files are written, keep the
+     requirement ledger of a cancelled edit, install an edit run's requirements
+     inside the sandbox only, accept API test expectations sent as JSON text,
+     do not plan again what the previous run delivered, report checklist items
+     the agent added apart from the planned ones, and say when a command was
+     killed by a signal.
+   * **Web App generation no longer fails with a bare HTTP 500** on a GUI
+     button whose "confirmation required" or "instance method" box is ticked,
+     or in the BAL checker (#900).
+   * **Security.** Model icons render as images, never as markup.
+   * **Editor.** Undo after a load, fit on load, Escape and paste on the
+     canvas, connecting from selected borders, and an export of a diagram that
+     could not be migrated.
+
+.. admonition:: Known limitations
+   :collapsible:
+
+   * **Object-instance methods are dropped on migration.** UML does not allow
+     ``ObjectMethod`` rows on an instance; define such behaviour on the class.
+   * **Agent transitions drawn from an intent box are dropped on migration.**
+     The generator never read them, and v4 intents live on the Components page;
+     the migrated agent generates the same code.
+   * **Test links** are tied to the project in one browser, not to a user, and
+     a redeploy that changes the app's backend starts its data afresh.
+   * **The browser backup is best effort**, see `Before you upgrade`_.
+
+Cross-repository changes
+------------------------
+
+* **Web Modeling Editor** 9.0.0: the React Flow canvas, the v4 project format,
+  the browser migration, test links and the preview panel
+  (`BESSER-Web-Modeling-Editor <https://github.com/BESSER-PEARL/besser-web-modeling-editor>`_).
+  The submodule pointer moves with this release.
+* **Modeling agent**: reads v4 models in the request context, fails a request
+  whose active model cannot be read instead of reading it as empty, and reads
+  ``context.changeTarget``
+  (`modeling-agent <https://github.com/BESSER-PEARL/modeling-agent>`_). Deploy
+  it before the backend and the editor.

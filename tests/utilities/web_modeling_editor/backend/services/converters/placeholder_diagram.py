@@ -1,49 +1,46 @@
-"""The editor JSON of a class diagram whose elements named "..." are hidden."""
+"""The editor JSON (v4) of a class diagram whose elements named "..." are hidden."""
 
 from besser.BUML.metamodel.structural import PLACEHOLDER_NAME
 
 
-def _bounds(x, y):
-    return {"x": x, "y": y, "width": 160, "height": 100}
+def class_node(node_id, name, x=0, attributes=(), stereotype=None):
+    """A ``class`` node; ``attributes`` are ``(row id, name)`` pairs."""
+    rows = [{"id": row_id, "name": row_name, "attributeType": "str", "visibility": "public"}
+            for row_id, row_name in attributes]
+    return {"id": node_id, "type": "class", "position": {"x": x, "y": 0}, "width": 160, "height": 100,
+            "data": {"name": name, "stereotype": stereotype, "attributes": rows, "methods": []}}
+
+
+def edge(edge_id, edge_type, source, target, **data):
+    return {"id": edge_id, "type": edge_type, "source": source, "target": target,
+            "data": {"points": [{"x": 0, "y": 0}, {"x": 10, "y": 10}], **data}}
+
+
+def association(edge_id, source, target, source_role, target_role):
+    return edge(edge_id, "ClassBidirectional", source, target, name="", sourceMultiplicity="1",
+                sourceRole=source_role, targetMultiplicity="0..*", targetRole=target_role)
+
+
+def class_diagram(nodes, edges=()) -> dict:
+    return {"title": "Zoo", "model": {"version": "4.0.0", "type": "ClassDiagram",
+                                      "nodes": list(nodes), "edges": list(edges)}}
 
 
 def placeholder_diagram() -> dict:
     """Animal <- Dog <- "..." and Animal <- "...", Animal -- "...", Kind {RED, GREEN, "..."}."""
-    def cls(name, x, attributes=()):
-        return {"type": "Class", "name": name, "attributes": list(attributes), "methods": [], "bounds": _bounds(x, 0)}
-
-    def inheritance(rel_id, specific, general):
-        return {"id": rel_id, "type": "ClassInheritance",
-                "source": {"element": specific, "bounds": _bounds(0, 0)},
-                "target": {"element": general, "bounds": _bounds(0, 0)},
-                "path": [{"x": 0, "y": 0}, {"x": 10, "y": 10}]}
-
-    return {
-        "title": "Zoo",
-        "model": {
-            "type": "ClassDiagram",
-            "elements": {
-                "animal": cls("Animal", 0, ["animal-name"]),
-                "animal-name": {"type": "ClassAttribute", "name": "name", "attributeType": "str",
-                                "visibility": "public", "owner": "animal"},
-                "dog": cls("Dog", 200),
-                "hidden-1": cls(PLACEHOLDER_NAME, 400),
-                "hidden-2": cls(PLACEHOLDER_NAME, 600),
-                "kind": {"type": "Enumeration", "name": "Kind", "attributes": ["red", "green", "hidden-lit"],
-                         "methods": [], "bounds": _bounds(800, 0)},
-                "red": {"type": "EnumerationLiteral", "name": "RED"},
-                "green": {"type": "EnumerationLiteral", "name": "GREEN"},
-                "hidden-lit": {"type": "EnumerationLiteral", "name": PLACEHOLDER_NAME},
-            },
-            "relationships": {
-                "dog-animal": inheritance("dog-animal", "dog", "animal"),
-                "hidden-1-dog": inheritance("hidden-1-dog", "hidden-1", "dog"),
-                "hidden-2-animal": inheritance("hidden-2-animal", "hidden-2", "animal"),
-                "animal-hidden-1": {
-                    "id": "animal-hidden-1", "type": "ClassBidirectional",
-                    "source": {"element": "animal", "multiplicity": "1", "role": "owner"},
-                    "target": {"element": "hidden-1", "multiplicity": "0..*", "role": "hidden"},
-                },
-            },
-        },
-    }
+    return class_diagram(
+        [
+            class_node("animal", "Animal", 0, [("animal-name", "name")]),
+            class_node("dog", "Dog", 200),
+            class_node("hidden-1", PLACEHOLDER_NAME, 400),
+            class_node("hidden-2", PLACEHOLDER_NAME, 600),
+            class_node("kind", "Kind", 800, [("red", "RED"), ("green", "GREEN"), ("hidden-lit", PLACEHOLDER_NAME)],
+                       stereotype="Enumeration"),
+        ],
+        [
+            edge("dog-animal", "ClassInheritance", "dog", "animal"),
+            edge("hidden-1-dog", "ClassInheritance", "hidden-1", "dog"),
+            edge("hidden-2-animal", "ClassInheritance", "hidden-2", "animal"),
+            association("animal-hidden-1", "animal", "hidden-1", "owner", "hidden"),
+        ],
+    )

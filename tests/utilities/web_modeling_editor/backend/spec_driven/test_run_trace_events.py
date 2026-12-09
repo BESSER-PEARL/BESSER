@@ -229,6 +229,30 @@ def test_planning_and_work_steps_are_step_events_on_their_own_rows(monkeypatch):
     assert [p for _, p in rows].count("customize") == 1
 
 
+def test_an_early_llm_step_and_model_switch_reach_the_card_in_the_select_row(monkeypatch):
+    """Routing / model sync run before any phase of their own: their step and an
+    outage fallback during them must arrive then, on the select row."""
+    class _Early(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._on_progress = kwargs["on_progress"]
+
+        def run(self, instructions: str) -> str:
+            self._on_progress(0, "__llm_step__", "Routing the request")
+            self._on_progress(0, "__model_switch__", "fallback-model")
+            self._on_progress(0, "__llm_step__", "Syncing the model")
+            return self._finish("run")
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Early)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    events = [_parse(frame) for frame in asyncio.run(_collect_frames(runner))]
+    steps = [(e["phase"], e["message"]) for e in events if e.get("event") == "step"]
+    assert steps == [("select", "Routing the request"), ("select", "Syncing the model")]
+    updates = [e for e in events if e.get("event") == "model_update"]
+    assert [e["model"] for e in updates] == ["fallback-model"]
+
+
 def test_the_checklist_is_a_checklist_event(monkeypatch):
     class _Listing(_StubOrchestrator):
         def __init__(self, **kwargs):

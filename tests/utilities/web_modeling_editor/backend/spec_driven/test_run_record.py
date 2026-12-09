@@ -136,7 +136,8 @@ def test_a_modify_run_records_the_edited_base(tmp_path, orchestrator):
     run = _run(SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
                                      runtime=current_runtime(), base_run_id=base_id, mode="modify"))
 
-    assert (run["mode"], run["mode_reason"], run["base_run_id"]) == ("modify", "edit of a previous result", base_id)
+    assert (run["mode"], run["mode_reason"], run["base_run_id"]) == ("modify", "edit of a previous result",
+                                                                     run_record.public_run_id(base_id))
 
 
 def test_an_expired_base_records_the_rebuild_and_the_warning(orchestrator):
@@ -146,7 +147,7 @@ def test_an_expired_base_records_the_rebuild_and_the_warning(orchestrator):
 
     assert run["mode"] == "generate"
     assert run["mode_reason"] == "previous result expired, rebuilt from scratch"
-    assert run["base_run_id"] == missing
+    assert run["base_run_id"] == run_record.public_run_id(missing)
     assert any("expired" in warning for warning in run["warnings"])
 
 
@@ -357,6 +358,9 @@ def test_a_modify_run_that_fails_records_its_own_facts_and_no_error_text(tmp_pat
     # The error's own words, not a bare "404": a random run id or hash can contain those digits.
     for leaked in (_HOST, "org-Zx9Q81", "/srv/runs", "Error code: 404", "model not found"):
         assert leaked not in text, leaked
+    # The status code on its own, not the digits inside a hex run id or hash (a random
+    # run id holds "404" about once in 140 runs) nor inside a number such as 0.404.
+    assert not re.search(r"(?<![0-9a-f.])404(?![0-9a-f])", text), text
     assert run["stop_message"] == "The model provider failed, so the output may be incomplete."
 
 
@@ -424,7 +428,7 @@ def test_the_section_names_its_run_and_when_it_ran(orchestrator):
     run = _run(runner)
 
     started, ended = (datetime.fromisoformat(run[key]) for key in ("started_at", "ended_at"))
-    assert run["run_id"] == runner.run_id and run["seed_source"] is None
+    assert run["run_id"] == runner.public_run_id and run["seed_source"] is None
     assert started.utcoffset() == ended.utcoffset() == timedelta(0) and started <= ended
     assert run["request_sha256"] == "sha256:" + hashlib.sha256(REQUEST.encode("utf-8")).hexdigest()
 
@@ -436,7 +440,7 @@ def test_each_run_keeps_its_cost_tokens_and_models_in_its_own_trace_record(orche
     frames = asyncio.run(seed._collect_frames(runner))
     recipe = _parse(frames[-1])["recipe"]
 
-    ledger = _trace(runner.temp_dir, runner.run_id)
+    ledger = _trace(runner.temp_dir, runner.public_run_id)
     assert ledger["run"] == recipe["run"] and ledger["usage"] == recipe["usage"]
     assert ledger["run"]["estimated_cost_usd"] == 0.01 and ledger["run"]["models"] == ["anthropic/claude-sonnet-4-5"]
 
@@ -456,11 +460,11 @@ def test_a_modify_run_records_its_seed_and_leaves_the_base_runs_record_as_it_was
                                    runtime=current_runtime(), base_run_id=base_id, mode="modify")
     run = _run(runner)
 
-    assert run["seed_source"] == {"kind": "workspace", "run_id": base_id, "commit_sha": None}
+    assert run["seed_source"] == {"kind": "workspace", "run_id": run_record.public_run_id(base_id), "commit_sha": None}
     trace_dir = os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME)
     assert json.load(open(os.path.join(trace_dir, f"{base_id}.json"), encoding="utf-8")) == base_record
     index = json.load(open(os.path.join(trace_dir, agent_trace.TRACE_INDEX_FILENAME), encoding="utf-8"))
-    assert [entry["run_id"] for entry in index] == [base_id, runner.run_id]
+    assert [entry["run_id"] for entry in index] == [base_id, runner.public_run_id]
 
 
 def test_a_run_seeded_from_a_github_import_names_the_commit(tmp_path, orchestrator):
@@ -474,7 +478,7 @@ def test_a_run_seeded_from_a_github_import_names_the_commit(tmp_path, orchestrat
     run = _run(SmartGenerationRunner(_build_request(mode="modify", base_run_id=base_id),
                                      runtime=current_runtime(), base_run_id=base_id, mode="modify"))
 
-    assert run["seed_source"] == {"kind": "github", "run_id": base_id, "commit_sha": sha}
+    assert run["seed_source"] == {"kind": "github", "run_id": run_record.public_run_id(base_id), "commit_sha": sha}
 
 
 def test_a_failed_run_says_its_recipe_was_written_by_the_base_run(tmp_path, monkeypatch, orchestrator):
@@ -491,7 +495,7 @@ def test_a_failed_run_says_its_recipe_was_written_by_the_base_run(tmp_path, monk
                                    base_run_id=base_id, mode="modify")
     recipe = _parse(asyncio.run(seed._collect_frames(runner))[-1])["recipe"]
 
-    assert recipe["record_run_id"] == base_id and recipe["run"]["run_id"] == runner.run_id
+    assert recipe["record_run_id"] == base_id and recipe["run"]["run_id"] == runner.public_run_id
 
 
 # ---- Authorship: status, anchor, churn and named authors ----
@@ -540,7 +544,7 @@ def test_the_delivered_state_names_its_run_and_file_hashes(orchestrator):
     _run(runner)
     with open(os.path.join(runner.temp_dir, agent_trace.ATTRIBUTION_FILENAME), encoding="utf-8") as fh:
         state = json.load(fh)
-    assert state["run_id"] == runner.run_id and state["base_commit_sha"] is None
+    assert state["run_id"] == runner.public_run_id and state["base_commit_sha"] is None
     with open(os.path.join(runner.temp_dir, "NEW.md"), "rb") as fh:
         assert state["files_sha256"]["NEW.md"] == hashlib.sha256(fh.read()).hexdigest()
 
@@ -550,7 +554,7 @@ def test_each_run_records_its_churn_and_bytes_by_author(tmp_path, orchestrator):
     base_dir = _make_base_dir(tmp_path)
     agent_trace.record_generated_files(base_dir, ["app/main.py"], "backend")
     runner, _ = _modify_from(tmp_path, base_dir)
-    meta = _trace(runner.temp_dir, runner.run_id)
+    meta = _trace(runner.temp_dir, runner.public_run_id)
     assert meta["churn"]["files_added"] == 1 and meta["churn"]["added"]["ai"] == 1
     assert meta["churn"]["removed_from"]["generator"] == 0 and meta["churn"]["files_deleted"] == 0
     assert meta["bytes"]["generator"] == len("print('base app')\n") and meta["files"]["generator"] == 1
@@ -742,7 +746,7 @@ def test_a_modify_run_carries_the_open_items_of_its_seed(tmp_path, orchestrator)
     with open(os.path.join(runner.temp_dir, ".besser_recipe.json"), encoding="utf-8") as fh:
         [carried] = json.load(fh)["open_items"]
     assert carried["id"] == "oi-0123456789ab"
-    assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.run_id)
+    assert (carried["state"], carried["closed_in_run"]) == ("closed", runner.public_run_id)
 
 
 def test_a_cancelled_edit_leaves_the_requirements_and_open_items_of_its_seed_as_they_were(tmp_path, orchestrator):
@@ -814,7 +818,7 @@ def test_a_cancel_keeps_the_seed_ledger_only_when_it_cut_the_edit_short(tmp_path
         # Every check ran to the end: this edit's ledger stands.
         assert runner_module.CARRIED_REQUIREMENTS not in written
         seed_item = next(i for i in written["open_items"] if i["id"] == "oi-0123456789ab")
-        assert (seed_item["state"], seed_item["closed_in_run"]) == ("closed", runner.run_id)
+        assert (seed_item["state"], seed_item["closed_in_run"]) == ("closed", runner.public_run_id)
 
 
 def test_an_unverified_run_that_changed_nothing_still_says_it_was_not_verified(tmp_path, orchestrator):
@@ -875,7 +879,7 @@ def test_the_trace_records_copy_of_the_run_is_redacted_like_the_recipe(orchestra
     run = _run(runner)
 
     assert key not in json.dumps(run)
-    with open(os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME, f"{runner.run_id}.json"),
+    with open(os.path.join(runner.temp_dir, agent_trace.TRACE_DIRNAME, f"{runner.public_run_id}.json"),
               encoding="utf-8") as fh:
         record = fh.read()
     assert "Library" in record and key not in record
@@ -1035,11 +1039,11 @@ def test_the_runs_finish_now_request_reaches_its_orchestrator(monkeypatch):
     class _Asked(_Orchestrator):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
-            self.should_finish, self.run_id = kwargs["should_finish"], kwargs["run_id"]
+            self.should_finish = kwargs["should_finish"]
 
         def run(self, instructions):
             seen.append(self.should_finish())
-            current_runtime().active_runs.finish_event(self.run_id).set()
+            current_runtime().active_runs.finish_event(runner.run_id).set()
             seen.append(self.should_finish())
             return super().run(instructions)
 

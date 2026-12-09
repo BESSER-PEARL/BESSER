@@ -11,6 +11,7 @@ never change the request for another, and gpt-5.6 measures 12/12 on the current
 no-sampling configuration.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -194,7 +195,10 @@ class TestSamplingReachesTheRequest:
         # affects non-streaming calls.
         provider = NebiusProvider(api_key="k", model=NEBIUS_QWEN)
         provider._client = MagicMock()
-        provider._client.chat.completions.create.return_value = iter(())
+        # A complete stream ends on a finish_reason; one without is retried as cut.
+        provider._client.chat.completions.create.return_value = iter([SimpleNamespace(
+            usage=None, model=NEBIUS_QWEN,
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])])
         list(provider.chat_stream(system="s",
                                   messages=[{"role": "user", "content": "u"}],
                                   tools=[]))

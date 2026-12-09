@@ -1,11 +1,12 @@
 """
 Tool definitions for the LLM-augmented generator.
 
-Four categories:
+Five categories:
 1. **Generator tools** — BESSER's built-in code generators
 2. **File tools** — read, write, modify, search files in the workspace
-3. **Execution tools** — run commands, install deps, test code
-4. **Validation tools** — check the application, test its API, keep the checklist
+3. **Model tools** — look up the run's domain model
+4. **Execution tools** — run commands, install deps, test code
+5. **Validation tools** — check the application, test its API, keep the checklist
 """
 
 import json
@@ -50,10 +51,23 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_files",
         "description": (
-            "List the workspace's files as '<path> <size in bytes>' lines; dependencies, "
-            "virtualenvs and build output are skipped, and past 300 files the rest are counted."
+            "List workspace files as '<path> <size in bytes>' lines (optionally scoped by "
+            "subdirectory path and/or glob pattern); dependencies, virtualenvs and build "
+            "output are skipped, and past 300 files the rest are counted."
         ),
-        "input_schema": {"type": "object", "properties": {}},
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Optional relative subdirectory within the workspace.",
+                },
+                "glob": {
+                    "type": "string",
+                    "description": "Optional fnmatch pattern (e.g. '*.tsx' or 'routers/*.py').",
+                },
+            },
+        },
     },
     {
         "name": "read_file",
@@ -104,17 +118,16 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "modify_file",
         "description": (
-            "Replace old_text with new_text in an existing file. old_text must match exactly "
-            "one place (indentation included) unless replace_all; keep it short, the lines "
-            "that change plus enough neighbours to be unique, one call per change site, all "
-            "in the same turn. Calls on one file apply in the order given, each to the file "
-            "the previous left; calls on different files run in parallel. A miss changes "
-            "nothing and returns the nearest lines (did_you_mean) or the span it located "
-            "(located_range, with a read_id for replace_file_lines). already_applied: this "
-            "exact edit landed before and the file is unchanged since; possible_replay: a "
-            "duplicate-looking insertion, refused. An edit that would leave a parseable file "
-            "unparseable or unimportable is refused; new code spanning 90% or more of a file "
-            "is held to write_file's rewrite rule."
+            "Replace old_text with new_text in an existing file, or apply an ordered list "
+            "of {old_text, new_text} edits atomically in one call. Each old_text must match "
+            "exactly one place (indentation included) unless replace_all; keep it short, the "
+            "lines that change plus enough neighbours to be unique — batch changes to one "
+            "file in edits or send one call per change site in the same turn. Calls on "
+            "different files run in parallel. A miss changes nothing and returns the nearest "
+            "lines (did_you_mean) or the span it located (located_range, with a read_id for "
+            "replace_file_lines). already_applied / possible_replay: duplicate edit refused. "
+            "An edit that would leave a parseable file unparseable or unimportable is refused; "
+            "new code spanning 90% or more of a file is held to write_file's rewrite rule."
         ),
         "input_schema": {
             "type": "object",
@@ -122,6 +135,18 @@ FILE_TOOLS: list[dict[str, Any]] = [
                 "path": {"type": "string"},
                 "old_text": {"type": "string"},
                 "new_text": {"type": "string"},
+                "edits": {
+                    "type": "array",
+                    "description": "Ordered list of {old_text, new_text} hunks applied atomically.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_text": {"type": "string"},
+                            "new_text": {"type": "string"},
+                        },
+                        "required": ["old_text", "new_text"],
+                    },
+                },
                 "replace_all": {
                     "type": "boolean",
                     "default": False,
@@ -131,7 +156,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
                     ),
                 },
             },
-            "required": ["path", "old_text", "new_text"],
+            "required": ["path"],
         },
     },
     {
@@ -162,11 +187,13 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "search_in_files",
         "description": (
-            "Search workspace files for a case-insensitive regex (an invalid regex is "
-            "searched as literal text). Returns up to 50 matches as {file, line, text}, "
-            "each line clipped to 200 chars, with truncated=true when the cap is hit. "
-            "node_modules, .git, venv/.venv, __pycache__, dist, build and lock files are skipped. "
-            "Use it to locate code before read_file; it does not return file contents."
+            "Search workspace files (or a scoped path) for a case-insensitive regex (an invalid "
+            "regex is searched as literal text). In 'content' mode (default), returns up to 50 "
+            "matches as {file, line, text} (with before/after when context_lines > 0), each "
+            "line clipped to 200 chars, with truncated=true when the cap is hit. Use "
+            "output_mode='files_with_matches' for matching paths or 'count' for per-file "
+            "counts. node_modules, .git, venv/.venv, __pycache__, dist, build and lock files "
+            "are skipped."
         ),
         "input_schema": {
             "type": "object",
@@ -176,6 +203,23 @@ FILE_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional filename glob, matched against the file NAME only (e.g. '*.py', '*.tsx'); a pattern containing '/' is refused.",
                     "default": "*",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Optional relative subdirectory or single file within the workspace.",
+                },
+                "context_lines": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5,
+                    "default": 0,
+                    "description": "Lines of context (0..5) before and after each match in content mode.",
+                },
+                "output_mode": {
+                    "type": "string",
+                    "enum": ["content", "files_with_matches", "count"],
+                    "default": "content",
+                    "description": "Result mode: content (matching lines), files_with_matches (paths), or count (per-file counts).",
                 },
             },
             "required": ["pattern"],
@@ -194,6 +238,28 @@ FILE_TOOLS: list[dict[str, Any]] = [
                 "path": {"type": "string"},
             },
             "required": ["path"],
+        },
+    },
+]
+
+
+# ======================================================================
+# Model tools
+# ======================================================================
+
+MODEL_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "read_model",
+        "description": (
+            "Look up the domain model. No name: every class, enumeration and association. A "
+            "class name: its typed attributes, methods, parents, inherited members, association "
+            "ends (role, multiplicity, navigability, composition), generalizations and OCL "
+            "constraints. An enumeration: its literals. Unknown names get the closest ones."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "additionalProperties": False,
         },
     },
 ]
@@ -288,8 +354,8 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
             "put unrelated checks under their own scenario_id. Never "
             "weaken the specification to make broken code pass. Derive expected values from the "
             "original specification, not the current implementation. action='list' lists retained "
-            "scenarios; action='get' with scenario_id reads its exact requests, expectations and "
-            "last report without executing it. action='run' (default) with just scenario_id replays "
+            "scenarios (in an edit run, the previous version's too); action='get' with scenario_id reads "
+            "its exact requests, expectations and last report without executing it. action='run' (default) with just scenario_id replays "
             "the saved definition. Inspect failed tests before changing either code or expectations. "
             "action='retire' with scenario_id and correction_reason drops a scenario another one replaced; "
             "it no longer runs and is reported as retired. "
@@ -374,6 +440,7 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
     return (
         GENERATOR_TOOLS
         + FILE_TOOLS
+        + MODEL_TOOLS
         + EXECUTION_TOOLS
         + VALIDATION_TOOLS
     )
@@ -386,6 +453,7 @@ def get_all_tools_including_generators() -> list[dict[str, Any]]:
 _TOOL_MODEL_REQUIREMENTS: dict[str, frozenset[str]] = {
     # Generators: from their registry entry
     **{tool.name: tool.requires for tool in agent_tools()},
+    "read_model": frozenset({"domain"}),
 }
 
 
@@ -468,7 +536,7 @@ def get_tools_for(
     is dropped from the tool list — the LLM then defaults to
     ``write_file`` / ``run_command`` and builds from the primary model
     (state machine, agent, GUI-only, etc.) in natural code. This
-    matches the ``_require_domain_model`` guards in ``ToolExecutor`` so
+    matches the model checks of ``ToolExecutor._run_generator`` so
     the LLM never sees a tool it would immediately get an error from.
 
     Parameters

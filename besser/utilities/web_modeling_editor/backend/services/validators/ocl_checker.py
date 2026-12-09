@@ -9,7 +9,7 @@ from bocl.OCLWrapper import OCLWrapper
 from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
-from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property
+from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property, ValidationIssue
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
@@ -27,6 +27,28 @@ logger = logging.getLogger(__name__)
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
 
 OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
+
+# The ``DomainModel.validate`` warnings the Spec-Driven Agent promotes to blockers
+# (``LLMOrchestrator._MODEL_CONTRACT_WARNING_PREFIXES``), by the lower-cased start of
+# their message, with the code ``/validate-diagram`` reports each under.
+MODEL_CONTRACT_WARNING_CODES = {
+    "mandatory creation cycle": "mandatory_creation_cycle",
+    "class names differ only in case": "class_names_differ_in_case",
+    "attribute names differ only in case": "attribute_names_differ_in_case",
+}
+
+
+def contract_warnings(warnings: list[str]) -> list[dict]:
+    """The ``warnings`` the Spec-Driven Agent would block on, each as ``{code, message}``."""
+    found = []
+    for warning in warnings:
+        for prefix, code in MODEL_CONTRACT_WARNING_CODES.items():
+            if warning.lower().startswith(prefix):
+                found.append({"code": code, "message": warning})
+                break
+    return found
+
+
 _NOT_EVALUATED = "not evaluated against the object diagram"
 _EVALUATION_DISABLED = "evaluation is disabled on this server"
 
@@ -295,6 +317,11 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
 
         for label, kind, constraint in constraints:
             expression = constraint.expression
+
+            def about(message: str, constraint=constraint) -> ValidationIssue:
+                """The message, pointing at the constraint and then its context class."""
+                return ValidationIssue(message, constraint, getattr(constraint, "context", None))
+
             description = getattr(constraint, "description", None)
             # Suffix appended to every message so non-technical users see the
             # plain-language reason alongside the raw OCL expression.
@@ -318,13 +345,13 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # feed it directly to the BOCL parser.
                     try:
                         _parse_only(expression)
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}'{not_evaluated_note}{explanation_suffix}"
-                        )
+                        ))
                     except BOCLSyntaxError as syntax_err:
-                        invalid_constraints.append(
+                        invalid_constraints.append(about(
                             f"❌ {label} '{expression}' - {syntax_err}{explanation_suffix}"
-                        )
+                        ))
                 else:
                     # Evaluate the invariant against the object model. Skip
                     # if there are no instances of the context class to
@@ -387,26 +414,26 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                                 f"the evaluator returned a non-Boolean value ({result!r})"
                             )
                     if limitation is not None:
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}' - Syntax valid; {_NOT_EVALUATED}: "
                             f"{limitation}{explanation_suffix}"
-                        )
-                        warnings.append(f"OCL {label} {_NOT_EVALUATED}: {limitation}")
+                        ))
+                        warnings.append(about(f"OCL {label} {_NOT_EVALUATED}: {limitation}"))
                     elif result is True:
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}' - Evaluates to: True{explanation_suffix}"
-                        )
+                        ))
                     else:
                         # Prefer the natural-language description as the primary
                         # violation reason when one is provided.
                         violation_reason = description if description else "Evaluates to False"
-                        invalid_constraints.append(
+                        invalid_constraints.append(about(
                             f"❌ {label} '{expression}' - Constraint violation: {violation_reason}"
-                        )
+                        ))
             except Exception as e:
-                invalid_constraints.append(
+                invalid_constraints.append(about(
                     f"❌ {label} '{expression}' - Error: {str(e)}{explanation_suffix} \n"
-                )
+                ))
 
         return {
             "success": len(invalid_constraints) == 0,

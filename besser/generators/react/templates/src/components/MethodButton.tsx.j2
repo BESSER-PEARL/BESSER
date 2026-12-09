@@ -21,6 +21,8 @@ export interface MethodButtonProps {
   endpoint?: string;
   isInstanceMethod?: boolean;
   instanceSourceTableId?: string;
+  // Asked before the method runs (the button's "Confirmation required")
+  confirmMessage?: string;
   
   // Legacy props (kept for backwards compatibility)
   entityType?: string;
@@ -78,6 +80,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   endpoint: endpointProp,
   isInstanceMethod = false,
   instanceSourceTableId,
+  confirmMessage,
   entityType,
   entityId,
   methodName,
@@ -214,6 +217,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   }, [showModal, parameters, backendUrl]);
 
   const handleExecute = async () => {
+    if (confirmMessage && !window.confirm(confirmMessage)) return;
     setLoading(true);
     setError(null);
     setResult(null);

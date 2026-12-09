@@ -5,7 +5,9 @@ Every run's output directory accumulates four files as it goes:
 at a clean finish, by the orchestrator), ``.besser_tool_inputs.jsonl`` (the
 untruncated inputs of write-tool calls only), and ``.besser_checkpoint.json``
 (checkpoint.py; present only while a run is resumable). This module reads
-them back and reports: which phases ran and how they ended, tool-call counts
+them back and reports: how the run ended (the recipe's ``run`` section:
+outcome, what stopped it, what was not verified and which checks are off),
+which phases ran and how they ended, tool-call counts
 and success rates per tool (edit tools called out), why edits were refused
 grouped by reason, whether Phase 3 rolled back a repair and what that
 discarded, validation issues by severity and message prefix, and cost/turns.
@@ -262,6 +264,24 @@ def _validation_summary(recipe: Any, checkpoint: Any) -> dict:
             "severity_totals": severity_totals, "by_severity": dict(by_severity)}
 
 
+def _outcome_summary(recipe: Any) -> dict:
+    """How the run ended, from the recipe's ``run`` section (the run record): its outcome, what
+    stopped it, the stop message, the findings not confirmed, the ledger items set aside as
+    instructions to the builder, and each class of checks that left no
+    evidence, split as the done event's ``checksOff`` is (``configured_off``: a check the server has
+    switched off, or a runtime no check can start)."""
+    run = recipe.get("run") if isinstance(recipe, dict) else None
+    if not isinstance(run, dict):
+        return {"available": False}
+    gaps = [gap for gap in run.get("not_verified") or () if isinstance(gap, dict)]
+    counts = run.get("counts") if isinstance(run.get("counts"), dict) else {}
+    return {"available": True, "outcome": run.get("outcome"), "stopped_by": run.get("stopped_by"),
+            "stop_message": run.get("stop_message"), "not_confirmed": counts.get("not_confirmed"),
+            "instructions": counts.get("instructions"),
+            "not_verified": [gap for gap in gaps if not gap.get("configured_off")],
+            "checks_off": [gap for gap in gaps if gap.get("configured_off")]}
+
+
 def _cost_and_turns(events: list[dict], recipe: Any, checkpoint: Any) -> dict:
     """The true turn count is the max of every source that reports one, not
     ``max(turn_start)`` alone - see the module docstring for why that
@@ -332,6 +352,7 @@ def build_report(run_dir: str) -> dict:
             "checkpoint": {"available": checkpoint is not None, "error": artifacts["checkpoint_error"]},
         },
         "run_ids": run_ids,
+        "outcome": _outcome_summary(recipe),
         "phases": _phase_summary(events),
         "tool_calls": _tool_call_summary(events),
         "edit_refusals": _edit_refusal_summary(events),
@@ -367,6 +388,25 @@ def format_report(report: dict) -> str:
     if len(report["run_ids"]) > 1:
         lines.append(f"  trace spans {len(report['run_ids'])} run_id(s): "
                       f"{', '.join(report['run_ids'])} (this run was resumed)")
+
+    lines.append(_fmt_section("Outcome"))
+    out = report["outcome"]
+    if not out["available"]:
+        lines.append("  not available (the recipe has no run section)")
+    else:
+        lines.append(f"  outcome: {out['outcome'] or 'not recorded'}; "
+                     f"stopped by: {out['stopped_by'] or 'not recorded'}")
+        if out["stop_message"]:
+            lines.append(f"  {out['stop_message']}")
+        if out["not_confirmed"]:
+            lines.append(f"  findings not confirmed: {out['not_confirmed']}")
+        if out["instructions"]:
+            lines.append(f"  requirements set aside as instructions to the builder (not judged): "
+                         f"{out['instructions']}")
+        for gap in out["not_verified"]:
+            lines.append(f"  not verified: {gap.get('check')} ({gap.get('reason')})")
+        for gap in out["checks_off"]:
+            lines.append(f"  not checked (checks off): {gap.get('check')} ({gap.get('reason')})")
 
     lines.append(_fmt_section("Phases"))
     phases = report["phases"]

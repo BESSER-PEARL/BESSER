@@ -20,6 +20,9 @@ What we save
   no matching ``tool_use`` and the provider rejects it with a 400.
 * Running costs, turn counter, compaction counter, tool-call log,
   validation issues, selected generator, inventory.
+* Loop control (``loop_state``, ``repair_progress``): stall, nudge and
+  truncation counters and the blocker sets a repair reached, so a resume
+  continues the run's allowances instead of starting fresh ones.
 * A project fingerprint (hash of primary-model names + instruction
   prefix). The resume endpoint refuses to load a checkpoint if the
   fingerprint doesn't match — it's cheap protection against
@@ -54,7 +57,12 @@ logger = logging.getLogger(__name__)
 CHECKPOINT_FILENAME = ".besser_checkpoint.json"
 # Version 2 distinguishes a state-only repair checkpoint from a Phase 2
 # conversation. Older runners must reject it, not replay repairs as Phase 2.
-CHECKPOINT_SCHEMA_VERSION = 2
+# Version 3 adds ``loop_state``; a version 2 checkpoint loads without it.
+CHECKPOINT_SCHEMA_VERSION = 3
+# ``loop_state`` keys: counters, flags, and lists of what the model has already seen.
+_LOOP_COUNTERS = ("truncation_retries", "end_turn_task_nudges", "no_source_progress", "no_information_progress")
+_LOOP_FLAGS = ("inspection_nudged", "quiet_reminded")
+_LOOP_SEEN = ("inspected", "observed_results", "observed_plans", "quiet_read")
 # Shared by snapshot persistence and source scans that must exclude old output.
 _SNAPSHOT_DIR = ".besser_snapshot"
 
@@ -90,8 +98,12 @@ class Checkpoint:
     phase2_exited_cleanly: bool = False
     # Phase 2 was cut at its share of a budget (``_hand_off_phase2_share``).
     phase2_cut_at_share: bool = False
-    # Scheduling/progress only, never cached validation or API success.
+    # Scheduling/progress only, never cached validation or API success:
+    # ``attempts_run`` and ``seen_states`` (digests of the blocker sets reached).
     repair_progress: dict = field(default_factory=dict)
+    # Phase 2 loop control (``LLMOrchestrator._run_phase2``), so a resume continues the
+    # run's stall, nudge and truncation allowances instead of starting fresh ones.
+    loop_state: dict = field(default_factory=dict)
     # Whole-application generators the run refuses (#666); a resume keeps them.
     locked_generators: list[str] = field(default_factory=list)
     # What the run builds (planning/target.py), so a resume keeps its gates.
@@ -142,6 +154,7 @@ class Checkpoint:
             "phase2_exited_cleanly": self.phase2_exited_cleanly,
             "phase2_cut_at_share": self.phase2_cut_at_share,
             "repair_progress": self.repair_progress,
+            "loop_state": self.loop_state,
             "locked_generators": self.locked_generators,
             "target": self.target,
             "modify": self.modify,
@@ -359,6 +372,31 @@ def _phase2_stop_reason(data: dict, phase: str) -> str:
     return reason
 
 
+def _is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _is_list_of(value: Any, kind: type) -> bool:
+    return isinstance(value, list) and all(isinstance(item, kind) for item in value)
+
+
+def _check_loop_state(state: Any) -> None:
+    """Raise ``ValueError`` unless ``state`` has the shape ``Checkpoint.loop_state`` documents."""
+    if not isinstance(state, dict):
+        raise ValueError("Invalid loop state")
+    if (not all(_is_count(state.get(key, 0)) for key in _LOOP_COUNTERS)
+            or state.get("quiet_calls") is not None and not _is_count(state["quiet_calls"])
+            or not all(isinstance(state.get(key, False), bool) for key in _LOOP_FLAGS)
+            or not isinstance(state.get("progress_revision", ""), str)):
+        raise ValueError("Invalid loop state counter")
+    for key in _LOOP_SEEN:
+        seen = state.get(key, [])
+        # ``inspected`` holds (path, content digest) pairs; the others hold strings.
+        if not (_is_list_of(seen, list) and all(len(item) == 2 and _is_list_of(item, str) for item in seen)
+                if key == "inspected" else _is_list_of(seen, str)):
+            raise ValueError("Invalid loop state history")
+
+
 def load_checkpoint(output_dir: str) -> Checkpoint | None:
     """Read and parse a checkpoint file. Returns ``None`` if missing
     or unreadable or from an incompatible schema version.
@@ -373,7 +411,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
         logger.warning("Failed to read checkpoint at %s: %s", path, exc)
         return None
 
-    if data.get("schema_version") not in {1, CHECKPOINT_SCHEMA_VERSION}:
+    if data.get("schema_version") not in {1, 2, CHECKPOINT_SCHEMA_VERSION}:
         logger.warning(
             "Checkpoint at %s has schema version %s, expected %s — "
             "refusing to load to avoid silent corruption",
@@ -391,18 +429,16 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
         revision = data.get("source_revision", "")
         if not isinstance(progress, dict) or not isinstance(revision, str):
             raise ValueError("Invalid repair progress or source revision")
-        for key in ("attempts_run", "no_progress_streak"):
-            if type(progress.get(key, 0)) is not int or progress.get(key, 0) < 0:
-                raise ValueError("Invalid repair progress counter")
-        states = progress.get("seen_states", [])
-        if not isinstance(states, list) or any(
-            not isinstance(item, list) or len(item) != 3
-            or not isinstance(item[0], str) or not isinstance(item[1], str)
-            or not isinstance(item[2], list)
-            or any(not isinstance(message, str) for message in item[2])
-            for item in states
-        ):
+        if data["schema_version"] < 3 and progress:
+            # Older runs kept other keys here (``no_progress_streak``, ``seen_states`` of another
+            # shape) that nothing reads any more; their attempt count still counts.
+            progress = {"attempts_run": progress.get("attempts_run", 0)}
+        if not _is_count(progress.get("attempts_run", 0)):
+            raise ValueError("Invalid repair progress counter")
+        if not _is_list_of(progress.get("seen_states", []), str):
             raise ValueError("Invalid repair progress states")
+        loop_state = data.get("loop_state", {})
+        _check_loop_state(loop_state)
         modify = data.get("modify") if isinstance(data.get("modify"), dict) else None
         # Older checkpoints kept them in a modify run's state only.
         generator_files = data.get("generator_files", (modify or {}).get("generator_files"))
@@ -432,6 +468,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             phase2_exited_cleanly=data.get("phase2_exited_cleanly") is True,
             phase2_cut_at_share=data.get("phase2_cut_at_share") is True,
             repair_progress=progress,
+            loop_state=loop_state,
             locked_generators=[t for t in data.get("locked_generators") or [] if isinstance(t, str)],
             target=data.get("target"),
             modify=modify,

@@ -31,7 +31,7 @@ from .run_manager import (
     RunRecord,
     SqliteRunEventStore,
 )
-from .runtime import ActiveRuns, RunSlots, SpecDrivenRuntime
+from .runtime import ActiveRuns, ClientRunSlots, RunSlots, SpecDrivenRuntime
 
 __all__ = [
     # Events
@@ -58,5 +58,6 @@ __all__ = [
     # Per-app state (``app.state.spec_driven``)
     "SpecDrivenRuntime",
     "RunSlots",
+    "ClientRunSlots",
     "ActiveRuns",
 ]

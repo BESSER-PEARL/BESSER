@@ -157,7 +157,7 @@ def test_importing_a_non_besser_repo_proposes_a_model_the_editor_can_load(monkey
     assert body["analysis"]["entities"] == ["Booking", "Room"]
     diagram = body["proposed_diagram"]
     assert diagram["diagramType"] == "ClassDiagram" and diagram["model"]["type"] == "ClassDiagram"
-    names = {e.get("name") for e in diagram["model"]["elements"].values() if e.get("type") == "Class"}
+    names = {n["data"]["name"] for n in diagram["model"]["nodes"] if n["type"] == "class"}
     assert names == {"Booking", "Room"}
 
 
@@ -179,7 +179,19 @@ def test_a_finished_run_says_what_it_changed():
         "changedFiles": ["old.py", "web_app/backend/main_api.py", "web_app/frontend/src/Rooms.tsx"],
         "changedFileCount": 3,
         "modelChanges": ["class Room attribute capacity: int added"],
+        "leftToAgent": [],
     }
+
+
+def test_the_files_left_to_the_agent_reach_the_card():
+    recipe = {
+        "history": [{"mode": "modify"}],
+        "left_to_agent": [{"path": "web_app/backend/routers/book.py", "reason": "edits_conflict"},
+                          {"path": 7, "reason": "edits_conflict"}, "web_app/backend/API.md"],
+    }
+
+    assert run_changes(recipe)["leftToAgent"] == [
+        {"path": "web_app/backend/routers/book.py", "reason": "edits_conflict"}]
 
 
 def test_a_finished_run_counts_only_the_files_it_changed():

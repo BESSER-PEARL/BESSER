@@ -3,8 +3,10 @@
 import logging
 import re
 import uuid
+from contextlib import contextmanager
 
 from besser.BUML.metamodel.structural import DomainModel, Enumeration
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,21 @@ _ELEMENT_ID_PATTERN = re.compile(rf"[A-Za-z0-9_:-]{{1,{MAX_ELEMENT_ID_LENGTH}}}"
 def is_valid_element_id(value) -> bool:
     """True when ``value`` can be used as an editor element id."""
     return isinstance(value, str) and bool(_ELEMENT_ID_PATTERN.fullmatch(value)) and value != "__proto__"
+
+
+@contextmanager
+def errors_about(*element_ids):
+    """Mark a conversion error raised inside the block as being about these editor elements.
+
+    The ``ConversionError`` or ``ValueError`` gets ``element_ids`` (most specific first) unless an
+    inner block gave it some already; ``/validate-diagram`` points its finding at them.
+    """
+    try:
+        yield
+    except (ConversionError, ValueError) as error:
+        if not getattr(error, "element_ids", ()):
+            error.element_ids = tuple(i for i in element_ids if is_valid_element_id(i))
+        raise
 
 
 class EditorIds:

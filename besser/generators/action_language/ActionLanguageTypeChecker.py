@@ -225,9 +225,9 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         right = node.right.accept(self, context)
         repr = node.accept(self.__to_text_visitor, self.__to_text_context)
         if left != IntType() and left != RealType():
-            context.add_error(Error("left-hand side of a greater operation is not a number"), "\n".join(repr))
+            context.add_error(Error("left-hand side of a greater operation is not a number", "\n".join(repr)))
         if right != IntType() and right != RealType():
-            context.add_error(Error("right-hand side of a greater operation is not a number"), "\n".join(repr))
+            context.add_error(Error("right-hand side of a greater operation is not a number", "\n".join(repr)))
 
         return BoolType()
 
@@ -236,9 +236,9 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         right = node.right.accept(self, context)
         repr = node.accept(self.__to_text_visitor, self.__to_text_context)
         if left != IntType() and left != RealType():
-            context.add_error(Error("left-hand side of a less operation is not a number"), "\n".join(repr))
+            context.add_error(Error("left-hand side of a less operation is not a number", "\n".join(repr)))
         if right != IntType() and right != RealType():
-            context.add_error(Error("right-hand side of a less operation is not a number"), "\n".join(repr))
+            context.add_error(Error("right-hand side of a less operation is not a number", "\n".join(repr)))
 
         return BoolType()
 
@@ -250,9 +250,9 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         right = node.right.accept(self, context)
         repr = node.accept(self.__to_text_visitor, self.__to_text_context)
         if left != IntType() and left != RealType():
-            context.add_error(Error("left-hand side of a greater equal operation is not a number"), "\n".join(repr))
+            context.add_error(Error("left-hand side of a greater equal operation is not a number", "\n".join(repr)))
         if right != IntType() and right != RealType():
-            context.add_error(Error("right-hand side of a greater equal operation is not a number"), "\n".join(repr))
+            context.add_error(Error("right-hand side of a greater equal operation is not a number", "\n".join(repr)))
 
         return BoolType()
 
@@ -260,7 +260,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         expr = node.expr.accept(self, context)
         if expr != BoolType():
             repr = node.accept(self.__to_text_visitor, self.__to_text_context)
-            context.add_error(Error("Sub-expression of a not operator is not a boolean"), "\n".join(repr))
+            context.add_error(Error("Sub-expression of a not operator is not a boolean", "\n".join(repr)))
         return BoolType()
 
     def visit_Call(self, node: Call, context: TypeCheckingContext) -> Type:
@@ -318,6 +318,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         if node.function_type is None or node.function_type.params_type is None:
             repr = node.accept(self.__to_text_visitor, self.__to_text_context)
             context.add_error(Error(f"No method named {node.function} for instances of type {receiver_typename}", "\n".join(repr)))
+            return NoType()
 
         args_types = []
         for arg in node.arguments:

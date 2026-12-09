@@ -123,7 +123,7 @@ def _phase2(model, tmp_path, monkeypatch, turns, checklists=None):
     monkeypatch.setattr(orch, "_deterministic_gap_tasks", lambda: [])
     monkeypatch.setattr(orch, "_validate_app", lambda: {"issues": [], "blocker_count": 0})
     monkeypatch.setattr(orch, "_build_system_prompt", lambda **kw: "Edit the app")
-    monkeypatch.setattr(orch, "_maybe_compact", lambda messages: messages)
+    monkeypatch.setattr(orch, "_maybe_compact", lambda messages, **kwargs: messages)
     orch._run_phase2("Make the pages nicer.")
     return reported
 

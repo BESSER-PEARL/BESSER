@@ -216,13 +216,16 @@ def test_capabilities_say_test_links_are_on_when_configured(client, fake):
 
 def test_a_web_app_with_an_agent_is_refused(client, fake):
     agent_diagram = {"id": "ag1", "title": "Helper", "model": {
+        "version": "4.0.0",
         "type": "AgentDiagram",
-        "elements": {
-            "init-node": {"id": "init-node", "type": "StateInitialNode", "name": ""},
-            "state-1": {"id": "state-1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []},
-        },
-        "relationships": {"trans-init": {"type": "AgentStateTransitionInit", "name": "",
-                                         "source": {"element": "init-node"}, "target": {"element": "state-1"}}},
+        "nodes": [
+            {"id": "init-node", "type": "StateInitialNode", "position": {"x": 0, "y": 0},
+             "width": 40, "height": 40, "data": {"name": ""}},
+            {"id": "state-1", "type": "AgentState", "position": {"x": 100, "y": 0}, "width": 160, "height": 80,
+             "data": {"name": "Greet", "bodies": [], "fallbackBodies": []}},
+        ],
+        "edges": [{"id": "trans-init", "type": "AgentStateTransitionInit", "source": "init-node",
+                   "target": "state-1", "data": {"points": []}}],
     }}
     chat = {"type": "agent-component", "attributes": {"agent-name": "Helper", "agent-title": "Helper"}}
 

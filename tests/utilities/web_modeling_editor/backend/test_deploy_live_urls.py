@@ -15,11 +15,11 @@ from tests.utilities.web_modeling_editor.backend.test_github_round_trip import g
 
 AGENT_DIAGRAM = {
     "id": "ag1", "title": "Helper", "model": {
-        "type": "AgentDiagram",
-        "elements": {"init": {"id": "init", "type": "StateInitialNode", "name": ""},
-                     "s1": {"id": "s1", "type": "AgentState", "name": "Greet", "bodies": [], "fallbackBodies": []}},
-        "relationships": {"t": {"type": "AgentStateTransitionInit", "name": "",
-                                "source": {"element": "init"}, "target": {"element": "s1"}}},
+        "version": "4.0.0", "type": "AgentDiagram",
+        # v4: the initial state is the ``data.initial`` flag (no init node or edge).
+        "nodes": [{"id": "s1", "type": "AgentState", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                   "data": {"name": "Greet", "initial": True, "bodies": [], "fallbackBodies": []}}],
+        "edges": [],
     },
 }
 

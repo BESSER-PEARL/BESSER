@@ -308,6 +308,99 @@ def test_run_command_keeps_its_network(tmp_path, fake_linux_bwrap):
     assert plan.argv[-3:] == ["/bin/sh", "-c", "pip install x"]
 
 
+def test_run_confined_holds_the_command_until_its_process_limit_is_set(
+    tmp_path, monkeypatch, fake_linux_bwrap,
+):
+    """S20, A1: generated code a check runs could fork before the limit, so bwrap
+    holds the command on --block-fd until the worker has set it."""
+    order = []
+    monkeypatch.setattr(sandbox_mod, "limit_sandbox_processes",
+                        lambda pid: order.append(("limit", pid)))
+
+    def _bwrap(argv, **kwargs):
+        info_fd = int(argv[argv.index("--info-fd") + 1])
+        block_fd = int(argv[argv.index("--block-fd") + 1])
+        assert kwargs["pass_fds"] == (info_fd, block_fd)
+        os.write(info_fd, b'{"child-pid": 4242}')
+        held = os.dup(block_fd)  # bwrap's own copy; the worker closes its one
+        try:
+            kwargs["started"](None)
+            order.append(("released", os.read(held, 1)))
+        finally:
+            os.close(held)
+        return subprocess.CompletedProcess(argv, 0, "out", "")
+
+    monkeypatch.setattr(sandbox_mod, "run_bounded", _bwrap)
+    result = run_confined(["true"], workspace=str(tmp_path), cwd=str(tmp_path), timeout=5)
+
+    assert result.stdout == "out"
+    assert order == [("limit", 4242), ("released", b"1")]
+
+
+@pytest.mark.parametrize("release,has_it", [
+    ("6.8.0-1017-azure", False), ("6.13.12", False), ("6.14.0-27-generic", True),
+    ("7.0.14-linuxkit", True), ("unknown", False),
+])
+def test_the_process_limit_is_written_only_where_pid_max_is_per_namespace(
+    monkeypatch, release, has_it,
+):
+    """Before Linux 6.14 the same write would set the host's pid_max."""
+    monkeypatch.setattr(sandbox_mod, "sandbox_supported_platform", lambda: True)
+    monkeypatch.setattr(sandbox_mod.os, "uname", lambda: type("U", (), {"release": release})())
+    monkeypatch.setattr(sandbox_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    user_ns, pid_ns = os.pipe()  # stand in for the two namespace fds
+    opened = []
+    monkeypatch.setattr(sandbox_mod, "_pid_namespace_fds",
+                        lambda pid: opened.append(pid) or (user_ns, pid_ns))
+    written = []
+    monkeypatch.setattr(sandbox_mod.subprocess, "run",
+                        lambda argv, **k: written.append((argv, k["pass_fds"])) or
+                        subprocess.CompletedProcess(argv, 0, "", ""))
+
+    sandbox_mod.limit_sandbox_processes(4242)
+
+    assert bool(written) is has_it
+    if has_it:
+        [(argv, pass_fds)] = written
+        # The PID namespace's owner, not pid 4242's own user namespace (nested for a non-root worker).
+        assert opened == [4242]
+        assert argv[:4] == ["/usr/bin/nsenter", f"--user=/proc/self/fd/{user_ns}",
+                            f"--pid=/proc/self/fd/{pid_ns}", "--preserve-credentials"]
+        assert pass_fds == (user_ns, pid_ns)
+        assert argv[-1].endswith(f"echo {sandbox_mod.SANDBOX_PID_MAX} > /proc/sys/kernel/pid_max")
+        for fd in (user_ns, pid_ns):  # closed once nsenter is done
+            with pytest.raises(OSError):
+                os.fstat(fd)
+    else:
+        os.close(user_ns)
+        os.close(pid_ns)
+
+
+def test_a_failed_process_limit_refuses_the_sandbox(monkeypatch):
+    monkeypatch.setattr(sandbox_mod, "_kernel_has_namespace_pid_max", lambda: True)
+    monkeypatch.setattr(sandbox_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(sandbox_mod, "_pid_namespace_fds", lambda pid: os.pipe())
+    monkeypatch.setattr(sandbox_mod.subprocess, "run",
+                        lambda argv, **_k: subprocess.CompletedProcess(
+                            argv, 1, "", "nsenter: reassociate to namespace 'ns/user' failed"))
+    with pytest.raises(SandboxUnavailable) as exc:
+        sandbox_mod.limit_sandbox_processes(4242)
+    assert "ns/user" in exc.value.detail
+
+
+def test_a_sandbox_gone_before_its_process_limit_is_a_refusal(monkeypatch):
+    monkeypatch.setattr(sandbox_mod, "_kernel_has_namespace_pid_max", lambda: True)
+    monkeypatch.setattr(sandbox_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def _gone(pid):
+        raise FileNotFoundError(2, "No such file or directory", f"/proc/{pid}/ns/pid")
+
+    monkeypatch.setattr(sandbox_mod, "_pid_namespace_fds", _gone)
+    with pytest.raises(SandboxUnavailable) as exc:
+        sandbox_mod.limit_sandbox_processes(4242)
+    assert "/proc/4242/ns/pid" in exc.value.detail
+
+
 def test_a_sandbox_that_fails_to_start_is_a_refusal_not_a_check_result(tmp_path, monkeypatch, fake_linux_bwrap):
     monkeypatch.setattr(
         sandbox_mod, "run_bounded",
@@ -579,7 +672,8 @@ def test_run_confined_never_inherits_worker_secrets(monkeypatch, tmp_path):
     monkeypatch.setenv("BESSER_FREE_LLM_TOKEN", "sk-canary-should-not-leak-0123456789")
     seen = {}
 
-    def fake_run_bounded(argv, *, timeout, cwd, env, shell, input):
+    # pass_fds and started: the sandboxed path's --info-fd / --block-fd hand-over.
+    def fake_run_bounded(argv, *, timeout, cwd, env, shell, input, **_hand_over):
         seen["env"] = env
         import subprocess
         return subprocess.CompletedProcess(argv, 0, "", "")

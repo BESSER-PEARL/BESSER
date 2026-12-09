@@ -359,6 +359,289 @@ def test_a_new_request_without_later_messages_is_still_extracted(tmp_path):
     assert "1. A shop that sells gift cards." in client.prompts[0]
 
 
+# ------------------------------------------------------------------ the judge's scope authority
+
+
+def _judged_authority(orch, monkeypatch):
+    """The ``original_spec`` every judge call of one requirement pass was given."""
+    seen = []
+
+    def judge(requirements, digest, client, **kwargs):
+        seen.append(kwargs.get("original_spec") or "")
+        return [{**item, "note": "", "evidence": "", "status": "missing"} for item in requirements]
+
+    monkeypatch.setattr(ledger, "judge_coverage", judge)
+    orch._collect_requirement_issues()
+    assert seen, "the judge was not asked"
+    assert len(set(seen)) == 1, "the judge and the re-judge were given different authorities"
+    return seen[0]
+
+
+def test_a_bare_follow_up_request_still_puts_the_carried_requirements_in_the_judges_scope(tmp_path, monkeypatch):
+    """s34 CRM chain 1: each modify step sent its message alone (no LATER_REQUEST_MARKER), and the
+    judge's "scope authority" was that message only. It answered "Outside fullName scope", or
+    nothing, for the requirements carried from earlier runs (i03: 39 of 53, i04: 50 of 57), and
+    each became a "requirement unverified" warning."""
+    _seed(tmp_path)
+    client = _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False})
+    orch = _orchestrator(tmp_path, client, instructions=LATEST)  # the new message alone, as benchmark_crm sends it
+    _fix_the_reported_error(tmp_path)
+
+    authority = ledger.original_request(_judged_authority(orch, monkeypatch))
+
+    assert LATEST in authority
+    assert ORIGINAL in authority
+    # The shape the editor composes: the bare message reads as the later request it is.
+    assert authority == ledger.original_request(_instructions(LATEST))
+
+
+def test_an_old_recipe_without_the_authority_falls_back_to_its_request(tmp_path, monkeypatch):
+    """A recipe written before the authority was recorded: its request (here the editor's composed
+    one) is the previous authority, and the bare message is appended to it."""
+    _seed(tmp_path, instructions=_instructions(EXPORT))
+    client = _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False})
+    orch = _orchestrator(tmp_path, client, instructions=LATEST)
+
+    authority = ledger.original_request(_judged_authority(orch, monkeypatch))
+
+    assert authority == ledger.original_request(_instructions(EXPORT, LATEST))
+
+
+def test_an_editor_composed_request_is_its_own_authority_and_is_not_composed_again(tmp_path, monkeypatch):
+    """The editor sends the conversation (original + later requests): the judge gets it as today,
+    with no message added twice."""
+    _seed(tmp_path, instructions=_instructions(EXPORT))
+    recipe_path = tmp_path / ".besser_recipe.json"
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    recipe["scope_authority"] = ledger.original_request(_instructions(EXPORT))
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+    client = _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False})
+    composed = _instructions(EXPORT, LATEST)
+    orch = _orchestrator(tmp_path, client, instructions=composed)
+
+    authority = _judged_authority(orch, monkeypatch)
+
+    assert authority == composed
+    shown = ledger.original_request(authority)
+    assert shown.count(ORIGINAL) == shown.count(EXPORT) == shown.count(LATEST) == 1
+
+
+def _run_step(root, monkeypatch, message):
+    """One modify run of a chain on ``root`` sent ``message`` alone; returns the authority the
+    judge got, after the run saved its recipe."""
+    client = _Client({"requirements": [{"text": f"Asked: {message}", "kind": "action"}], "replaces": [],
+                      "continues_earlier_work": False})
+    orch = _orchestrator(root, client, instructions=message)
+    authority = _judged_authority(orch, monkeypatch)
+    orch._save_recipe(message, elapsed=1.0)
+    return ledger.original_request(authority)
+
+
+def test_the_authority_accumulates_over_a_chain_of_bare_follow_ups(tmp_path, monkeypatch):
+    """The recipe's history keeps 300 characters of each request, so the chain's authority is
+    recorded whole under its own key: step 3 is judged against steps 1 and 2 and its own message,
+    each once; a message sent again is not added twice."""
+    _seed(tmp_path)  # step 1, a create run's recipe: its request alone
+
+    step2 = _run_step(tmp_path, monkeypatch, EXPORT)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    step3 = _run_step(tmp_path, monkeypatch, LATEST)
+    again = _run_step(tmp_path, monkeypatch, LATEST)  # the same message sent again (a retry)
+
+    assert recipe["instructions"] == EXPORT
+    assert recipe["scope_authority"] == step2 == ledger.original_request(_instructions(EXPORT))
+    assert step3 == again == ledger.original_request(_instructions(EXPORT, LATEST))
+    assert step3.count(ORIGINAL) == step3.count(EXPORT) == step3.count(LATEST) == 1
+
+
+def test_a_resumed_modify_run_keeps_the_previous_authority(tmp_path):
+    _seed(tmp_path, instructions=EXPORT)
+    recipe_path = tmp_path / ".besser_recipe.json"
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    recipe["scope_authority"] = ledger.original_request(_instructions(EXPORT))
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+    orch = _orchestrator(tmp_path, _Client(), instructions=LATEST)
+    state = json.loads(json.dumps(orch._modify_checkpoint_state()))
+    resumed = LLMOrchestrator(llm_client=_Client(), domain_model=_model(), output_dir=str(tmp_path),
+                              enable_tracing=False, enable_checkpointing=False)
+    resumed._instructions = LATEST
+
+    resumed._restore_modify_state(state)
+
+    assert resumed._judge_scope_authority() == orch._judge_scope_authority()
+    assert ledger.original_request(resumed._judge_scope_authority()) == ledger.original_request(
+        _instructions(EXPORT, LATEST))
+
+
+def test_a_cancelled_edit_carries_the_authority_to_the_next_edit(tmp_path):
+    """A cancelled edit's recipe carries the last completed run's ledger; its authority goes with it."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import _recipe_ledgers
+    _seed(tmp_path, instructions=EXPORT)
+    recipe_path = tmp_path / ".besser_recipe.json"
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    recipe["scope_authority"] = ledger.original_request(_instructions(EXPORT))
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+
+    _, carried = _recipe_ledgers(str(tmp_path))
+
+    assert carried["scope_authority"] == recipe["scope_authority"]
+    assert carried["instructions"] == EXPORT
+
+
+def test_the_composed_authority_is_bounded_and_drops_the_oldest_later_request_first():
+    from besser.spec_driven_agent.planning.specification import MAX_SPECIFICATION_CHARS
+    oldest, older = "A" * 30_000, "B" * 30_000
+    previous = ledger.original_request(_instructions(oldest, older))
+    newest = "C" * 10_000
+
+    authority = ledger.judge_scope_authority(newest, previous)
+
+    assert len(authority) <= MAX_SPECIFICATION_CHARS
+    assert ledger.later_messages(authority) == [older, newest]
+    assert authority.startswith(ORIGINAL)
+
+
+# ------------------------------------------------------------------ a verdict the judge did not return
+
+
+# judge_coverage's padding, as the mocked judge returns it (the real one: _judge_by_round below).
+PADDED = {"status": "unverified", "evidence": "", "note": "no verdict returned", ledger.NO_VERDICT: True}
+
+
+def _touch_the_app_entry(root):
+    """An edit to main_api.py, which mounts every router: R1 and R2 rest on it, so both are judged again."""
+    _write(root, "backend/main_api.py", MAIN_API_PY + "\n# health check below\n")
+
+
+def test_an_implemented_requirement_the_judge_skipped_on_unchanged_files_keeps_its_verdict(run):
+    """s34 CRM chain 1, i04: 11 requirements implemented when the previous run ended came back
+    only as judge_coverage's padding ("no verdict returned", no evidence) and became "requirement
+    unverified ... It was implemented when the previous run ended" warnings, then still-open ones."""
+    _touch_the_app_entry(run.root)
+    run.answers.update({1: dict(PADDED), 2: dict(PADDED)})
+
+    issues = run.orch._collect_requirement_issues()
+
+    assert 2 in run.calls[0], "R2 was not judged again"
+    assert _about(issues, 2) == [] and _about(issues, 1) == []
+    r2 = next(item for item in run.orch._requirement_verdicts if item["id"] == 2)
+    assert r2["status"] == "implemented"
+    assert r2["evidence"] == PREVIOUS[1]["evidence"]
+
+
+def test_an_implemented_requirement_the_judge_skipped_after_its_cited_file_changed_is_unverified(run):
+    _write(run.root, "backend/routers/customers.py", CUSTOMERS_PY + "\ndef count_customers():\n    return 0\n")
+    run.answers[2] = dict(PADDED)
+
+    [r2] = _about(run.orch._collect_requirement_issues(), 2)
+
+    assert r2.startswith("requirement unverified: R2")
+    assert "implemented when the previous run ended" in r2
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": "missing", "evidence": "", "note": "list_customers is not mounted"},
+    {"status": "partial", "evidence": "", "note": "only some customers",
+     ledger.COUNTEREXAMPLE: {"route": "GET /customers", "observed": "[]", "expected": "the customers"}},
+    {"status": "unverified", "evidence": "", "note": "the router file was not shown"},
+])
+def test_a_judge_answer_on_unchanged_files_is_never_replaced_by_the_previous_verdict(run, answer):
+    _touch_the_app_entry(run.root)
+    run.answers[2] = answer
+
+    issues = run.orch._collect_requirement_issues()
+
+    r2 = next(item for item in run.orch._requirement_verdicts if item["id"] == 2)
+    assert r2["status"] != "implemented"
+    assert _about(issues, 2)
+
+
+_REAL_JUDGE = ledger.judge_coverage
+R1_CITED = {"status": "implemented", "evidence": [{"path": "backend/routers/orders.py", "line": "if order.quantity < 1:"}]}
+
+
+def _judge_by_round(monkeypatch, rounds):
+    """The real ``judge_coverage``, whose model answers its n-th call with ``rounds[n]`` ({id: answer});
+    an id an answer leaves out gets judge_coverage's own padding."""
+    real_call = ledger._call_with_tool
+    asked = []
+
+    def call(llm_client, system, prompt, tool, **kwargs):
+        if tool["name"] != ledger._SUBMIT_VERDICTS_TOOL["name"]:
+            return real_call(llm_client, system, prompt, tool, **kwargs)
+        answers = rounds[min(len(asked), len(rounds) - 1)]
+        asked.append(prompt)
+        return {"verdicts": [{"id": rid, "note": "", "evidence": "", **answer} for rid, answer in answers.items()]}
+
+    monkeypatch.setattr(ledger, "judge_coverage", _REAL_JUDGE)
+    monkeypatch.setattr(ledger, "_call_with_tool", call)
+    return asked
+
+
+@pytest.mark.parametrize("first", [
+    # Only the confirming re-judge skipped it: the first judge's counterexample must not be hidden.
+    {"status": "partial", "note": "only some customers",
+     ledger.COUNTEREXAMPLE: {"operation": "GET /customers", "outcome": "returns an empty list, not the customers"}},
+    # The first judge's own unverified, which the re-judge then skipped.
+    {"status": "unverified", "note": "the router file was not shown"},
+])
+def test_a_first_judgment_the_re_judge_skipped_is_never_replaced_by_the_previous_verdict(run, monkeypatch, first):
+    _touch_the_app_entry(run.root)
+    asked = _judge_by_round(monkeypatch, [{1: R1_CITED, 2: first}, {4: {"status": "missing", "note": "not done"}}])
+
+    issues = run.orch._collect_requirement_issues()
+
+    assert len(asked) >= 2, "R2 was not judged again"
+    r2 = next(item for item in run.orch._requirement_verdicts if item["id"] == 2)
+    assert r2["status"] != "implemented", r2["note"]
+    assert _about(issues, 2)
+
+
+def test_a_re_judge_answer_a_later_round_skipped_is_never_replaced_by_the_previous_verdict(run, monkeypatch):
+    """The first judge skipped R2; the re-judge's first round answered it, naming a file that round did
+    not show; its second round skipped it. One judge answered: that answer is not the padding."""
+    _touch_the_app_entry(run.root)
+    asked = _judge_by_round(monkeypatch, [
+        {1: R1_CITED},
+        {2: {"status": "unverified", "note": "the report service decides it",
+             "inspection_paths": ["backend/services/reports.py"]},
+         4: {"status": "missing", "note": "not done", "inspection_paths": ["backend/services/reports.py"]}},
+        {4: {"status": "missing", "note": "not done"}}])
+
+    run.orch._collect_requirement_issues()
+
+    assert len(asked) == 3, "the re-judge had no second round"
+    r2 = next(item for item in run.orch._requirement_verdicts if item["id"] == 2)
+    assert r2["status"] != "implemented", r2["note"]
+
+
+def test_an_implemented_requirement_both_judges_skipped_keeps_its_verdict(run, monkeypatch):
+    """The cascade guard through the real padding: no judge answered R2 this run."""
+    _touch_the_app_entry(run.root)
+    _judge_by_round(monkeypatch, [{1: R1_CITED}, {4: {"status": "missing", "note": "not done"}}])
+
+    issues = run.orch._collect_requirement_issues()
+
+    r2 = next(item for item in run.orch._requirement_verdicts if item["id"] == 2)
+    assert r2["status"] == "implemented" and _about(issues, 2) == []
+
+
+def test_a_requirement_the_new_message_replaces_never_keeps_its_previous_verdict(run):
+    """The previous verdict answered the old text: a skipped replaced requirement is not kept."""
+    run.orch._instructions = _instructions("Remove the customer list, nobody uses it.")
+    run.client.reply = {"requirements": [{"text": "The app has no customer list", "kind": "absence"}],
+                        "replaces": [2], "continues_earlier_work": False}
+    _touch_the_app_entry(run.root)
+    run.answers[2] = dict(PADDED)
+
+    issues = run.orch._collect_requirement_issues()
+
+    r2 = next(item for item in run.orch._requirement_verdicts if item["id"] == 2)
+    assert r2["status"] != "implemented"
+    [changed] = _about(issues, 2)
+    assert changed.startswith("requirement changed by your newest message: R2")
+
+
 def test_a_failed_follow_up_extraction_falls_back_to_the_whole_request(tmp_path, monkeypatch):
     _seed(tmp_path)
     orch = _orchestrator(tmp_path, _Client({"unexpected": True}))
@@ -608,6 +891,9 @@ def test_a_requirement_an_earlier_message_retired_is_planned_not_delivered(tmp_p
     work, delivered = _planner_ids(orch)
 
     assert work == [2, 3, 4, 5] and delivered == [1]
+    # Its old form is no work: the planner is told the newer request won.
+    planned = orch._planner_instructions(orch._instructions)
+    assert re.search(r"^R2\. .*do not bring back what they removed\)$", planned, re.M)
 
 
 def _with_recipe_key(root, key, value):
@@ -941,3 +1227,62 @@ def test_what_the_request_removed_or_renamed_is_retired_not_reported_as_not_met(
     assert [item.id for item in report.shippedUnenforced] == ["R5"]
     assert report.advisory == []
     assert [item.id for item in report.notVerified if item.kind == "api_workflow"] == ["old-flow"]
+
+
+# ------------------------------------------- what the model change removed or renamed
+
+MODEL_EDIT = "Update the generated app with these model changes."
+# Recorded shape: the requirement names a field the model change removed from the abstract parent class.
+WITH_FAX = [PREVIOUS[0], {**PREVIOUS[1], "text": "Customers can be listed with their name and fax number"},
+            PREVIOUS[2], {"id": 4, "text": "Suppliers have a fax number", "kind": "action", "status": "implemented",
+                          "evidence": [{"path": "backend/routers/customers.py", "line": "def list_customers():"}],
+                          "note": ""}]
+
+
+def _fax_removed():
+    from besser.spec_driven_agent.planning.model_change import compare_models
+
+    def model(fax):
+        return {"classes": {
+            "Party": {"abstract": True, "parents": [], "attributes": {
+                "name": {"type": "str"}, **({"fax": {"type": "str"}} if fax else {})}},
+            "Customer": {"abstract": False, "parents": ["Party"], "attributes": {}},
+            "Supplier": {"abstract": False, "parents": [], "attributes": {"fax": {"type": "str"}}}}}
+    return compare_models(model(True), model(False))
+
+
+@pytest.mark.parametrize("source", ["extracted", "editor"])
+def test_a_requirement_naming_what_the_model_change_removed_is_retired_not_a_regression(
+        tmp_path, monkeypatch, source):
+    """A model edit removed an inherited attribute; the requirement naming it, judged partial, was a
+    blocker that the next run 'completed' by adding the attribute back to the code."""
+    _seed(tmp_path, previous=WITH_FAX)
+    instructions = _instructions(MODEL_EDIT)
+    stated = ([{"id": f"call-1:R{item['id']}", "text": item["text"], "kind": item["kind"]} for item in WITH_FAX]
+              if source == "editor" else None)
+    client = _Client({"requirements": [], "replaces": [], "continues_earlier_work": False})
+    orch = _orchestrator(tmp_path, client, instructions=instructions, stated_requirements=stated,
+                         followup_states_nothing_new=source == "editor")
+    orch._model_change = _fax_removed()
+    # The run removed the field from the code its requirements cite.
+    _write(tmp_path, "backend/routers/customers.py", CUSTOMERS_PY.replace("return []", "return [None]"))
+    monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, digest, client, **kwargs: [
+        {**item, "note": "", "evidence": "", "status": "partial",
+         "counterexample": {"operation": "POST /customer/", "outcome": "fax is not part of the schema",
+                            "expected": "stores the fax number"}}
+        for item in requirements])
+
+    issues = orch._collect_requirement_issues()
+
+    [r2] = _about(issues, 2)
+    assert r2.startswith("requirement changed by your newest message: R2")
+    assert _classify_issue(r2).severity == "warning"
+    assert orch._replaced_ids == {2}
+    [r4] = _about(issues, 4)  # Suppliers' own fax is not the one removed
+    assert _classify_issue(r4).severity == "blocker"
+    recorded = {item["id"]: item for item in ledger.with_life_cycle(
+        orch._requirement_verdicts, orch._previous_verdicts, THIS_RUN, orch._replaced_ids)}
+    assert recorded[2][ledger.RETIRED_IN_RUN] == THIS_RUN and ledger.RETIRED_IN_RUN not in recorded[4]
+    planned = orch._planner_instructions(instructions)
+    assert re.search(r"^R2\. .*do not bring back what they removed\)$", planned, re.M)
+    assert re.search(r"^R4\. Suppliers have a fax number$", planned, re.M)

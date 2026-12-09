@@ -7,8 +7,14 @@ class BesserError(Exception):
 
 
 class ConversionError(BesserError):
-    """Raised when diagram conversion fails."""
-    pass
+    """Raised when diagram conversion fails.
+
+    ``element_ids`` are the editor ids of the diagram elements the error is about, most specific first.
+    """
+
+    def __init__(self, message: str = "", element_ids=()):
+        super().__init__(message)
+        self.element_ids = tuple(element_ids)
 
 
 class ValidationError(BesserError):
@@ -52,5 +58,15 @@ class CodeValidationError(ValidationError):
     Subclasses :class:`ValidationError` so ``@handle_endpoint_errors`` and the
     app-level exception handlers map it to HTTP 400 with its message, like any
     other user-input validation failure.
+    """
+    pass
+
+
+class LegacyDiagramFormatError(ConversionError):
+    """Raised when a UML diagram arrives in the legacy v3 editor format.
+
+    The converters read only the v4 ``{nodes, edges}`` shape; a v3
+    ``{elements, relationships}`` payload would otherwise convert to an empty
+    model. Subclasses :class:`ConversionError`, so it maps to HTTP 400.
     """
     pass

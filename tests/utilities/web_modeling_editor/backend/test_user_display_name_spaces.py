@@ -13,26 +13,25 @@ from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_ut
 )
 
 
-def _box():
-    return {"x": 0, "y": 0, "width": 200, "height": 100}
+def _node(node_id, data):
+    return {"id": node_id, "type": "UserModelName", "position": {"x": 0, "y": 0},
+            "width": 200, "height": 100, "data": data}
 
 
 def _model(name_row="name = Alice Smith"):
     # The editor labels the User box with the profile name and writes `name = <value>`.
     return {
+        "version": "4.0.0",
         "type": "UserDiagram",
-        "elements": {
-            "u": {"id": "u", "type": "UserModelName", "className": "User", "name": "Alice Smith",
-                  "attributes": ["un"], "methods": [], "owner": None, "bounds": _box()},
-            "un": {"id": "un", "type": "UserModelAttribute", "name": name_row, "owner": "u", "bounds": _box()},
-            "d": {"id": "d", "type": "UserModelName", "className": "Disability", "name": "low vision",
-                  "attributes": [], "methods": [], "owner": None, "bounds": _box()},
-        },
-        "relationships": {
-            "l": {"id": "l", "name": "", "type": "ObjectLink", "owner": None, "bounds": _box(),
-                  "source": {"element": "u", "direction": "Right"},
-                  "target": {"element": "d", "direction": "Left"}},
-        },
+        "nodes": [
+            _node("u", {"className": "User", "name": "Alice Smith",
+                        "attributes": [{"id": "un", "name": name_row}], "methods": []}),
+            _node("d", {"className": "Disability", "name": "low vision", "attributes": [], "methods": []}),
+        ],
+        "edges": [
+            {"id": "l", "type": "UserModelLink", "source": "u", "target": "d",
+             "sourceHandle": "right", "targetHandle": "left", "data": {"name": "", "points": []}},
+        ],
     }
 
 

@@ -22,8 +22,17 @@ Endpoints
      - POST
      - Start a run; streams SSE, returns a download URL on completion. A
        request carrying an ``Idempotency-Key`` header that matches a recent
-       start attaches to that run's stream (replayed from the beginning)
-       instead of starting a second run.
+       start (15 minutes) with the same body and API key attaches to that
+       run's stream (replayed from the beginning) instead of starting a second
+       run. The same key with another body or key is refused with ``422`` and
+       names no run. A start refused before any work (a rejected key, a
+       malformed project) forgets its key; when the server already holds
+       10,000 keys inside their 15 minutes, a new start runs without one
+       rather than evicting another caller's. Answers ``429`` when
+       ``BESSER_LLM_MAX_CONCURRENT_RUNS`` runs are in flight, or when the
+       client already has ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` (a
+       cap that is off unless ``BESSER_TRUSTED_PROXIES`` is set; see
+       :doc:`configuration`). A resume counts against both caps the same way.
    * - ``/spec-driven/preview``
      - POST
      - Pre-flight plan (primary model + target generator). No API key, no
@@ -132,7 +141,10 @@ Endpoints
        ``ai_reading_offered: true`` with a ``message`` offering the reading.
        A failed or timed-out reading falls back to the Pydantic or dataclass
        models when there are any, else returns no proposal and a
-       ``message``. A body carrying the valid demo secret (``demo_token``,
+       ``message``. A reading that times out (90 s), or whose request is
+       cancelled, has its model call closed at the connection rather than
+       left running on the server-paid tier.
+       A body carrying the valid demo secret (``demo_token``,
        from a ``?demo=`` link) is read by the sponsored model instead; a
        wrong secret falls back to the keyless one. An import takes a
        ``BESSER_LLM_MAX_CONCURRENT_RUNS`` slot while it runs and answers
@@ -149,6 +161,61 @@ Endpoints
        is unpacked (no links, no ``.besser_*`` files, 50,000 files and 500 MB
        at most), any other file is the run's only file. Upload limit 50 MB,
        the backend's request size limit (``413`` above it). Requires an ``X-GitHub-Session`` header.
+   * - ``/run-principal``
+     - POST
+     - Mint the client's run principal: ``{"principal", "kind"}``. With a
+       valid ``X-GitHub-Session`` header, ``kind`` is ``"github"`` and the
+       principal is the same for every session of that GitHub user; otherwise
+       ``"anonymous"`` and a new random token. See
+       :ref:`spec-driven-run-ownership`.
+
+.. _spec-driven-run-ownership:
+
+Run ownership
+~~~~~~~~~~~~~
+
+A run belongs to the principal that started it (``generate``) or imported it
+(``import-generated-code``, ``import-github-run``, and the run a ``merged``
+push returns as ``base_run_id``). A client asks ``/run-principal`` for one
+once, keeps it, and sends it in the ``X-BESSER-Principal`` header of every
+spec-driven request, including a ``cancel`` sent while the page unloads:
+``navigator.sendBeacon`` cannot set a header, a ``fetch`` with ``keepalive``
+can. CORS allows the header. Asking again after signing in to GitHub gives
+another principal, which does not own the runs started under the first.
+
+The editor asks for its principal before the first ``generate`` or import of
+a browser tab (with the tab's ``X-GitHub-Session`` when signed in), keeps it
+in ``sessionStorage`` for the tab's session and sends it on every spec-driven
+call; its run cancel is a ``fetch`` with ``keepalive``. Signing out of GitHub
+forgets it: a GitHub user's principal owns all of that user's runs, so it must
+not outlive the sign-in in the tab. A new tab gets its own
+principal, so in ``enforce`` mode it cannot follow, download, push or modify
+from a run another tab started, unless both minted the same GitHub user's
+principal.
+
+The run-scoped routes are ``runs/{run_id}``, its ``events`` and
+``events.json``, ``resume``, ``cancel``, ``finish``, ``download`` and
+``download/{run_id}/model``, ``generate`` and ``preview`` with a
+``base_run_id``, a ``generate`` retry that replays a run by its
+``Idempotency-Key``, and ``push-to-github``. On each, a request whose principal
+is missing or is not the run's is a mismatch. ``BESSER_RUN_ACCESS_MODE``
+(see :doc:`configuration`) decides what a mismatch does:
+
+- ``log`` (the default): the request is served as before; the mismatch is
+  logged with the run id, the route and the reason (``no_principal``,
+  ``no_owner`` or ``other_principal``), never the principal, and counted per
+  route and reason. The log line is at warning level once per run and
+  principal (a client polling a run it does not own would otherwise write one
+  every 2 seconds), at debug level after that; the count goes up every time.
+- ``enforce``: ``404`` ``{"detail": "Spec-driven run not found"}``, as for a
+  run that does not exist. A ``generate`` without a principal is refused
+  with ``401``.
+
+``log`` exists for the rollout, until every client sends a principal; then
+the operator switches to ``enforce`` and ``log`` is removed.
+
+The server keeps only the SHA-256 of the principal, in a file beside the run's
+workspace that the run's own shell cannot reach (see :doc:`runs`).
 
 Request body
 ------------
@@ -265,12 +332,22 @@ Request body
      - string (optional)
      - Force the primary model kind (``class``, ``gui``, ``agent``,
        ``state_machine``, ``object``, ``bpmn``, ``nn``, ``quantum``) instead of
-       auto-detecting it.
+       auto-detecting it. Another value, or a kind with no model in the
+       project, is ignored with an ``INCOMPLETE`` warning event and the run
+       auto-detects it. ``/preview`` ignores an unknown value the same way and
+       says so first in its ``notes``.
    * - ``target_generator_override``
      - string (optional)
      - Bind the Phase-1 deterministic generator (a registered generator-tool
-       name from an approved preview plan), skipping the agent's own
-       selection. Mutually exclusive with ``skip_deterministic_generator``.
+       name from an approved preview plan or the modeling agent), skipping the
+       agent's own selection: ``generate_web_app`` settles the target too, so
+       Phase 1 makes no routing call; any other generator still has the
+       target decided by one call. A name that is not a registered generator
+       is ignored with an ``INCOMPLETE`` warning event and the run selects its
+       generator itself; a registered one whose model is missing or could not
+       be converted refuses the run (``BAD_REQUEST``) before any paid call.
+       Neither field marks anything verified. Mutually exclusive with
+       ``skip_deterministic_generator``.
    * - ``skip_deterministic_generator``
      - bool
      - Explicitly skip Phase 1 and let the LLM scaffold from scratch.
@@ -406,7 +483,12 @@ SSE event types
        the model, update its checklist, run a generator). Carries the turn
        number, the tool name, a ``status`` (``executing``, ``done`` or
        ``error``), an optional ``summary`` and a short non-content
-       ``detail``.
+       ``detail``. Current workers assign an opaque ``callId`` when execution starts.
+   * - ``tool_finished``
+     - The executor returned, failed or skipped an admitted tool after cancellation.
+       The frame carries ``turn``, ``tool``, ``callId`` and a status of
+       ``done``, ``error`` or ``skipped``. Match the start by ID, including
+       on replay. A missing completion leaves the outcome unknown.
    * - ``model_update``
      - The model serving this run changed mid-run — the fallback chain took
        over after the primary failed or hit its quota. Carries ``model``,
@@ -417,7 +499,10 @@ SSE event types
    * - ``cost``
      - Periodic cost / runtime / turn-count tick (``usd``, ``turns``,
        ``elapsedSeconds``, and ``servedModel`` when the provider reports
-       which model answered).
+       which model answered). ``droppedEvents`` counts the text deltas and
+       cost ticks left out because the reader fell behind; ``lostEvents``
+       counts run, phase, tool, findings or model events lost the same way.
+       Each is absent while zero.
    * - ``done``
      - Success. Carries ``downloadUrl``, ``fileName``, the run recipe, a file
        count and top-level listing, ``tokensUsed``, ``blockerCount``,
@@ -453,9 +538,17 @@ SSE event types
        the model change regeneration wrote, merged, moved (new path) or
        removed (the recipe's ``regenerated_files``), and ``modelChanges`` how the model
        differs from the one the base app was built from, then what model sync added to
-       it (``class Category added from the request``, ``Recommendation.rating added
-       from the request``, ``enumeration Status: Paused added from the request``)
-       (modify runs).
+       it (``enumeration Priority added from the request``, ``class Category added
+       from the request``, ``Recommendation.rating added from the request``,
+       ``enumeration Status: Paused added from the request``, ``association
+       DealLine_Deal added from the request``, ``Deal.closeDate made optional from
+       the request``)
+       (modify runs). ``leftToAgent`` (additive, modify runs, capped like
+       ``changedFiles``) lists the generated files the regeneration could not bring
+       up to the model change, so the agent applied it by hand: ``{path, reason}``,
+       ``reason`` one of ``edits_conflict``, ``edited_without_stored_output``,
+       ``no_longer_generated``, ``class_renamed``, ``still_in_use`` and
+       ``not_checked`` (the recipe's ``left_to_agent``; see :doc:`regeneration`).
        ``updatedModel`` (additive) is set only when model sync changed the
        model: ``url``, where to ``GET`` it (``/spec-driven/download/{run_id}/model``),
        and ``changes``, what it adds (the ``modelChanges`` lines model sync
@@ -497,9 +590,10 @@ SSE event types
        run's stored status and its telemetry derive from it.
        ``checksOff`` lists the classes (``requirements``, ``runtime``,
        ``build``) the server has switched off (the requirements check, the
-       startup check, the build check or shell tools), and ``runtime`` when
-       ``notCheckable`` is set. ``notCheckable`` is the
-       reason no check can start the server or program the run built (a Django
+       startup check, the build check or shell tools), ``runtime`` when
+       ``notCheckable`` is set, and ``records`` when a Django project started
+       and no check creates a record in it. ``notCheckable`` is the
+       reason no check can start the server or program the run built (a Flask
        app, a command-line tool), a limit of its kind, or null: no edit of
        the run can change either, so it never sets ``unverified`` and never counts in
        ``blockerCount`` beyond its own finding notes. These fields,
@@ -516,8 +610,11 @@ SSE event types
      - ``INVALID_KEY`` / ``UPSTREAM_LLM`` / ``INTERNAL`` / ``BAD_REQUEST`` /
        ``CANCELLED`` are terminal; ``COST_CAP`` / ``TIMEOUT`` / ``INCOMPLETE``
        are non-terminal warnings emitted just before ``done``. Carries
-       ``code`` and ``message``. A run a server restart interrupted ends with
-       ``INTERNAL`` and ``resumeAvailable``; the ``CANCELLED`` event of a run
+       ``code`` and ``message``. A run the server process stopped ends with
+       ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
+       SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
+       ``"worker_lost"`` when the next start found it without a terminal
+       frame (see :doc:`runs`); the ``CANCELLED`` event of a run
        stopped because no subscriber came back adds ``reason: "abandoned"``
        and ``resumeAvailable``.
 

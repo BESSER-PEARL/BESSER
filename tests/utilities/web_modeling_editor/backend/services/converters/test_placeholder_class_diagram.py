@@ -12,7 +12,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     class_buml_to_json, process_class_diagram,
 )
 from tests.utilities.web_modeling_editor.backend.services.converters.placeholder_diagram import (
-    _bounds, placeholder_diagram,
+    class_node, edge, placeholder_diagram,
 )
 
 
@@ -54,17 +54,17 @@ def test_the_diagram_round_trips_with_its_placeholders(diagram):
 
     result = class_buml_to_json(model)
 
-    elements = result["elements"]
-    names = sorted(e["name"] for e in elements.values() if e["type"] in ("Class", "AbstractClass", "Enumeration"))
+    nodes = {node["id"]: node for node in result["nodes"]}
+    names = sorted(node["data"]["name"] for node in nodes.values() if node["type"] == "class")
     assert names == ["...", "...", "Animal", "Dog", "Kind"]
-    # Each "..." class comes back as its own element, where the diagram had it.
-    assert {(i, elements[i]["bounds"]["x"]) for i in ("hidden-1", "hidden-2")} == {("hidden-1", 400), ("hidden-2", 600)}
-    kind = elements["kind"]
-    assert sorted(elements[i]["name"] for i in kind["attributes"]) == ["...", "GREEN", "RED"]
-    relationships = result["relationships"]
-    assert {(r["source"]["element"], r["target"]["element"]) for r in relationships.values()
-            if r["type"] == "ClassInheritance"} == {("dog", "animal"), ("hidden-1", "dog"), ("hidden-2", "animal")}
-    assert {r["type"] for r in relationships.values()} == {"ClassInheritance", "ClassBidirectional"}
+    # Each "..." class comes back as its own node, where the diagram had it.
+    assert {(i, nodes[i]["position"]["x"]) for i in ("hidden-1", "hidden-2")} == {("hidden-1", 400), ("hidden-2", 600)}
+    kind = nodes["kind"]
+    assert sorted(row["name"] for row in kind["data"]["attributes"]) == ["...", "GREEN", "RED"]
+    edges = result["edges"]
+    assert {(e["source"], e["target"]) for e in edges
+            if e["type"] == "ClassInheritance"} == {("dog", "animal"), ("hidden-1", "dog"), ("hidden-2", "animal")}
+    assert {e["type"] for e in edges} == {"ClassInheritance", "ClassBidirectional"}
 
 
 def test_the_converted_diagram_converts_to_the_same_model_again(diagram):
@@ -81,11 +81,8 @@ def test_the_converted_diagram_converts_to_the_same_model_again(diagram):
 
 def test_a_placeholder_association_class_is_resolved_by_id():
     diagram = placeholder_diagram()
-    diagram["model"]["elements"]["link"] = {
-        "type": "Class", "name": PLACEHOLDER_NAME, "attributes": [], "methods": [], "bounds": _bounds(1000, 0)}
-    diagram["model"]["relationships"]["link-rel"] = {
-        "id": "link-rel", "type": "ClassLinkRel",
-        "source": {"element": "link"}, "target": {"element": "animal-hidden-1"}}
+    diagram["model"]["nodes"].append(class_node("link", PLACEHOLDER_NAME, 1000))
+    diagram["model"]["edges"].append(edge("link-rel", "ClassLinkRel", "link", "animal-hidden-1"))
 
     model = process_class_diagram(copy.deepcopy(diagram))
 

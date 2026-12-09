@@ -23,10 +23,18 @@ class AgentTool:
     # Shown in the run preview's summary ("Generate <label> from ..."); not sent to the LLM.
     label: str
     description: str
-    # Models the tool needs loaded: domain, gui, quantum, object, agent, bpmn, nn.
+    # Models the tool needs loaded: domain, gui, quantum, object, agent, bpmn, nn. The
+    # generator's ``model`` is the domain model when one is needed, else the one listed.
     requires: frozenset[str]
-    # JSON Schema ``properties`` of the tool's input.
+    # The workspace folder the generator writes into.
+    output_dir: str
+    # JSON Schema ``properties`` of the tool's input; each is passed to the generator's
+    # constructor by name, its ``default`` when the call omits it.
     parameters: dict[str, Any] = field(default_factory=dict)
+    # What the generator takes from the run besides its model and the parameters, by
+    # constructor argument: ``gui_model``, ``app_name``, ``agent_model`` (with its
+    # ``agent_config``, given only when a screen of the GUI uses the agent).
+    inputs: tuple[str, ...] = ()
 
     def schema(self) -> dict[str, Any]:
         """The tool definition sent to the LLM."""
@@ -87,6 +95,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: classes.py"
             ),
             requires=_DOMAIN,
+            output_dir="python",
         ),
     ),
     GeneratorSpec(
@@ -101,6 +110,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="Java classes",
             description="Generate Java classes from the domain model. Output: .java files zipped.",
             requires=_DOMAIN,
+            output_dir="java",
         ),
     ),
     GeneratorSpec(
@@ -119,6 +129,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: pydantic_classes.py"
             ),
             requires=_DOMAIN,
+            output_dir="pydantic",
             parameters={
                 "backend": {
                     "type": "boolean",
@@ -158,6 +169,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "and admin panel. Output: full Django project directory"
             ),
             requires=_DOMAIN,
+            output_dir="django",
+            inputs=("gui_model",),
             parameters={
                 "project_name": {"type": "string", "default": "myproject"},
                 "app_name": {"type": "string", "default": "myapp"},
@@ -191,6 +204,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "class) + sql_alchemy.py + pydantic_classes.py + bal_stdlib.py + requirements.txt"
             ),
             requires=_DOMAIN,
+            output_dir="backend",
             parameters={
                 "http_methods": {
                     "type": "array",
@@ -221,6 +235,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: frontend/ + backend/ + docker-compose.yml"
             ),
             requires=_DOMAIN_GUI,
+            output_dir="web_app",
+            inputs=("gui_model", "agent_model", "app_name"),
         ),
     ),
     # Database generators (class diagram based)
@@ -240,6 +256,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: sql_alchemy.py"
             ),
             requires=_DOMAIN,
+            output_dir="sqlalchemy",
             parameters={
                 "dbms": {
                     "type": "string",
@@ -262,6 +279,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="SQL CREATE TABLE statements",
             description="Generate raw SQL CREATE TABLE statements. Output: tables.sql",
             requires=_DOMAIN,
+            output_dir="sql",
         ),
     ),
     GeneratorSpec(
@@ -280,6 +298,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "policies. Output: a .sql file."
             ),
             requires=_DOMAIN,
+            output_dir="supabase",
             parameters={
                 "user_root": {
                     "type": "string",
@@ -302,6 +321,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="JSON Schema",
             description="Generate JSON Schema from the domain model. Output: json_schema.json",
             requires=_DOMAIN,
+            output_dir="jsonschema",
             parameters={
                 "mode": {
                     "type": "string",
@@ -328,6 +348,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "fixtures). REQUIRES an object model. Output: <model>.json"
             ),
             requires=frozenset({"object"}),
+            output_dir="json_object",
         ),
     ),
     # AI agent generator (agent diagram based)
@@ -347,6 +368,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "agent model. REQUIRES an agent model. Output: a Python BAF agent project."
             ),
             requires=frozenset({"agent"}),
+            output_dir="baf",
         ),
     ),
     GeneratorSpec(
@@ -366,6 +388,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a quantum circuit. Output: qiskit_circuit.py"
             ),
             requires=frozenset({"quantum"}),
+            output_dir="qiskit",
             parameters={
                 "backend_type": {
                     "type": "string",
@@ -390,6 +413,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="RDF / OWL vocabulary",
             description="Generate RDF/OWL vocabulary (Turtle format). Output: vocabulary.ttl",
             requires=_DOMAIN,
+            output_dir="rdf",
         ),
     ),
     GeneratorSpec(
@@ -408,6 +432,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: rest_api.py + pydantic_classes.py"
             ),
             requires=_DOMAIN,
+            output_dir="rest_api",
             parameters={
                 "http_methods": {
                     "type": "array",
@@ -434,6 +459,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a GUI model — fails without one. Output: full React app directory"
             ),
             requires=_DOMAIN_GUI,
+            output_dir="react",
+            inputs=("gui_model", "app_name"),
         ),
     ),
     # Not an agent tool: dropped in #694, the agent writes a mobile target from
@@ -466,7 +493,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         output_type="file",
         file_extension=".bpmn",
         requires_class_diagram=False,
-        required_diagram_type="BPMNDiagram",
+        # Project bucket key ("BPMN"); the model inside has type "BPMNDiagram".
+        required_diagram_type="BPMN",
         download_filename="bpmn_diagram.bpmn",
         agent_tool=AgentTool(
             name="generate_bpmn",
@@ -476,6 +504,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a BPMN model. Output: bpmn_diagram.bpmn"
             ),
             requires=frozenset({"bpmn"}),
+            output_dir="bpmn",
         ),
     ),
     # A ZIP holding docker-compose.yml plus one baked BAF build context per linked agent.
@@ -517,6 +546,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a neural-network model (and PyTorch installed). Output: pytorch_nn.py"
             ),
             requires=frozenset({"nn"}),
+            output_dir="pytorch",
             parameters={
                 "generation_type": {
                     "type": "string",
@@ -544,6 +574,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: tf_nn.py"
             ),
             requires=frozenset({"nn"}),
+            output_dir="tensorflow",
             parameters={
                 "generation_type": {
                     "type": "string",

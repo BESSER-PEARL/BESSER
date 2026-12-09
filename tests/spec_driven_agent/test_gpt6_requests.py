@@ -6,6 +6,7 @@ function tools with the default or "low" reasoning, and work with
 "none" and rejects tools with reasoning on.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,7 +23,10 @@ def _openai_request(model, *, tools=True, base_url=None, stream=False) -> dict:
     provider._client = MagicMock()
     offered = [TOOL] if tools else []
     if stream:
-        provider._client.chat.completions.create.return_value = iter(())
+        # A complete stream ends on a finish_reason; one without is retried as cut.
+        provider._client.chat.completions.create.return_value = iter([SimpleNamespace(
+            usage=None, model=model,
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])])
         list(provider.chat_stream(system="s", messages=USER, tools=offered))
     else:
         response = MagicMock()

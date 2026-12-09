@@ -459,6 +459,10 @@ From the night audits of 9 December 2026 (harness audit F1, F6, F10; open-models
 
 Evidence: 138 traced runs replayed through the module itself (`reports/night-2026-12-09/fixes-eviction.md`; the replay reproduces the token report's O4 net-cost figures within 0.3 points). From call 20: free tier -10.0% tokens / -2.5% cost net, OpenAI -14.3% / -6.1%, runs of 60+ calls -15.9% / -5.5%; no Claude run (all under 41 calls) reached a batch, and ungated they lost 0.6%. Letting check results start batches doubled the batches and cut the net saving from 1.3% to 0.8% of cost, so they only ride along (+0.1 point). Tests: `test_history_eviction_batches.py` (+13 cases, 10 red on `af49de137`: the default, the gate and every new stubbing rule). Not measured live; MiniMax-M3 has no per-call trace.
 
+### A smaller per-call prefix (9 December 2026)
+
+From the token report's O1 (the system prompt, tool schemas and kickoff are 37-44% of loop prompt tokens, resent every call). **Tool list:** the report's "8 generator tools never called" came from a script that applied the redundant-tool drop but not `_lock_application_generators`; in a real Phase 2 the lock already removes `generate_fastapi_backend`, `generate_django` and `generate_web_app`, and what remains is the four single-artefact generators (879 characters on the shelf fixture), which `tools.rst` keeps offered on purpose (the tool list is not chosen from the request's wording). They stay. **Descriptions:** `run_command` 1,656 -> 1,340 characters (348 -> 294 cl100k tokens) and `test_api` 2,264 -> 2,072 (474 -> 443), every rule kept, the `test_api` specification guidance word for word (prompt audit F8). Tests: `test_long_tool_descriptions.py` (one phrase per rule plus a size cap; both size checks red before), `test_prompt_budget.py` baselines lowered on purpose.
+
 ## Measured results
 
 All results below are scripted or offline. Commands run from the core worktree root after `. venv/bin/activate`.

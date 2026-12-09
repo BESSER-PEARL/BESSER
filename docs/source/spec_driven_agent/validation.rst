@@ -997,7 +997,10 @@ apart, as ``configured_off`` in the run record and in the ``done`` event's
 ``checksOff``, and never makes a run "not verified". When the judge did not run on
 the delivered tree, the recipe keeps the last verdicts as ``unverified`` with the
 note "not judged on the delivered version of the app", so the report never says a
-requirement was found in code nobody judged.
+requirement was found in code nobody judged. When no judgment was made at all, the
+recipe records each requirement the judge would have been asked about as
+``unverified`` with the note "not judged: <why>", so the report and the next edit
+keep the list.
 
 One Python defect is one finding: a file that does not parse is reported as
 ``Syntax error in``, without the python contract's and ``ruff``'s copies of the

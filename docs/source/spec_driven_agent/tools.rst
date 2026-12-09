@@ -749,8 +749,14 @@ at the workspace root that a write tool of this run wrote and no other file
 names, such as a check script that ``cd``s into that folder, is deleted; the
 recipe lists those under ``scratch_files_removed``. Every other such file (any
 Python file, a script in a folder, a README, a test) is kept and listed under
-``temporary_path_files``. ``BESSER_GENERATION.md`` names both. A workspace
-folder the caller chose (a :doc:`Python library run <usage>` with its own
+``temporary_path_files``. ``BESSER_GENERATION.md`` names both. The probe
+(``.besser_probe.py``) is not delivered either, so a script at the workspace root
+that a write tool of this run wrote, that names the probe and that no other file
+names or imports (Python included) is deleted too, with the data files
+(``.json``, ``.csv``, ``.xml``; never a manifest) at the root that only such a
+script named or that a probe command read as a body (``@body.json``) or an upload
+(``-F "file=@x"``) and no other file names; both are listed under
+``scratch_files_removed``. A workspace folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
 
 Two more lists are advisory, never a blocker, and change nothing in the output.

@@ -58,11 +58,13 @@ NOT_READ = "not read"
 UNRESOLVED = "unresolved"
 
 # A POST issued from frontend code — axios/api `.post(`, the method as an
-# argument (`request('POST', path)`), or fetch with method POST; `url` is the
+# argument (`request('POST', path)`), or fetch with method POST, also as a branch
+# of a create-or-edit ternary (`method: id ? 'PUT' : 'POST'`); `url` is the
 # literal path a fetch-style call names before its options.
 _POST_RE = re.compile(
     r"\.post\s*\(|\(\s*['\"]POST['\"]\s*,"
-    r"|(?:\(\s*['\"](?P<url>[^'\"]{1,200})['\"]\s*,\s*\{[^{}]{0,200}?)?method\s*:\s*['\"]POST['\"]",
+    r"|(?:\(\s*['\"](?P<url>[^'\"]{1,200})['\"]\s*,\s*\{[^{}]{0,200}?)?method\s*:\s*"
+    r"(?:[^,;{}?\n]{1,120}\?\s*(?:['\"][a-z]+['\"]\s*:\s*)?)?['\"]POST['\"]",
     re.IGNORECASE)
 _LITERAL_PATH_RE = re.compile(r"\s*['\"]([^'\"]{1,200})['\"]\s*")
 _TEMPLATE_SLOT_RE = re.compile(r"\$\{[^}]*\}")

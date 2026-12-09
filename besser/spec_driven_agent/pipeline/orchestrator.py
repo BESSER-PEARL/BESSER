@@ -126,6 +126,8 @@ from besser.spec_driven_agent.agent.prompt_builder import (
     build_inventory,
     build_endpoint_manifest,
     mutation_coverage_applies,
+    prompt_sections,
+    tool_chars,
     ROUTER_TEMPLATE_GENERATORS,
 )
 from besser.spec_driven_agent.planning.agent_wiring import (
@@ -267,6 +269,7 @@ from besser.spec_driven_agent.state.tracing import (
     EVENT_ERROR,
     EVENT_COST_UPDATE,
     EVENT_EVICTION,
+    EVENT_PROMPT_PREFIX,
     EVENT_GENERATOR_OUTPUT,
     EVENT_LLM_CALL,
     EVENT_PHASE_ENTER,
@@ -6475,13 +6478,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         model = getattr(self.client, "model", None)
         window = served_window(model)
         if window is None or self.domain_model is None:
-            return system, prefix_tokens
+            return self._traced_prefix(system, prefix_tokens, recap_model=False)
         history_room = window - prefix_tokens - _fit_margin(prefix_tokens) - MIN_OUTPUT_TOKENS
         history_needed = (_estimate_tokens(opening)
                           + _PHASE2_MIN_RESULTS_IN_HISTORY * _MIN_RESULT_CHARS // _CHARS_PER_TOKEN)
         if (history_room >= history_needed
                 or self._model_section_fits(to_prompt_json(serialize_domain_model(self.domain_model)))):
-            return system, prefix_tokens
+            return self._traced_prefix(system, prefix_tokens, recap_model=False)
         system = self._build_system_prompt(
             instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks, recap_model=True) + rules
         recapped_tokens = estimate_prefix_tokens(system, self.tools)
@@ -6490,7 +6493,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "~%d-token prefix leaves %d tokens of %s's %d-token window for history (needs %d); "
             "with the recap ~%d", prefix_tokens, history_room, model, window, history_needed,
             recapped_tokens)
-        return system, recapped_tokens
+        return self._traced_prefix(system, recapped_tokens, recap_model=True)
+
+    def _traced_prefix(self, system: str, prefix_tokens: int, *, recap_model: bool) -> tuple[str, int]:
+        """``(system, prefix_tokens)``, after tracing their make-up (``EVENT_PROMPT_PREFIX``)."""
+        tools = {t["name"]: tool_chars(t) for t in self.tools if isinstance(t, dict)}
+        self._trace.write(
+            EVENT_PROMPT_PREFIX, phase="phase2", system_chars=len(system),
+            sections={name: len(text) for name, text in prompt_sections(system).items()},
+            tools_chars=sum(tools.values()), tools=tools, recap_model=recap_model,
+            prefix_tokens=prefix_tokens)
+        return system, prefix_tokens
 
     def _infer_with_recovery(self, messages: list[dict], infer: Callable[[list[dict]], dict],
                              shrink: Callable[[list[dict]], list[dict]] | None = None) -> tuple[dict, list[dict]]:

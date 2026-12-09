@@ -468,10 +468,14 @@ reading a trace and wondering why a run did what it did.
        ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start`` /
        ``turn_end``, ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
        ``checkpoint``, ``error``, ``target``, ``snapshot``, ``rollback``, ``regeneration``,
-       ``validation_issue``, ``requirement_cited``, ``run_end``). ``run_start`` holds the start of
+       ``validation_issue``, ``requirement_cited``, ``prompt_prefix``, ``run_end``). ``run_start`` holds the start of
        the user's own request, not the modeling agent's notes. The Phase 2
        ``phase_enter`` holds the ``compact_threshold`` the run's model
-       resolved to. Every Phase 2
+       resolved to, and its ``prompt_prefix`` what the fixed prefix every
+       Phase 2 call resends is made of: characters per system prompt section
+       (``sections``: rules, models, inventory, endpoint manifest,
+       requirements, ...) and per tool schema (``tools``), their totals,
+       ``recap_model`` and the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
        with the cumulative token counters; its ``turn_end`` names the

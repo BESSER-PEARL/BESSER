@@ -1503,8 +1503,9 @@ def _build_user_prompt(
         "PASS 2 — DOMAIN MODEL vs FILE INVENTORY. What the model does carry "
         "but the scaffold did not implement, plus anything the request asks "
         "for that the deterministic generator never emits.\n\n"
-        "Then submit the combined list as a JSON array of short task strings "
-        f"(max {_MAX_TASKS}), Pass-1 gaps FIRST — they are invisible "
+        f"Then submit the combined list as at most {_MAX_TASKS} "
+        '{"task", "kind"} objects (kind: change, removes_scaffold or '
+        "switches_framework), Pass-1 gaps FIRST — they are invisible "
         "everywhere else. Tie every task to either a specific model element "
         "or a specific line of the user's request. Submit an empty array "
         "only if the scaffold "

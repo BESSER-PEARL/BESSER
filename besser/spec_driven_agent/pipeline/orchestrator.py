@@ -7102,11 +7102,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _recorded_verdicts(self) -> list[dict]:
         """The verdicts the recipe and the report show. When the judge did not run on the
         delivered tree (``verification_gaps``' requirements class) the last verdicts answer an
-        earlier version: none of them shows anything about this one, so each is unverified."""
+        earlier version: none of them shows anything about this one, so each is unverified.
+        When no judgment was ever made, the requirements themselves are recorded unverified."""
         verdicts = self._requirement_verdicts
         messages = [issue.message for issue in self._validation_issues]
-        if not verdicts or not any(m.startswith(_REQUIREMENTS_NO_VERDICT) for m in messages):
+        if not any(m.startswith(_REQUIREMENTS_NO_VERDICT) for m in messages):
             return verdicts
+        if not verdicts:
+            return self._unjudged_requirements()
         try:
             if self._requirement_cache_key(self._requirements_to_judge()) == self._requirement_verdicts_key:
                 return verdicts
@@ -7117,6 +7120,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 | ({"status": "unverified", "note": self._NOT_JUDGED_ON_DELIVERED}
                    if verdict.get("status") in ("implemented", "missing", "partial", "unverified") else {})
                 for verdict in verdicts]
+
+    def _unjudged_requirements(self) -> list[dict]:
+        """What the judge would have answered, each unverified with why no judge did: recorded
+        (never a finding), so the report and the next edit keep the list."""
+        if self._requirements is None:
+            return []
+        try:
+            reason = next((why for kind, why, _ in self.verification_gaps() if kind == "requirements"), "")
+            note = f"not judged: {reason}" if reason else "not judged"
+            return [{**_requirements_ledger._verdict_identity(item["id"], item),
+                     "status": "unverified", "evidence": "", "note": note}
+                    for item in self._requirements_to_judge()]
+        except Exception:
+            logger.warning("Could not record the requirements no judge answered", exc_info=True)
+            return []
 
     def _settle_open_setup(self) -> None:
         """At Phase 3 exit, a ``verification setup:`` the agent left undone becomes what it now is:

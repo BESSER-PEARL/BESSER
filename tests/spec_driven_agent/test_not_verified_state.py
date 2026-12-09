@@ -302,3 +302,46 @@ def test_a_modify_run_says_the_app_was_updated():
     facts.stop(stop_reason="completed", cancelled=False, cap_breach=False, timed_out=False,
                incomplete=False, blocker_count=0, cost=0.0, gaps=gap)
     assert facts.stop_message.startswith("The app was updated, but")
+
+
+_EXTRACTED = [{"id": 1, "text": "A book's title is required.", "kind": "validation"},
+              {"id": 2, "text": "A librarian can lend a book to a member.", "kind": "workflow"}]
+
+
+@pytest.mark.parametrize("finding, note", [
+    (None, "not judged: too little time was left"),
+    ("validation unverified: the requirements judge did not run completely (it returned no verdicts; coverage "
+     "of the original specification has not been verified) - required verification was SKIPPED",
+     "not judged: the requirements check returned no verdict"),
+])
+def test_requirements_no_judge_answered_are_recorded_unverified_not_dropped(orch, tmp_path, finding, note):
+    """Run 2a886baa: 26 requirements extracted, the judge call failed, and the recipe recorded
+    ``requirements: []``, so the report lost the list and the next edit had nothing to carry."""
+    import json
+
+    from besser.spec_driven_agent.planning.requirements_ledger import previous_run_verdicts
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+    )
+
+    orch._requirements = [dict(item) for item in _EXTRACTED]
+    if finding is None:
+        orch.deadline._time_left = lambda: 5.0
+        orch._validation_issues = [_classify_issue(m) for m in orch._collect_requirement_issues()]
+    else:
+        orch._validation_issues = [_classify_issue(finding)]
+    assert orch._requirement_verdicts == []
+
+    orch._save_recipe("Build a library app where every book has a title.", 1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+
+    recorded = {item["id"]: item for item in recipe["requirements"]}
+    for item in _EXTRACTED:
+        assert recorded[item["id"]]["text"] == item["text"]
+        assert recorded[item["id"]]["status"] == "unverified"
+        assert recorded[item["id"]]["note"] == note
+    report = build_verification_report(recipe)
+    assert {"R1", "R2"} <= {item.id for item in report.notVerified if item.kind == "requirement"}
+    carried = previous_run_verdicts(recipe["requirements"], str(tmp_path))
+    assert [(v["id"], v["status"]) for v in carried][:2] == [(1, "unverified"), (2, "unverified")]
+    assert orch._requirement_verdicts == []  # recorded only: no finding per requirement

@@ -150,7 +150,10 @@ daily quota doesn't end the run. It is ordered cloud-first:
 
 When a model answers that the account's plan limit or prepaid balance is spent
 (not a quota of that model), the rest of the run skips every other billed model
-on the same base URL and token: they would answer the same. Models marked
+on the same base URL and token: they would answer the same. So it does when two
+models on that base URL and token are refused with the same 429 in words the
+client does not know as a quota, as long as the message neither names a model
+nor says "model" (digits, such as a reset time, may differ). Models marked
 ``:free`` / ``-free`` are still tried.
 
 The switch is sticky for the rest of the run and is surfaced to the client as a
@@ -183,7 +186,11 @@ that fails within seconds (refused or reset) is retried on the same model with
 the usual backoff (exponential from 0.5 s, spread by +/-20% so runs throttled
 together do not retry together, and never above its cap; a server's
 ``Retry-After`` is honoured as sent, up to 30 s), and the chain moves on only when the model stays unavailable
-through its retries. A planning call on the cheaper model (see
+through its retries. A 429 whose ``Retry-After`` asks for more than 60 s is
+taken as a spent quota when the chain has a next step: no retry, the chain
+moves on at once, and later runs skip the model for that long (see
+:ref:`memory across runs <spec-driven-route-memory>`). Without a chain (a
+BYOK run, a pinned model) it is retried as before. A planning call on the cheaper model (see
 `The planning model`_) never moves the chain: when it fails, the call is
 repeated on the run's main model, which switches only if it fails itself.
 

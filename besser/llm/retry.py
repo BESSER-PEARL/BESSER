@@ -22,6 +22,9 @@ MAX_BACKOFF = 5.0  # seconds, cap for ordinary (5xx/timeout) retries
 # throttle hard and only recover after several seconds. The same value caps a
 # server's Retry-After.
 RATELIMIT_MAX_BACKOFF = 30.0  # seconds
+# A 429 asking to wait longer than this is a spent allowance, not a throttle: the
+# retries of one call, at most RATELIMIT_MAX_BACKOFF apart, would not outlast it.
+LONG_RETRY_AFTER_SECONDS = 60.0
 # Spread of the exponential backoff (+/-20%), so clients throttled together do not all retry
 # at the same instant and hit the provider together again. A server's Retry-After is not jittered.
 BACKOFF_JITTER = 0.2
@@ -108,22 +111,36 @@ _RESET_AT_RE = re.compile(
 
 
 def quota_reset_seconds(error: Exception) -> float | None:
-    """Seconds until a spent quota resets, from the date and time the provider's message names.
+    """Seconds until a spent quota resets: from the date and time the provider's message
+    names, else from a Retry-After of more than ``LONG_RETRY_AFTER_SECONDS``.
 
-    None when it names none (a bare "resets at 00:00Z" is not taken as a date), or names
-    one that is not a date or already past.
+    None when neither is given (a bare "resets at 00:00Z" is not taken as a date), or the
+    time named is not a date or already past and no long Retry-After came with it.
     """
     match = _RESET_AT_RE.search(str(error))
-    if not match:
-        return None
     try:
-        when = datetime.fromisoformat(match.group(1))
+        when = datetime.fromisoformat(match.group(1)) if match else None
     except ValueError:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    seconds = (when - datetime.now(timezone.utc)).total_seconds()
-    return seconds if seconds > 0 else None
+        when = None
+    if when is not None:
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+        if seconds > 0:
+            return seconds
+    return retry_after_seconds(error) if asks_long_wait(error) else None
+
+
+def asks_long_wait(error: Exception) -> bool:
+    """True when a 429's Retry-After asks for more than ``LONG_RETRY_AFTER_SECONDS``.
+
+    A gateway that meters each model's allowance may answer a spent one in words
+    ``is_quota_exhausted`` does not know; a wait that long says the same.
+    """
+    if not is_rate_limit(error):
+        return False
+    wait = retry_after_seconds(error)
+    return wait is not None and wait > LONG_RETRY_AFTER_SECONDS
 
 
 def retry_after_seconds(error: Exception) -> float | None:

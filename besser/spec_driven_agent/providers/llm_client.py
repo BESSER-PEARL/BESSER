@@ -40,6 +40,7 @@ from besser.llm.pricing import (
     resolve_route_kind,
 )
 from besser.llm.retry import (
+    asks_long_wait as _asks_long_wait,
     backoff_seconds as _backoff_seconds,
     is_account_quota_exhausted as _is_account_quota_exhausted,
     is_quota_exhausted as _is_quota_exhausted,
@@ -2109,6 +2110,8 @@ class OpenAIProvider(LLMProvider):
         auth = (default_headers or {}).get("Authorization", "")
         self._bearer = auth.removeprefix("Bearer ") if auth else api_key
         self._spent_accounts: set[tuple[str | None, str]] = set()
+        # Per (base URL, bearer): the model last refused with a 429 there, and its wording.
+        self._quota_answers: dict[tuple[str | None, str], tuple[str, str]] = {}
         # Whether the first call looked up what earlier runs learned of the primary (route_health).
         self._route_memory_read = False
         self._on_fallback = False
@@ -2165,16 +2168,40 @@ class OpenAIProvider(LLMProvider):
     def _has_fallback(self) -> bool:
         return self._fallback_step < len(self._fallback_chain)
 
-    def _remember_failure(self, error: Exception) -> None:
-        """Tell later runs (``route_health``) that the current model failed a call with ``error``."""
+    def _is_spent(self, error: Exception) -> bool:
+        """A quota no retry on this model fixes: a known spent-quota answer or, when the chain
+        has a next step, a 429 asking for more than a minute."""
+        return _is_quota_exhausted(error) or (self._has_fallback() and _asks_long_wait(error))
+
+    def _repeats_quota_answer(self, error: Exception) -> bool:
+        """True when the current model was refused with the same 429 as another model on the
+        same endpoint and bearer before it: the account's limit, though in words
+        ``besser.llm.retry`` does not know. A message that names or speaks of a model is
+        that model's own (the model ids differ, or it says "model")."""
+        body = getattr(error, "body", None)
+        detail = body.get("error", body) if isinstance(body, dict) else None
+        message = str(detail.get("message", "")) if isinstance(detail, dict) else str(error)
+        if _status_code(error) != 429 or "model" in message.lower():
+            return False
+        wording = re.sub(r"\d+", "#", message.lower())
+        account = (self._base_url, self._bearer)
+        previous = self._quota_answers.get(account)
+        self._quota_answers[account] = (self._model, wording)
+        return previous is not None and previous[0] != self._model and previous[1] == wording
+
+    def _remember_failure(self, error: Exception, account_spent: bool = False) -> None:
+        """Tell later runs (``route_health``) that the current model failed a call with ``error``;
+        ``account_spent``: the failure spent its whole account."""
         seconds = AgentSettings().llm_route_memory_seconds
         if seconds <= 0:
             return
-        if _is_quota_exhausted(error):
+        if _is_quota_exhausted(error) or _asks_long_wait(error):
             until = min(_quota_reset_seconds(error) or seconds, _MAX_QUOTA_MEMORY_SECONDS)
             route_health.mark_spent(self._base_url, self._bearer, self._model, until)
-            if _is_account_quota_exhausted(error):
-                route_health.mark_spent(self._base_url, self._bearer, None, until)
+            if account_spent:
+                # An account only inferred from a repeated answer gets the default time, not a reset.
+                route_health.mark_spent(self._base_url, self._bearer, None,
+                                        until if _is_account_quota_exhausted(error) else min(until, seconds))
         elif _status_code(error) in _TIMEOUT_STATUSES or _is_model_unavailable(error):
             route_health.strike_unavailable(self._base_url, self._bearer, self._model, seconds)
 
@@ -2271,14 +2298,16 @@ class OpenAIProvider(LLMProvider):
             if _is_auth_error(error) and self._has_fallback():
                 raise deadline.reached(reason)
             return False
+        account_spent = known is None and (_is_account_quota_exhausted(error)
+                                           or self._repeats_quota_answer(error))
         if known is None:
-            self._remember_failure(error)
+            self._remember_failure(error, account_spent)
         if past_endpoint is not None:
             while (self._fallback_step < len(self._fallback_chain)
                    and self._fallback_chain[self._fallback_step][0] == past_endpoint):
                 self._fallback_step += 1
         # A spent plan refuses every billed model on its account; a ``:free`` id may still serve.
-        if _is_account_quota_exhausted(error):
+        if account_spent:
             self._spent_accounts.add((self._base_url, self._bearer))
         while self._fallback_step < len(self._fallback_chain):
             url, token, skipped = self._fallback_chain[self._fallback_step]
@@ -2322,7 +2351,8 @@ class OpenAIProvider(LLMProvider):
         # instead of a generic "primary unavailable" (the daily quota is the
         # common cause on the free tier).
         self.fallback_reason = (
-            "quota_exhausted" if known == route_health.QUOTA or _is_quota_exhausted(error)
+            "quota_exhausted" if (known == route_health.QUOTA or _is_quota_exhausted(error)
+                                  or _asks_long_wait(error))
             else "key_rejected" if past_endpoint is not None
             else "unavailable"
         )
@@ -2463,7 +2493,7 @@ class OpenAIProvider(LLMProvider):
                 # requests for today") cannot recover inside the retry window;
                 # 5 retries just burn ~15-40s of backoff per call. Skip straight
                 # to the fallback check below instead.
-                if _is_quota_exhausted(e):
+                if self._is_spent(e):
                     logger.warning(
                         "OpenAI API call hit a daily quota limit — not retrying: %s",
                         last_error[:200],
@@ -2603,7 +2633,7 @@ class OpenAIProvider(LLMProvider):
                 last_error = self._redacted(e)
                 # Daily-quota exhaustion won't recover within the retry window —
                 # skip the backoff and go straight to the fallback check below.
-                if _is_quota_exhausted(e):
+                if self._is_spent(e):
                     logger.warning(
                         "OpenAI stream hit a daily quota limit — not retrying: %s",
                         last_error[:200],

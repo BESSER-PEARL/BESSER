@@ -98,9 +98,14 @@ ROWS = [
     ("llm_max_compact_threshold", "BESSER_LLM_MAX_COMPACT_THRESHOLD", 200_000,
      lambda: int(_get("BESSER_LLM_MAX_COMPACT_THRESHOLD", "200000") or 200_000),
      lambda s: s.llm_max_compact_threshold),
-    ("llm_history_eviction", "BESSER_LLM_HISTORY_EVICTION", False,
-     lambda: _get("BESSER_LLM_HISTORY_EVICTION", "0").strip().lower() not in ("0", "false", "no"),
+    # Unset or auto: None, the orchestrator decides per provider (eviction_enabled).
+    ("llm_history_eviction", "BESSER_LLM_HISTORY_EVICTION", None,
+     lambda: None if _get("BESSER_LLM_HISTORY_EVICTION", "auto").strip().lower() == "auto"
+     else _get("BESSER_LLM_HISTORY_EVICTION").strip().lower() not in ("0", "false", "no"),
      lambda s: s.llm_history_eviction),
+    ("llm_history_eviction_after_calls", "BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS", 20,
+     lambda: int(_get("BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS", "20") or 20),
+     lambda s: s.llm_history_eviction_after_calls),
     ("llm_inline_scaffold", "BESSER_LLM_INLINE_SCAFFOLD", False,
      lambda: _get("BESSER_LLM_INLINE_SCAFFOLD", "0").lower() in ("1", "true"), lambda s: s.llm_inline_scaffold),
     ("llm_shell_sandbox", "BESSER_LLM_SHELL_SANDBOX", None,
@@ -141,6 +146,7 @@ IMPORT_TIME_NUMBERS = {
     "BESSER_LLM_MODIFY_MAX_TOKENS": "besser.spec_driven_agent.providers.llm_client",
     "BESSER_LLM_COMPACT_THRESHOLD": "besser.spec_driven_agent.agent.compaction",
     "BESSER_LLM_MAX_COMPACT_THRESHOLD": "besser.spec_driven_agent.agent.compaction",
+    "BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS": "besser.spec_driven_agent.pipeline.orchestrator",
 }
 
 

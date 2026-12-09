@@ -322,28 +322,44 @@ Context and token budgets
   (``python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"`` with
   the variable set); without it tokens are estimated as characters/4, which
   compacts earlier than needed, and a warning is logged.
-- ``BESSER_LLM_HISTORY_EVICTION`` (**off**; any value but ``0``, ``false`` or ``no``
-  turns it on) --
-  Replace stale file bodies in older messages by stubs pointing back to disk,
-  so they are not sent again on every turn. It is off by default because it
-  does not lower cost where the provider caches prompts: replaying 13 recorded
-  runs, it sent 7.5% fewer input characters and avoided every compaction, but
-  each batch re-bills the rest of the prompt, for about 2% more cost. Turn it
-  on for an endpoint that does not cache, or to keep requests small. Stale is a ``read_file`` result
-  whose lines a later read shows again or whose file a later ``write_file``
-  or ``delete_file`` replaced; a read of a file edited since, once eight
-  turns old; and an applied edit's body once eight turns old, or as soon as a
-  later whole-file read or ``write_file`` of that file supersedes it. The
-  newest read of lines of a file not edited since is
-  kept however old, so the model can still quote it and edit with its
-  ``read_id``. Each eviction rewrites the cached prompt prefix, so stubs are
-  applied in batches: nothing until the stale bodies are a third of the
-  history (and at least 20,000 characters), then all of them at once. At the
-  compaction threshold every stale body outside the last turns is stubbed,
-  however young, before a summary is tried; the newest read of a file not
-  edited since is still kept. A file whose last whole copy was stubbed must
-  be read again before ``write_file`` may rewrite it. Each eviction is an
-  ``eviction`` record in the run log.
+- ``BESSER_LLM_HISTORY_EVICTION`` (**auto**: on except on Anthropic's API;
+  ``0``, ``false`` or ``no`` turns it off, ``auto`` keeps the default, any
+  other value, a blank one included, turns it on for every provider) --
+  Replace stale file bodies and old check results in older messages by stubs
+  that say how to get them again, so they are not sent again on every turn.
+  Each batch of stubs makes the provider re-read the rest of the prompt
+  uncached, so it pays only on runs long enough to earn that back. Replaying
+  138 traced runs (December 2026) through this module, with batches from loop
+  call 20: free-tier runs sent 10% fewer tokens for 2.5% less cost, OpenAI
+  runs 14% fewer tokens for 6% less cost, and runs of 60 calls or more 16%
+  fewer tokens for 5.5% less cost. On Anthropic a rewrite costs 1.25 times
+  the input price and also drops every thinking block of the history; no
+  replayed Claude run (all under 41 calls) reached a batch, and without the
+  call gate they paid 0.6% more, so the default leaves it off there.
+  Stale is a ``read_file`` result whose lines a later read shows again or
+  whose file a later ``write_file`` or ``delete_file`` replaced; a read of a
+  file edited since, once eight turns old; an applied edit's body once eight
+  turns old, or as soon as a later whole-file read or ``write_file`` of that
+  file supersedes it; and a ``run_command``, ``search_in_files``,
+  ``list_files``, ``test_api`` or ``validate_app`` result once two newer
+  results of the same tool follow. The newest read of lines of a file not
+  edited since is kept however old, so the model can still quote it and
+  edit with its ``read_id``, and so is a failing check the model must still
+  act on: the newest result of a ``test_api`` scenario, of a command or of
+  ``validate_app`` that failed. Stubs are applied in batches: nothing until
+  the stale file bodies are a third of the history (and at least 20,000
+  characters), then all stale bodies and old check results at once; check
+  results alone never start a batch (replayed, that doubled the rewrites and
+  lowered the saving). At the compaction threshold every stale body outside
+  the last turns is stubbed, however young and whatever the call count,
+  before a summary is tried; the newest read of a file not edited since is
+  still kept. A file whose last whole copy was stubbed must be read again
+  before ``write_file`` may rewrite it. Each eviction is an ``eviction``
+  record in the run log.
+- ``BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS`` (``20``) -- Loop calls a run
+  makes before eviction batches may start; ``0`` lets them start at once. A
+  run shorter than this ends before a batch's rewrite pays back. The
+  compaction-threshold eviction is not gated.
 - ``BESSER_LLM_FROM_SCRATCH_MAX_TOKENS`` (``32768``) -- Output-token ceiling
   for from-scratch generation (no Phase-1 scaffold to build on). Raising it
   costs nothing unless the extra output is actually produced; the truncation

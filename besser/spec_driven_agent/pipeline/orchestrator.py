@@ -67,6 +67,7 @@ from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
     evict_superseded_file_bodies,
+    eviction_enabled,
     unseen_after_eviction,
     without_thinking_blocks,
 )
@@ -366,10 +367,14 @@ from besser.spec_driven_agent.pipeline.run_progress import (
 )
 from besser.spec_driven_agent.settings import AgentSettings
 
-# History eviction (see history_eviction.py): stale file bodies are stubbed in
-# batches, and every older body at the compaction checkpoint. Off unless
-# BESSER_LLM_HISTORY_EVICTION is set (it does not lower cost on a caching provider).
+# History eviction (see history_eviction.py): stale bodies are stubbed in batches
+# once the run has made _HISTORY_EVICTION_AFTER_CALLS loop calls, and every stale
+# body at the compaction checkpoint. None (BESSER_LLM_HISTORY_EVICTION unset):
+# on except on Anthropic's API (``eviction_enabled``). Replayed on 138 traced runs,
+# batches from the first call cost more cache rewrites than they saved on runs
+# under 30 calls, which end before the smaller history pays a rewrite back.
 _HISTORY_EVICTION_ENABLED = AgentSettings().llm_history_eviction
+_HISTORY_EVICTION_AFTER_CALLS = AgentSettings().llm_history_eviction_after_calls
 
 # On a known served window each tool result enters the history clipped to its
 # share of what the served window has left (``_result_share``). Characters per
@@ -6512,8 +6517,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                        prefix_tokens: int = 0, brief: str | None = None) -> list[dict]:
         """Evict stale file bodies, then delegate to the compaction module.
 
-        With history eviction on (``BESSER_LLM_HISTORY_EVICTION``), stale file
-        bodies are stubbed in batches (``evict_superseded_file_bodies``), so the
+        With history eviction on (``eviction_enabled``), stale file bodies and
+        old check results are stubbed in batches (``evict_superseded_file_bodies``)
+        once the run has made ``_HISTORY_EVICTION_AFTER_CALLS`` loop calls, so the
         cached prefix is rewritten once per batch, not every turn. At the
         compaction threshold every stale body is stubbed at once, however
         young, which often avoids the lossy summary below; the newest read of
@@ -6524,11 +6530,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         reserve, history_limit = _history_budget(model, self._compaction_reserve(), prefix_tokens)
         estimated_tokens = _estimate_tokens(messages)
         evicted = 0
-        if _HISTORY_EVICTION_ENABLED:
+        if eviction_enabled(_HISTORY_EVICTION_ENABLED, anthropic_cache=isinstance(self.client, ClaudeLLMClient)):
             original = messages
             before = estimated_tokens
-            messages, evicted = evict_superseded_file_bodies(messages)
             reason = "superseded"
+            # total_turns counts the call about to be made.
+            if max(self.total_turns - 1, 0) >= _HISTORY_EVICTION_AFTER_CALLS:
+                messages, evicted = evict_superseded_file_bodies(messages)
             if evicted:
                 estimated_tokens = _estimate_tokens(messages)
             if recover_overflow or estimated_tokens >= history_limit:
@@ -6541,7 +6549,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # write_file needs the whole file seen; a stubbed last copy is not seen.
                 self.executor.forget_full_views(unseen_after_eviction(original, messages))
                 self._eviction_count = getattr(self, "_eviction_count", 0) + 1
-                logger.info("Eviction (%s): stubbed %d file body/bodies, history ~%d -> ~%d tokens",
+                logger.info("Eviction (%s): stubbed %d stale body/bodies, history ~%d -> ~%d tokens",
                             reason, evicted, before, estimated_tokens)
                 self._trace.write(EVENT_EVICTION, turn=self.total_turns, stubbed=evicted,
                                   reason=reason, tokens_before=before, tokens_after=estimated_tokens)

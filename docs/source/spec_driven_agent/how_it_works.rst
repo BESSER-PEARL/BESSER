@@ -330,10 +330,11 @@ reading a trace and wondering why a run did what it did.
        overflowing; a hosted model with a known large window gets 80% of
        that difference, capped at ``BESSER_LLM_MAX_COMPACT_THRESHOLD``. A
        provider catalog's window only ever lowers the threshold. When
-       history eviction is turned on (``BESSER_LLM_HISTORY_EVICTION``, off
-       by default, see :doc:`configuration`), stale file bodies are stubbed
-       in batches before any of this, which keeps most runs below the
-       threshold.
+       history eviction is on (``BESSER_LLM_HISTORY_EVICTION``, on by
+       default except on Anthropic's API, see :doc:`configuration`), stale
+       file bodies and old check results are stubbed in batches from the
+       20th loop call, and every stale one at the threshold, before any of
+       this.
    * - Context-window fit
      - On a known served window every gap-analysis, customization, repair,
        requirement-extraction and requirements-judge request is checked before

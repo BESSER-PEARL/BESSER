@@ -41,6 +41,11 @@ def _not_off(value) -> bool:
     return str(value).strip().lower() not in ("0", "false", "no")
 
 
+def _auto_or_not_off(value) -> bool | None:
+    """``auto`` is None (the code decides); otherwise as ``_not_off``."""
+    return None if str(value).strip().lower() == "auto" else _not_off(value)
+
+
 def _empty_is_default(parse):
     """An empty value gives the default; anything else must parse."""
     def validate(value):
@@ -152,10 +157,15 @@ class AgentSettings(LLMSettings):
     llm_max_compact_threshold: _IntOrEmpty = Field(
         200_000, validation_alias="BESSER_LLM_MAX_COMPACT_THRESHOLD",
         description="Ceiling of the adaptive compaction threshold; blank is 200000.")
-    llm_history_eviction: Annotated[bool, BeforeValidator(_not_off)] = Field(
-        False, validation_alias="BESSER_LLM_HISTORY_EVICTION",
-        description="Stub stale file bodies in batches and at the compaction threshold. Off unless "
-                    "set; any value but 0, false or no turns it on.")
+    llm_history_eviction: Annotated[Optional[bool], BeforeValidator(_auto_or_not_off)] = Field(
+        None, validation_alias="BESSER_LLM_HISTORY_EVICTION",
+        description="Stub stale file bodies and old check results in batches and at the compaction "
+                    "threshold. Unset or auto: on except on Anthropic's API; 0, false or no: off; any "
+                    "other value: on for every provider.")
+    llm_history_eviction_after_calls: _IntOrEmpty = Field(
+        20, validation_alias="BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS",
+        description="Loop calls a run makes before eviction batches start (blank is 20). The "
+                    "compaction-threshold eviction is not gated.")
     llm_inline_scaffold: Annotated[bool, BeforeValidator(_one_or_true)] = Field(
         False, validation_alias="BESSER_LLM_INLINE_SCAFFOLD",
         description="Inline the Phase 1 scaffold into the Phase 2 prompt (1 or true). Read per run.")

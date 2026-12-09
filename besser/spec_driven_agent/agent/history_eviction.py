@@ -32,6 +32,11 @@ dicts, which both provider clients accept as message-content input.
 Every eviction rewrites the cached prompt prefix from the first stubbed block
 on, so ``evict_superseded_file_bodies`` stubs in batches: nothing until the
 stale bodies are a large share of the history, then all of them at once.
+
+Old results of the check and lookup tools (``run_command``, ``search_in_files``,
+``list_files``, ``test_api``, ``validate_app``) join a batch once newer results
+of the same tool follow, except an open failure (see ``_OBSERVATION_TOOLS``);
+they never start one. ``eviction_enabled`` says on which providers it pays.
 """
 
 from __future__ import annotations
@@ -71,6 +76,29 @@ DEFAULT_MIN_BODY_CHARS = 600
 # Keep the most recent N messages fully intact (the active working set). Matches
 # compaction's COMPACT_PRESERVE_RECENT so the two policies agree.
 DEFAULT_PRESERVE_RECENT = 6
+
+# Tools whose results the model gets again by calling the tool again. An old
+# result is stale once this many newer results of the same tool follow, unless
+# it is the newest result of its command / scenario and a failure: the model
+# must still act on that one. They are stubbed with a batch of file bodies but
+# do not count toward starting one: replayed on 138 traced runs, letting these
+# small results start batches doubled the cache rewrites and lowered the net
+# saving (1.3% to 0.8% of cost); riding along adds a little.
+_OBSERVATION_TOOLS = frozenset({"run_command", "search_in_files", "list_files", "test_api", "validate_app"})
+DEFAULT_KEEP_OBSERVATIONS = 2
+
+
+def eviction_enabled(setting: bool | None, *, anthropic_cache: bool) -> bool:
+    """Whether eviction runs: ``setting`` when given, else on except on Anthropic's API.
+
+    On Anthropic a batch rewrites the history at 1.25x the input price and
+    takes every thinking block out (``without_thinking_blocks``), so the
+    history after the oldest one is rewritten too. 108 replayed Claude runs,
+    none over 40 calls, showed no saving: 0.6% more cost without the call
+    gate, no batch with it. Elsewhere a rewrite costs the input price, and
+    free-tier and OpenAI runs of 60+ calls saved about 5% of cost net.
+    """
+    return (not anthropic_cache) if setting is None else setting
 
 
 def _block_type(block: Any) -> Any:
@@ -242,7 +270,8 @@ def _answered_calls(messages: list[dict]) -> list[dict[str, dict[str, Any]]]:
                 continue
             inp = _block_get(block, "input") or {}
             path = inp.get("path") if isinstance(inp, dict) else None
-            previous[bid] = {"name": _block_get(block, "name"), "path": path}
+            previous[bid] = {"name": _block_get(block, "name"), "path": path,
+                             "input": inp if isinstance(inp, dict) else {}}
     return answered
 
 
@@ -289,32 +318,62 @@ def _elide_tool_use(block: Any, min_body_chars: int) -> tuple[Any, bool]:
     )
 
 
+def _observation_stub(name: str, args: dict, result: dict | None, chars: int) -> str:
+    """What replaces an old check or lookup result: what it was and how to get it again."""
+    result = result or {}
+    if name == "run_command":
+        outcome = "an error" if result.get("error") else f"exit code {result.get('exit_code')}"
+        note = (f"Earlier run_command output ({chars} chars, {outcome}) omitted to save context. "
+                f"Run the command again if you need its output: {str(args.get('command') or '')[:200]}")
+        if result.get("full_output_path"):
+            note += f" Its full output was saved to {result['full_output_path']}."
+    elif name == "test_api":
+        scenario = f" for scenario {args['scenario_id']}" if args.get("scenario_id") else ""
+        note = (f"Earlier test_api result{scenario} ({chars} chars, status "
+                f"{result.get('status') or 'error'}) omitted to save context; newer test_api results "
+                "follow. Call test_api again for a current result.")
+    elif name == "validate_app":
+        note = (f"Earlier validate_app result ({chars} chars) omitted to save context; newer "
+                "validate_app results follow. Call validate_app again for the current state.")
+    else:
+        what = repr(str(args.get("pattern") or ""))[:120] if name == "search_in_files" else (
+            args.get("path") or "the workspace")
+        note = (f"Earlier {name} result for {what} ({chars} chars) omitted to save context. "
+                f"Call {name} again if you need it.")
+    return json.dumps({"note": note})
+
+
 def _elide_tool_result(
-    block: Any, calls: dict[str, dict[str, Any]], min_body_chars: int
+    block: Any, calls: dict[str, dict[str, Any]], min_body_chars: int, observations: bool = False,
 ) -> tuple[Any, bool]:
-    """If ``block`` is a large read_file tool_result, return a dict copy with the
+    """If ``block`` is a large read_file tool_result (or, with ``observations``, a
+    large result of an ``_OBSERVATION_TOOLS`` tool), return a dict copy with the
     body replaced by a stub. Otherwise return (block, False). ``calls`` are the
     tool calls this block's message answers (see ``_answered_calls``)."""
     if _block_type(block) != "tool_result":
         return block, False
     bid = _block_get(block, "tool_use_id")
     info = calls.get(bid) if isinstance(bid, str) else None
-    if not info or info.get("name") != "read_file":
+    name = info.get("name") if info else None
+    if name != "read_file" and not (observations and name in _OBSERVATION_TOOLS):
         return block, False
     content = _block_get(block, "content")
     body = _stringify(content)
     if len(body) < min_body_chars:
         return block, False
     path = info.get("path")
-    stub = json.dumps(
-        {
-            "note": (
-                f"read_file result for {path or 'this file'} "
-                f"({len(body)} chars) elided to save context — call read_file "
-                f"again if you need its current contents."
-            )
-        }
-    )
+    if name != "read_file":
+        stub = _observation_stub(name, info.get("input") or {}, _parsed_result(block), len(body))
+    else:
+        stub = json.dumps(
+            {
+                "note": (
+                    f"read_file result for {path or 'this file'} "
+                    f"({len(body)} chars) elided to save context — call read_file "
+                    f"again if you need its current contents."
+                )
+            }
+        )
     new_block: dict[str, Any] = {
         "type": "tool_result",
         "tool_use_id": bid,
@@ -355,8 +414,9 @@ def evict_superseded_file_bodies(
     stale_after_turns: int = DEFAULT_STALE_AFTER_TURNS,
     batch_share: float = DEFAULT_BATCH_SHARE,
     min_batch_chars: int = DEFAULT_MIN_BATCH_CHARS,
+    keep_observations: int = DEFAULT_KEEP_OBSERVATIONS,
 ) -> tuple[list[dict], int]:
-    """``(new_messages, stubbed)``: every stale file body stubbed in one batch, or none.
+    """``(new_messages, stubbed)``: every stale body stubbed in one batch, or none.
 
     Stale, outside the last ``preserve_recent`` messages:
 
@@ -364,11 +424,14 @@ def evict_superseded_file_bodies(
       ``write_file`` or ``delete_file`` replaced;
     * a read of a file edited since, once ``stale_after_turns`` turns old;
     * an applied edit's body that a later whole-file read or ``write_file``
-      supersedes, or that is ``stale_after_turns`` turns old.
+      supersedes, or that is ``stale_after_turns`` turns old;
+    * a result of an ``_OBSERVATION_TOOLS`` tool followed by
+      ``keep_observations`` newer results of that tool, unless it is a
+      failure and the newest result of its command, scenario or search.
 
     The newest read of lines of a file not edited since is kept however old:
     the model edits from it, with its read_id. Nothing is stubbed until the
-    stale bodies reach ``batch_share`` of the history and ``min_batch_chars``.
+    stale file bodies reach ``batch_share`` of the history and ``min_batch_chars``.
     Refused edits are not counted: their bodies never reach a request (see
     ``without_rejected_edit_drafts``).
     """
@@ -380,6 +443,8 @@ def evict_superseded_file_bodies(
     later_reads: dict[str, list[tuple[int, float]]] = {}
     edited: set[str] = set()
     replaced: set[str] = set()
+    newer_results: dict[str, int] = {}     # per observation tool, results seen (newest first)
+    newer_keys: set[tuple] = set()
     turns_after = 0
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
@@ -390,7 +455,8 @@ def evict_superseded_file_bodies(
         results = {_block_get(block, "tool_use_id"): block for block in answer
                    if _block_type(block) == "tool_result"} if isinstance(answer, list) else {}
         events: list[tuple[str, str, Any]] = []
-        for block in content if isinstance(content, list) else []:
+        # Newest first within a turn too: the later of two calls is the newer result.
+        for block in reversed(content) if isinstance(content, list) else []:
             args = _block_get(block, "input")
             if _block_type(block) != "tool_use" or not isinstance(args, dict):
                 continue
@@ -398,6 +464,16 @@ def evict_superseded_file_bodies(
             result_block = results.get(_block_get(block, "id"))
             result = _parsed_result(result_block)
             name = _block_get(block, "name")
+            if name in _OBSERVATION_TOOLS and result_block is not None:
+                newer = newer_results.get(name, 0)
+                newer_results[name] = newer + 1
+                key = _observation_key(name, args)
+                open_failure = key not in newer_keys and _is_failure(name, result)
+                newer_keys.add(key)
+                body = len(_stringify(_block_get(result_block, "content")))
+                if index < cutoff and body >= min_body_chars and newer >= keep_observations and not open_failure:
+                    stale.add(id(result_block))
+                continue
             if not path or result is None or result.get("error"):
                 continue
             if name == "read_file":
@@ -433,7 +509,39 @@ def evict_superseded_file_bodies(
     history_chars = sum(_message_chars(message) for message in messages)
     if not stale or stale_chars < max(min_batch_chars, batch_share * history_chars):
         return messages, 0
-    return _stub_bodies(messages, lambda index, block: id(block) in stale, min_body_chars)
+    return _stub_bodies(messages, lambda index, block: id(block) in stale, min_body_chars, observations=True)
+
+
+def _observation_key(name: str, args: dict) -> tuple:
+    """What a newer result must repeat to settle an older failure: the same command,
+    test_api scenario (or requests), search or listing."""
+    if name == "run_command":
+        return name, " ".join(str(args.get("command") or "").split())
+    if name == "test_api":
+        if args.get("scenario_id"):
+            return name, str(args["scenario_id"])
+        requests = args.get("requests") if isinstance(args.get("requests"), list) else []
+        return name, str(args.get("action") or "run"), tuple(
+            (str(r.get("method")), str(r.get("path"))) for r in requests if isinstance(r, dict))
+    if name == "search_in_files":
+        return name, str(args.get("pattern")), str(args.get("path"))
+    if name == "list_files":
+        return name, str(args.get("path"))
+    return (name,)
+
+
+def _is_failure(name: str, result: dict | None) -> bool:
+    """Whether a check's result reports something the model must still fix. A
+    result that is not a JSON object counts as one: nothing says it passed."""
+    if result is None or result.get("error"):
+        return True
+    if name == "run_command":
+        return result.get("success") is False or result.get("exit_code") not in (0, None)
+    if name == "test_api":
+        return result.get("status") != "passed"
+    if name == "validate_app":
+        return result.get("verified") is not True or bool(result.get("blocker_count"))
+    return False
 
 
 def unseen_after_eviction(before: list[dict], after: list[dict]) -> set[str]:
@@ -449,8 +557,9 @@ def unseen_after_eviction(before: list[dict], after: list[dict]) -> set[str]:
                 continue
             if _block_type(block) == "tool_use":
                 stubbed.add(_path_key((_block_get(block, "input") or {}).get("path")))
-            else:
-                stubbed.add(_path_key(calls[index].get(_block_get(block, "tool_use_id"), {}).get("path")))
+            elif (call := calls[index].get(_block_get(block, "tool_use_id"), {})).get("name") == "read_file":
+                # A stubbed search or listing names a folder, not a file the model had in view.
+                stubbed.add(_path_key(call.get("path")))
     shown: set[str] = set()
     for index, message in enumerate(after[:-1] if stubbed else ()):
         content, answer = message.get("content"), after[index + 1].get("content")
@@ -495,8 +604,10 @@ def _message_chars(message: Any) -> int:
                               or _block_get(block, "content") or "")) for block in content)
 
 
-def _stub_bodies(messages: list[dict], eligible, min_body_chars: int) -> tuple[list[dict], int]:
-    """Stub the large file bodies of the blocks ``eligible(index, block)`` accepts."""
+def _stub_bodies(messages: list[dict], eligible, min_body_chars: int,
+                 observations: bool = False) -> tuple[list[dict], int]:
+    """Stub the large file bodies (and, with ``observations``, the large
+    ``_OBSERVATION_TOOLS`` results) of the blocks ``eligible(index, block)`` accepts."""
     calls = _answered_calls(messages)
     elided = 0
     out: list[dict] = []
@@ -514,7 +625,7 @@ def _stub_bodies(messages: list[dict], eligible, min_body_chars: int) -> tuple[l
                 if btype == "tool_use":
                     nb, did = _elide_tool_use(block, min_body_chars)
                 elif btype == "tool_result":
-                    nb, did = _elide_tool_result(block, calls[i], min_body_chars)
+                    nb, did = _elide_tool_result(block, calls[i], min_body_chars, observations)
             if did:
                 elided += 1
                 changed = True
@@ -522,5 +633,5 @@ def _stub_bodies(messages: list[dict], eligible, min_body_chars: int) -> tuple[l
         out.append({**msg, "content": new_content} if changed else msg)
     if elided == 0:
         return messages, 0
-    logger.info("History eviction: stubbed %d stale file body/bodies", elided)
+    logger.info("History eviction: stubbed %d stale body/bodies", elided)
     return out, elided

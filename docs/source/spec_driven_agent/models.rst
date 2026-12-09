@@ -277,6 +277,16 @@ a request shaped for them, which the client does automatically:
      - ``temperature=0.7`` and ``top_p=0.8`` only; no ``extra_body``, since
        those endpoints are not verified to accept it.
 
+On an OpenAI-compatible route, a model that refuses a ``tool_choice`` naming a
+tool (a 400 or 422 whose message names ``tool_choice``: GLM, DeepSeek in
+thinking mode, and on the free tier's gateway Muse Spark 1.3) gets that forced
+call again as ``tool_choice: auto`` with the same instruction, asked once more
+if the reply skips the tool, and every later forced call of the run on that
+model goes the same way. A warning in the log names the model. Before, the
+refusal left the run without its checklist, its requirements ledger or its
+generator choice. A model that also refuses the tools still fails the run with
+the message asking for a tool-capable model.
+
 Rows match a lowercased substring of the model id, longest marker first.
 Every ``gpt-5`` or later model (and ``o1`` / ``o3`` / ``o4``) gets
 ``max_completion_tokens`` instead of ``max_tokens``, not only the ids listed.

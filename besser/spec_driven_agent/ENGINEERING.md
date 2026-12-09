@@ -446,6 +446,7 @@ From the night audits of 9 December 2026 (harness audit F1, F6, F10; open-models
 | Defect | Change | Regression |
 | --- | --- | --- |
 | A plain `chat()` call (Phase 3 repair, planning, forced tool calls, `_chat_turn` without a text sink) sent no byte until the whole reply was written; behind Cloudflare (the self-hosted qwen4) a reply over about 125 s came back as a 524 and was regenerated from scratch | `OpenAIProvider.chat` reads the reply as a stream on every non-vendor route (`_streams_internally`) and assembles the same result; `_StreamedReply`, `_stream_chunks` and `_check_whole` are shared with `chat_stream`. Vendor routes (OpenAI's API, Mistral, Nebius) keep plain requests | `test_chat_streams_behind_a_proxy.py` (loopback server that answers a plain request with 524) |
+| A model that refuses a `tool_choice` naming a tool (400 naming `tool_choice`) on the OpenAI-compatible path raised "can't run the Spec-Driven Agent", which the gap analyser, the requirements ledger and the generator choice swallow: no checklist, no ledger, no choice, nothing on the run card | `OpenAIProvider._chat_forced_via_auto` (port of the Claude client's): `tool_choice` left out, the instruction naming the tool appended to the last user turn, one re-ask; sticky per model for the run (`_auto_tool_choice_models`), logged. `_rejects_forced_tool_choice` matches any 400/422 naming `tool_choice`, not only "not supported" | `test_forced_tool_choice_rejected.py` (drives `analyze_gaps_via_llm` against a fake gateway) |
 
 ## Measured results
 

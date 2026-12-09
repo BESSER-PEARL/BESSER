@@ -1007,6 +1007,13 @@ def _is_tools_unsupported_error(error: Exception) -> bool:
     )
 
 
+def _rejects_forced_tool_choice(error: Exception) -> bool:
+    """A refusal of a ``tool_choice`` naming a tool, from an endpoint that allows only
+    ``auto`` (GLM, DeepSeek in thinking mode, Muse Spark on the free tier's gateway)."""
+    return "tool_choice" in str(error).lower() and (
+        _status_code(error) in (400, 422) or _is_tools_unsupported_error(error))
+
+
 def _tools_unsupported_message(model: str) -> str:
     """Actionable guidance when a model can't use the code-generation tools.
 
@@ -2098,6 +2105,9 @@ class OpenAIProvider(LLMProvider):
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
+        # Models that refused a tool_choice naming a tool: their forced calls go through
+        # _chat_forced_via_auto for the rest of the run.
+        self._auto_tool_choice_models: set[str] = set()
         # One client per run: OpenAI keeps requests with one key on one prompt cache.
         self._prompt_cache_key = uuid.uuid4().hex
 
@@ -2301,9 +2311,11 @@ class OpenAIProvider(LLMProvider):
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         last_error = None
+        effective_model = model_override or self._model
+        if force_tool and effective_model in self._auto_tool_choice_models:
+            return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
         api_messages = _openai_messages_to_api(system, messages)
         openai_tools = _anthropic_tools_to_openai(tools) if tools else None
-        effective_model = model_override or self._model
 
         for attempt in range(self._max_retries + 1):
             options = _request_options(self._timeout)
@@ -2415,6 +2427,14 @@ class OpenAIProvider(LLMProvider):
                             force_tool=force_tool, model_override=model_override,
                         )
                     raise InvalidApiKeyError(f"OpenAI API rejected the key: {last_error}") from None
+                if force_tool and _rejects_forced_tool_choice(e):
+                    # Without this the planning callers took the refusal as "no checklist",
+                    # "no ledger", "no generator choice", and the run card said nothing.
+                    logger.warning("Model %s refused tool_choice naming %s; asking with tool_choice auto "
+                                   "and an instruction for the rest of the run: %s",
+                                   effective_model, force_tool, last_error[:200])
+                    self._auto_tool_choice_models.add(effective_model)
+                    return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
                 if _is_tools_unsupported_error(e):
                     raise RequestRejectedError(_tools_unsupported_message(effective_model)) from None
                 if (not model_override
@@ -2427,6 +2447,31 @@ class OpenAIProvider(LLMProvider):
                 raise _call_failed(f"OpenAI API call failed: {last_error}", e) from None
 
         raise UpstreamLLMError(f"OpenAI API call failed after {self._max_retries + 1} attempts: {last_error}") from None
+
+    def _chat_forced_via_auto(
+        self,
+        system: str,
+        messages: list[dict],
+        tools: list[dict],
+        force_tool: str,
+        model_override: str | None,
+    ) -> dict[str, Any]:
+        """A forced call on a model that refuses a ``tool_choice`` naming a tool.
+
+        As :meth:`ClaudeLLMClient._chat_forced_via_auto`: no ``tool_choice`` (``auto``) and
+        an instruction naming the tool at the end of the last user turn, asked once more if
+        the reply skipped it. A reply in prose still reaches the callers' text fallbacks."""
+        instruction = f"Respond by calling the `{force_tool}` tool. Do not answer in plain text."
+        result: dict[str, Any] = {}
+        for text in (instruction, instruction + " Your previous reply did not call it."):
+            result = self.chat(system, _with_trailing_instruction(messages, text), tools,
+                               model_override=model_override)
+            if result["stop_reason"] == "refusal" or any(
+                    getattr(b, "type", None) == "tool_use" and getattr(b, "name", None) == force_tool
+                    for b in result["content"]):
+                break
+            logger.info("Model answered without calling %s under tool_choice=auto", force_tool)
+        return result
 
     def chat_stream(
         self,

@@ -561,6 +561,11 @@ What it does:
   ``HOME``, locale, temp dirs, a few Python/Node variables) with anything
   name-matching a secret removed, so provider API keys, OAuth secrets and SMTP
   credentials are not visible to a command or to a build backend it triggers.
+  It also sets ``PAGER=cat``, ``GIT_PAGER=cat``, ``NO_COLOR=1``,
+  ``TQDM_DISABLE=1``, ``PIP_PROGRESS_BAR=off`` and ``npm_config_progress=false``,
+  so no command waits on a pager and the captured output holds no progress bars
+  or colour codes. ``FORCE_COLOR=0`` is not set (pytest and rich read any value
+  as "on"), nor is ``CI``, which changes what a generated app's own tools do.
 - **A denylist** for the obvious catastrophes: ``sudo``, ``rm -rf /``,
   curl-pipe-shell, fork bombs, reads of ``~/.ssh`` and ``~/.aws``.
 - **A bounded amount of output** in the model's context: 15,000 characters

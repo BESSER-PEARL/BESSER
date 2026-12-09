@@ -100,3 +100,17 @@ def test_a_designed_page_keeps_its_exception():
     rule = _rule2(design_system="## Design system\nUse design.css.")
     assert _in_order(rule.lower())
     assert "designed page" in rule and rule.index("designed page") > rule.index("write_file")
+
+
+def test_a_designed_page_keeps_its_exception_in_phase3(tmp_path, monkeypatch):
+    """The Phase 3 prompt carries no design section, so after the ladder it names the
+    exception itself; without a design it does not mention one."""
+    assert "designed page" not in _phase3_prompt(tmp_path / "plain", monkeypatch)
+
+    src = tmp_path / "designed" / "frontend" / "src"
+    src.mkdir(parents=True)
+    (src / "design.css").write_text(":root { --ds-accent: #f43f5e; }\n", encoding="utf-8")
+    prompt = _phase3_prompt(tmp_path / "designed", monkeypatch)
+    assert "A designed page is the exception" in prompt
+    from besser.spec_driven_agent.agent.tools import DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER
+    assert f"{EDIT_RECOVERY_LADDER} {DESIGNED_PAGE_EXCEPTION}" in prompt

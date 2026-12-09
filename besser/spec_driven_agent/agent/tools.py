@@ -35,6 +35,8 @@ REWRITE_ACTION = ("call read_file on the WHOLE file (no offset/limit), then writ
 EDIT_RECOVERY_LADDER = ("When a refused edit returns a located_range, call replace_file_lines with "
                         "its read_id instead of quoting old_text again; after two refused edits on "
                         f"one file, {REWRITE_ACTION}.")
+# A designed page is never written over (see design_system.py); stated after the ladder.
+DESIGNED_PAGE_EXCEPTION = "A designed page is the exception: replace_file_lines on the block instead."
 
 # The write tools' argument for a file outside a fix attempt's files. Offered only
 # while an attempt's edits are limited (``with_scope_widening``), not on every turn.

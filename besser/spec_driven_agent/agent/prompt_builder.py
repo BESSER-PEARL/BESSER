@@ -27,7 +27,7 @@ from besser.spec_driven_agent.model_serializer import (
 )
 from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.agent.runbook import runbook_section
-from besser.spec_driven_agent.agent.tools import EDIT_RECOVERY_LADDER
+from besser.spec_driven_agent.agent.tools import DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER
 from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
@@ -488,7 +488,7 @@ def build_system_prompt(
     # With a GUI design the pages are styled by design.css: a rewrite loses the
     # design, and a new stylesheet or theme competes with it.
     if design_system:
-        write_back = "   A designed page is the exception: `replace_file_lines` on the block instead.\n"
+        write_back = f"   {DESIGNED_PAGE_EXCEPTION}\n"
         rewrite_scope = "   in full, except a designed page (see Design system). Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER - through the design\n"

@@ -4,7 +4,9 @@ Models sometimes send an array or object argument as a JSON string, often
 wrapping the whole input again (common on some Claude models for forced
 tool calls), at times encoded twice or with a raw line break inside a value.
 Decoding is schema-guided and provider-neutral: only a string where the schema allows no
-string is touched, and only when it decodes to the declared shape.
+string is touched, and only when it decodes to the declared shape. The inverse slip,
+an edit body (``content``, ``old_text``, ``new_text``) sent as an array of string
+chunks, is joined back only where the schema allows nothing but a string.
 
 A whole input that is not an object (a JSON string of the object, an array,
 a number) is decoded once more or replaced by the ``INVALID_ARGUMENTS_KEY``
@@ -17,6 +19,9 @@ from typing import Any
 from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY
 
 _CONTAINERS = {"array": list, "object": dict}
+# The edit bodies a model may send as string chunks. Not every string: a
+# ``command`` sent as argv (["npm", "install"]) must not run as "npminstall".
+_CHUNKED_BODY_KEYS = frozenset({"content", "old_text", "new_text"})
 
 # JSON type names for the marker's message, by the Python type json.loads gives.
 _JSON_TYPE_NAMES = {str: "a string", list: "an array", int: "a number", float: "a number",
@@ -66,10 +71,14 @@ def _decode(value: str, types: set[str], key: str | None) -> Any:
 
 def coerce_to_schema(value: Any, schema: Any, key: str | None = None) -> Any:
     """``value`` with stringified arrays/objects decoded wherever ``schema``
-    requires one; everything else is returned unchanged."""
+    requires one, and an edit body split into string chunks (MiniMax) joined where
+    only a string is allowed; everything else is returned unchanged."""
     if not isinstance(schema, dict):
         return value
     types = _types(schema)
+    if (key in _CHUNKED_BODY_KEYS and types == {"string"} and isinstance(value, list) and value
+            and all(isinstance(v, str) for v in value)):
+        return "".join(value)
     if isinstance(value, str) and "string" not in types and types & _CONTAINERS.keys():
         decoded = _decode(value, types, key)
         if decoded is not None:

@@ -90,7 +90,9 @@ arguments that are not valid JSON, returns a tool error naming the problem
 instead of running. Each argument is also checked against the type its tool's
 schema declares: a null optional argument counts as omitted, ``"12"`` or ``12.0``
 is accepted for an integer, ``"true"``/``"false"`` for a boolean and a single value
-for an array; any other mismatch (a boolean or ``1.5`` for an integer, ``inf``, an
+for an array, and an edit body (``content``, ``old_text``, ``new_text``) the model
+split into an array of strings (MiniMax does this) is joined back, inside ``edits``
+too; any other mismatch (a boolean or ``1.5`` for an integer, ``inf``, an
 object for a string, a value outside an ``enum``) is refused with an error naming
 the argument, the expected type and the type received. An argument the tool
 does not declare (``old_text`` on a range edit, a ``path`` scope on

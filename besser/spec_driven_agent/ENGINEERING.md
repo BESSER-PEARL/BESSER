@@ -91,6 +91,7 @@ Method: five audits (providers, context, verification and repair, lifecycle and 
 | Defect | Change |
 | --- | --- |
 | Tool arguments decoding to a non-object (list, string) crashed the run | `tool_input_object` turns them into a paired error result |
+| A string argument split into an array of string chunks (minimax-m2.5, per OpenHands' `_is_chunked_str_field`) was refused and the turn lost | `coerce_to_schema` joins the chunks of an edit body (`content`, `old_text`, `new_text`, nested `edits` too) where the schema allows only a string; other strings are left alone, so a `command` sent as argv is not run as one word (`test_chunked_string_arguments.py`, red before) |
 | Streamed parallel calls merged when a gateway reused an index | A new id arriving with a name opens a new slot |
 | A stream ending without `finish_reason` counted as complete | Retried unless every accumulated call is whole (`_streamed_calls_are_whole`, Grok Build's rule); text-only accepted on the last attempt |
 | Anthropic replies without usage escaped the cost cap | `_tolerate_missing_usage` / `_UsageWatch` detect it; the call is estimated (`_EstimatedUsage`) and counted as estimated |

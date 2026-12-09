@@ -5368,6 +5368,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
+                if kept:
+                    call["carried"] = sorted(kept)  # earlier verdicts kept without a call: their files are unchanged
                 if verdicts:
                     checked = _requirements_ledger.verify_evidence(verdicts, self.output_dir, imports)
                     call.update(_citation_outcome(verdicts, checked))

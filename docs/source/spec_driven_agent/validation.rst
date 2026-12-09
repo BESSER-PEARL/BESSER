@@ -1280,7 +1280,10 @@ The previous verdicts are taken as of the tree the run starts from: an
 stays "implemented" but is judged again), and every verdict records the hashes of
 the files it cites or names and of the files they rest on; a verdict that names no
 file records none and is judged again. A verdict whose files this run leaves
-byte-identical is not judged again, whether it was met or not. A recipe whose
+byte-identical is not judged again, whether it was met or not. When the judge is
+asked about the others, its ``llm_call`` trace record lists under ``carried`` the
+ids whose earlier verdict (the previous run's, or an earlier check of this run)
+stood this way. A recipe whose
 verdicts cannot be read is ignored, and the whole request is judged. Then:
 
 - a requirement that was implemented and is no longer is a blocker, and its

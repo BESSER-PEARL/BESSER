@@ -318,8 +318,8 @@ no-network sandbox it first creates records through the app's own API with the
 create probe described above, into a scratch SQLite database, then boots the
 generated FastAPI backend on that database (on every local port the built
 bundle calls), serves the build output under its base path (``vite build --base
-/app/`` included; ``index.html`` for page loads, the backend for any other path
-the build does not hold) and opens each screen in a fresh tab: ``/``, every path
+/app/`` included) the way the delivered app's server serves it, and opens each
+screen in a fresh tab: ``/``, every path
 the router declares (``<Route path>``, nested relative routes,
 ``createBrowserRouter`` objects and their ``children``, the scaffold's
 ``ui_components.json``), then same-origin links found on the opened pages that
@@ -337,8 +337,46 @@ fewer than 30 means the earlier steps (creating records, booting the backend)
 had left the check less.
 Nothing is clicked or typed, so forms and buttons are not exercised.
 
-Every finding is a ``screen warning:``; nothing from this check blocks, counts
-as a blocker or is sent to repair, on a fix run too. A finding names the route
+The delivered server is read from the output
+(``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
+``server.proxy`` only ``npm run dev`` applies:
+
+- BESSER's frontend image (the scaffold repair's ``frontend/Dockerfile``, or the
+  one the next sweep writes) serves the build with nginx and forwards the paths
+  of ``server.proxy`` in the Vite config to the backend service
+  (``frontend/nginx.conf``). A key forwards its own path and everything below
+  it, never a string prefix as in Vite, so an API path ``/note`` does not take
+  a ``/notes`` screen; a ``rewrite`` that removes the key (``path.replace(/^\/api/,
+  '')``) removes it in nginx too. An entry nginx cannot forward the same way (a
+  RegExp key, another rewrite, a target other than the local backend) gets no
+  location and a ``screen warning:`` naming it. The ``nginx.conf`` is rewritten
+  from the Vite config while its first line is BESSER's marker; without it the
+  file is the user's, and the check reads it.
+- A frontend ``Dockerfile`` of the author's own is read too: the nginx config
+  it copies (prefix and exact ``proxy_pass`` locations), or nothing forwarded
+  when it serves plain files (``serve``, ``http-server``; the web app
+  generator's image is one, and its bundle calls the API by ``VITE_API_URL``).
+- Any other path the build does not hold gets ``index.html`` (``GET``) or 405
+  (another method), as nginx's ``try_files $uri /index.html`` does. When the
+  output says nothing about how the build is served (no image, and none the
+  scaffold repair writes), the check answers page loads with ``index.html`` and
+  other paths from the backend, as before, and says so in one ``not checked:``
+  warning naming the data requests it sent that way. An unchanged ``serve -s``
+  image of an earlier run counts as BESSER's (the sweep replaces it) only while
+  the compose file is BESSER's too: nginx needs its ``backend`` service to
+  start.
+
+Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
+fallback give them) reach the backend directly, as the compose file publishes it.
+
+Every finding but one is a ``screen warning:``: it does not block, count as a
+blocker or go to repair, on a fix run too. The exception is ``screen api
+route:``, a blocker: the delivered server answered the screens' data requests
+(fetch, XHR, EventSource) with ``index.html`` and none of them reached the
+backend, so once deployed no screen gets data. It names the requests and the
+server, and says to list the paths in ``server.proxy`` (BESSER's image) or
+forward them in the author's server, or read the API address from
+``VITE_API_URL``. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
@@ -350,6 +388,8 @@ and, when the router names it, the page's source file:
 - a 5xx from the app's backend, a 4xx, a request to a local address nothing
   answers, and a page that did not settle (a request still open, or a fetch
   loop);
+- a data request the delivered server answered with ``index.html`` instead of
+  forwarding it to the backend;
 - a created record that the API lists but whose text is not found in the page
   text or form fields (input and textarea values, select options) of any opened
   screen, naming the screens that load its list route, or saying that none
@@ -938,7 +978,8 @@ unverified:``, ``validation unverified:``, ``task unverified:`` and the screen
 check's findings (``screen:``, ``screen warning:``, ``screens: not run``) are never
 promoted and never hold that gate (one tuple, ``_NEVER_PROMOTED`` in
 ``modify_run.py``). Leaving the screen check out is a policy choice: its findings
-stay warnings until it is calibrated.
+stay warnings until it is calibrated. ``screen api route:`` is a blocker of its
+own and needs no promotion.
 
 .. _spec-driven-not-verified:
 

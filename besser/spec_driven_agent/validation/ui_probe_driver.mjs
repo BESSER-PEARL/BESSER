@@ -3,9 +3,10 @@
 // Run by ui_probe.py inside the run sandbox: `node ui_probe_driver.mjs <config.json>`. Node 22's
 // standard library only (the global WebSocket speaks the DevTools protocol), so nothing is
 // installed and no browser is downloaded. It boots the app's backend, serves the build output
-// under its base path (index.html for page navigations, the backend for any other path the build
-// does not hold), opens every screen in a fresh tab and prints the report so far, prefixed with
-// MARKER, after each screen.
+// under its base path as the delivered app's server does (cfg.serving: the paths it forwards to
+// the backend, nginx's way, and index.html for any other path the build does not hold; when the
+// delivery is unknown, index.html for page navigations and the backend for any other path), opens
+// every screen in a fresh tab and prints the report so far, prefixed with MARKER, after each screen.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -27,6 +28,9 @@ const MAX_CALLS = 60;
 const MAX_MESSAGES = 10;
 const MAX_LOG = 200000;
 const PROXY_HEADER = "x-besser-screen-proxied";
+// On index.html served for a path the build does not hold and the delivered server does not forward.
+const FALLBACK_HEADER = "x-besser-screen-fallback";
+const DATA_REQUESTS = new Set(["Fetch", "XHR", "EventSource"]);
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".map": "application/json",
@@ -167,19 +171,36 @@ function listed(port, seed) {
   });
 }
 
-function sendFile(response, file) {
+function sendFile(response, file, headers = {}) {
   fs.readFile(file, (error, body) => {
     if (error) {
       response.writeHead(404);
       response.end();
       return;
     }
-    response.writeHead(200, { "content-type": MIME[path.extname(file).toLowerCase()] || "application/octet-stream" });
+    response.writeHead(200, { ...headers, "content-type": MIME[path.extname(file).toLowerCase()] || "application/octet-stream" });
     response.end(body);
   });
 }
 
-function proxy(request, response, backendPort) {
+// The delivered server's location for a path, as nginx picks it: an exact one, else the longest prefix.
+function forwardedBy(pathname, locations) {
+  let best = null;
+  for (const location of locations) {
+    if (location.exact ? pathname === location.path : pathname.startsWith(location.path)) {
+      if (location.exact) return location;
+      if (!best || location.path.length > best.path.length) best = location;
+    }
+  }
+  return best;
+}
+
+// ``host``: the Host the backend sees; the delivered nginx passes the browser's own
+// (proxy_set_header Host $http_host), so a redirect of the backend stays on the web app's address.
+// ``mark``: the PROXY_HEADER value; "dev" when no delivered server is known and the path went to
+// the backend as Vite's dev proxy would send it.
+function proxy(request, response, backendPort, upstreamPath = request.url, host = `127.0.0.1:${backendPort}`,
+  mark = "1") {
   const refuse = () => {
     if (!response.headersSent) response.writeHead(502, { [PROXY_HEADER]: "unreachable" });
     response.end();
@@ -190,17 +211,17 @@ function proxy(request, response, backendPort) {
     return;
   }
   const upstream = http.request({
-    host: "127.0.0.1", port: backendPort, method: request.method, path: request.url,
-    headers: { ...request.headers, host: `127.0.0.1:${backendPort}` },
+    host: "127.0.0.1", port: backendPort, method: request.method, path: upstreamPath,
+    headers: { ...request.headers, host },
   }, (answer) => {
-    response.writeHead(answer.statusCode, { ...answer.headers, [PROXY_HEADER]: "1" });
+    response.writeHead(answer.statusCode, { ...answer.headers, [PROXY_HEADER]: mark });
     answer.pipe(response);
   });
   upstream.on("error", refuse);
   request.pipe(upstream);
 }
 
-function staticServer(site, base, backendPort) {
+function staticServer(site, base, backendPort, serving) {
   const root = path.resolve(site);
   const fileAt = (pathname) => {
     const file = path.resolve(root, "." + pathname);
@@ -211,10 +232,29 @@ function staticServer(site, base, backendPort) {
     const url = new URL(request.url, "http://localhost");
     let pathname = url.pathname;
     try { pathname = decodeURIComponent(pathname); } catch { /* keep it encoded */ }
+    const location = serving.known ? forwardedBy(url.pathname, serving.locations) : null;
+    if (location) {
+      // nginx's proxy_pass with a URI replaces the part of the path the location matched.
+      const upstream = location.uri === null ? request.url
+        : location.uri + url.pathname.slice(location.path.length) + url.search;
+      proxy(request, response, backendPort, upstream, request.headers.host);
+      return;
+    }
     // A build made for a base path (`vite build --base /app/`) asks for its files under it.
     const file = (pathname.startsWith(base) && fileAt(pathname.slice(base.length - 1))) || fileAt(pathname);
     if (file) {
       sendFile(response, file);
+      return;
+    }
+    if (serving.known) {
+      // try_files $uri /index.html: index.html for GET and HEAD; another method on a file is a 405.
+      if (request.method === "GET" || request.method === "HEAD") {
+        sendFile(response, path.join(root, "index.html"), { [FALLBACK_HEADER]: "1" });
+      } else {
+        request.resume();
+        response.writeHead(405, { [FALLBACK_HEADER]: "1" });
+        response.end();
+      }
       return;
     }
     const navigation = request.headers["sec-fetch-mode"] === "navigate"
@@ -223,7 +263,7 @@ function staticServer(site, base, backendPort) {
       sendFile(response, path.join(root, "index.html"));
       return;
     }
-    proxy(request, response, backendPort);
+    proxy(request, response, backendPort, request.url, undefined, "dev");
   });
 }
 
@@ -345,6 +385,8 @@ async function visit(cdp, url, ownPorts) {
   const screen = {
     url, exceptions: [], console_errors: [], requests: [], calls: [], rendered: null, error_page: null,
     found: [], idle: false, loaded: false, ms: 0, links: [], error: null, request_count: 0, backend_log: "",
+    // Data requests the delivered server answered with index.html; requests that reached the backend.
+    fallbacks: [], routed: 0, dev_proxied: [],
   };
   const started = Date.now();
   const logFrom = backendLog.length;
@@ -368,7 +410,18 @@ async function visit(cdp, url, ownPorts) {
       case "Network.responseReceived": {
         const status = p.response.status;
         const request = sent.get(p.requestId) || { method: "GET", type: p.type || "" };
+        if (header(p.response.headers, FALLBACK_HEADER) !== undefined) {
+          // A screen's own page load is the fallback working; a data request got a page, not data.
+          if (DATA_REQUESTS.has(request.type || p.type)) {
+            note(screen.fallbacks, { method: request.method, path: shownPath(p.response.url), status }, MAX_CALLS);
+          }
+          break;
+        }
         const isOwn = own(p.response.url, p.response.headers);
+        if (isOwn) screen.routed += 1;
+        if (header(p.response.headers, PROXY_HEADER) === "dev" && DATA_REQUESTS.has(request.type || p.type)) {
+          note(screen.dev_proxied, { method: request.method, path: shownPath(p.response.url) }, MAX_CALLS);
+        }
         const unreachable = header(p.response.headers, PROXY_HEADER) === "unreachable";
         if (isOwn && !unreachable) {
           note(screen.calls, { method: request.method, path: shownPath(p.response.url), status }, MAX_CALLS);
@@ -388,6 +441,7 @@ async function visit(cdp, url, ownPorts) {
         inflight.delete(p.requestId);
         last = Date.now();
         const request = sent.get(p.requestId);
+        if (request && own(request.url)) screen.routed += 1;
         if (request && !p.canceled) {
           note(screen.requests, {
             method: request.method, url: cut(request.url), type: request.type, error: cut(p.errorText),
@@ -498,7 +552,7 @@ async function main() {
       for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
     }
   }
-  const server = staticServer(cfg.site, cfg.base, backendPort);
+  const server = staticServer(cfg.site, cfg.base, backendPort, cfg.serving);
   const port = await listen(server);
   const origin = `http://127.0.0.1:${port}`;
   const ownPorts = new Set(cfg.own_ports.map(String));

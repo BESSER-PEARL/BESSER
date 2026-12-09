@@ -598,7 +598,10 @@ links or markup.
 
 Every output says how to run it. When the output has no README at its root,
 packaging writes one from the files delivered: for a FastAPI backend beside a
-Vite frontend, the Dockerfiles, compose file and README of the scaffold repair;
+Vite frontend, the Dockerfiles, nginx config, compose file and README of the scaffold repair
+(the frontend image serves the build with nginx, which forwards the paths of the Vite config's
+``server.proxy`` to the backend, so an app that calls its API on its own address works once
+deployed; the screen check of :doc:`validation` serves the build the same way);
 for an app started by one compose file, ``docker compose up --build`` in its
 folder and the ports it publishes; for a FastAPI backend on its own, the virtual
 environment, ``pip install -r requirements.txt``, the start command of its entry

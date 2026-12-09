@@ -454,7 +454,7 @@ _WARNING_PREFIXES = (
 KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
     "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
-    "screen:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "screen:", "screen api route:", "agent left out:", "api call:", "data contract:", "model conformance:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
     REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
@@ -528,6 +528,10 @@ def _classify_issue(message: str) -> ValidationIssue:
         return ValidationIssue("blocker", text)
     if lower.startswith("form field type:"):
         return ValidationIssue("warning", text)
+    # ui_probe.py: no data request of any opened screen reached the backend through the delivered
+    # server (it answered them with index.html), so once deployed no screen gets data.
+    if lower.startswith("screen api route:"):
+        return ValidationIssue("blocker", text)
     # Reserved for ui_probe.py screen findings; a warning until their precision is measured.
     if lower.startswith("screen:"):
         return ValidationIssue("warning", text)

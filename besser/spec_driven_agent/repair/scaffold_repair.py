@@ -18,6 +18,7 @@ import ast
 import json
 import os
 import re as _re
+from typing import NamedTuple
 
 import yaml
 
@@ -233,7 +234,10 @@ export default defineConfig({{
 }});
 """
 
-_FRONTEND_DOCKERFILE_TEMPLATE = """\
+# Until 2026-12-10. It answers every path the build does not hold with index.html, so an app
+# that calls its API on its own address (``fetch('/note/')``) got index.html for every data
+# call once deployed; an unchanged copy is replaced by the template below.
+_LEGACY_FRONTEND_DOCKERFILE_TEMPLATE = """\
 FROM node:22-alpine
 
 WORKDIR /app
@@ -254,6 +258,61 @@ EXPOSE 3000
 
 # -s rewrites unknown paths to index.html so client-side routes work.
 CMD ["serve", "-s", "{out_dir}", "-l", "3000"]
+"""
+
+_FRONTEND_DOCKERFILE_TEMPLATE = """\
+FROM node:22-alpine AS build
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install
+
+COPY . .
+
+# Baked in at build time: Vite inlines import.meta.env.VITE_* into the bundle.
+ARG VITE_API_URL
+ENV VITE_API_URL=$VITE_API_URL
+RUN npm run build
+
+FROM nginx:1.27-alpine
+
+# Serves the build, and forwards the API paths the app calls on its own
+# address to the backend service (see nginx.conf).
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/{out_dir} /usr/share/nginx/html
+
+EXPOSE 3000
+"""
+
+_NGINX_CONF = "nginx.conf"
+# The first line of an nginx.conf BESSER wrote: with it, a later generation rewrites the
+# file from the Vite config; without it, the file is the user's.
+NGINX_MARKER = ("# Written by BESSER from server.proxy in the Vite config and rewritten on each "
+                "generation. Delete this line to keep your own edits.")
+# The compose file's backend service (``_COMPOSE_TEMPLATE``).
+_BACKEND_UPSTREAM = "http://backend:8000"
+
+_NGINX_TEMPLATE = """\
+{marker}
+server {{
+    listen 3000;
+    root /usr/share/nginx/html;
+{locations}
+    # Every other path is a file of the build or a screen of the app.
+    location / {{
+        try_files $uri /index.html;
+    }}
+}}
+"""
+
+# $http_host keeps a redirect of the backend (FastAPI adds a missing trailing slash) on
+# the web app's own address.
+_NGINX_LOCATION_TEMPLATE = """\
+    location {match}{path} {{
+        proxy_pass {upstream};
+        proxy_set_header Host $http_host;
+    }}
 """
 
 _BACKEND_DOCKERFILE_TEMPLATE = """\
@@ -371,7 +430,10 @@ cd {frontend}
 npm install
 npm run dev
 ```
+{api_section}"""
 
+# For a web app that reads VITE_API_URL.
+_README_API_URL_SECTION = """
 ## Using another API port
 
 The web app reads the API address from `VITE_API_URL` and falls back to
@@ -386,6 +448,22 @@ VITE_API_URL=http://localhost:8080
 Then restart `npm run dev`. Vite inlines `VITE_*` at build time, so a
 production image needs it as a build argument - `docker-compose.yml` already
 passes it that way.
+"""
+
+# For a web app that calls the API on its own address.
+_README_PROXY_SECTION = """
+## How the web app reaches the API
+
+The web app calls the API on its own address ({paths}). `npm run dev`
+forwards those paths to http://localhost:8000 (`server.proxy` in
+`{frontend}/{vite_config}`), and in Docker the web app's nginx server forwards
+them to the API service (`{frontend}/nginx.conf`, written from the same list).
+
+## Using another API port
+
+If port 8000 is taken, start the API with
+`python -m uvicorn {module}:app --port 8080` instead, and change the proxy
+targets in `{frontend}/{vite_config}` to `http://localhost:8080`.
 """
 
 
@@ -520,25 +598,31 @@ def _declared(manifest: dict) -> set:
     return names
 
 
+def _vite_react_manifest(folder: str):
+    """The package.json of a Vite+React frontend in ``folder``, or None."""
+    try:
+        manifest = json.loads(_read_text(os.path.join(folder, "package.json")) or "{}")
+    except ValueError:
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    declared = _declared(manifest)
+    scripts = manifest.get("scripts") or {}
+    if not isinstance(scripts, dict):  # npm rejects it; the build check reports it
+        return None
+    uses_vite = "vite" in declared or any(
+        "vite" in value for value in scripts.values() if isinstance(value, str))
+    return manifest if "react" in declared and uses_vite else None
+
+
 def _find_vite_react_frontends(output_dir: str) -> list:
     """Directories holding a Vite+React frontend, as (dir, manifest) pairs."""
     found = []
     for folder, files in _iter_project_dirs(output_dir):
         if "package.json" not in files:
             continue
-        try:
-            manifest = json.loads(_read_text(os.path.join(folder, "package.json")) or "{}")
-        except ValueError:
-            continue
-        if not isinstance(manifest, dict):
-            continue
-        declared = _declared(manifest)
-        scripts = manifest.get("scripts") or {}
-        if not isinstance(scripts, dict):  # npm rejects it; the build check reports it
-            continue
-        uses_vite = "vite" in declared or any(
-            "vite" in value for value in scripts.values() if isinstance(value, str))
-        if "react" in declared and uses_vite:
+        manifest = _vite_react_manifest(folder)
+        if manifest is not None:
             found.append((folder, manifest))
     return found
 
@@ -606,6 +690,277 @@ def _rewrite_api_base(frontend_dir: str) -> list:
             if updated != original and _write_text(path, updated):
                 changed.append(os.path.relpath(path, frontend_dir).replace("\\", "/"))
     return changed
+
+
+# ----------------------------------------------------------------------
+# How the delivered web app reaches its API
+# ----------------------------------------------------------------------
+#
+# An AI-written frontend often calls the API on its own address (``fetch('/note/')``,
+# or ``/api`` that a rewrite removes) and relies on ``server.proxy`` in the Vite
+# config, which only ``npm run dev`` applies. The frontend image serves the build
+# with nginx and forwards the same paths to the backend service, and the screen
+# check serves the build the way the delivery does (``delivered_api_routes``).
+
+# A proxy target that is the app's own backend: the compose file's backend service.
+_LOCAL_PROXY_TARGET_RE = _re.compile(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/?")
+# ``rewrite: (path) => path.replace(/^\/api/, '')``: removes the key from the path.
+_STRIP_REWRITE_RE = _re.compile(r"""\.replace\(\s*/\^((?:[^/\\\n]|\\.)+)/[a-z]*\s*,\s*(['"`])\2\s*\)""")
+_KEY_RE = _re.compile(r"[\w$]+")
+_NGINX_LOCATION_RE = _re.compile(r"\blocation\s+(=\s*|\^~\s*)?(/[^\s{]*)\s*\{([^{}]*)\}")
+_NGINX_PROXY_PASS_RE = _re.compile(r"\bproxy_pass\s+https?://[^/\s;]+(/[^\s;]*)?\s*;")
+_NGINX_CONF_COPY_RE = _re.compile(r"(?im)^\s*(?:COPY|ADD)\s+(?!.*--from)(?:--\S+\s+)*(\S+)\s+/etc/nginx/")
+# A Dockerfile that serves the build as plain files (``serve -s``, ``http-server``).
+_STATIC_SERVER_RE = _re.compile(r"""(?im)^\s*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
+
+
+def _skip_blank(text: str, index: int, commas: bool = False) -> int:
+    """The index of the next token: whitespace and comments (and commas) skipped."""
+    while index < len(text):
+        if text[index].isspace() or (commas and text[index] == ","):
+            index += 1
+        elif text.startswith(("//", "/*"), index):
+            end = text.find("\n" if text[index + 1] == "/" else "*/", index + 2)
+            index = len(text) if end < 0 else end + (1 if text[index + 1] == "/" else 2)
+        else:
+            break
+    return index
+
+
+def _string_end(text: str, index: int) -> int:
+    """The index after the string literal opening at ``index``, or -1."""
+    quote, index = text[index], index + 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == quote:
+            return index + 1
+        index += 1
+    return -1
+
+
+def _value_end(text: str, index: int) -> int:
+    """The index of the ',' or '}' that ends the object value starting at ``index``."""
+    depth = 0
+    while index < len(text):
+        char = text[index]
+        if char in "'\"`":
+            end = _string_end(text, index)
+            if end < 0:
+                return len(text)
+            index = end
+            continue
+        if text.startswith(("//", "/*"), index):
+            index = _skip_blank(text, index)
+            continue
+        if char in "{[(":
+            depth += 1
+        elif char in "}])":
+            if depth == 0:
+                return index
+            depth -= 1
+        elif char == "," and depth == 0:
+            return index
+        index += 1
+    return index
+
+
+def _object_entries(text: str, brace: int):
+    """``(key, value text)`` of the object literal whose ``{`` is at ``brace``.
+
+    Stops at a key it cannot read (a spread or a computed key), yielding ``(None, "")``.
+    """
+    index = brace + 1
+    while True:
+        index = _skip_blank(text, index, commas=True)
+        if index >= len(text) or text[index] == "}":
+            return
+        if text[index] in "'\"`":
+            end = _string_end(text, index)
+            key = text[index + 1:end - 1] if end > 0 else None
+        else:
+            found = _KEY_RE.match(text, index)
+            key, end = (found.group(), found.end()) if found else (None, -1)
+        index = _skip_blank(text, end) if end > 0 else len(text)
+        if key is None or index >= len(text) or text[index] != ":":
+            yield None, ""
+            return
+        start = _skip_blank(text, index + 1)
+        index = _value_end(text, start)
+        yield key, text[start:index].strip()
+
+
+def _vite_proxy_rules(frontend_dir: str) -> tuple[list, list]:
+    """``([(path, strip), ...], [skipped entry, ...])`` from ``server.proxy`` in the Vite config.
+
+    ``path`` is a key without its trailing slash; ``strip`` says a rewrite removes it from
+    the forwarded path. An entry nginx cannot forward the same way is skipped, with why.
+    """
+    config = _existing_vite_config(frontend_dir)
+    text = _read_text(config) if config else ""
+    found = _re.search(r"\bproxy\s*:\s*\{", text)
+    if not found:
+        return [], []
+    rules, skipped = [], []
+    for key, value in _object_entries(text, found.end() - 1):
+        if key is None:
+            skipped.append("an entry that is not a plain key (a spread or computed key)")
+            break
+        target, why = "", ""
+        if value[:1] in "'\"`":
+            target = value[1:-1]
+        elif value.startswith("{"):
+            given = _re.search(r"""\btarget\s*:\s*(['"`])([^'"`]*)\1""", value)
+            target = given.group(2) if given else ""
+        else:
+            why = "its options are computed"
+        path = key.rstrip("/")
+        strip = False
+        if key.startswith("^"):
+            why = "a RegExp key"
+        elif not key.startswith("/") or not path:
+            why = "not a path below the site's root"
+        elif not why and not _LOCAL_PROXY_TARGET_RE.fullmatch(target):
+            why = f"its target {target or '(none)'} is not the local backend"
+        elif not why and _re.search(r"\brewrite\s*:", value):
+            rewrite = _STRIP_REWRITE_RE.search(value)
+            if rewrite and rewrite.group(1).replace("\\/", "/") in (path, key):
+                strip = True
+            else:
+                why = "its rewrite is not one that removes the key"
+        if why:
+            skipped.append(f"'{key}' ({why})")
+        elif path not in (rule[0] for rule in rules):
+            rules.append((path, strip))
+    return rules, skipped
+
+
+def _proxy_locations(rules: list) -> list:
+    """nginx locations for ``(path, strip)`` rules: the path itself and everything below it.
+
+    A path segment, not a string prefix as in Vite: ``/note`` does not take the
+    ``/notes`` screen. ``uri`` is what replaces the matched part (nginx's proxy_pass
+    with a URI), None to forward the path unchanged.
+    """
+    locations = []
+    for path, strip in rules:
+        uri = "/" if strip else None
+        locations.append({"path": path, "exact": True, "uri": uri})
+        locations.append({"path": path + "/", "exact": False, "uri": uri})
+    return locations
+
+
+def _nginx_conf(rules: list) -> str:
+    blocks = "".join(_NGINX_LOCATION_TEMPLATE.format(
+        match="= " if location["exact"] else "", path=location["path"],
+        upstream=_BACKEND_UPSTREAM + (location["uri"] or "")) for location in _proxy_locations(rules))
+    if blocks:
+        blocks = ("\n    # The API paths the app calls on its own address, forwarded to the backend\n"
+                  "    # service as `npm run dev` forwards them (server.proxy in the Vite config).\n" + blocks)
+    return _NGINX_TEMPLATE.format(marker=NGINX_MARKER, locations=blocks)
+
+
+def _nginx_locations(text: str) -> list:
+    """The ``proxy_pass`` locations of an nginx config, as :func:`_proxy_locations` gives them.
+
+    Prefix and exact locations only; a regex location (``~``) is not read.
+    """
+    text = _re.sub(r"#[^\n]*", "", text)
+    locations = []
+    for found in _NGINX_LOCATION_RE.finditer(text):
+        proxy = _NGINX_PROXY_PASS_RE.search(found.group(3))
+        if proxy:
+            locations.append({"path": found.group(2), "exact": (found.group(1) or "").strip() == "=",
+                              "uri": proxy.group(1)})
+    return locations
+
+
+class ApiRoutes(NamedTuple):
+    """How the delivered frontend's server reaches the API for a path the build does not hold."""
+
+    known: bool        # False: nothing in the output says how the build is served
+    locations: list    # forwarded to the backend, as ``_proxy_locations`` gives them
+    skipped: list      # server.proxy entries the delivered server cannot forward, with why
+    source: str        # what serves the build, for a finding
+    besser: bool = False  # BESSER's nginx.conf, written from the Vite config
+
+
+def _besser_compose(output_dir: str, frontend_dir: str) -> bool:
+    """The compose file is BESSER's, unchanged: its ``backend`` service is the one nginx forwards to."""
+    backend_dir = _find_backend_dir(output_dir)
+    return backend_dir is not None and _read_text(os.path.join(output_dir, "docker-compose.yml")) == \
+        _COMPOSE_TEMPLATE.format(backend=os.path.basename(backend_dir), frontend=os.path.basename(frontend_dir))
+
+
+def _besser_frontend_dockerfile(output_dir: str, frontend_dir: str, dockerfile: str) -> bool:
+    """BESSER's frontend image, or an unchanged legacy one that :func:`_ensure_frontend_server` replaces."""
+    out_dir = _vite_out_dir(frontend_dir)
+    if dockerfile == _FRONTEND_DOCKERFILE_TEMPLATE.format(out_dir=out_dir):
+        return True
+    return (dockerfile == _LEGACY_FRONTEND_DOCKERFILE_TEMPLATE.format(out_dir=out_dir)
+            and _besser_compose(output_dir, frontend_dir))
+
+
+def delivered_api_routes(output_dir: str, frontend_dir: str) -> ApiRoutes:
+    """How the delivered app serves ``frontend_dir``'s build, before or after this module runs.
+
+    BESSER's own frontend image (written by :func:`ensure_frontend_scaffold`, or to be
+    written by its next run) forwards the ``server.proxy`` paths of the Vite config,
+    unless the user took over its ``nginx.conf``. An image of the author's own forwards
+    what the nginx config it copies says, or nothing when it serves plain files.
+    """
+    rel = os.path.relpath(frontend_dir, output_dir).replace("\\", "/")
+    prefix = "" if rel == "." else rel + "/"
+    dockerfile = _read_text(os.path.join(frontend_dir, "Dockerfile"))
+    if _besser_frontend_dockerfile(output_dir, frontend_dir, dockerfile) or (
+            not dockerfile and _vite_react_manifest(frontend_dir) is not None
+            and _deployment_plan(output_dir, frontend_dir) is not None):
+        conf = _read_text(os.path.join(frontend_dir, _NGINX_CONF))
+        if conf and NGINX_MARKER not in conf:
+            return ApiRoutes(True, _nginx_locations(conf), [], f"{prefix}{_NGINX_CONF}")
+        rules, skipped = _vite_proxy_rules(frontend_dir)
+        config = os.path.basename(_existing_vite_config(frontend_dir) or "vite.config.js")
+        return ApiRoutes(True, _proxy_locations(rules), skipped,
+                         f"{prefix}{_NGINX_CONF} (written from server.proxy in {prefix}{config})", besser=True)
+    if not dockerfile:
+        return ApiRoutes(False, [], [], "")
+    confs = _NGINX_CONF_COPY_RE.findall(dockerfile)
+    if confs:
+        locations = [location for conf in confs
+                     for location in _nginx_locations(_read_text(os.path.join(frontend_dir, conf)))]
+        return ApiRoutes(True, locations, [], ", ".join(prefix + conf.lstrip("./") for conf in confs))
+    if _STATIC_SERVER_RE.search(dockerfile):
+        return ApiRoutes(True, [], [], f"{prefix}Dockerfile")
+    return ApiRoutes(False, [], [], "")
+
+
+def _ensure_frontend_server(output_dir: str, frontend_dir: str, label: str) -> list:
+    """BESSER's frontend image: the nginx one in place of an unchanged legacy copy (with
+    BESSER's compose file, whose ``backend`` service nginx needs to start), and its
+    ``nginx.conf`` (re)written from the Vite config unless the user took it over."""
+    repairs = []
+    dockerfile_path = os.path.join(frontend_dir, "Dockerfile")
+    dockerfile = _read_text(dockerfile_path)
+    out_dir = _vite_out_dir(frontend_dir)
+    if dockerfile == _LEGACY_FRONTEND_DOCKERFILE_TEMPLATE.format(out_dir=out_dir):
+        if not _besser_compose(output_dir, frontend_dir):
+            return repairs
+        if not _write_text(dockerfile_path, _FRONTEND_DOCKERFILE_TEMPLATE.format(out_dir=out_dir)):
+            return repairs
+        repairs.append(f"{label}Dockerfile (serves the build with nginx)")
+    elif dockerfile != _FRONTEND_DOCKERFILE_TEMPLATE.format(out_dir=out_dir):
+        return repairs
+    conf_path = os.path.join(frontend_dir, _NGINX_CONF)
+    existing = _read_text(conf_path)
+    if existing and NGINX_MARKER not in existing:
+        return repairs
+    rules, _ = _vite_proxy_rules(frontend_dir)
+    text = _nginx_conf(rules)
+    if existing != text and _write_text(conf_path, text):
+        paths = ", ".join(path for path, _ in rules)
+        repairs.append(f"{label}{_NGINX_CONF}" + (f" (forwards {paths} to the backend)" if paths else ""))
+    return repairs
 
 
 def _bare_imports(frontend_dir: str) -> set:
@@ -769,6 +1124,21 @@ def _find_backend_dir(output_dir: str):
     return matches[0] if len(matches) == 1 else None
 
 
+def _deployment_plan(output_dir: str, frontend_dir: str):
+    """``(backend dir, backend CMD)`` when :func:`_ensure_deployment_files` writes the
+    deployment of ``frontend_dir``, else None."""
+    for _folder, files in _iter_project_dirs(output_dir):
+        if any(_is_dockerfile(f) or f.lower() in _COMPOSE_NAMES for f in files):
+            return None
+    backend_dir = _find_backend_dir(output_dir)
+    if backend_dir is None:
+        return None
+    if os.path.dirname(os.path.abspath(frontend_dir)) != os.path.abspath(output_dir):
+        return None
+    cmd = _backend_entry_command(backend_dir)
+    return None if cmd is None else (backend_dir, cmd)
+
+
 def _ensure_deployment_files(output_dir: str, frontend_dir: str, manifest: dict, app_name: str = "") -> list:
     """Dockerfiles + compose + README, only for the plain two-service shape.
 
@@ -777,18 +1147,10 @@ def _ensure_deployment_files(output_dir: str, frontend_dir: str, manifest: dict,
     a second source of truth.
     """
     repairs: list = []
-    for _folder, files in _iter_project_dirs(output_dir):
-        if any(_is_dockerfile(f) or f.lower() in _COMPOSE_NAMES for f in files):
-            return repairs
-
-    backend_dir = _find_backend_dir(output_dir)
-    if backend_dir is None:
+    plan = _deployment_plan(output_dir, frontend_dir)
+    if plan is None:
         return repairs
-    if os.path.dirname(os.path.abspath(frontend_dir)) != os.path.abspath(output_dir):
-        return repairs
-    cmd = _backend_entry_command(backend_dir)
-    if cmd is None:
-        return repairs
+    backend_dir, cmd = plan
 
     out_dir = _vite_out_dir(frontend_dir)
     frontend_name = os.path.basename(frontend_dir)
@@ -804,6 +1166,26 @@ def _ensure_deployment_files(output_dir: str, frontend_dir: str, manifest: dict,
                    _COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name)):
         repairs.append("docker-compose.yml")
     return repairs
+
+
+def _reads_api_url(frontend_dir: str) -> bool:
+    for folder, files in _iter_project_dirs(frontend_dir):
+        for fname in files:
+            if fname.endswith(_FRONTEND_SOURCE_EXT) and "VITE_API_URL" in _read_text(os.path.join(folder, fname)):
+                return True
+    return False
+
+
+def _readme_api_section(frontend_dir: str, frontend_name: str, module: str) -> str:
+    """How the web app finds the API: ``VITE_API_URL``, the dev proxy and nginx, or "" when neither."""
+    if _reads_api_url(frontend_dir):
+        return _README_API_URL_SECTION.format(module=module, frontend=frontend_name)
+    rules, _ = _vite_proxy_rules(frontend_dir)
+    if not rules:
+        return ""
+    return _README_PROXY_SECTION.format(
+        module=module, frontend=frontend_name, paths=", ".join(f"`{path}`" for path, _ in rules),
+        vite_config=os.path.basename(_existing_vite_config(frontend_dir) or "vite.config.js"))
 
 
 def _two_service_readme(output_dir: str, app_name: str):
@@ -825,7 +1207,8 @@ def _two_service_readme(output_dir: str, app_name: str):
                 backend=backend_name, frontend=frontend_name, module=module,
                 start=(f"python {entry_file}" if starts_server
                        else f"python -m uvicorn {module}:app --port 8000"),
-                dev_address=_dev_server_address(frontend_dir, manifest))
+                dev_address=_dev_server_address(frontend_dir, manifest),
+                api_section=_readme_api_section(frontend_dir, frontend_name, module))
     return None
 
 
@@ -992,6 +1375,10 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
     Vite config with ``@vitejs/plugin-react`` (which is also what makes a
     missing ``import React`` harmless), an env-driven API base, a working
     ``build`` script, the two Dockerfiles and a compose file, and a README.
+    The frontend image serves the build with nginx, which forwards the paths of
+    the Vite config's ``server.proxy`` to the backend (``nginx.conf``, rewritten
+    while it carries ``NGINX_MARKER``); an unchanged copy of the earlier
+    ``serve -s`` Dockerfile is replaced.
     Any Dockerfile in the output that copies its whole folder gets a
     ``.dockerignore``, whoever wrote it.
 
@@ -1022,6 +1409,7 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
             repairs.append(f"{label}{rel}: API base reads VITE_API_URL")
 
         repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
+        repairs.extend(_ensure_frontend_server(output_dir, frontend_dir, label))
     repairs.extend(_ensure_dockerignores(output_dir))
     repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name))
     return repairs

@@ -70,6 +70,16 @@ def _run(root, monkeypatch, **kwargs) -> dict:
     return collect_screen_report(str(root), ["frontend"], **kwargs)
 
 
+# The fixtures say nothing of how their build is served, so the check sends the API paths their
+# screens call on their own address to the backend, and says it did (test_frontend_delivery_serving.py).
+_UNKNOWN_SERVER = "[frontend] not checked: whether the deployed app's server forwards the API paths"
+
+
+def _delivered(issues: list[str]) -> list[str]:
+    """The findings but the note that the deployed app's server is unknown."""
+    return [issue for issue in issues if _UNKNOWN_SERVER not in issue]
+
+
 def _by_route(issues: list[str], route: str) -> list[str]:
     return [issue for issue in issues if f" route {route} " in issue or f" route {route}:" in issue]
 
@@ -172,7 +182,10 @@ def test_a_build_served_under_a_base_path_loads(tmp_path, monkeypatch):
     index.write_text(index.read_text().replace('src="/assets/app.js"', 'src="/app/assets/app.js"'))
     _declare(root, ("/", "OrderList"), ("/orders/:id", "OrderDetail"), ("/admin", "AdminLayout"), basename="/app")
     report = _run(root, monkeypatch)
-    assert report["issues"] == []
+    assert report["issues"] == [
+        f"screen warning: {_UNKNOWN_SERVER} its screens call on its own address (GET /api/orders) to the backend: "
+        "nothing in the output says how the build is served, so the check sent them to the backend as "
+        "`npm run dev` does"]
     assert [screen["route"] for screen in report["screens"]] == ["/", "/admin", "/orders/7"]
 
 
@@ -235,7 +248,7 @@ def shop(tmp_path):
 def test_a_created_record_whose_text_no_opened_screen_shows_is_reported(shop, monkeypatch):
     report = _run(shop, monkeypatch)
     # Orders (in input fields) and customers (a select's options) are found.
-    item, product, tag = report["issues"]
+    item, product, tag = _delivered(report["issues"])
     assert re.fullmatch(
         r"screen warning: \[frontend\] created an Item through the API \(POST /item/\) and the API lists it, but "
         r"its text \(p\d-item-name\) was not found in the page text or form fields of any of the 4 opened "

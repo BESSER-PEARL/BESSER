@@ -6,9 +6,11 @@ data call answers 500, or a list that never shows the records the API holds
 passes all of them. After the build has passed, this check creates records
 through the app's own API (the create probe of ``constructibility.py``, on a
 scratch SQLite database), boots the backend on that database, serves the build
-output under its base path and opens each screen in a fresh tab of a headless
-Chromium (``ui_probe_driver.mjs``, the DevTools protocol over Node's own
-WebSocket). Nothing is clicked or typed.
+output under its base path the way the delivered app's server does
+(``scaffold_repair.delivered_api_routes``: the paths it forwards to the backend,
+index.html for any other path the build does not hold) and opens each screen in
+a fresh tab of a headless Chromium (``ui_probe_driver.mjs``, the DevTools
+protocol over Node's own WebSocket). Nothing is clicked or typed.
 
 Screens are the router's paths read from the source (nested routes resolved),
 ``/`` first, plus same-origin links found on the opened pages that match a
@@ -23,6 +25,11 @@ fields contain. One starting ``not checked:`` says what the check could not look
 at. A screen that throws
 and shows nothing is also returned as a blocker candidate, so the precision of
 that rule can be measured from real runs before it blocks anything.
+
+One finding blocks: ``screen api route:``, when the delivered server answered
+the screens' data requests with index.html and none of them reached the
+backend. That is the driver's own observation, not an inference: once deployed,
+no screen of the app gets data.
 
 Optional by construction: with no browser, no Node.js or no sandbox the result
 is one ``screens: not run (...)`` note.
@@ -42,6 +49,7 @@ import time
 from collections import Counter
 from typing import NamedTuple
 
+from besser.spec_driven_agent.repair.scaffold_repair import delivered_api_routes
 from besser.spec_driven_agent.settings import AgentSettings
 from besser.spec_driven_agent.validation.acceptance import _blank_literals
 from besser.spec_driven_agent.validation.frontend_forms import _DYNAMIC, _attr, _jsx_tags, _path_text
@@ -50,6 +58,8 @@ from besser.spec_driven_agent.validation.frontend_resolution import _read, _walk
 logger = logging.getLogger(__name__)
 
 WARNING_PREFIX = "screen warning:"
+# Every data request of the opened screens got index.html from the delivered server (a blocker).
+API_ROUTE_PREFIX = "screen api route:"
 NOT_RUN_PREFIX = "screens: not run"
 # Opens a warning that says what the check could not look at, not what the app does.
 COVERAGE = "not checked:"
@@ -439,6 +449,33 @@ def _data_findings(label: str, created: dict, skipped: dict, listed: dict, scree
 # ------------------------------------------------------------------ findings
 
 
+def _delivery_findings(label: str, delivered, screens: list[dict]) -> list[str]:
+    """The blocker when no data request of any screen reached the backend through the delivered
+    server, and the ``server.proxy`` entries that server cannot forward."""
+    issues = []
+    fallbacks = [f"{call.get('method')} {call.get('path')}" for screen in screens for call in screen.get("fallbacks") or []]
+    if fallbacks and not any(screen.get("routed") for screen in screens):
+        fix = ("List the paths the app calls in server.proxy of the Vite config (plain path keys such as '/order', "
+               "or '/api' with a rewrite that removes it; BESSER writes nginx.conf from them)" if delivered.besser
+               else f"Make {delivered.source} forward them to the backend")
+        issues.append(
+            f"{API_ROUTE_PREFIX} {label} no data request of the {len(screens)} opened screen(s) reached the backend: "
+            f"{_listed(fallbacks, 5)} got the web app's index.html, because {delivered.source} forwards none of these "
+            f"paths to the backend, so once deployed no screen gets data. {fix}, or read the API address from "
+            "import.meta.env.VITE_API_URL.")
+    dev_proxied = [f"{call.get('method')} {call.get('path')}"
+                   for screen in screens for call in screen.get("dev_proxied") or []]
+    if dev_proxied and not delivered.known:
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} whether the deployed app's server forwards the API paths "
+                      f"its screens call on its own address ({_listed(dev_proxied, 5)}) to the backend: nothing in "
+                      "the output says how the build is served, so the check sent them to the backend as "
+                      "`npm run dev` does")
+    if delivered.skipped:
+        issues.append(f"{WARNING_PREFIX} {label} the delivered server cannot forward these server.proxy entries of "
+                      f"the Vite config to the backend: {_listed(delivered.skipped, 5)}")
+    return issues
+
+
 def _shown_url(url: str) -> str:
     """A request URL without the check's own origin: ``/books/?page=1``."""
     return re.sub(r"^https?://[^/]+", "", url or "") or "/"
@@ -458,9 +495,10 @@ def _listed(items: list[str], limit: int = 3) -> str:
     return ", ".join(items[:limit]) + (f" (+{len(items) - limit} more)" if len(items) > limit else "")
 
 
-def _screen_findings(screen: dict, sample_records: bool) -> tuple[list[str], list[str], str]:
+def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tuple[list[str], list[str], str]:
     """One opened screen's warning parts, the parts that say what was not checked, and why it is a
-    blocker candidate ("" when not). ``sample_records``: the check created records before opening it."""
+    blocker candidate ("" when not). ``sample_records``: the check created records before opening it;
+    ``server``: what serves the delivered build."""
     # The browser asks for /favicon.ico on its own; the app never requested it.
     requests = [r for r in screen.get("requests") or [] if not _shown_url(r.get("url")).startswith("/favicon.ico")]
     exceptions = screen.get("exceptions") or []
@@ -522,6 +560,10 @@ def _screen_findings(screen: dict, sample_records: bool) -> tuple[list[str], lis
     if rejections:
         parts.append(f"unhandled promise rejection: {_first_line(rejections[0].get('text'))}"
                      + (f" (+{len(rejections) - 1} more)" if len(rejections) > 1 else ""))
+    fallbacks = [f"{call.get('method')} {call.get('path')}" for call in screen.get("fallbacks") or []]
+    if fallbacks:
+        parts.append(f"{_listed(fallbacks)} got the web app's index.html, not the API: {server or 'the delivered server'} "
+                     "forwards no route there to the backend")
     console = screen.get("console_errors") or []
     if console:
         parts.append(f"{len(console)} console error(s), first: {_first_line(console[0])}")
@@ -635,6 +677,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
                                        for entity, record in created.items()]}
         os.makedirs(os.path.join(work, "profile"))
         timeout = deadline - time.monotonic()
+        delivered = delivered_api_routes(output_dir, project)
         config = {
             "site": os.path.join(work, "site"), "base": base,
             "prefix": routes.basename if routes.basename is not None else base.rstrip("/"),
@@ -642,6 +685,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             # The run sandbox leaves Chromium no namespace of its own to sandbox renderers in.
             "browser_args": ["--no-sandbox"] if sys.platform.startswith("linux") else [],
             "backend": backend_config, "own_ports": ports, "routes": routes.visit, "hash": routes.hash,
+            "serving": {"known": delivered.known, "locations": delivered.locations},
             # Links are followed only to declared routes, unless some route is computed.
             "route_patterns": [] if routes.computed else [pattern for pattern, _ in routes.declared],
             "markers": sorted({text for record in created.values() for text in record["texts"]}),
@@ -672,7 +716,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
         route = screen.get("route") or "/"
         file = _matching_file(route, routes, rel)
         where = f"{label} route {route}" + (f" ({file})" if file else "")
-        parts, coverage, candidate = _screen_findings(screen, bool(created))
+        parts, coverage, candidate = _screen_findings(screen, bool(created), delivered.source)
         if parts:
             issues.append(f"{WARNING_PREFIX} {where}: " + "; ".join(parts))
         if coverage:
@@ -682,6 +726,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
         result["screens"].append({"project": rel, "route": route, "file": file,
                                   "rendered": screen.get("rendered") is True,
                                   "seconds": round((screen.get("ms") or 0) / 1000, 1)})
+    issues.extend(_delivery_findings(label, delivered, screens))
     if backend and screens:
         issues.extend(_data_findings(label, created, skipped, backend_state.get("seeded") or {}, screens))
     left = report.get("unvisited") or []

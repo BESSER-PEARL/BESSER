@@ -126,18 +126,26 @@ def quota_reset_seconds(error: Exception) -> float | None:
     None when neither is given (a bare "resets at 00:00Z" is not taken as a date), or the
     time named is not a date or already past and no long Retry-After came with it.
     """
+    named = named_reset_seconds(error)
+    if named is not None:
+        return named
+    return retry_after_seconds(error) if asks_long_wait(error) else None
+
+
+def named_reset_seconds(error: Exception) -> float | None:
+    """Seconds until the reset time the provider's message names, or None (no date, not a
+    date, already past). A Retry-After header is not read."""
     match = _RESET_AT_RE.search(str(error))
     try:
         when = datetime.fromisoformat(match.group(1)) if match else None
     except ValueError:
-        when = None
-    if when is not None:
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        seconds = (when - datetime.now(timezone.utc)).total_seconds()
-        if seconds > 0:
-            return seconds
-    return retry_after_seconds(error) if asks_long_wait(error) else None
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return seconds if seconds > 0 else None
 
 
 def asks_long_wait(error: Exception) -> bool:

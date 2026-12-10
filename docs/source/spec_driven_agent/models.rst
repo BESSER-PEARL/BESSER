@@ -170,7 +170,7 @@ What one run learns of the chain, the next runs of the same server process
 use. A model that answered with a spent quota is skipped until the reset time
 its message names ("Your limit resets at 2026-12-10T17:10:31Z"), at most a
 week, or for ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (30 minutes) when it names
-none; a spent plan of the account skips its billed models the same way. A
+none (a ``Retry-After`` header alone counts for at most that long); a spent plan of the account skips its billed models the same way. A
 model whose call failed twice within that time with a gateway timeout status
 (408, 504, 522, 524) or as an unknown model (a 400, 403 or 404 that says so;
 a 503 worded "not available" is an outage that passes) is skipped for that long. Only a
@@ -189,7 +189,8 @@ together do not retry together, and never above its cap; a server's
 ``Retry-After`` is honoured as sent, up to 30 s), and the chain moves on only when the model stays unavailable
 through its retries. A 429 whose ``Retry-After`` asks for more than 60 s is
 taken as a spent quota when the chain has a next step: no retry, the chain
-moves on at once, and later runs skip the model for that long (see
+moves on at once, and later runs skip the model for that long, at most
+``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (see
 :ref:`memory across runs <spec-driven-route-memory>`). Without a chain (a
 BYOK run, a pinned model) it is retried as before. A planning call on the cheaper model (see
 `The planning model`_) never moves the chain: when it fails, the call is

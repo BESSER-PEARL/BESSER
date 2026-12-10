@@ -44,6 +44,7 @@ from besser.llm.retry import (
     backoff_seconds as _backoff_seconds,
     is_account_quota_exhausted as _is_account_quota_exhausted,
     is_quota_exhausted as _is_quota_exhausted,
+    named_reset_seconds as _named_reset_seconds,
     quota_reset_seconds as _quota_reset_seconds,
     is_rate_limit as _is_rate_limit,  # noqa: F401 - imported from here by tests
     is_retryable_status as _is_retryable_status,
@@ -2204,7 +2205,10 @@ class OpenAIProvider(LLMProvider):
         if seconds <= 0:
             return
         if _is_quota_exhausted(error) or _asks_long_wait(error):
-            until = min(_quota_reset_seconds(error) or seconds, _MAX_QUOTA_MEMORY_SECONDS)
+            named = _named_reset_seconds(error)
+            # A Retry-After header alone is kept no longer than the memory's own time.
+            until = (min(named, _MAX_QUOTA_MEMORY_SECONDS) if named is not None
+                     else min(_quota_reset_seconds(error) or seconds, seconds))
             route_health.mark_spent(self._base_url, self._bearer, self._model, until)
             if account_spent:
                 # An account only inferred from a repeated answer gets the default time, not a reset.

@@ -225,3 +225,32 @@ def test_a_model_unknown_twice_is_still_skipped(chain_env, monkeypatch, status, 
     client = _run()
     assert requested == [BILLED_ALT]
     assert client.usage.summary()["model_hops"][0]["reason"] == "skipped_known_unavailable"
+
+
+@pytest.mark.parametrize("message", [
+    "Rate limit reached",                                               # a long wait alone
+    "You've used all 100 free requests for today. Try again later.",    # quota words, no reset time
+])
+def test_a_huge_retry_after_alone_is_kept_only_for_the_memory_time(chain_env, monkeypatch, message):
+    """A Retry-After header of 1e9 s marked the route for the 7-day ceiling, for every run on the
+    server's key (night review of 9 December 2026, N1). A reset time the message names is
+    trusted up to a week (``test_a_mark_expires_and_a_skip_does_not_renew_it``); a header alone
+    is kept no longer than ``BESSER_LLM_ROUTE_MEMORY_SECONDS``."""
+    from besser.spec_driven_agent.providers import route_health
+
+    clock = [1000.0]
+    monkeypatch.setattr(route_health, "_now", lambda: clock[0])
+    monkeypatch.setenv("BESSER_LLM_ROUTE_MEMORY_SECONDS", "1800")
+    refusal = openai.RateLimitError(
+        f"Error code: 429 - {{'error': {{'message': {message!r}}}}}",
+        response=httpx.Response(429, request=_REQUEST, headers={"retry-after": "1000000000"}), body=None)
+    _endpoints(monkeypatch, {PRIMARY: refusal})
+    _run()
+    clock[0] = 1000 + 1799
+    requested = _endpoints(monkeypatch, {})
+    _run()
+    assert requested == [BILLED_ALT]
+    clock[0] = 1000 + 1801
+    requested.clear()
+    _run()
+    assert requested == [PRIMARY]

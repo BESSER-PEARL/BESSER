@@ -165,8 +165,9 @@ See :doc:`runs` for how the caps are enforced.
 - ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (1800) -- How long later runs in the
   same process skip a fallback-chain model that failed (see
   :ref:`memory across runs <spec-driven-route-memory>`): a spent quota is skipped until the reset
-  time the provider names, else for this long; a model that timed out at the
-  gateway or was unknown (400, 403, 404) twice within this time is skipped for this long.
+  time the provider names, else for this long (also when a ``Retry-After``
+  header asks for longer); a model that timed out at the gateway or was
+  unknown (400, 403, 404) twice within this time is skipped for this long.
   ``0`` turns the memory off; a value that is not a whole number logs a
   warning and gives the default. Read per call.
 - ``BESSER_LLM_WATCHDOG_GRACE_SECONDS`` (120) -- Extra time allowed on top of

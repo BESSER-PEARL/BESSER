@@ -23,13 +23,17 @@ nothing, React Router's error page, a 4xx or 5xx, a console error, and a
 created record the API lists whose text no opened screen's page text or form
 fields contain. One starting ``not checked:`` says what the check could not look
 at. A screen that throws
-and shows nothing is also returned as a blocker candidate, so the precision of
-that rule can be measured from real runs before it blocks anything.
+and shows nothing, for a reason of the app's own (not a backend or a script the
+check could not reach), is also returned as a blocker candidate for the trace.
 
-One finding blocks: ``screen api route:``, when the delivered server answered
+Two findings block. ``screen api route:``, when the delivered server answered
 the screens' data requests with index.html and none of them reached the
-backend. That is the driver's own observation, not an inference: once deployed,
-no screen of the app gets data.
+backend: that is the driver's own observation, not an inference: once deployed,
+no screen of the app gets data. ``screen crash:``, when every screen the check
+opened, and it opened all it meant to, is a blocker candidate: the app shows a
+blank page wherever it is opened (campaign 2026-12-09: an ``AuthProvider`` never
+mounted, a ``<BrowserRouter>`` inside another). One failing screen among working
+ones stays a warning.
 
 Optional by construction: with no browser, no Node.js or no sandbox the result
 is one ``screens: not run (...)`` note.
@@ -60,6 +64,8 @@ logger = logging.getLogger(__name__)
 WARNING_PREFIX = "screen warning:"
 # Every data request of the opened screens got index.html from the delivered server (a blocker).
 API_ROUTE_PREFIX = "screen api route:"
+# Every opened screen threw and showed nothing (a blocker).
+CRASH_PREFIX = "screen crash:"
 NOT_RUN_PREFIX = "screens: not run"
 # Opens a warning that says what the check could not look at, not what the app does.
 COVERAGE = "not checked:"
@@ -518,7 +524,7 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
             parts.append(f"an uncaught {first} was thrown while the page loaded; the page still rendered")
         else:
             parts.append(f"an uncaught {first} was thrown and the page showed nothing{cause}")
-            candidate = first
+            candidate = "" if cause else first
     elif not shown:
         data = "the check's sample records" if sample_records else "an empty database"
         parts.append(f"the page showed nothing with no signed-in user and {data} "
@@ -726,11 +732,21 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
         result["screens"].append({"project": rel, "route": route, "file": file,
                                   "rendered": screen.get("rendered") is True,
                                   "seconds": round((screen.get("ms") or 0) / 1000, 1)})
+    left = report.get("unvisited") or []
+    stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
+    if screens and not (left or stop) and len(result["candidates"]) == len(screens):
+        crashed = result["candidates"]
+        pages = [candidate["file"] for candidate in crashed if candidate["file"]]
+        issues.append(
+            f"{CRASH_PREFIX} {label} every one of the {len(screens)} opened screen(s) threw an uncaught error while "
+            f"loading and showed nothing, so the app is a blank page wherever it is opened: "
+            f"{crashed[0]['exception']} on {_listed([candidate['route'] for candidate in crashed], 5)}"
+            + (f" ({_listed(pages, 5)})" if pages else "")
+            + ". An error every screen throws usually comes from what wraps them all: the entry file, the router, "
+              "or a context provider a page reads")
     issues.extend(_delivery_findings(label, delivered, screens))
     if backend and screens:
         issues.extend(_data_findings(label, created, skipped, backend_state.get("seeded") or {}, screens))
-    left = report.get("unvisited") or []
-    stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if stop:
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} {_first_line(stop)} stopped the check after {len(screens)} "
                       "screen(s)" + (f"; not opened: {_listed(left, 5)}" if left else ""))

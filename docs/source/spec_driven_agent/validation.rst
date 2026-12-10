@@ -385,8 +385,16 @@ The delivered server is read from the output
 Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
 fallback give them) reach the backend directly, as the compose file publishes it.
 
-Every finding but one is a ``screen warning:``: it does not block, count as a
-blocker or go to repair, on a fix run too. The exception is ``screen api
+Every finding but two is a ``screen warning:``: it does not block, count as a
+blocker or go to repair, on a fix run too. The first exception is ``screen
+crash:``, a blocker: every screen the check opened, when it opened all it meant
+to, threw an uncaught error while loading and showed nothing, for a reason of
+the app's own (not a backend or an external script the check could not reach),
+so the app is a blank page wherever it is opened (an ``AuthProvider`` never
+mounted, a ``<BrowserRouter>`` inside another). It names the error, the routes
+and their page files. One failing screen among working ones stays a warning. A
+repair that leaves the screens unchecked (the build fails, the check does not
+run or stops early) does not count as retiring it. The second is ``screen api
 route:``, a blocker: the delivered server answered the screens' data requests
 (fetch, XHR, EventSource) with ``index.html`` and none of them reached the
 backend, so once deployed no screen gets data. It names the requests and the
@@ -421,9 +429,10 @@ refused or needs a record it could not create first, the record has no text
 field, its list route needs a parent record, or the API lists it only to a
 signed-in user).
 
-A screen that threw and showed nothing is also written to the trace, under the
-``screen_blocker_candidates`` key of the ``phase3_screens`` phase's exit, so the
-precision of that rule can be measured on real runs before it blocks anything.
+A screen that threw and showed nothing, for a reason of the app's own, is also
+written to the trace, under the ``screen_blocker_candidates`` key of the
+``phase3_screens`` phase's exit, so the precision of a per-screen rule can be
+measured on real runs before one screen blocks anything.
 ``screens: not run (reason)`` -- no browser, no Node.js, no sandbox, no build
 output, or the check turned off -- is a note that does not withhold verified
 completion.

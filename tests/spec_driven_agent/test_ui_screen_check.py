@@ -634,3 +634,75 @@ def test_phase3_collects_the_screen_findings_as_warnings(orch, monkeypatch):
     issues = orch._collect_validation_issues()
     assert any(issue.message == "screen warning: [web] route /: marker" and issue.severity == "warning"
                for issue in issues)
+
+
+# ------------------------------------------------- every screen crashes on load
+
+# b06-a4's screens (worker run ad74edd8d1ca42e1bba6000ce4da3acb): AuthProvider was never mounted, so every
+# page's useAuth() threw. mc15-a2skip (bd54495ba175422f8562dd7b5a85202b) did the same with a <BrowserRouter>
+# inside another. Both runs ended `completed`: the screen check saw it and only warned.
+_NO_PROVIDER = "TypeError: Cannot destructure property 'user' of 'tt(...)' as it is null."
+
+
+def _screen(route: str, crashed: bool = True, **fields) -> dict:
+    if not crashed:
+        return {"route": route, "rendered": True, "idle": True, "ms": 400, **fields}
+    return {"route": route, "rendered": False, "idle": True, "ms": 900,
+            "exceptions": [{"text": _NO_PROVIDER, "promise": False}], **fields}
+
+
+def _report_with(tmp_path, monkeypatch, screens: list[dict], **fields) -> dict:
+    from besser.spec_driven_agent.execution import sandbox as sandbox_mod
+
+    root = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, root)
+    _fake_tools(monkeypatch)
+
+    def confined(argv, **kwargs):
+        if argv[1] != ui_probe._DRIVER:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, _driver_report(screens=screens, **fields), "")
+
+    monkeypatch.setattr(sandbox_mod, "run_confined", confined)
+    return collect_screen_report(str(root), ["frontend"])
+
+
+def _crashes(report: dict) -> list[str]:
+    return [issue for issue in report["issues"] if issue.startswith(ui_probe.CRASH_PREFIX)]
+
+
+def test_every_screen_crashing_on_load_is_a_blocker(tmp_path, monkeypatch):
+    report = _report_with(tmp_path, monkeypatch, [_screen("/"), _screen("/listings"), _screen("/offers")])
+    [crash] = _crashes(report)
+    assert _classify_issue(crash).severity == "blocker"
+    assert crash.startswith("screen crash: [frontend] every one of the 3 opened screen(s) threw an uncaught error "
+                            f"while loading and showed nothing, so the app is a blank page wherever it is opened: "
+                            f"{_NO_PROVIDER} on /, /listings, /offers")
+    assert user_sentence(crash) == "Every screen of the app is blank, because each one fails with an error as it opens."
+    # Each screen keeps its own warning.
+    assert len([issue for issue in report["issues"] if issue.startswith("screen warning:")
+                and "showed nothing" in issue]) == 3
+
+
+@pytest.mark.parametrize("screens, fields", [
+    # b14-a3 and mc17-a3: one of six screens threw, the others rendered.
+    ([_screen("/"), _screen("/teams", crashed=False), _screen("/reviews", crashed=False)], {}),
+    # The check stopped before it opened every screen it meant to.
+    ([_screen("/")], {"unvisited": ["/listings"], "stopped": "the run was cancelled"}),
+    # The page threw because the check's own backend did not answer: nothing learned about the app.
+    ([_screen("/", requests=[{"method": "GET", "url": "http://localhost:8000/x/", "error": "refused",
+                              "own": True, "unreachable": True}])], {}),
+])
+def test_anything_short_of_every_screen_crashing_stays_a_warning(tmp_path, monkeypatch, screens, fields):
+    assert _crashes(_report_with(tmp_path, monkeypatch, screens, **fields)) == []
+
+
+def test_a_crash_finding_the_check_could_not_look_for_again_is_not_retired(orch):
+    """A fix attempt that breaks the build, or a check that did not run, makes the finding disappear:
+    that is no repair."""
+    from besser.spec_driven_agent.pipeline.orchestrator import ValidationIssue
+
+    before = [ValidationIssue("blocker", "screen crash: [frontend] every one of the 3 opened screen(s) threw")]
+    for after in (["screens: not run (no time left in the run)"],
+                  ["screen warning: [frontend] not checked: the time limit stopped the check after 1 screen(s)"]):
+        assert orch._retired(before, [], after_issues=[_classify_issue(message) for message in after]) == [], after

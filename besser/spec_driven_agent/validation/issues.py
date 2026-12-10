@@ -182,6 +182,7 @@ FINDING_FAMILIES = (
     ("python contract:", ("file",)),
     # authorization_probe.py runs on the backend the probe booted, after it registered two accounts.
     ("authorization:", ("runtime", "authorization")),
+    ("screen crash:", ("screens",)),
 )
 HIDDEN_BY = (
     ("missing module:", "runtime"),
@@ -195,10 +196,16 @@ HIDDEN_BY = (
     ("validation unverified: frontend build [", "toolchain"),
     ("tsc [", "build"),
     ("syntax error in ", "file"),
+    ("screens: not run", "screens"),
+    ("frontend build [", "screens"),
+    ("verification setup: frontend build [", "screens"),
+    ("validation unverified: frontend build [", "screens"),
 )
 # An authorization check that did not run, opened no two accounts, or stopped at its limits.
 _AUTHORIZATION_NOT_RUN = _re.compile(r"^authorization coverage: [^:]*: .*(?:what one account can do to another's "
                                      r"records was not checked|the check stopped early)")
+# A screen check stopped before it opened every screen it meant to.
+_SCREENS_STOPPED = _re.compile(r"^screen warning: \[[^\]]*\] not checked: .* stopped the check after ")
 _PROJECT_RE = _re.compile(r"\[([^\]]+)\]")
 # The first path a finding names with a line: ``x.py:3``, ``x.py line 3``, ``x.tsx(3,5)``.
 _FILE_RE = _re.compile(r"([\w./\-]+\.\w+)(?::\d| line \d|\(\d)")
@@ -235,6 +242,8 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
                 hidden.add(key)
         if _AUTHORIZATION_NOT_RUN.match(message):
             hidden.add(("authorization", ""))
+        if _SCREENS_STOPPED.match(message):
+            hidden.add(("screens", ""))
     return hidden
 
 
@@ -462,7 +471,7 @@ _WARNING_PREFIXES = (
 KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
     "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
-    "screen:", "screen api route:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "screen:", "screen api route:", "screen crash:", "agent left out:", "api call:", "data contract:", "model conformance:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
     REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
@@ -539,6 +548,9 @@ def _classify_issue(message: str) -> ValidationIssue:
     # ui_probe.py: no data request of any opened screen reached the backend through the delivered
     # server (it answered them with index.html), so once deployed no screen gets data.
     if lower.startswith("screen api route:"):
+        return ValidationIssue("blocker", text)
+    # ui_probe.py: every screen it opened threw on load and showed nothing: the app is a blank page.
+    if lower.startswith("screen crash:"):
         return ValidationIssue("blocker", text)
     # Reserved for ui_probe.py screen findings; a warning until their precision is measured.
     if lower.startswith("screen:"):

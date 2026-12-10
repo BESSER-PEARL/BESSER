@@ -863,6 +863,28 @@ def _read_outline(rel_path: str, code: str) -> str | None:
     return outline if len(outline) <= _READ_OUTLINE_MAX_SHARE * len(code) else None
 
 
+def _passing_run_summary(report: dict) -> dict:
+    """A passing test_api run as counts and ids: each request's method, path, HTTP status and
+    the ``id`` its JSON body carries, plus any reference notes. Response bodies stay in the
+    retained report (``action=get``); a failing run is returned in full. A new dict: the
+    orchestrator keeps ``report`` itself."""
+    responses = [item for item in report.get("responses") or [] if isinstance(item, dict)]
+    answers, notes = [], []
+    for item in responses:
+        body = item.get("json")
+        record_id = body.get("id") if isinstance(body, dict) else None
+        answers.append(f"{item.get('index')} {item.get('method')} {item.get('path')} -> {item.get('status')}"
+                       + (f" id={record_id}" if isinstance(record_id, (int, str)) else ""))
+        notes.extend(f"{item.get('index')}: {note}" for note in item.get("notes") or ())
+    summary = {key: value for key, value in report.items() if key not in ("responses", "assertion_failures")}
+    summary.update(requests_passed=len(responses), answers=answers,
+                   responses_omitted="Every request passed; response bodies omitted. test_api action=get "
+                                     "with this scenario_id shows them.")
+    if notes:
+        summary["notes"] = notes
+    return summary
+
+
 def _non_blank_lines(text: str) -> int:
     return sum(1 for line in text.splitlines() if line.strip())
 
@@ -4704,6 +4726,7 @@ class ToolExecutor:
         result = self.api_tester(args)
         if isinstance(result, dict) and result.get("status") == "passed" and args.get("action", "run") == "run":
             self._record_passing_check()
+            return _passing_run_summary(result)
         return result
 
     def _checked_source_revision(self) -> str | None:

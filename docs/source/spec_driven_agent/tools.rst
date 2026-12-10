@@ -380,6 +380,14 @@ checks stay in the corrected scenario or go under their own ``scenario_id``.
 Model-authored scenarios are supplemental checks, not an
 independent proof of specification coverage.
 
+A ``run`` that passed returns counts and ids, not the response bodies: the
+report's status fields, ``requests_passed``, one ``answers`` line per request
+(``1 POST /book/ -> 201 id=1``: index, method, path, HTTP status and the ``id`` of
+a JSON body that has one) and any reference ``notes``. The retained report keeps
+every response, and ``action="get"`` shows it. A run with a failure is returned in
+full. On the 87 passing reports the campaign recipes retain, the result is 79%
+shorter.
+
 Use ``test_api(action="list")`` to discover retained workflows and
 ``test_api(action="get", scenario_id="...")`` to inspect their exact inputs,
 expectations and last report without executing them. In a modify run these

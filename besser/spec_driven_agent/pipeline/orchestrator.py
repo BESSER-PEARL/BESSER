@@ -7059,12 +7059,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         }]
 
     def _usage_counters(self) -> dict:
-        """The client's cumulative call, token and cost counters (empty without a tracker)."""
+        """The client's cumulative call, token, reasoning and cost counters (empty without a tracker).
+
+        ``reasoning_chars`` and ``reasoning_api_calls`` only once a reply carried reasoning text.
+        """
         usage = getattr(self.client, "usage", None)
         if usage is None or not hasattr(usage, "summary"):
             return {}
         counters = {key: value for key, value in usage.summary().items()
-                    if key == "api_calls" or key.endswith("_tokens")}
+                    if key in ("api_calls", "reasoning_chars", "reasoning_api_calls") or key.endswith("_tokens")}
         return {**counters, "cost_usd": float(usage.estimated_cost)}
 
     def _trace_cost_update(self, turn: int, **extra) -> None:
@@ -7074,7 +7077,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if cost is None and getattr(getattr(self.client, "usage", None), "estimated_cost", None) is not None:
             cost = float(self.client.usage.estimated_cost)
         self._trace.write(EVENT_COST_UPDATE, turn=turn, estimated_cost_usd=cost, **extra,
-                          **{key: value for key, value in counters.items() if key.endswith("_tokens")})
+                          **{key: value for key, value in counters.items()
+                             if key.endswith("_tokens") or key.startswith("reasoning_")})
 
     @contextlib.contextmanager
     def _traced_llm_call(self, purpose: str, step: str | None = None):

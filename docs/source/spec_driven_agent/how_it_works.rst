@@ -488,7 +488,9 @@ reading a trace and wondering why a run did what it did.
        the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
-       with the cumulative token counters; its ``turn_end`` names the
+       with the cumulative token counters (and ``reasoning_chars`` and
+       ``reasoning_api_calls`` once a reply carried reasoning text, see
+       :doc:`runs`); its ``turn_end`` names the
        ``model`` that served the turn's call (the provider's name for it when
        it sent one), its ``stop_reason``, the provider's ``finish_reason``
        (OpenAI-compatible routes) and its ``seconds``, recovery and a fallback
@@ -498,7 +500,7 @@ reading a trace and wondering why a run did what it did.
        modify run writes it and its ``routing`` record before its
        ``run_start``, with the run's id), ``gap_analysis``, ``requirements_extraction``,
        ``requirements_judge``, ``requirements_rejudge``), ``outcome``, the
-       calls, tokens and ``cost_usd`` it added, and for a judge the verdict
+       calls, tokens, reasoning counters and ``cost_usd`` it added, and for a judge the verdict
        count per status, how many "implemented" citations the check verified
        (``citations``) and why each other failed (``failures``, by requirement
        id), and for a modify run's gap analysis the ids of the requirements handed

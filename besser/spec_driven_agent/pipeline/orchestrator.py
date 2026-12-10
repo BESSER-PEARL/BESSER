@@ -7403,7 +7403,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             self.output_dir, written, written - self.executor._generator_files, self.executor.probe_inputs)
         if scratch:
             logger.warning("Removed %d helper file(s) the agent wrote that name the run folder's path or "
-                           "use .besser_probe.py; they work only inside this run: %s",
+                           "run .besser_probe.py, or bodies only those sent it; they work only inside this "
+                           "run: %s",
                            len(scratch), ", ".join(scratch[:20]))
         self._scratch_files_removed += scratch
         temporary_paths = bound[:self._MAX_RECIPE_RUNTIME_FILES]

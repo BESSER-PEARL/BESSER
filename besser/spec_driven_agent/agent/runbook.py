@@ -29,6 +29,7 @@ traceback.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import inspect
 import json
@@ -36,6 +37,7 @@ import logging
 import os
 import posixpath
 import re
+import shlex
 import stat
 from dataclasses import dataclass
 from typing import Iterable
@@ -67,8 +69,10 @@ _HELPER_SCRIPT_SUFFIXES = (".sh", ".ps1", ".bat", ".cmd")
 # A root-level script that runs the probe may also be Python; its request bodies are data.
 _PROBE_SCRIPT_SUFFIXES = (".py",) + _HELPER_SCRIPT_SUFFIXES
 _PROBE_FIXTURE_SUFFIXES = (".json", ".csv", ".xml")
-# A file a probe command reads: a body ``@body.json`` or an upload ``-F "file=@cover.png"``.
-_PROBE_FILE_ARG_RE = re.compile(r"(?:^|(?<=[\s='\"]))@([\w.\-/]+)")
+# Calls through which a Python script loads or runs the probe (import machinery, exec, a subprocess).
+_PROBE_LOAD_CALLS = frozenset({"spec_from_file_location", "SourceFileLoader", "run_path", "exec", "system",
+                               "popen", "run", "Popen", "call", "check_call", "check_output"})
+_SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&", ";;"})
 
 # Environment kill switch (BESSER_LLM_SHELL_RUNBOOK). Default on whenever
 # shell tools are enabled; ``0`` gives the shell without the procedure (an
@@ -375,15 +379,28 @@ def _is_referenced(root: str, rel: str) -> bool:
 
 
 def probe_input_files(command: str, cwd: str) -> set[str]:
-    """Workspace-relative paths a ``.besser_probe.py`` command reads as a body or an upload;
-    ``cwd`` is the command's start folder relative to the workspace."""
+    """Workspace-relative paths a ``.besser_probe.py`` command sends as a request body (a whole
+    ``@body.json`` argument of the probe call); ``cwd`` is the command's start folder relative to
+    the workspace. An upload (``-F "file=@x"``) may be the app's own data and is not one."""
     if PROBE_FILENAME not in command:
         return set()
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return set()
     found = set()
-    for match in _PROBE_FILE_ARG_RE.finditer(command):
-        rel = posixpath.normpath(posixpath.join(cwd.replace("\\", "/"), match.group(1)))
-        if is_plain_relpath(rel):
-            found.add(rel)
+    in_probe = False
+    for token in tokens:
+        if token in _SHELL_OPERATORS:
+            in_probe = False
+        elif token.endswith(PROBE_FILENAME):
+            in_probe = True
+        elif in_probe and token.startswith("@") and len(token) > 1:
+            rel = posixpath.normpath(posixpath.join(cwd.replace("\\", "/"), token[1:]))
+            if is_plain_relpath(rel):
+                found.add(rel)
     return found
 
 
@@ -405,18 +422,49 @@ def _names_module(root: str, rel: str) -> bool:
     return False
 
 
+def _python_runs_probe(text: str) -> bool:
+    """A Python script that loads or runs ``.besser_probe.py``: the name in a string outside a
+    docstring, and an import-machinery, exec or subprocess call. Unparsable: not known to."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
+                  and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)}
+    names = any(isinstance(node, ast.Constant) and isinstance(node.value, str) and PROBE_FILENAME in node.value
+                and id(node) not in docstrings for node in ast.walk(tree))
+    return names and any(
+        isinstance(node, ast.Call) and (getattr(node.func, "id", None) or getattr(node.func, "attr", None))
+        in _PROBE_LOAD_CALLS for node in ast.walk(tree))
+
+
+def _script_runs_probe(rel: str, text: str) -> bool:
+    """Whether a root-level script runs ``.besser_probe.py``, not only mentions it in a comment,
+    a docstring or an ``echo``."""
+    if rel.lower().endswith(".py"):
+        return _python_runs_probe(text)
+    for line in text.splitlines():
+        line = line.strip()
+        if line.lower().startswith(("#", "rem ", "::", "echo", "printf", "write-host", "write-output")):
+            continue
+        if PROBE_FILENAME in line.split(" #", 1)[0]:
+            return True
+    return False
+
+
 def _remove_probe_bound_files(root: str, removable: set[str], probe_inputs: set[str]) -> list[str]:
-    """Delete the agent's root-level scripts that run ``.besser_probe.py``, then the request
-    bodies only they or a probe command read. The probe is not delivered, so neither works
-    outside this run. A file another file names is the app's, and is kept."""
+    """Delete the agent's root-level scripts that run ``.besser_probe.py``, then the data files
+    only such a script named and the bodies (``@body.json``) only probe commands sent, when a
+    probe script went too. The probe is not delivered, so none of them works outside this run.
+    A file another file names is the app's, and is kept; so is any file in doubt."""
     removed: list[str] = []
-    fed = set(probe_inputs)
+    named: set[str] = set()
     for rel in sorted(removable):
         if (not is_plain_relpath(rel) or "/" in rel or not rel.lower().endswith(_PROBE_SCRIPT_SUFFIXES)
                 or rel.startswith(".")):
             continue
         text = _read_small_text(root, rel)
-        if not text or PROBE_FILENAME not in text or _names_module(root, rel):
+        if not text or not _script_runs_probe(rel, text) or _names_module(root, rel):
             continue
         try:
             remove_plain(os.path.join(root, rel), root=root)
@@ -424,9 +472,12 @@ def _remove_probe_bound_files(root: str, removable: set[str], probe_inputs: set[
             logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
             continue
         removed.append(rel)
-        fed |= {other for other in removable if "/" not in other
-                and re.search(r"(?<![\w.-])" + re.escape(other) + r"(?![\w.-])", text)}
-    for rel in sorted(fed & removable):
+        named |= {other for other in removable if "/" not in other
+                  and re.search(r"(?<![\w.-])" + re.escape(other) + r"(?![\w.-])", text)}
+    # A body only the probe was sent is scratch when the run also wrote a script around the probe
+    # (run 2a886baa: drive_workflow.py and probe_upload.json); without one it may be the app's data.
+    sent = {rel for rel in probe_inputs if rel.lower().endswith(".json")} if removed else set()
+    for rel in sorted((named | sent) & removable):
         if ("/" in rel or not rel.lower().endswith(_PROBE_FIXTURE_SUFFIXES) or rel in _INSTALL_FILES
                 or rel.startswith(".") or _is_referenced(root, rel)):
             continue
@@ -445,9 +496,9 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], remov
     The folder is removed after the run, so such a file works only in this
     run's sandbox. One of ``removable`` (the agent's own writes) that is a
     shell script at the workspace root no other file names is deleted. Every other such
-    file is part of the app or used by it, and is kept. The agent's scripts bound to the run
-    through ``.besser_probe.py``, and the bodies fed to it (``probe_inputs``: read by probe
-    commands), are deleted too: see ``_remove_probe_bound_files``. Returns ``(removed, kept)``.
+    file is part of the app or used by it, and is kept. The agent's scripts that run
+    ``.besser_probe.py``, and the data only they or probe commands sent it (``probe_inputs``),
+    are deleted too: see ``_remove_probe_bound_files``. Returns ``(removed, kept)``.
     Never raises.
     """
     root = os.path.realpath(output_dir)

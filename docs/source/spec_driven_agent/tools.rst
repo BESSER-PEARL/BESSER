@@ -751,12 +751,19 @@ recipe lists those under ``scratch_files_removed``. Every other such file (any
 Python file, a script in a folder, a README, a test) is kept and listed under
 ``temporary_path_files``. ``BESSER_GENERATION.md`` names both. The probe
 (``.besser_probe.py``) is not delivered either, so a script at the workspace root
-that a write tool of this run wrote, that names the probe and that no other file
-names or imports (Python included) is deleted too, with the data files
-(``.json``, ``.csv``, ``.xml``; never a manifest) at the root that only such a
-script named or that a probe command read as a body (``@body.json``) or an upload
-(``-F "file=@x"``) and no other file names; both are listed under
-``scratch_files_removed``. A workspace folder the caller chose (a :doc:`Python library run <usage>` with its own
+that a write tool of this run wrote, that runs the probe and that no other file
+names or imports (Python included) is deleted too. Running it means loading or
+executing it: a Python script names the probe in a string that is not a docstring
+and calls the import machinery, ``exec`` or a subprocess; a shell script names it
+on a line that is not a comment or an ``echo``. A script that only mentions the
+probe, or that does not parse, is kept. With such a script go the data files
+(``.json``, ``.csv``, ``.xml``; never a manifest) at the root, written this run,
+that only it named, and the ``.json`` bodies a probe command sent as a whole
+``@body.json`` argument; a body goes only when a probe script was removed too,
+and never an upload (``-F "file=@x"``), which may be data the user asked for. A
+file another file names (code, README, compose file, Dockerfile, manifest) is
+kept. Removed files are listed under ``scratch_files_removed``, and
+``BESSER_GENERATION.md`` names them. A workspace folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
 
 Two more lists are advisory, never a blocker, and change nothing in the output.

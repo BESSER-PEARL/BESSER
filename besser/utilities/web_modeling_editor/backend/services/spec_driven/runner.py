@@ -739,7 +739,8 @@ def run_summary_markdown(
             + (f" ({one_line(note)})" if note else ""))
     scratch = recipe.get("scratch_files_removed")
     if isinstance(scratch, list) and scratch:
-        lines.append("- Left out: helper script(s) the agent wrote that named the run's temporary folder: "
+        lines.append("- Left out: file(s) the agent wrote for its own checks, which need the run's temporary "
+                     "folder or its test probe (neither is delivered): "
                      + ", ".join(one_line(path) for path in scratch[:10]))
     bound = recipe.get("temporary_path_files")
     if isinstance(bound, list) and bound:

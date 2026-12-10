@@ -256,11 +256,15 @@ def test_a_probe_script_the_run_did_not_write_is_kept(simple_library_book_model,
 @pytest.mark.parametrize("command,cwd,expected", [
     ("python .besser_probe.py req POST /book @body.json", ".", {"body.json"}),
     ("python .besser_probe.py req POST /book '@body.json'", ".", {"body.json"}),
-    ('python .besser_probe.py req POST /book/upload -F "file=@cover.png" -F "title=x"', ".", {"cover.png"}),
+    # An upload may be the app's own data (a sample file the user asked for): never a body.
+    ('python .besser_probe.py req POST /book/upload -F "file=@cover.png" -F "title=x"', ".", set()),
     ("python ../.besser_probe.py req POST /book @fixtures/b.json", "web_app", {"web_app/fixtures/b.json"}),
     ("python .besser_probe.py req POST /book @../../etc/passwd", ".", set()),
     ("curl -d @body.json http://localhost:8000/book", ".", set()),
     ("python .besser_probe.py req GET /book -H 'Authorization: Bearer x@y.z'", ".", set()),
+    ("""python .besser_probe.py req POST /users/ '{"handle": "@users.json"}'""", ".", set()),
+    ("python .besser_probe.py req POST /a @a.json && curl -d @other.json http://x/", ".", {"a.json"}),
+    ("python .besser_probe.py req POST /a 'unclosed @a.json", ".", set()),
 ])
 def test_probe_input_files_reads_bodies_and_uploads_of_probe_commands(command, cwd, expected):
     from besser.spec_driven_agent.agent.runbook import probe_input_files
@@ -300,3 +304,78 @@ def test_a_script_that_loads_the_probe_by_the_run_folders_path_is_not_delivered(
     assert recipe["scratch_files_removed"] == ["drive.py"]
     assert recipe["temporary_path_files"] == []
     assert not (workspace / "drive.py").exists()
+
+
+# Review of 85400c861 (repro a_probe_bound_removal.py): app files that were sent to the probe, or
+# that only mention it, were deleted from the delivered workspace.
+_SEED_DEMO = ('"""Seed demo data. During the build it was run against `python .besser_probe.py up`."""\n'
+              "import requests\n"
+              "for title in ['Dune']:\n"
+              "    requests.post('http://localhost:8000/books/', json={'title': title})\n")
+_COMPUTED_NAME_LOADER = ("import pathlib\n"
+                         "SEED = pathlib.Path(__file__).parent.parent / ('initial_' + 'catalog.json')\n")
+_APP_FILES_NEAR_THE_PROBE = [
+    pytest.param({"sample_books.csv": "title,author\nDune,Herbert\n"},
+                 "python .besser_probe.py req POST /books/import -F file=@sample_books.csv",
+                 id="a-sample-file-the-user-asked-for-uploaded-through-the-probe"),
+    pytest.param({"seed_demo.py": _SEED_DEMO}, None, id="a-seed-script-whose-docstring-mentions-the-probe"),
+    pytest.param({"users.json": "[]\n"}, """python .besser_probe.py req POST /users/ '{"handle": "@users.json"}'""",
+                 id="an-at-sign-inside-a-json-body"),
+]
+
+
+@pytest.mark.parametrize("files,command", _APP_FILES_NEAR_THE_PROBE + [
+    pytest.param({"initial_catalog.json": "[]\n", "backend/catalog.py": _COMPUTED_NAME_LOADER},
+                 "python .besser_probe.py req POST /catalog/ @initial_catalog.json",
+                 id="a-fixture-the-backend-loads-by-a-computed-name"),
+])
+def test_app_files_sent_to_or_mentioning_the_probe_are_delivered(simple_library_book_model, tmp_path,
+                                                                files, command):
+    from besser.spec_driven_agent.agent.runbook import probe_input_files
+
+    fed = probe_input_files(command, ".") if command else set()
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, files, fed)
+
+    assert recipe["scratch_files_removed"] == []
+    assert all((workspace / rel).exists() for rel in files)
+
+
+@pytest.mark.parametrize("files,command", _APP_FILES_NEAR_THE_PROBE)
+def test_app_files_near_the_probe_are_delivered_beside_a_removed_probe_script(simple_library_book_model,
+                                                                             tmp_path, files, command):
+    from besser.spec_driven_agent.agent.runbook import probe_input_files
+
+    fed = probe_input_files(command, ".") if command else set()
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path,
+                                   {"drive_workflow.py": _DRIVE_WORKFLOW, **files}, fed)
+
+    assert recipe["scratch_files_removed"] == ["drive_workflow.py"]
+    assert all((workspace / rel).exists() for rel in files)
+
+
+def test_the_body_sent_to_the_probe_is_kept_when_no_probe_script_was_written(simple_library_book_model,
+                                                                             tmp_path):
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, {"probe_upload.json": _BODY},
+                                   fed=["probe_upload.json"])
+
+    assert recipe["scratch_files_removed"] == []
+    assert (workspace / "probe_upload.json").exists()
+
+
+@pytest.mark.parametrize("rel,text,removed", [
+    pytest.param("smoke.py", "import subprocess\nsubprocess.run(['python', '.besser_probe.py', 'up'])\n",
+                 ["smoke.py"], id="runs-the-probe-in-a-subprocess"),
+    pytest.param("smoke.py", "# uses .besser_probe.py\nimport subprocess\nsubprocess.run(['pytest'])\n",
+                 [], id="names-it-in-a-comment"),
+    pytest.param("smoke.py", "def broken(:\n    exec(open('.besser_probe.py').read())\n", [],
+                 id="does-not-parse"),
+    pytest.param("smoke.sh", "#!/bin/sh\n# built with .besser_probe.py\necho 'see .besser_probe.py'\n", [],
+                 id="shell-comment-and-echo"),
+    pytest.param("smoke.sh", "#!/bin/sh\npython3 ./.besser_probe.py up\n", ["smoke.sh"],
+                 id="shell-runs-it"),
+])
+def test_a_script_is_removed_only_when_it_runs_the_probe(simple_library_book_model, tmp_path, rel, text, removed):
+    workspace, recipe = _probe_run(simple_library_book_model, tmp_path, {rel: text})
+
+    assert recipe["scratch_files_removed"] == removed
+    assert (workspace / rel).exists() == (not removed)

@@ -314,6 +314,7 @@ def project_schema() -> dict[str, Any]:
         "A project as the editor exports it. A model file is this object, or an export wrapping it as "
         "{\"project\": {...}, \"exportedAt\": ..., \"version\": ...}, or one diagram alone ({\"title\", "
         "\"model\"}). 'diagrams' maps a diagram type to its diagrams; a diagram's 'model' holds 'type', "
-        "'elements' and 'relationships', by id. 'besser new model.json --kind KIND' writes an example of each."
+        "'nodes' and 'edges' (the v4 format; a v3 diagram, with 'elements' and 'relationships', is refused: "
+        "open it in the editor, which upgrades it). 'besser new model.json --kind KIND' writes an example of each."
     )
     return schema

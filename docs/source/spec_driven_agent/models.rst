@@ -364,8 +364,11 @@ as Cloudflare answers 524 when no byte reaches it for about 125 s, so a reply
 that a slow or self-hosted model needs minutes to write could not arrive as
 one plain response; a stream sends bytes from the first token. A queued
 request on a self-hosted server that serves one request at a time still sends
-no byte until its turn comes. OpenAI's own API, Mistral and Nebius keep
-plain requests.
+no byte until its turn comes. An error the endpoint sends inside the stream
+(``{"error": {"code": 502, ...}}``) is handled as the same error sent as an
+HTTP status: its numeric code is the status, so it is retried or moves the
+chain on, and a context-length error is a context overflow. OpenAI's own API,
+Mistral and Nebius keep plain requests.
 
 The planning model
 ------------------

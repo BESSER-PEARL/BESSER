@@ -41,11 +41,20 @@ _STATUS_IN_TEXT_RE = re.compile(
 
 
 def status_code(error: Exception) -> int | None:
-    """HTTP status of a provider error: SDK attribute first, then the text."""
+    """HTTP status of a provider error: SDK attribute first, then the body's ``code``, then the text.
+
+    An error sent inside a stream after the 200 (``{"error": {"code": 502, ...}}``) has no
+    status on the SDK's error, only that code; a code outside 400-599 is a vendor's own.
+    """
     for source in (error, getattr(error, "response", None)):
         code = getattr(source, "status_code", None)
         if isinstance(code, int):
             return code
+    body = getattr(error, "body", None)
+    detail = body.get("error", body) if isinstance(body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if isinstance(code, (int, str)) and str(code).isdigit() and 400 <= int(code) <= 599:
+        return int(code)
     match = _STATUS_IN_TEXT_RE.search(str(error))
     return int(match.group(1)) if match else None
 

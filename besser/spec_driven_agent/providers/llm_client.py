@@ -912,7 +912,8 @@ def _is_retryable(error: Exception) -> bool:
 
 
 def _context_overflow(error: Exception) -> bool:
-    if _status_code(error) not in (400, 413, 422):
+    # No status: an error sent inside a stream, whose code is a word ("context_length_exceeded").
+    if _status_code(error) not in (None, 400, 413, 422):
         return False
     body = getattr(error, "body", None)
     if not isinstance(body, dict):

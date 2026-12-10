@@ -1335,12 +1335,16 @@ counted as repair progress merely because a judge's blocker count changed.
 
 Requirement judgments are cached by source/configuration revision. After an
 edit, a verified requirement keeps its verdict without being judged again only
-while every file its citation names is byte-identical to the version it was
-verified against (a verdict with no recorded file hashes is judged again). An
-edit to a cited file re-judges it, even when the cited line survives; an edit
-to an uncited file does not, so a change elsewhere that stops the cited code
-from running (``main.py`` no longer including the cited router) keeps the
-verdict. A single bounded citation-repair
+while every file its citation names, and every file those rest on, is
+byte-identical to the version it was verified against (a verdict with no
+recorded file hashes is judged again). A cited file rests on its direct local
+imports (a stylesheet is not one) and on the files that import it and are
+imported by no judged file, such as the ``main.py`` that includes a cited
+router; one level only. An edit to any of these re-judges it, even when the
+cited line survives. An edit further away does not: when the cited router is
+included by a module that ``main.py`` imports, neither that module nor
+``main.py`` is among them, so a change there that stops the cited code from
+running keeps the verdict. A single bounded citation-repair
 judgment per revision, right after the judgment or on a later pass, may revisit
 only unverified entries without a code change. Evidence must name a real application source file and quote an
 executable line; traces, recipes and unrelated files cannot validate a claim.

@@ -36,7 +36,9 @@ export interface [[ names.record ]] {
 {% endfor %}
 }
 
-/** The body that creates or updates [[ entity.name ]] (PUT replaces every field). */
+{% set update_body = (api_routes[entity.name].crud.get("update") or {}).get("body") or {} %}
+/** The body that creates or updates [[ entity.name ]]. PUT replaces every attribute and each to-one relation whose
+    key the record holds, and keeps any other relation it leaves out{% if update_body.unchanged %}; it never changes {% for name in update_body.unchanged %}`[[ name ]]`[[ ", " if not loop.last ]]{% endfor %}, whatever is sent{% endif %}. */
 export interface [[ names.create ]] {
 {% for field in entity.write %}
   [[ field.name ]][[ "" if field.required else "?" ]]: [[ field | ts_field(type_names) ]];

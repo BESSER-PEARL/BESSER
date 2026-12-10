@@ -160,7 +160,9 @@ export const [[ entity.name | api_name ]] = {
     apiRequest<ApiBulkCreateResult<[[ entity.id_type | ts_type ]]>>("POST", "[[ crud.bulkCreate.path ]]", { body: items }),
 {% endif %}
 {% if update_route %}
-  /** PUT [[ update_route.path ]]: replaces every field. */
+  /** PUT [[ update_route.path ]]: replaces every attribute and each to-one relation whose key the record holds,
+      keeps any other relation left out{% if update_route.body.unchanged %},
+      never changes {% for name in update_route.body.unchanged %}`[[ name ]]`[[ ", " if not loop.last ]]{% endfor %}{% endif %}. */
   update: async ([[ params(update_route) ]], body: T.[[ names.create ]]): Promise<T.[[ names.record ]]> =>
     [[ record_call(update_route, names.record, "PUT", ", { body }") ]],
 {% endif %}

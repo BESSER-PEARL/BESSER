@@ -247,11 +247,15 @@ How the model shapes these endpoints:
   another system (``wifiPassword``, ``db_password``) is a password too.
   ``api_contract.json`` and ``API.md`` leave a password attribute (one whose
   type is not ``bool``, ``int`` or ``float``) out of the record.
+* ``PUT`` replaces every attribute and each to-one relation whose foreign key
+  the record holds (one left out of the body becomes empty or its default), and
+  keeps any other relation it is not sent.
 * ``POST`` requires a password attribute like any other, but ``PUT`` never
   changes it: it takes ``<Class>Update``, where the password may be left out
   and whatever it holds is ignored, so a form that reads a record and sends it
-  back keeps the stored hash. Change a password through a route of your own
-  that hashes it.
+  back keeps the stored hash. ``API.md`` and ``api_contract.json`` name that
+  body (``{"kind": "update", "unchanged": [...]}`` in the contract). Change a
+  password through a route of your own that hashes it.
 * The search endpoint does not filter by an attribute whose name marks a
   stored secret, since a partial match would reveal its value one character at
   a time, but every other endpoint stores it like any other attribute and

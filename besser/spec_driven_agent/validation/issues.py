@@ -457,7 +457,6 @@ _WARNING_PREFIXES = (
     "endpoint coherence:", "entity coverage:", "frontend dependency:", "open account writes:",
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
-    "weak password hash:",
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.
     "requirement changed by an earlier message:", "requirement changed by your newest message:",
     "requirement still open from the previous run:",

@@ -190,10 +190,7 @@ More in this release
      through a step that checked its result; a method button's parameters are
      checked against its handler; workflows replayed by an edit count as
      evidence; credentials are redacted from a run's kept model; the app's
-     ``.gitignore`` applies when a run is pushed; a password library missing
-     from ``requirements.txt`` (even behind ``except ImportError``) and a
-     password hashed with a fast digest such as SHA-256 are reported as
-     warnings.
+     ``.gitignore`` applies when a run is pushed.
 
 .. admonition:: Generators and generated apps
    :collapsible:

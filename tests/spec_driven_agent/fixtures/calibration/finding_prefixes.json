@@ -67,6 +67,7 @@
     "validation unverified:": {"severity": "warning"},
     "validation:": {"severity": "warning"},
     "verification setup:": {"severity": "blocker"},
+    "weak password hash:": {"severity": "warning", "note": "python_imports.py: a password hashed with a fast digest (campaign run b16-a4)"},
     "blob:": {"not_a_finding": "a URL scheme endpoint_coherence.py skips"},
     "data:": {"not_a_finding": "a URL scheme endpoint_coherence.py skips"},
     "file:": {"not_a_finding": "a SQLite URI api_probe.py reads"},

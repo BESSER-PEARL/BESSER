@@ -68,6 +68,20 @@ that was already broken is never refused, so it can be repaired.
   declared in the app's manifest satisfies its import name, matched
   case-insensitively and, for names that differ (``python-socketio`` /
   ``socketio``), by name prefix, unless the app ships a module of that name.
+- Password libraries — ``bcrypt``, ``passlib``, ``argon2``, ``jwt`` and
+  ``jose`` count as required even inside a ``try`` that handles
+  ``ImportError``: a fresh install then runs the fallback, which for a
+  password hash is usually a weak one. One the app's requirements do not
+  declare (an extra such as ``passlib[bcrypt]`` counts, and so do
+  ``Flask-Bcrypt`` for bcrypt and ``djangorestframework-simplejwt``,
+  ``flask-jwt-extended`` and ``fastapi-users`` for jwt) is a
+  ``possibly missing module:`` warning. An app that declares no dependency
+  is not checked.
+- Weak password hashes — a fast digest (``hashlib.sha256``, ``md5``,
+  ``hashlib.new("sha1", ...)``) applied to a value named like a password, or
+  called in a function named for one (``hash_password``), is a
+  ``weak password hash:`` warning. A digest fed into bcrypt, ``pbkdf2_hmac``,
+  ``scrypt`` or argon2 (a pre-hash) and an HMAC's ``digestmod`` are not.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
   submit handler is a no-op (cannot save).

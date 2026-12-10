@@ -24,6 +24,7 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
+from besser.generators.structural_utils import NAME_WORDS_PATTERN, PASSWORD_WORD_PATTERN, is_password_name
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
@@ -137,6 +138,17 @@ def _requirement_name(line: str) -> str | None:
         return match.group(0) if match else None
 
 
+def _requirement_names(line: str) -> list[str]:
+    """The distribution a requirement line names and its extras: ``passlib[bcrypt]`` installs bcrypt."""
+    name = _requirement_name(line)
+    if name is None:
+        return []
+    try:
+        return [name, *sorted(Requirement(line.split(" #", 1)[0].strip()).extras)]
+    except InvalidRequirement:
+        return [name]
+
+
 def _table(data, key: str) -> dict:
     value = data.get(key) if isinstance(data, dict) else None
     return value if isinstance(value, dict) else {}
@@ -153,7 +165,7 @@ def _toml_dependency_names(data: dict) -> list[str]:
     names = [project["name"]] if isinstance(project.get("name"), str) else []
     for requirements in requirement_lists:
         if isinstance(requirements, list):
-            names += [n for r in requirements if isinstance(r, str) and (n := _requirement_name(r))]
+            names += [n for r in requirements if isinstance(r, str) for n in _requirement_names(r)]
     poetry = _table(_table(data, "tool"), "poetry")
     tables = [_table(poetry, "dependencies"), _table(poetry, "dev-dependencies"),
               _table(data, "packages"), _table(data, "dev-packages")]
@@ -166,7 +178,7 @@ def _toml_dependency_names(data: dict) -> list[str]:
 def _manifest_dependency_names(name: str, text: str) -> list[str]:
     """Distribution names one manifest declares; ``name`` is its lowercased file name."""
     if name.startswith("requirements") and name.endswith(".txt"):
-        return [n for line in text.splitlines() if (n := _requirement_name(line))]
+        return [n for line in text.splitlines() for n in _requirement_names(line)]
     # Deliberately loose: a false extra allowlist entry costs nothing; a
     # missed one costs a spurious blocker. The TOML tables add what it cannot
     # see, such as Poetry's unquoted keys.
@@ -486,6 +498,135 @@ def _unresolvable_local_imports(output_dir: str) -> list[str]:
             )
     return problems
 
+
+
+# Imports an app's passwords and tokens depend on. An app may import one inside
+# ``try/except ImportError`` and start without it, on a fallback: campaign run b16-a4 stored
+# unsalted SHA-256 hashes because bcrypt was never in its requirements.txt.
+_SECURITY_IMPORT_ROOTS = frozenset({"argon2", "bcrypt", "jose", "jwt", "passlib"})
+# Declared import roots whose distribution installs one of them.
+_SECURITY_IMPORT_PROVIDERS = {
+    "bcrypt": frozenset({"flask_bcrypt"}),
+    "jwt": frozenset({"fastapi_users", "flask_jwt_extended", "rest_framework_simplejwt"}),
+}
+
+
+def _undeclared_security_imports(output_dir: str) -> list[str]:
+    """``possibly missing module:`` per password or token library a file imports and no manifest
+    of the app declares, guarded by ``except ImportError`` or not (the allowlist above excuses
+    both). Silent when the app declares no dependency at all."""
+    declared = _declared_dependency_roots(output_dir)
+    if not declared:
+        return []
+    problems: list[str] = []
+    for path in _python_files(output_dir):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                tree = parse_source(handle.read())
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        imported = {root for node in _ast.walk(tree) for root, _ in _required_import_roots(node)
+                    if isinstance(node, (_ast.Import, _ast.ImportFrom))}
+        required = {root for root, broad in _required_import_roots(tree) if not broad}
+        rel = os.path.relpath(path, output_dir).replace("\\", "/")
+        for root in sorted(imported & _SECURITY_IMPORT_ROOTS):
+            if _is_declared(root, declared) or declared & _SECURITY_IMPORT_PROVIDERS.get(root, frozenset()):
+                continue
+            outcome = ("a fresh install cannot import it" if root in required else
+                       "the import sits under a handler for ImportError, so a fresh install runs the "
+                       "fallback instead, which for a password hash is usually a weak one")
+            problems.append(f"possibly missing module: {rel} imports '{root}', which no requirements file or "
+                            f"pyproject.toml of the app declares - {outcome}; declare it")
+    return problems
+
+
+# A fast digest: one guess per call, so a leaked hash made with it falls to an offline search.
+_FAST_DIGESTS = frozenset({"md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha3_224", "sha3_256",
+                           "sha3_384", "sha3_512", "blake2b", "blake2s"})
+# Calls that stretch what they are given: a fast digest fed into one is a pre-hash, not the stored hash.
+_SLOW_HASH_CALLS = frozenset({"hashpw", "checkpw", "pbkdf2_hmac", "scrypt", "hash", "verify"})
+_NAME_WORDS = _re.compile(NAME_WORDS_PATTERN)
+_PASSWORD_WORD = _re.compile(PASSWORD_WORD_PATTERN)
+
+
+def _call_name(node: _ast.AST) -> str | None:
+    func = node.func if isinstance(node, _ast.Call) else None
+    return func.attr if isinstance(func, _ast.Attribute) else func.id if isinstance(func, _ast.Name) else None
+
+
+def _says_password(name: str) -> bool:
+    """``hash_password``, ``verify_password``: a word of the name is a password word."""
+    return any(_PASSWORD_WORD.fullmatch(word.lower()) for word in _NAME_WORDS.findall(name))
+
+
+def _fast_digest_calls(tree: _ast.AST) -> list[_ast.Call]:
+    """``hashlib.sha256(...)``, ``hashlib.new("sha256", ...)`` and ``sha256(...)`` imported from hashlib."""
+    from_hashlib = {alias.asname or alias.name for node in _ast.walk(tree)
+                    if isinstance(node, _ast.ImportFrom) and node.module == "hashlib"
+                    for alias in node.names if alias.name in _FAST_DIGESTS}
+    calls = []
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, _ast.Attribute) and isinstance(func.value, _ast.Name) and func.value.id == "hashlib":
+            algorithm = func.attr
+            if algorithm == "new" and node.args and isinstance(node.args[0], _ast.Constant):
+                algorithm = str(node.args[0].value).lower().replace("-", "_")
+            if algorithm in _FAST_DIGESTS:
+                calls.append(node)
+        elif isinstance(func, _ast.Name) and func.id in from_hashlib:
+            calls.append(node)
+    return calls
+
+
+def _weak_password_hashes(output_dir: str) -> list[str]:
+    """``weak password hash:`` per file that hashes a password with a fast digest.
+
+    A digest counts when its input names a password (``user.password``, ``password_hash``) or it
+    sits in a function named for one (``hash_password(plain)``, b16-a4's ``auth_utils.py``). Not
+    counted: a digest as HMAC's ``digestmod`` (a reference, not a call), and a pre-hash fed into
+    bcrypt, ``pbkdf2_hmac``, ``scrypt`` or argon2, directly or through a variable."""
+    problems: list[str] = []
+    for path in _python_files(output_dir):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                tree = parse_source(handle.read())
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        parents = {child: node for node in _ast.walk(tree) for child in _ast.iter_child_nodes(node)}
+        lines: list[int] = []
+        for call in _fast_digest_calls(tree):
+            node, function, stretched = call, None, False
+            while node in parents:
+                node = parents[node]
+                stretched = stretched or _call_name(node) in _SLOW_HASH_CALLS
+                if function is None and isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    function = node
+            if stretched:
+                continue
+            names = [n.id if isinstance(n, _ast.Name) else n.attr for argument in call.args for n in _ast.walk(argument)
+                     if isinstance(n, (_ast.Name, _ast.Attribute))]
+            if not (any(is_password_name(name) for name in names) or (function and _says_password(function.name))):
+                continue
+            # ``digest = sha256(password)...`` then ``bcrypt.hashpw(digest, ...)``: a pre-hash.
+            assigned = parents.get(call)
+            while assigned is not None and not isinstance(assigned, _ast.stmt):
+                assigned = parents.get(assigned)
+            targets = {t.id for t in getattr(assigned, "targets", []) if isinstance(t, _ast.Name)}
+            if targets and function and any(
+                    _call_name(n) in _SLOW_HASH_CALLS and any(isinstance(a, _ast.Name) and a.id in targets
+                                                              for arg in n.args for a in _ast.walk(arg))
+                    for n in _ast.walk(function)):
+                continue
+            lines.append(call.lineno)
+        if lines:
+            rel = os.path.relpath(path, output_dir).replace("\\", "/")
+            where = f"line {lines[0]}" if len(lines) == 1 else "lines " + ", ".join(map(str, sorted(set(lines))))
+            problems.append(f"weak password hash: {rel} {where} hashes a password with a fast digest (sha256, md5 "
+                            f"...), so a leaked hash falls to an offline guess search; use bcrypt, argon2 or "
+                            f"hashlib.scrypt / pbkdf2_hmac, and declare the library in requirements.txt")
+    return problems
 
 
 def _is_main_guard(test: _ast.expr) -> bool:

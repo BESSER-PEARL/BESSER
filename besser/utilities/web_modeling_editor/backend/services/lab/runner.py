@@ -310,9 +310,15 @@ class LabRunner:
         cost = LabChangeCost(usd=round(before.usd + totals["usd"], 6), turns=before.turns + totals["turns"],
                              elapsedSeconds=round(before.elapsedSeconds + totals["elapsedSeconds"], 3),
                              runs=before.runs + 1)
-        return lab_done(outcome, run_id=self.run_id, cost=cost,
+        done = lab_done(outcome, run_id=self.run_id, cost=cost,
                         pull_requests=detail.pullRequests if detail is not None else None,
                         issues=detail.view.issues if detail is not None and detail.view is not None else None)
+        if done.plan is not None and done.plan.splitAccepted and self._lab.is_split(change_id):
+            # A change splits once: the editor would ask for Part 1's plan again, on the user's key.
+            logger.warning("BESSER Lab run %s: the plan accepted a split of change %s, which is already split",
+                           self.run_id, change_id)
+            done.plan.splitAccepted = False
+        return done
 
     async def _settle(self, worker: asyncio.Task) -> None:
         """What the session's task ended with: an outcome (committed and turned into ``done``) or an error."""

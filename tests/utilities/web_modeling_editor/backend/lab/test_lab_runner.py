@@ -299,6 +299,28 @@ def test_the_thread_after_a_run_holds_the_message_running_and_done(
     assert_free(lab, draft)
 
 
+
+def test_a_change_already_split_is_not_split_again_on_the_users_key(
+        lab, draft, spec_driven_runtime, lab_settings, session_script):
+    # After a split the editor asks for Part 1's plan; if that plan accepted a split again, the editor would split
+    # (answered with the same issues) and ask for Part 1's plan again, run after run.
+    parts = [PlanPart(title="Metamodel", summary="s", steps=["Add the Note metaclass"], repos=["besser"]),
+             PlanPart(title="Editor", summary="s", steps=["Convert it both ways"], repos=["frontend"])]
+
+    def script(session, text):
+        outcome = plan_outcome(draft)
+        outcome.plan.parts, outcome.plan.split_accepted = parts, True
+        return outcome
+
+    session_script(script)
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(draft))
+    assert events(frames)[-1]["lab"]["plan"]["splitAccepted"] is True and not lab.is_split(draft.id)
+
+    with open(lab._path(draft.id, "split.json"), "w", encoding="utf-8") as handle:
+        handle.write('{"issues": []}')
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(draft, "Plan Part 1"))
+    assert events(frames)[-1]["lab"]["plan"]["splitAccepted"] is False
+
 def test_the_session_gets_the_labs_wiring(lab, draft, spec_driven_runtime, lab_settings, session_script):
     lab_settings.lab_plan_llm_model = "claude-plan"
     session_script(lambda session, text: plan_outcome(draft))

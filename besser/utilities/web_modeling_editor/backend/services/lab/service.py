@@ -581,6 +581,10 @@ class LabService:
             await asyncio.to_thread(self._after_split, user, change_id, split)
         return split
 
+    def is_split(self, change_id: str) -> bool:
+        """Whether the change's plan was split into issues (``split_change``)."""
+        return os.path.isfile(self._path(change_id, _SPLIT_FILENAME))
+
     def _after_split(self, user: LabUser, change_id: str, split: LabSplitResponse) -> None:
         _write_model(self._path(change_id, _SPLIT_FILENAME), split)
         listed = ", ".join(f"#{issue.number} {issue.title}" for issue in split.issues)

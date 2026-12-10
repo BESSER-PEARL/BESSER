@@ -7131,13 +7131,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _unjudged_requirements(self) -> list[dict]:
         """What the judge would have answered, each unverified with why no judge did: recorded
         (never a finding), so the report and the next edit keep the list. A requirement a modify
-        run carried keeps the previous run's verdict: this run has nothing to replace it with."""
+        run carried keeps the previous run's verdict: this run has nothing to replace it with. On
+        files this run changed it is marked ``PREVIOUS_RUN_VERDICT``: the report does not show it
+        as this version's."""
         if self._requirements is None:
             return []
         try:
             reason = next((why for kind, why, _ in self.verification_gaps() if kind == "requirements"), "")
             note = f"not judged: {reason}" if reason else "not judged"
-            carried = {item["id"]: item for item in self._previous_verdicts or []
+            carried = {item["id"]: item if self._fingerprint_unchanged(item)
+                       else {**item, _requirements_ledger.PREVIOUS_RUN_VERDICT: True}
+                       for item in self._previous_verdicts or []
                        if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids}
             return [carried[item["id"]] if carried.get(item["id"], {}).get("text") == item["text"]
                     else {**_requirements_ledger._verdict_identity(item["id"], item), "status": "unverified",

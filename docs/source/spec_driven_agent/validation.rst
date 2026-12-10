@@ -1059,7 +1059,11 @@ the recipe records each requirement the judge would have been asked about as
 ``unverified`` with the note "not judged: <why>" and ``never_judged: true`` (and no
 ``last_judged_in_run``), so the report and the next edit keep the list. In a modify
 run, a requirement carried from the previous run keeps that run's verdict as it was
-(an implemented one with its citation): this run has nothing to replace it with.
+(an implemented one with its citation): this run has nothing to replace it with. When
+this run changed the files that verdict rests on, it is marked
+``kept_from_previous_run`` and the report lists it as not confirmed ("not checked on
+this version"), never as found in the delivered code. A requirement no judge
+answered in this run either keeps ``never_judged``.
 
 One Python defect is one finding: a file that does not parse is reported as
 ``Syntax error in``, without the python contract's and ``ruff``'s copies of the
@@ -1357,7 +1361,7 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   judged missing or partial with a named file (an inspection path or a citation)
   that this run changed, or a file that one rests on, it is a blocker, since this
   run may have broken it; otherwise it is a warning, ``requirement the previous run
-  did not judge, unmet in files this edit left unchanged:``. A missing verdict
+  did not judge, not tied to a file this edit changed:``. A missing verdict
   rarely names a file, so a requirement this run broke without the judge naming
   where is reported by that warning.
   It does not drive the fix loop and does not make the run incomplete; the

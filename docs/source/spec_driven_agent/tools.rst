@@ -754,7 +754,8 @@ Python file, a script in a folder, a README, a test) is kept and listed under
 that a write tool of this run wrote, that runs the probe and that no other file
 names or imports (Python included) is deleted too. Running it means loading or
 executing it: a Python script names the probe in a string that is not a docstring
-and calls the import machinery, ``exec`` or a subprocess; a shell script names it
+and calls the import machinery, ``exec``, or a ``subprocess`` or ``os`` function; a
+shell script names it
 on a line that is not a comment or an ``echo``. A script that only mentions the
 probe, or that does not parse, is kept. With such a script go the data files
 (``.json``, ``.csv``, ``.xml``; never a manifest) at the root, written this run,

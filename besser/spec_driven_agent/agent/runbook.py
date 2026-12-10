@@ -69,9 +69,11 @@ _HELPER_SCRIPT_SUFFIXES = (".sh", ".ps1", ".bat", ".cmd")
 # A root-level script that runs the probe may also be Python; its request bodies are data.
 _PROBE_SCRIPT_SUFFIXES = (".py",) + _HELPER_SCRIPT_SUFFIXES
 _PROBE_FIXTURE_SUFFIXES = (".json", ".csv", ".xml")
-# Calls through which a Python script loads or runs the probe (import machinery, exec, a subprocess).
-_PROBE_LOAD_CALLS = frozenset({"spec_from_file_location", "SourceFileLoader", "run_path", "exec", "system",
-                               "popen", "run", "Popen", "call", "check_call", "check_output"})
+# Calls through which a Python script loads or runs the probe: the import machinery and exec, and
+# a subprocess or os call (only as such: ``asyncio.run`` runs no probe).
+_PROBE_LOAD_CALLS = frozenset({"spec_from_file_location", "SourceFileLoader", "run_path", "exec"})
+_PROCESS_MODULES = frozenset({"subprocess", "os"})
+_PROCESS_CALLS = frozenset({"system", "popen", "run", "Popen", "call", "check_call", "check_output"})
 _SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&", ";;"})
 
 # Environment kill switch (BESSER_LLM_SHELL_RUNBOOK). Default on whenever
@@ -433,9 +435,18 @@ def _python_runs_probe(text: str) -> bool:
                   and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)}
     names = any(isinstance(node, ast.Constant) and isinstance(node.value, str) and PROBE_FILENAME in node.value
                 and id(node) not in docstrings for node in ast.walk(tree))
-    return names and any(
-        isinstance(node, ast.Call) and (getattr(node.func, "id", None) or getattr(node.func, "attr", None))
-        in _PROBE_LOAD_CALLS for node in ast.walk(tree))
+    modules = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+               for alias in node.names if alias.name in _PROCESS_MODULES}
+    imported = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                and node.module in _PROCESS_MODULES for alias in node.names if alias.name in _PROCESS_CALLS}
+
+    def loads(func: ast.expr) -> bool:
+        if isinstance(func, ast.Attribute):
+            return func.attr in _PROBE_LOAD_CALLS or (
+                func.attr in _PROCESS_CALLS and isinstance(func.value, ast.Name) and func.value.id in modules)
+        return isinstance(func, ast.Name) and (func.id in _PROBE_LOAD_CALLS or func.id in imported)
+
+    return names and any(isinstance(node, ast.Call) and loads(node.func) for node in ast.walk(tree))
 
 
 def _script_runs_probe(rel: str, text: str) -> bool:

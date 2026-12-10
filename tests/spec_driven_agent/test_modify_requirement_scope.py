@@ -1318,6 +1318,7 @@ def test_requirements_the_previous_run_never_judged_are_carried_and_judged_again
 _JUDGE_RETURNED_NOTHING = (
     "validation unverified: the requirements judge did not run completely (it returned no verdicts; coverage "
     "of the original specification has not been verified) - required verification was SKIPPED")
+_NOT_JUDGED_BEFORE = "requirement the previous run did not judge, not tied to a file this edit changed:"
 _NAMED = {1: "backend/routers/orders.py", 2: "backend/routers/customers.py", 3: "backend/services/reports.py",
           4: "backend/routers/orders.py"}
 
@@ -1354,7 +1355,7 @@ def test_a_requirement_the_previous_run_never_judged_blocks_when_this_edit_chang
     assert _blockers(issues) == _about(issues, 2) + _about(issues, 4)
     assert "this run changed the files it names" in _about(issues, 2)[0]
     for rid in (1, 3):
-        assert _about(issues, rid)[0].startswith(ledger.NOT_JUDGED_BEFORE_PREFIX)
+        assert _about(issues, rid)[0].startswith(_NOT_JUDGED_BEFORE)
     assert not [issue for issue in issues if issue.startswith("requirement still open from the previous run:")]
 
 
@@ -1366,7 +1367,7 @@ def test_a_requirement_the_previous_run_never_judged_is_a_warning_when_no_change
     _orch, issues = _edit_breaking_customers(tmp_path, monkeypatch, lambda rid: {"status": "missing"})
 
     assert _blockers(issues) == _about(issues, 4)
-    assert all(_about(issues, rid)[0].startswith(ledger.NOT_JUDGED_BEFORE_PREFIX) for rid in (1, 2, 3))
+    assert all(_about(issues, rid)[0].startswith(_NOT_JUDGED_BEFORE) for rid in (1, 2, 3))
 
 
 def test_a_judge_that_answers_nothing_again_does_not_block_on_requirements_never_judged(tmp_path, monkeypatch):
@@ -1376,6 +1377,29 @@ def test_a_judge_that_answers_nothing_again_does_not_block_on_requirements_never
         "inspection_paths": [_NAMED[rid]]})
 
     assert not [issue for rid in (1, 2, 3) for issue in _blockers(_about(issues, rid))]
+
+
+def test_a_requirement_no_judge_answered_in_two_runs_is_still_not_open_since_the_previous_one(tmp_path,
+                                                                                            monkeypatch):
+    """Run 1's judge never answered, the first edit's judge skipped R1..R3 too: the second edit
+    must still not read them as unmet when the first edit ended."""
+    _judgeless_first_run(tmp_path)
+    first_edit, _issues = _edit_breaking_customers(tmp_path, monkeypatch, lambda rid: {
+        "status": "unverified", "note": ledger.NO_VERDICT_NOTE, ledger.NO_VERDICT: True} if rid < 4
+        else {"status": "missing"})
+    first_edit._validation_issues = []
+    first_edit._save_recipe(INSTRUCTIONS, 1.0)
+
+    orch = _orchestrator(tmp_path, _Client({"requirements": [], "replaces": [], "continues_earlier_work": False}),
+                         instructions=_instructions(LATEST, EXPORT))
+    monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, digest, client, **kwargs: [
+        {**item, "note": "", "evidence": "", "status": "missing"} for item in requirements])
+    orch._extract_requirements(orch._instructions)
+    issues = orch._collect_requirement_issues()
+
+    for rid in (1, 2, 3):
+        assert _about(issues, rid)[0].startswith(_NOT_JUDGED_BEFORE)
+    assert _about(issues, 4)[0].startswith("requirement still open from the previous run:")  # judged missing
 
 
 def test_an_edit_stopped_before_its_judge_records_the_previous_verdicts_unchanged(tmp_path):
@@ -1396,6 +1420,28 @@ def test_an_edit_stopped_before_its_judge_records_the_previous_verdicts_unchange
         assert not recorded[previous["id"]].get(ledger.NEVER_JUDGED)
     assert recorded[4]["status"] == "unverified" and recorded[4][ledger.NEVER_JUDGED] is True
     assert ledger.LAST_JUDGED_IN_RUN not in recorded[4]
+
+
+def test_a_stopped_edit_does_not_report_the_previous_verdict_on_files_it_changed_as_this_versions(tmp_path):
+    """The previous run found R2 implemented; this edit broke customers.py and judged nothing.
+    The report must not say R2 was found in the delivered code."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+    )
+
+    _seed(tmp_path)
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}))
+    orch._extract_requirements(orch._instructions)
+    _write(tmp_path, "backend/routers/customers.py", CUSTOMERS_PY.replace("def list_customers():", "def _gone():"))
+    orch._validation_issues = [_classify_issue(_JUDGE_RETURNED_NOTHING)]
+
+    orch._save_recipe(INSTRUCTIONS, 1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    report = build_verification_report(recipe)
+
+    assert [item["status"] for item in recipe["requirements"]][:2] == ["implemented", "implemented"]
+    assert [item.id for item in report.foundInCode + report.verified if item.kind == "requirement"] == ["R1"]
+    assert "R2" in {item.id for item in report.notVerified}
 
 
 def test_an_edit_whose_judge_returns_nothing_keeps_the_previous_verdicts_and_every_requirement(tmp_path,

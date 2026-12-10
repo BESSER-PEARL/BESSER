@@ -367,6 +367,8 @@ def test_the_body_sent_to_the_probe_is_kept_when_no_probe_script_was_written(sim
                  ["smoke.py"], id="runs-the-probe-in-a-subprocess"),
     pytest.param("smoke.py", "# uses .besser_probe.py\nimport subprocess\nsubprocess.run(['pytest'])\n",
                  [], id="names-it-in-a-comment"),
+    pytest.param("seed.py", "import asyncio\n\n\nasync def main():\n    print('checked with .besser_probe.py')\n\n\n"
+                 "asyncio.run(main())\n", [], id="prints-its-name-and-calls-asyncio-run"),
     pytest.param("smoke.py", "def broken(:\n    exec(open('.besser_probe.py').read())\n", [],
                  id="does-not-parse"),
     pytest.param("smoke.sh", "#!/bin/sh\n# built with .besser_probe.py\necho 'see .besser_probe.py'\n", [],

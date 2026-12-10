@@ -3487,10 +3487,13 @@ CHANGED_LATER = "changed_by_newer_message"
 # Set on a recorded verdict no judge gave: the run listed the requirement unverified because its
 # judge never answered (a deadline, a failed call). Says nothing about whether it was met.
 NEVER_JUDGED = "never_judged"
-# Set on a modify run's unmet verdict of a requirement the previous run never judged, unmet in files
-# this run left unchanged: reported as such, a warning. One unmet in files this run changed blocks.
+# Set on a modify run's unmet verdict of a requirement the previous run never judged and that no file
+# this run changed is tied to: reported as such, a warning. One tied to such a file blocks.
 NOT_JUDGED_BEFORE = "not_judged_by_previous_run"
-NOT_JUDGED_BEFORE_PREFIX = "requirement the previous run did not judge, unmet in files this edit left unchanged:"
+NOT_JUDGED_BEFORE_PREFIX = "requirement the previous run did not judge, not tied to a file this edit changed:"
+# Set on a recorded verdict a modify run carried from the previous run without judging it, on files
+# this run changed: the previous run's answer about an earlier version, not about this one.
+PREVIOUS_RUN_VERDICT = "kept_from_previous_run"
 UNMET_STATUSES = ("partial", "missing", "unverified")
 # A verdict's life cycle, by run id: the run that first recorded the requirement in this ledger,
 # the run whose judge produced the verdict, and the run whose messages changed, restated or removed it.
@@ -3612,6 +3615,8 @@ def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool 
                     "the files it names.".split())}
             elif inherit:
                 verdict = {**verdict, NOT_JUDGED_BEFORE: True}
+            if _unanswered(verdict):
+                verdict = {**verdict, NEVER_JUDGED: True}  # still: the next run must not read it as open
             marked.append(verdict)
             continue
         if status in UNMET_STATUSES and earlier == "implemented":

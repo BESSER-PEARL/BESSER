@@ -84,6 +84,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     INSTRUCTION_KIND,
     NOT_JUDGED_BEFORE,
     NOT_PROVABLE,
+    PREVIOUS_RUN_VERDICT,
     RETIRED_IN_RUN,
     SCOPE_AUTHORITY,
     render_counterexample,
@@ -419,7 +420,9 @@ _UNSUPPORTED = "the code the check was pointed at does not do this"
 _PARTIAL_UNCONFIRMED = "the check judged it partly implemented but named no failing case to test"
 # A modify run's requirement the previous run had also left unmet.
 _OPEN_BEFORE = "open since the previous run; this request did not concern it"
-_NOT_JUDGED_BEFORE = "not checked by the previous run; this request did not change the files it names"
+_NOT_JUDGED_BEFORE = "not checked by the previous run, and not tied to a file this request changed"
+# A modify run that judged nothing carried the previous run's verdict on files it then changed.
+_PREVIOUS_RUN_ONLY = "not checked on this version: the previous run found it {status}, and this run changed its files"
 _CHANGED_LATER = "a newer message changes or removes it"
 _WORKFLOW_FAILED = ("a test the agent wrote ran against the app and failed; it is not a rule from your "
                     "request, and the test or the app may be wrong")
@@ -900,7 +903,10 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         ident = f"R{verdict.get('id')}"
         what = str(verdict.get("text") or "")
         note = str(verdict.get("note") or "")
-        if status == "implemented":
+        if verdict.get(PREVIOUS_RUN_VERDICT) and status in ("implemented", "missing", "partial"):
+            item = _item("requirement", ident, what, why=_PREVIOUS_RUN_ONLY.format(status=status))
+            not_verified.append(item)
+        elif status == "implemented":
             how = ("implementation cited and re-checked against the delivered "
                    f"source: {render_evidence(verdict.get('evidence')) or 'no citation'}")
             # The note names the call that exercised it, or why the API or the screens did not run.

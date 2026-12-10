@@ -94,12 +94,21 @@ _SMALL_CONTEXT_WINDOWS: tuple = (
     ("qwen4", 60_000),
 )
 
-# A threshold this close to the cost of a single tool result cannot hold a
-# working set, so compaction fires between reads and the model re-reads
-# what it just lost. Sized against tool_executor.MAX_FILE_READ (20_000
-# chars, ~4_100 tokens at the measured 4.83 chars/token for code): fewer
-# than ~4 whole-file reads of headroom is pathological, not tight.
-_MIN_WORKABLE_THRESHOLD = 16_500
+# A history budget this close to the cost of a single tool result cannot hold a
+# working set, so compaction fires between reads and the model re-reads what it
+# just lost: fewer than ~4 whole reads of a source file is pathological, not
+# tight. A read without a range returns at most WHOLE_READ_MAX_CHARS of a source
+# file (an outline and a window above it), ~3.3k tokens at the 4.83 characters
+# per token measured on generated code; whole reads in the 2026-12-09 campaign
+# were at most 17,117 characters at p90.
+_CODE_CHARS_PER_TOKEN = 4.83
+_WORKING_SET_READS = 4
+
+
+def _min_workable_threshold() -> int:
+    # Imported here: tool_executor reaches this module back through requirements_ledger.
+    from besser.spec_driven_agent.agent.tool_executor import WHOLE_READ_MAX_CHARS
+    return int(_WORKING_SET_READS * WHOLE_READ_MAX_CHARS / _CODE_CHARS_PER_TOKEN)
 
 
 # Advertised context windows from the provider's model catalog.
@@ -337,19 +346,20 @@ def _from_window(window: int, reserve: int) -> int:
 
 
 def _guard_floor(model: str, effective: int, window: int, reserve: int, prefix_tokens: int = 0) -> int:
-    """Floor at 8k and warn when the result cannot hold a working set."""
+    """Floor at 8k and warn when the history budget cannot hold a working set."""
     effective = max(8_000, effective)
-    if effective < _MIN_WORKABLE_THRESHOLD:
+    # History, instructions, schemas and output all share the served window.
+    budget = min(effective, max(1, window - reserve - prefix_tokens)) if prefix_tokens else effective
+    if budget < _min_workable_threshold():
         logger.warning(
             "Compaction threshold for %s is %d tokens (window=%d, "
-            "reserve=%d). That is under ~4 whole-file reads, so "
+            "reserve=%d, prefix=%d). That is under ~4 whole-file reads, so "
             "compaction will fire between tool calls and the model "
             "will re-read what it loses. Verify the SERVED context "
             "window for this model.",
-            model, effective, window, reserve,
+            model, budget, window, reserve, prefix_tokens,
         )
-    # History, instructions, schemas and output all share the served window.
-    return min(effective, max(1, window - reserve - prefix_tokens)) if prefix_tokens else effective
+    return budget
 
 
 def _is_tool_result_message(msg: dict) -> bool:

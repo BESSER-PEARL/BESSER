@@ -1052,11 +1052,13 @@ A class the server has switched off (the requirements ledger, the startup check,
 the build check or shell tools) has no evidence on any run there. It is reported
 apart, as ``configured_off`` in the run record and in the ``done`` event's
 ``checksOff``, and never makes a run "not verified". When the judge did not run on
-the delivered tree, the recipe keeps the last verdicts as ``unverified`` with the
+the delivered tree (including when it was deferred until the app starts and
+saves data), the recipe keeps the last verdicts as ``unverified`` with the
 note "not judged on the delivered version of the app", so the report never says a
 requirement was found in code nobody judged. When no judgment of the run completed,
 the recipe records each requirement the judge would have been asked about as
-``unverified`` with the note "not judged: <why>" and ``never_judged: true`` (and no
+``unverified`` with the note "not judged: <why>" (a deferred judge: "not judged: the
+app must start and save data first") and ``never_judged: true`` (and no
 ``last_judged_in_run``), so the report and the next edit keep the list. In a modify
 run, a requirement carried from the previous run keeps that run's verdict as it was
 (an implemented one with its citation): this run has nothing to replace it with. When

@@ -293,13 +293,14 @@ from besser.spec_driven_agent.state.tracing import (
 logger = logging.getLogger(__name__)
 
 # The findings that say no requirement verdict exists for the delivered tree
-# (``verification_gaps``). The first is phase3_repair's: Phase 3 did not run at all.
+# (``verification_gaps``, and the judge's deferral). The first is phase3_repair's: Phase 3
+# did not run at all.
 _PHASE3_SKIPPED = PHASE3_SKIPPED
 _REQUIREMENTS_NOT_CHECKED = "requirement unverified: not checked,"
 _REQUIREMENTS_NOT_EXTRACTED = REQUIREMENTS_NOT_EXTRACTED
 _REQUIREMENTS_JUDGE_FAILED = "validation unverified: the requirements judge did not run"
 _REQUIREMENTS_NO_VERDICT = (_PHASE3_SKIPPED, _REQUIREMENTS_NOT_CHECKED, _REQUIREMENTS_NOT_EXTRACTED,
-                            _REQUIREMENTS_JUDGE_FAILED)
+                            _REQUIREMENTS_JUDGE_FAILED, JUDGMENT_DEFERRED)
 
 
 def _stopped_by(text: str) -> str:
@@ -7138,6 +7139,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
         try:
             reason = next((why for kind, why, _ in self.verification_gaps() if kind == "requirements"), "")
+            if not reason and any(issue.message.startswith(JUDGMENT_DEFERRED) for issue in self._validation_issues):
+                reason = "the app must start and save data first"
             note = f"not judged: {reason}" if reason else "not judged"
             carried = {item["id"]: item if self._fingerprint_unchanged(item)
                        else {**item, _requirements_ledger.PREVIOUS_RUN_VERDICT: True}

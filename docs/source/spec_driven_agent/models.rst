@@ -356,6 +356,16 @@ tier has a fallback chain the run switches to the next model at once, and
 without one it is retried twice before the run fails. A connection that fails
 within seconds gets the normal retries.
 
+A request the provider refuses as longer than the model's context window (an
+HTTP 400, 413 or 422, or an error sent inside a stream) is a context overflow,
+which the run recovers from once by shrinking its history (see
+:doc:`how_it_works`). It is recognised by its words wherever they sit: in a
+JSON error, in a text body, or in an upstream error that a gateway wrapped in
+its own, for example ``context_length_exceeded``, "prompt is too long",
+"maximum context length" or "exceeds the available context size". Any other
+refusal is not retried, and an outage or rate limit that uses the same words
+is not an overflow.
+
 On an OpenAI-compatible route other than a vendor's own API (the ``free``
 tier, the ``sponsored`` tier unless it points at ``api.openai.com``, a catalog
 gateway such as ``pia``, a self-hosted server) every call is

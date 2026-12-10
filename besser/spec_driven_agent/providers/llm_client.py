@@ -912,20 +912,25 @@ def _is_retryable(error: Exception) -> bool:
     ))
 
 
+# Lower-case words of a refusal of an over-long request, matched anywhere in the error
+# and its body: a text body or a gateway's wrapped upstream error counts too. The
+# provider-neutral list of OpenHands (sdk/llm/exceptions/classifier.py) plus our two codes.
+_CONTEXT_OVERFLOW_PHRASES = (
+    "context_length_exceeded", "context_window_exceeded", "contextwindowexceedederror",
+    "prompt is too long", "maximum context length",
+    "input length and `max_tokens` exceed context limit", "please reduce the length of",
+    "exceeds the available context size", "context length exceeded",
+    "input exceeds the context window", "context window exceeds limit",
+)
+
+
 def _context_overflow(error: Exception) -> bool:
     # No status: an error sent inside a stream, whose code is a word ("context_length_exceeded").
     if _status_code(error) not in (None, 400, 413, 422):
         return False
     body = getattr(error, "body", None)
-    if not isinstance(body, dict):
-        return False
-    detail = body.get("error", body)
-    if not isinstance(detail, dict):
-        return False
-    return (detail.get("code") in ("context_length_exceeded", "context_window_exceeded")
-            or str(detail.get("message", "")).lower().startswith(("prompt is too long", "maximum context length",
-                                                                 "this model's maximum context length",
-                                                                 "input length and `max_tokens` exceed context limit")))
+    text = f"{error} {'' if body is None else body}".lower()
+    return any(phrase in text for phrase in _CONTEXT_OVERFLOW_PHRASES)
 
 
 def _call_failed(message: str, error: Exception) -> UpstreamLLMError:

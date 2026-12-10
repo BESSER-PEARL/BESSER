@@ -706,3 +706,15 @@ def test_a_crash_finding_the_check_could_not_look_for_again_is_not_retired(orch)
     for after in (["screens: not run (no time left in the run)"],
                   ["screen warning: [frontend] not checked: the time limit stopped the check after 1 screen(s)"]):
         assert orch._retired(before, [], after_issues=[_classify_issue(message) for message in after]) == [], after
+
+
+def test_a_build_failure_hides_the_screens():
+    """A build that fails leaves no screen to open, so an attempt that fixes the build and reveals a blank
+    app is not reverted for it. Side effect: a fix run keeps an inherited build failure a blocker instead of
+    labelling it as open since the previous version (``_label_seed_findings``), as it does for every finding
+    that stops other checks from running."""
+    from besser.spec_driven_agent.validation.issues import could_not_run, hidden_families
+
+    hidden = hidden_families(["frontend build [frontend]: src/App.jsx: Unexpected token"])
+    assert ("screens", "") in hidden
+    assert could_not_run("screen crash: [frontend] every one of the 3 opened screen(s) threw", hidden)

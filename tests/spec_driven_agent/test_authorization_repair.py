@@ -111,3 +111,84 @@ def test_the_run_card_does_not_call_them_blockers():
     assert _fixing_blockers([reset], [reset]) == "fixing 1 authorization finding"
     blocker = ValidationIssue("blocker", "Syntax error in backend/models.py line 3: invalid syntax")
     assert _fixing_blockers([blocker, reset], [blocker, reset]) == "fixing 1 blocker and 1 authorization finding"
+
+
+def test_closing_an_authorization_finding_never_pays_for_a_blocker(orch):  # noqa: F811
+    """Closing an anonymous route can break an agent-written workflow that called it without a token. The
+    attempt then trades a warning for a blocker, and a `completed` run would end with blockers."""
+    before = [_classify_issue(SENT[3]), _classify_issue(SENT[4])]
+    after = [_classify_issue(SENT[3]),
+             ValidationIssue("blocker", "api scenario: listing-flow failed: expected HTTP 200, got 401")]
+    score = (0, 0, 0, 0, 2)
+    assert orch._attempt_not_kept(before, after, set(), True, True, True, score, score,
+                                  after_issues=after) == "it left more blockers (0 -> 1)"
+
+
+def _no_outcome_change(issues) -> bool:
+    """What decides the run's outcome: no blocker counted and nothing counted not confirmed."""
+    from besser.spec_driven_agent.validation.issues import is_not_confirmed
+
+    return not [issue for issue in issues if is_completion_issue(issue) or is_not_confirmed(issue)]
+
+
+def test_a_reverted_attempt_leaves_the_run_as_it_was(orch):  # noqa: F811
+    """The likeliest exit for a weak model: the attempt changes nothing it faced and is rolled back for real
+    (``_revert_attempt`` not mocked). The run keeps the same findings plus the rollback note, a plain warning."""
+    reset = _classify_issue(SENT[3])
+    revisions = iter(f"rev{n}" for n in range(100))
+    with patch.object(orch, "_collect_validation_issues", side_effect=[[reset], [reset], [reset]]), \
+            patch.object(orch, "_create_snapshot", return_value=True), \
+            patch.object(orch, "_restore_snapshot", return_value=True), \
+            patch.object(orch, "_workspace_revision", side_effect=lambda: next(revisions)), \
+            patch.object(orch, "_repair_obligations_revision", return_value="obl"), \
+            patch.object(orch, "_invoke_phase3_fix_loop", return_value=1):
+        orch._run_phase3_repair_cycle()
+    assert orch._phase3_exit_reason.startswith("attempt 1 reverted: it retired none")
+    assert [issue.message for issue in orch._validation_issues][0] == reset.message
+    assert _no_outcome_change(orch._validation_issues), orch._validation_issues
+
+
+def test_an_attempt_stopped_midway_leaves_the_run_as_it_was(orch):  # noqa: F811
+    reset = _classify_issue(SENT[3])
+    revisions = iter(f"rev{n}" for n in range(100))
+    stops = iter([None, None, "runtime budget exhausted"])
+    with patch.object(orch, "_collect_validation_issues", side_effect=[[reset]]), \
+            patch.object(orch, "_create_snapshot", return_value=True), \
+            patch.object(orch, "_restore_snapshot", return_value=True), \
+            patch.object(orch, "_workspace_revision", side_effect=lambda: next(revisions)), \
+            patch.object(orch, "_phase3_stop_requested", side_effect=lambda **kwargs: next(stops, None)), \
+            patch.object(orch, "_invoke_phase3_fix_loop", return_value=1):
+        orch._run_phase3_repair_cycle()
+    assert orch._phase3_exit_reason == "runtime budget exhausted"
+    assert _no_outcome_change(orch._validation_issues), orch._validation_issues
+
+
+class _Recording:
+    """A model that ends its turn at once, keeping the prompt it was sent."""
+
+    model = "mock-model"
+    max_tokens = 4096
+
+    def __init__(self) -> None:
+        from besser.spec_driven_agent.providers.llm_client import UsageTracker
+
+        self.usage = UsageTracker("mock-model")
+        self.prompts: list[str] = []
+
+    def chat(self, messages=None, **kwargs):
+        self.prompts.append(str(messages[0]["content"]))
+        return {"stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}
+
+
+def test_the_fix_attempt_is_told_the_check_is_not_validate_apps(simple_library_book_model, tmp_path):
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+
+    client = _Recording()
+    orchestrator = LLMOrchestrator(llm_client=client, domain_model=simple_library_book_model,
+                                   output_dir=str(tmp_path), enable_checkpointing=False, enable_tracing=False,
+                                   auto_fix_issues=True)
+    orchestrator._invoke_phase3_fix_loop([_classify_issue(SENT[3])], True)
+    [prompt] = client.prompts[:1]
+    assert "validate_app reporting no blocker does not settle them" in prompt
+    assert "this is not inventing authentication" in prompt
+    assert "and the routes the authorization findings name are changed as said above, end this attempt" in prompt

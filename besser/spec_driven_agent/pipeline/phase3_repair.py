@@ -167,10 +167,11 @@ def _repair_targets(issues: list[ValidationIssue]) -> list[ValidationIssue]:
 # What a fix attempt facing authorization findings is told: the check is not one validate_app runs.
 _AUTHORIZATION_REPAIR_NOTE = (
     "Findings that start with `authorization:` come from a check of the running app that validate_app does not "
-    "run; the harness runs it again when this attempt ends. The app has its own accounts and login: make the route "
-    "named require that login and act only on the caller's own records (or, for an account record, only on the "
-    "caller's own account); keep the route and what it does for its owner. A password changes only through a "
-    "route that checks the current one, and no response returns a password or its hash.")
+    "run, so validate_app reporting no blocker does not settle them; the harness runs it again when this attempt "
+    "ends. The app already has its own accounts and login, so this is not inventing authentication: make each "
+    "route named require that login and act only on the caller's own records (or, for an account record, only "
+    "on the caller's own account); keep the route and what it does for its owner. A password changes only "
+    "through a route that checks the current one, and no response returns a password or its hash.")
 
 
 def clip_finding(text: str) -> str:
@@ -1025,6 +1026,15 @@ class Phase3RepairMixin:
         count = len(after) - newly_visible + fell
         if count > len(before):
             return f"it left more blockers ({len(before)} -> {count})"
+        # An authorization warning it closed never pays for a blocker it added (``_repair_targets``).
+        real_before = [i for i in before if i.severity == "blocker"]
+        real_after = [i for i in after if i.severity == "blocker"]
+        real_keys = {self._blocker_key(i) for i in real_before}
+        real_count = len(real_after) - sum(1 for i in real_after
+                                           if self._blocker_key(i) not in real_keys and excused(i.message))
+        if len(real_after) != len(after) or len(real_before) != len(before):
+            if real_count > len(real_before):
+                return f"it left more blockers ({len(real_before)} -> {real_count})"
         if booted_before and not booted_after:
             return "the application no longer starts"
         failing_actions = score_after[3] if not after_facts else sum(
@@ -1510,7 +1520,8 @@ class Phase3RepairMixin:
         )
         prompt_parts.extend(_fix_prompt_blocker_lines(
             sorted(blockers, key=self._repair_priority), requirements, named))
-        if any(issue.severity == "warning" for issue in blockers):
+        authorization = any(issue.severity == "warning" for issue in blockers)
+        if authorization:
             prompt_parts.extend(["", _AUTHORIZATION_REPAIR_NOTE])
 
         # A fresh conversation: nothing read in an earlier round is in it.
@@ -1551,8 +1562,9 @@ class Phase3RepairMixin:
             "is fine, but you are not done until defects are repaired and verified. "
             "An evidence/citation error alone does not justify changing correct code."
         )
-        prompt_parts.append("Act only on the blockers listed above; once validate_app reports no blocker, "
-                            "end this attempt.")
+        prompt_parts.append("Act only on the blockers listed above; once validate_app reports no blocker"
+                            + (" and the routes the authorization findings name are changed as said above"
+                               if authorization else "") + ", end this attempt.")
         if scope is not None:
             listed = sorted(scope)
             shown = listed[:_FIX_PROMPT_MAX_SCOPE_FILES]

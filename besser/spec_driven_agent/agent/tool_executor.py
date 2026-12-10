@@ -470,6 +470,8 @@ _UNDEFINED_FIELD_SCHEMA_RE = re.compile(r"\bbut (\w+) does not define\b")
 _LIST_FILES_MAX = 300
 # search_in_files caps files_with_matches and count outputs at the same ceiling.
 _SEARCH_FILES_MAX = _LIST_FILES_MAX
+# Most context lines search_in_files shows around a match; more is clamped to this.
+_SEARCH_CONTEXT_MAX = 5
 # Directories named in a capped listing's "more files" line; the rest are counted.
 _LIST_FILES_MAX_DIRS = 20
 
@@ -4052,8 +4054,15 @@ class ToolExecutor:
                 "such as '*.tsx', or search everything and read the 'file' of each match."
             )}
         context_lines = args.get("context_lines", 0)
-        if isinstance(context_lines, bool) or not isinstance(context_lines, int) or not (0 <= context_lines <= 5):
+        if isinstance(context_lines, bool) or not isinstance(context_lines, int) or context_lines < 0:
             return {"error": "context_lines must be an integer between 0 and 5."}
+        if context_lines > _SEARCH_CONTEXT_MAX:
+            # 16 of 19 recorded search failures asked for 6: clamp, do not cost a turn.
+            result = self._search_in_files({**args, "context_lines": _SEARCH_CONTEXT_MAX})
+            if "error" not in result:
+                result["note"] = (f"context_lines={context_lines} is over the maximum; "
+                                  f"{_SEARCH_CONTEXT_MAX} lines of context are shown.")
+            return result
         output_mode = args.get("output_mode", "content")
         if output_mode not in ("content", "files_with_matches", "count"):
             return {

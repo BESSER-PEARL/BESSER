@@ -403,7 +403,7 @@ class TestSearchInFilesEnhanced:
     def test_search_rejects_invalid_context_lines_bounds(self, tmp_path):
         _seed(tmp_path, "a.py", "hello\n")
         ex = ToolExecutor(workspace=str(tmp_path), per_write_diagnostics=False)
-        for bad in (-1, 6):
+        for bad in (-1,):  # above 5 is clamped: test_tool_search_context_clamp.py
             res = _call(ex, "search_in_files", {"pattern": "hello", "context_lines": bad})
             assert not res.succeeded
             assert "context_lines" in res.payload["error"]

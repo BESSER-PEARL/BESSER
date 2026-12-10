@@ -216,7 +216,9 @@ match and how to narrow the search when the cap is hit; it skips lock files
 ``Cargo.lock``), minified bundles, source maps and binaries unless
 ``file_glob`` names the file exactly, and says so under ``not_searched``.
 ``file_glob`` matches file names only; one containing a path separator is
-refused with an error rather than returning no matches.
+refused with an error rather than returning no matches. A ``context_lines``
+above 5 is clamped to 5 and the result's ``note`` says so; a negative or
+non-integer value is refused.
 
 ``task_list`` takes one shape with four optional fields, any combination in
 one call: ``done`` (item ids), ``add`` (item texts), ``drop`` and ``blocked``

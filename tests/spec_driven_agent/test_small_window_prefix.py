@@ -101,3 +101,14 @@ def test_the_route_recap_counts_every_route_and_is_never_longer(tmp_path):
     counted = sum(int(line.rsplit(": ", 1)[1].split()[0]) for line in recapped.splitlines()
                   if line.startswith("  ") and line.rstrip().endswith(("route", "routes")))
     assert counted == routes
+
+
+def test_an_operator_compaction_cap_does_not_recap_a_large_window(tmp_path, monkeypatch):
+    """BESSER_LLM_COMPACT_THRESHOLD lowers every known window's compaction limit (a cost
+    policy). At 30,000 it put gpt-4o under the trigger and recapped its prompt."""
+    from besser.spec_driven_agent.agent import compaction
+
+    monkeypatch.setattr(compaction, "_OPERATOR_CAP", 30_000)
+    build = prompt_budget.FIXTURES["conference"]
+    assert (_request(tmp_path, build(), "gpt-4o", name="capped")
+            == _request(tmp_path, build(), "prompt-budget-stub", name="unknown"))

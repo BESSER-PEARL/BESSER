@@ -348,9 +348,10 @@ reading a trace and wondering why a run did what it did.
        tokens, and the history the rest. Before its first request, a customization
        prompt whose whole domain model would leave too little room for history
        carries the model recap and ``read_model`` instead (see :doc:`tools`).
-       Where the history budget beside the whole customization prompt would be
-       under 40,000 tokens (a 60,000-token window, never a 128k one under a
-       ~55k-token prompt), the prompt also recaps its file inventory to
+       Where the served window leaves under 40,000 tokens for history beside
+       the whole customization prompt and the reply reserve (a 60,000-token
+       window, never a 128k one under a ~55k-token prompt; a lower
+       ``BESSER_LLM_COMPACT_THRESHOLD`` does not count), the prompt also recaps its file inventory to
        directories and file names (files the checklist or the issues name keep
        their symbols) and its backend routes to counts per path group, and
        cuts the relationship write catalog to the request shapes, each only

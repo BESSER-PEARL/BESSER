@@ -148,7 +148,7 @@ def devstral_120_run(tmp_path_factory, monkeypatch, _network_guard):
     monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
     # With its inventory and routes recapped the 120-class prompt fits (~16.9k tokens): kept
     # whole here, so the run still reaches the stop these tests are about.
-    monkeypatch.setattr(orchestrator_module, "_PHASE2_ROOMY_HISTORY_TOKENS", 0)
+    monkeypatch.setattr(orchestrator_module, "_PHASE2_ROOMY_HISTORY_TOKENS", float("-inf"))
     orch, _, log = _served_window_run(
         tmp_path_factory.mktemp("devstral_120"), monkeypatch, model_id="devstral:24b", window=32_000,
         domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)

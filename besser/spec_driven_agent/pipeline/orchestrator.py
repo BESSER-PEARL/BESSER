@@ -401,9 +401,10 @@ _PHASE2_MIN_RESULTS_IN_HISTORY = 4
 # Under this many tokens left for history by a known served window beside the whole
 # customization prefix and the reply reserve, the prompt recaps its inventory and endpoint
 # sections (``_phase2_system_prompt``). The window, not the compaction threshold: an
-# operator's lower threshold is a cost policy and must not change the prompt. 52 free qwen4 runs on a 60,000-token window had limits of
-# 18-24k and compacted 232 times, about every 6 turns. A 128k window keeps ~71k beside a
-# 24k prefix and reaches this only past a ~55k-token prefix.
+# operator's lower threshold is a cost policy and must not change the prompt. 52 free qwen4
+# runs at a 60,000-token row (December 2026) had limits of 18-24k and compacted 232 times,
+# about every 6 turns. A 60k or 32k window is under it at any prefix; qwen4's 100k row
+# keeps ~60-65k beside a 9-28k prefix and a 128k window ~71k beside 24k, so neither recaps.
 _PHASE2_ROOMY_HISTORY_TOKENS = 40_000
 
 

@@ -175,6 +175,10 @@ class UsageTracker:
         self.provider_reported_calls = 0
         # Calls the endpoint sent no usage for: their tokens are guessed from a character count.
         self.estimated_token_calls = 0
+        # Characters of reasoning text the replies carried, and the calls whose reply carried any:
+        # whether a route returns its reasoning at all. Its tokens are already in output_tokens.
+        self.reasoning_chars = 0
+        self.reasoning_api_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.cache_creation_tokens = 0
@@ -272,6 +276,12 @@ class UsageTracker:
         logger.debug("API call #%d: in=%d out=%d cache_w=%d cache_r=%d",
                      self.api_calls, inp, out, cw, cr)
 
+    def record_reasoning(self, chars: int) -> None:
+        """Count a reply's reasoning text (``chars`` characters; none when 0)."""
+        if chars > 0:
+            self.reasoning_chars += chars
+            self.reasoning_api_calls += 1
+
     def seed_cost(self, usd: float) -> None:
         """Add already-spent cost (e.g. from a checkpoint on resume).
 
@@ -336,8 +346,9 @@ class UsageTracker:
 
         ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
         ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
-        ``provider_reported_cost_usd`` (responses that carried a cost) and ``estimated_token_api_calls``
-        (calls whose tokens were guessed: the endpoint reported none).
+        ``provider_reported_cost_usd`` (responses that carried a cost), ``estimated_token_api_calls``
+        (calls whose tokens were guessed: the endpoint reported none) and ``reasoning_chars`` with
+        ``reasoning_api_calls`` (replies that carried reasoning text).
         """
         summary = {
             "api_calls": self.api_calls,
@@ -368,6 +379,9 @@ class UsageTracker:
             summary["provider_reported_api_calls"] = self.provider_reported_calls
         if self.estimated_token_calls:
             summary["estimated_token_api_calls"] = self.estimated_token_calls
+        if self.reasoning_api_calls:
+            summary["reasoning_chars"] = self.reasoning_chars
+            summary["reasoning_api_calls"] = self.reasoning_api_calls
         return summary
 
     def __str__(self) -> str:
@@ -1106,6 +1120,8 @@ class ClaudeLLMClient(LLMProvider):
                 output_tokens=len(str(content)) // _CHARS_PER_TOKEN,
             )
         self.usage.record(usage, model=model)
+        self.usage.record_reasoning(sum(len(getattr(block, "thinking", None) or "") for block in content or ()
+                                        if getattr(block, "type", None) == "thinking"))
 
     @property
     def model(self) -> str:
@@ -1921,6 +1937,20 @@ def _openai_response_to_common(response, tools: list[dict] | None = None) -> dic
             "provider_finish_reason": finish_reason}
 
 
+# Fields an OpenAI-compatible message or stream delta carries reasoning text in (``reasoning_content``:
+# DeepSeek, vLLM; ``reasoning``: Ollama, OpenRouter). Gateways may mirror one in another: the first counts.
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
+
+
+def _reasoning_chars(message) -> int:
+    """The length of the reasoning text an OpenAI-compatible message or delta carries (0 for none)."""
+    for field in _REASONING_FIELDS:
+        value = getattr(message, field, None)
+        if isinstance(value, str) and value:
+            return len(value)
+    return 0
+
+
 class _StreamedReply:
     """A streamed chat completion, gathered chunk by chunk: its text, tool calls, finish reason and usage."""
 
@@ -1934,6 +1964,7 @@ class _StreamedReply:
         self._slot_by_index: dict[Any, dict] = {}
         self.finish_reason: str | None = None
         self.usage = None
+        self.reasoning_chars = 0
 
     @property
     def arguments(self) -> str:
@@ -1965,6 +1996,8 @@ class _StreamedReply:
                     slot["name"] = tc_delta.function.name
                 if tc_delta.function.arguments:
                     slot["arguments"] += tc_delta.function.arguments
+        if delta:
+            self.reasoning_chars += _reasoning_chars(delta)
         text = (delta.content if delta else None) or ""
         self.text += text
         return text
@@ -2471,6 +2504,7 @@ class OpenAIProvider(LLMProvider):
                         reply.add(chunk)
                     self._record_usage(reply.usage, api_messages, reply.text, reply.arguments,
                                        model=model_override)
+                    self._usage.record_reasoning(reply.reasoning_chars)
                     self._check_whole(reply, attempt, started)
                     if not model_override:
                         self._remember_success()
@@ -2494,6 +2528,7 @@ class OpenAIProvider(LLMProvider):
                             for call in getattr(reply, "tool_calls", None) or []),
                     model=model_override,
                 )
+                self._usage.record_reasoning(_reasoning_chars(reply))
                 if not model_override:
                     self._usage.set_served_model(getattr(response, "model", None))
                 if not response.choices:
@@ -2645,6 +2680,7 @@ class OpenAIProvider(LLMProvider):
                             yield {"type": "text_delta", "text": visible}
 
                 self._record_usage(reply.usage, api_messages, reply.text, reply.arguments)
+                self._usage.record_reasoning(reply.reasoning_chars)
                 self._check_whole(reply, attempt, started)
                 self._remember_success()
                 yield {"type": "message_done", **reply.result(tools)}

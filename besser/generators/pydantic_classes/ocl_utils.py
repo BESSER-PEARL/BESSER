@@ -317,12 +317,16 @@ def build_constraints_map(
     constraints_map = {}
     conversion_issues = getattr(domain_model, 'conversion_issues', None) if include_skipped else None
 
-    if not domain_model.constraints and not conversion_issues:
+    # The value ranges of int and float attributes (min_value / max_value) are derived
+    # invariants, enforced exactly like the ones written by hand.
+    all_constraints = set(domain_model.constraints) | set(domain_model.value_range_constraints())
+
+    if not all_constraints and not conversion_issues:
         return constraints_map
 
     for cls in domain_model.get_classes():
         class_constraints = get_constraints_for_class(
-            domain_model.constraints,
+            all_constraints,
             cls.name,
             domain_model,
             include_model_level=include_model_level,

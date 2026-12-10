@@ -46,6 +46,9 @@ interface TableColumn {
   readOnly?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
+  // The attribute's value range (an int or float attribute); either bound can be missing
+  minValue?: number;
+  maxValue?: number;
 }
 
 interface TableOptions {
@@ -82,6 +85,35 @@ interface Props {
 // formColumns memo chain on every render and re-trigger the modal effects.
 const EMPTY_COLUMNS: any[] = [];
 const EMPTY_FILTERS: Record<string, string> = {};
+
+// A bound of a value range as a number, or undefined when the model sets none.
+const toBound = (value: any): number | undefined => {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  const bound = Number(value);
+  return Number.isFinite(bound) ? bound : undefined;
+};
+
+// The message for a value outside the range of an attribute, or "" when it is inside.
+const valueRangeError = (label: string, value: any, minValue?: number, maxValue?: number): string => {
+  if (value === undefined || value === null || value === "") {
+    return "";
+  }
+  const numeric = Number(value);
+  if (Number.isNaN(numeric)) {
+    return "";
+  }
+  const belowMin = minValue !== undefined && numeric < minValue;
+  const aboveMax = maxValue !== undefined && numeric > maxValue;
+  if (!belowMin && !aboveMax) {
+    return "";
+  }
+  if (minValue !== undefined && maxValue !== undefined) {
+    return `${label} must be between ${minValue} and ${maxValue}`;
+  }
+  return minValue !== undefined ? `${label} must be at least ${minValue}` : `${label} must be at most ${maxValue}`;
+};
 
 // Helper to get value from nested path (e.g., customer.age)
 const getNestedValue = (obj: any, path: string): any => {
@@ -255,6 +287,8 @@ export const TableComponent: React.FC<Props> = ({
           associationClass: col.column_type === "lookup" ? associationClass : undefined,
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
           nullable: Boolean((col as any).nullable),
+          minValue: toBound((col as any).minValue ?? (col as any).min_value),
+          maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
         };
       });
   };
@@ -964,9 +998,17 @@ export const TableComponent: React.FC<Props> = ({
                   
                   // Validate required fields
                   const missingFields: string[] = [];
+                  const rangeErrors: string[] = [];
                   formColumns.forEach(col => {
                     if (col.readOnly) {
                       return;
+                    }
+                    // A number outside the attribute's value range
+                    if (col.columnType !== 'lookup' && (col.type === 'int' || col.type === 'float')) {
+                      const rangeError = valueRangeError(col.label, formValues[col.field], col.minValue, col.maxValue);
+                      if (rangeError) {
+                        rangeErrors.push(rangeError);
+                      }
                     }
                     if (col.required) {
                       if (col.columnType === 'lookup') {
@@ -1008,6 +1050,11 @@ export const TableComponent: React.FC<Props> = ({
 
                   if (missingFields.length > 0) {
                     setValidationError(`Please fill in the following required fields: ${missingFields.join(', ')}`);
+                    return;
+                  }
+
+                  if (rangeErrors.length > 0) {
+                    setValidationError(rangeErrors.join('. '));
                     return;
                   }
                   
@@ -1542,6 +1589,8 @@ export const TableComponent: React.FC<Props> = ({
                           'text'
                         }
                         step={col.type === 'float' ? 'any' : undefined}
+                        min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}
+                        max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}
                         onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
                         placeholder={col.type === 'list' ? 'item1, item2, item3' : ''}

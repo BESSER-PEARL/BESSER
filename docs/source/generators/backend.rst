@@ -443,7 +443,8 @@ Model Rules Across Associations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 An OCL invariant that compares attributes of one record becomes a validator in ``pydantic_classes.py`` (see
-:doc:`pydantic`). One that navigates associations needs other records, so ``database.py`` checks it before
+:doc:`pydantic`), and so does the value range (``min_value`` / ``max_value``) of an ``int`` or ``float``
+attribute, which the API refuses with HTTP 422 when a value falls outside it. One that navigates associations needs other records, so ``database.py`` checks it before
 each commit instead, and refuses a change that breaks it with HTTP 422 naming the rule:
 
 .. code-block:: text

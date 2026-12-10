@@ -130,6 +130,12 @@ def _attribute_entry(attr) -> dict[str, Any]:
     # rule reads as an ordinary string column.
     if getattr(attr, "is_external_id", False):
         entry["is_external_id"] = True
+    # The attribute's optional value range (int/float only): a bound the app
+    # must enforce, like the invariant self.<attr> >= min and self.<attr> <= max.
+    if getattr(attr, "min_value", None) is not None:
+        entry["min_value"] = attr.min_value
+    if getattr(attr, "max_value", None) is not None:
+        entry["max_value"] = attr.max_value
     # Computed by the server; without this the agent sees an ordinary field.
     if getattr(attr, "is_derived", False):
         entry["is_derived"] = True

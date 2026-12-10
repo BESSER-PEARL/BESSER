@@ -605,3 +605,17 @@ def test_prompt_json_keeps_non_ascii_names_readable():
     assert json.loads(text) == model
     assert "Größe" in text and "Café" in text and "Œuvre" in text
     assert "\\u" not in text
+
+
+def test_attribute_value_range_reaches_the_agent():
+    """An attribute's optional min/max bounds are in its entry, and absent when unset."""
+    age = Property(name="age", type=PrimitiveDataType("int"), min_value=0, max_value=130)
+    price = Property(name="price", type=PrimitiveDataType("float"), min_value=0.5)
+    name = Property(name="name", type=PrimitiveDataType("str"))
+    person = Class(name="Person", attributes={age, price, name})
+    result = serialize_domain_model(DomainModel(name="M", types={person}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert (attrs["age"]["min_value"], attrs["age"]["max_value"]) == (0, 130)
+    assert attrs["price"]["min_value"] == 0.5 and "max_value" not in attrs["price"]
+    assert "min_value" not in attrs["name"] and "max_value" not in attrs["name"]

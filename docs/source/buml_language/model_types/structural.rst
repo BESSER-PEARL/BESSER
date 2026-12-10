@@ -57,6 +57,52 @@ the linked diagram from the project (the NN option lists the project's NN diagra
 The :doc:`Backend <../../generators/backend>` and :doc:`Web App <../../generators/full_web_app>`
 generators turn NN-implemented methods into endpoints that run the network.
 
+.. _buml-property-value-range:
+
+Attribute Value Ranges
+----------------------
+
+An ``int`` or ``float`` attribute can declare the values it accepts with the optional
+``min_value`` and ``max_value`` of its ``Property``. Both are inclusive and default to ``None``
+(unbounded), and either can be set alone. A range such as *age in [0..130]* is then part of the
+attribute instead of a separate OCL invariant.
+
+The setters fail fast with a ``ValueError`` when:
+
+- a bound is not a finite number (``bool`` is rejected too);
+- the attribute's type is not ``int`` or ``float`` (string, boolean, date, enumeration, class...);
+- the attribute is ``int`` and a bound is fractional (``1.5``); a whole float such as ``130.0``
+  is stored as ``130``;
+- ``min_value`` is greater than ``max_value``.
+
+Changing the type of an attribute that has a range re-checks the bounds against the new type,
+so ``age.type = StringType`` raises while ``age`` has a bound; clear the bounds first.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import (
+        Class, DomainModel, FloatType, IntegerType, Property,
+    )
+
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    price = Property(name="price", type=FloatType, min_value=0.0)   # lower bound only
+    person = Class(name="Person", attributes={age, price})
+    model = DomainModel(name="Shop", types={person})
+
+    age.value_range_constraint().expression
+    # 'context Person inv Person_age_range: self.age >= 0 and self.age <= 130'
+    [c.name for c in model.value_range_constraints()]
+    # ['Person_age_range', 'Person_price_range']
+
+``Property.value_range_constraint()`` returns the OCL invariant equivalent to the range (one side
+when one bound is set, ``None`` without a range), and ``DomainModel.value_range_constraints()``
+returns those invariants for every attribute with a range. They are derived from the attributes
+and are not stored in ``DomainModel.constraints``.
+
+In the web modeling editor's class diagram JSON, the bounds are the optional ``minValue`` and
+``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
+rejects makes the conversion fail with a message naming the class and the attribute.
+
 Association Navigability
 ------------------------
 

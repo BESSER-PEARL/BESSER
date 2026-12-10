@@ -579,6 +579,48 @@ def test_postgresql_keeps_quoting_mixed_case_names(tmpdir):
     assert '\t"createdAt" DATE NOT NULL,' in _read_sql(output_dir, "postgresql")
 
 
+def _model_with_value_ranges():
+    person = Class(name="Person", attributes={
+        Property(name="name", type=StringType),
+        Property(name="age", type=IntegerType, min_value=0, max_value=130),
+        Property(name="balance", type=IntegerType, min_value=-100),
+    })
+    return DomainModel(name="People", types={person})
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mssql", "sqlite"])
+def test_value_ranges_become_check_constraints(tmpdir, dialect):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_value_ranges(), output_dir=str(output_dir), sql_dialect=dialect).generate()
+    ddl = _read_sql(output_dir, dialect)
+    assert ddl.count("CHECK") == 2
+    assert "130" in ddl and "-100" in ddl
+
+
+def test_sqlite_value_ranges_are_enforced(tmpdir):
+    import sqlite3
+
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_value_ranges(), output_dir=str(output_dir), sql_dialect="sqlite").generate()
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(_read_sql(output_dir, "sqlite"))
+        conn.execute("INSERT INTO person (name, age, balance) VALUES ('a', 0, -100)")
+        conn.execute("INSERT INTO person (name, age, balance) VALUES ('b', 130, 5)")
+        for age, balance in ((-1, 0), (131, 0), (30, -101)):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+                conn.execute("INSERT INTO person (name, age, balance) VALUES ('c', ?, ?)", (age, balance))
+    finally:
+        conn.close()
+
+
+def test_value_ranges_follow_the_check_constraints_flag(tmpdir):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_value_ranges(), output_dir=str(output_dir), sql_dialect="postgresql",
+                 ocl_check_constraints=False).generate()
+    assert "CHECK" not in _read_sql(output_dir, "postgresql")
+
+
 @pytest.mark.parametrize("check_constraints", [True, False])
 def test_a_unique_invariant_becomes_a_unique_column_in_the_ddl(tmpdir, check_constraints):
     import sqlite3

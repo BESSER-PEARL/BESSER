@@ -84,6 +84,10 @@ def _attribute_kwargs(attr) -> str:
             kwargs += f', default_value="{_escape_python_string(attr.default_value)}"'
         else:
             kwargs += f', default_value={attr.default_value}'
+    if attr.min_value is not None:
+        kwargs += f", min_value={attr.min_value!r}"
+    if attr.max_value is not None:
+        kwargs += f", max_value={attr.max_value!r}"
     return kwargs
 
 

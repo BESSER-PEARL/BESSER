@@ -133,6 +133,51 @@ def _resolve_type(type_name: str, type_lookup: dict[str, Union[Class, Enumeratio
         )
 
 
+def _parse_range_bound(value: Any, class_name: str, attr_name: str, key: str) -> Optional[Union[int, float]]:
+    """Read one optional value-range bound (``minValue`` / ``maxValue``) of a ClassAttribute.
+
+    ``None`` and an empty string mean no bound. A number is kept as is, and a numeric
+    string (an older or hand-written save) is parsed. Anything else is a ConversionError.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ConversionError(
+            f"Invalid {key} {value!r} for attribute '{attr_name}' in class '{class_name}': it must be a number."
+        )
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            return float(text)
+        except ValueError:
+            pass
+    raise ConversionError(
+        f"Invalid {key} {value!r} for attribute '{attr_name}' in class '{class_name}': it must be a number."
+    )
+
+
+def _apply_value_range(property_: Property, attr: dict[str, Any], class_name: str) -> None:
+    """Set the optional value range of an attribute from its ``minValue`` / ``maxValue``.
+
+    Raises:
+        ConversionError: when a bound is not a number, the attribute is not int or float,
+            an int attribute has a fractional bound, or the minimum exceeds the maximum.
+    """
+    min_value = _parse_range_bound(attr.get("minValue"), class_name, property_.name, "minValue")
+    max_value = _parse_range_bound(attr.get("maxValue"), class_name, property_.name, "maxValue")
+    try:
+        property_.min_value = min_value
+        property_.max_value = max_value
+    except ValueError as e:
+        raise ConversionError(f"Invalid value range in class '{class_name}': {e}") from e
+
+
 def _rows(data: dict, key: str, owner: str) -> list[dict]:
     """``data[key]`` as a list of row objects; ``ConversionError`` for any other shape."""
     rows = data.get(key)
@@ -357,6 +402,7 @@ def _process_classes(
                     timestamp=parse_iso_timestamp(attr.get("timestamp")),
                     id=attr.get("id"),
                 )
+                _apply_value_range(property_, attr, class_name)
                 cls.add_attribute(property_)
 
         for method in _rows(data, "methods", class_name):

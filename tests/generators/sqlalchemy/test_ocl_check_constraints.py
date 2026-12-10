@@ -190,3 +190,71 @@ def test_association_class_keeps_unique_constraint_next_to_checks(tmpdir):
     module = _import(path, "_ocl_checks_assoc_generated")
     constraint_types = {type(c).__name__ for c in module.Base.metadata.tables["loan"].constraints}
     assert {"UniqueConstraint", "CheckConstraint"} <= constraint_types
+
+
+# ---------------------------------------------------------------------------
+# Value ranges of int and float attributes (min_value / max_value)
+# ---------------------------------------------------------------------------
+
+def _range_model():
+    person = Class(name="Person", attributes={
+        Property(name="age", type=IntegerType, min_value=0, max_value=130),
+        Property(name="score", type=FloatType, min_value=-1.5),
+        Property(name="level", type=IntegerType, max_value=-1),
+        Property(name="shoe", type=IntegerType),
+        Property(name="total", type=IntegerType, is_derived=True),
+    })
+    return DomainModel(name="People", types={person}), person
+
+
+def test_value_ranges_are_translated_to_column_expressions():
+    model, person = _range_model()
+    result = {c["name"]: c["expression"] for c in get_check_constraints(model, TYPES, [person])["Person"]}
+    expressions = sorted(result.values())
+    assert expressions == sorted([
+        "_sa_and(_sa_column('age', Integer_) >= 0, _sa_column('age', Integer_) <= 130)",
+        "_sa_column('score', Float_) >= -1.5",
+        "_sa_column('level', Integer_) <= -1",
+    ])
+    assert all(len(name) <= 30 for name in result)
+
+
+def test_value_range_of_a_class_without_table_is_skipped():
+    model, person = _range_model()
+    assert get_check_constraints(model, TYPES, []) == {}
+
+
+def test_value_range_and_invariant_on_one_attribute_both_become_checks():
+    model, person = _range_model()
+    model.constraints = {Constraint(name="adult", context=person, expression="context Person inv: self.age >= 18",
+                                    language="OCL")}
+    names = [c["name"] for c in get_check_constraints(model, TYPES, [person])["Person"]]
+    assert len(names) == len(set(names)) == 4
+
+
+def test_value_range_checks_are_enforced(tmpdir):
+    model, _ = _range_model()
+    path, code = _generate(model, tmpdir, ocl_check_constraints=True)
+    assert "CheckConstraint" in code
+
+    module = _import(path, "_value_range_generated")
+    engine = create_engine("sqlite://")
+    module.Base.metadata.create_all(engine)
+    table = module.Base.metadata.tables["person"]
+    row = {"age": 30, "score": 0.5, "level": -3, "shoe": 99, "total": 0}
+    with engine.begin() as conn:
+        conn.execute(insert(table).values(**row))
+        conn.execute(insert(table).values(**{**row, "age": 0}))      # bounds are inclusive
+        conn.execute(insert(table).values(**{**row, "age": 130}))
+        conn.execute(insert(table).values(**{**row, "score": -1.5}))
+    for bad in ({"age": -1}, {"age": 131}, {"score": -2.0}, {"level": 0}):
+        with pytest.raises(IntegrityError, match="CHECK constraint failed"):
+            with engine.begin() as conn:
+                conn.execute(insert(table).values(**{**row, **bad}))
+    engine.dispose()
+
+
+def test_value_range_checks_are_off_by_default(tmpdir):
+    model, _ = _range_model()
+    _, code = _generate(model, tmpdir)
+    assert "CheckConstraint" not in code

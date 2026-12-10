@@ -257,22 +257,55 @@ def _holds_generated_key(root: str, rel: str, size: int) -> bool:
     return bool(kinds) and all(any(kind(c) for c in text) for kind in kinds)
 
 
+# A word of a script's text: what lies between spaces, quotes and shell or make punctuation.
+_SCRIPT_WORD_SPLIT_RE = re.compile(r"[\s'\"`;&|()<>=,:$]+")
+_MAKEFILES = ("GNUmakefile", "makefile", "Makefile")
+
+
+def _scripts_run_by(words: list[str], folders: list[str], root: str) -> list[str]:
+    """The workspace files ``words`` run, resolved from each of ``folders``: a file named as a
+    word (``python scripts/make_key.py``, ``bash setup.sh``), the module of ``python -m``
+    (``tools/genkey.py`` or ``tools/genkey/__main__.py``) and the makefile ``make`` reads
+    (in the folder ``make -C`` names, if any)."""
+    names = list(words)
+    for word, nxt in zip(words, words[1:]):
+        if word == "-m" and re.fullmatch(r"[\w.]+", nxt):
+            module = nxt.replace(".", "/")
+            names += [f"{module}.py", f"{module}/__main__.py"]
+    for index, word in enumerate(words):
+        if posixpath.basename(word) in ("make", "gmake"):
+            rest = words[index + 1:]
+            folder = next((nxt for flag, nxt in zip(rest, rest[1:]) if flag == "-C"), "")
+            names += [posixpath.join(folder, makefile) for makefile in _MAKEFILES]
+    found = []
+    for folder in dict.fromkeys(folders):
+        for name in dict.fromkeys(names):
+            rel = posixpath.normpath(posixpath.join(folder, name))
+            if is_plain_relpath(rel) and os.path.isfile(os.path.join(root, *rel.split("/"))):
+                found.append(rel)
+    return list(dict.fromkeys(found))
+
+
 def _files_named_in(command: str, root: str, cwd: str) -> list[str]:
-    """The workspace files a command names as a word (``python scripts/make_key.py``),
-    resolved from its start folder ``cwd`` (workspace-relative) and from each folder it
-    ``cd``s into."""
+    """The workspace files a command runs (``_scripts_run_by``), resolved from its start folder
+    ``cwd`` (workspace-relative) and from each folder it ``cd``s into, and the files those
+    scripts run in turn, one step on (``make keys`` reads the Makefile, which runs
+    ``tools/genkey.py``; ``bash setup.sh`` runs ``gen_key.py``), also resolved from the
+    script's own folder. Only a makefile or a shell script is read for that step: neither a
+    Python file's words nor its imports are followed."""
     try:
         words = shlex.split(command)
     except ValueError:
         words = command.split()
     cwd = cwd.replace("\\", "/")
     folders = [cwd] + [posixpath.join(cwd, nxt) for word, nxt in zip(words, words[1:]) if word == "cd"]
-    found = []
-    for folder in dict.fromkeys(folders):
-        for word in dict.fromkeys(words):
-            rel = posixpath.normpath(posixpath.join(folder, word))
-            if is_plain_relpath(rel) and os.path.isfile(os.path.join(root, *rel.split("/"))):
-                found.append(rel)
+    scripts = _scripts_run_by(words, folders, root)[:_MAX_REFERRERS]
+    found = list(scripts)
+    for script in scripts:
+        if not (script.endswith((".sh", ".bash")) or posixpath.basename(script) in _MAKEFILES):
+            continue  # a Python file's words are its code, not commands
+        script_words = [word for word in _SCRIPT_WORD_SPLIT_RE.split(_text_file(root, script) or "") if word]
+        found += _scripts_run_by(script_words, [posixpath.dirname(script) or ".", *folders], root)
     return list(dict.fromkeys(found))[:_MAX_REFERRERS]
 
 

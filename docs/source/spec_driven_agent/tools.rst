@@ -718,8 +718,12 @@ or a file of any name up to 8 KB whose whole content is a generated key: one
 token of at least 32 hex digits (a digit and a letter among them) or base64
 characters (a digit and both cases), or a PEM private key, as an app writes the
 signing key it creates on its first login (``backend/.token_secret``); and the
-command names neither its path nor its name, nor does a file the command names
-(a script it runs, as ``python make_key.py``, also after a ``cd``) or another
+command names neither its path nor its name, nor does a file the command runs
+(a script it names, as ``python make_key.py``, also after a ``cd``; the module of
+``python -m tools.genkey``; the makefile ``make`` reads; and, one step on, a file
+a makefile or shell script it runs names, as ``make keys`` running
+``tools/genkey.py`` or ``bash setup.sh`` running ``gen_key.py``; a Python file's
+own words and imports are not followed) or another
 file the same command created or changed (a script writing an image under a generated name
 and the manifest naming it; UTF-8 text files up to 1 MB, at most 50, never a
 database, log or other file the output leaves out by name, so the app's database

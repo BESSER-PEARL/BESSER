@@ -732,3 +732,52 @@ def test_a_script_that_only_drives_the_app_does_not_keep_the_key_it_made_the_app
 
     assert list(runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), "python check_login.py",
                                             str(tmp_path))) == [TOKEN_SECRET]
+
+
+_GENKEY = "import secrets\nopen('.secret_key', 'w').write(secrets.token_hex(32))\n"
+
+
+@pytest.mark.parametrize("scripts, command", [
+    ({"backend/Makefile": "keys:\n\tpython tools/genkey.py\n", "backend/tools/genkey.py": _GENKEY},
+     "cd backend && make keys"),
+    ({"backend/Makefile": "keys:\n\t$(PYTHON) tools/genkey.py\n", "backend/tools/genkey.py": _GENKEY},
+     "make -C backend keys"),
+    ({"backend/setup.sh": "#!/bin/sh\ncd \"$(dirname \"$0\")\"\npython gen_key.py\n", "backend/gen_key.py": _GENKEY},
+     "bash backend/setup.sh"),
+    ({"backend/tools/genkey.py": _GENKEY}, "cd backend && python -m tools.genkey"),
+    ({"backend/tools/genkey/__main__.py": _GENKEY}, "cd backend && python3 -m tools.genkey"),
+])
+def test_a_key_a_script_makes_through_make_a_shell_script_or_python_m_is_kept(tmp_path, scripts, command):
+    """Review of 2026-12-10, S2: the key a script made for an app that only reads it was removed at delivery,
+    and the download would not boot, when the script ran through `make`, a shell script or `python -m`."""
+    _backend(tmp_path)
+    _write(tmp_path, "backend/main_api.py", "SECRET = open('.secret_key').read()\n")
+    for rel, text in scripts.items():
+        _write(tmp_path, rel, text)
+    before = runbook.backend_files(str(tmp_path))
+    _write(tmp_path, "backend/.secret_key", KEY_TEXTS["hex (secrets.token_hex)"])
+
+    assert runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), command, str(tmp_path)) == {}
+
+
+@pytest.mark.parametrize("scripts, command", [
+    ({"backend/Makefile": "test:\n\tpython -m pytest -q\nrun:\n\tuvicorn main_api:app\n"}, "cd backend && make test"),
+    ({"run_checks.sh": "python check_login.py\n",
+      "check_login.py": "import requests\nrequests.post('http://127.0.0.1:8000/user/login/')\n"},
+     "bash run_checks.sh"),
+    ({"check_login.py": "# the key is read in backend/auth_utils.py\nimport requests\n"
+                        "requests.post('http://127.0.0.1:8000/user/login/')\n"}, "python check_login.py"),
+    ({}, "cd backend && python -m pytest -q"),
+    ({}, "cd backend && python -m uvicorn main_api:app --port 8000 & sleep 3; curl -s localhost:8000/user/login/"),
+])
+def test_a_script_that_only_drives_the_app_through_make_bash_or_python_m_does_not_keep_the_key(
+        tmp_path, scripts, command):
+    """m20's case one step further: what the script runs names no key, so the key is the running app's."""
+    _m20_backend(tmp_path)
+    for rel, text in scripts.items():
+        _write(tmp_path, rel, text)
+    before = runbook.backend_files(str(tmp_path))
+    _write(tmp_path, TOKEN_SECRET, KEY_TEXTS["hex (secrets.token_hex)"])
+
+    assert list(runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), command,
+                                            str(tmp_path))) == [TOKEN_SECRET]

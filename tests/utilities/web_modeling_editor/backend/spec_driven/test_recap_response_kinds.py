@@ -24,3 +24,12 @@ _B07 = {
 def test_the_recap_of_a_run_whose_screens_were_checked_is_a_valid_response():
     recap = RepoRecap.model_validate(build_recap(_B07))
     assert [item.kind for item in recap.open_items] == ["seen", "not_checked"]
+
+
+def test_the_recap_of_a_run_whose_frontend_did_not_build_is_a_valid_response():
+    """b15-n1: its tsc blocker is carried as a ``failing`` item."""
+    recipe = {"history": [{"instructions": "A quiz app", "mode": "create"}],
+              "validation_issues": [{"severity": "blocker", "message": (
+                  "tsc [web_app/frontend]: src/pages/DocumentUpload.tsx(117,259): error TS1382: Unexpected token.")}]}
+    recap = RepoRecap.model_validate(build_recap(recipe))
+    assert [item.kind for item in recap.open_items] == ["failing"]

@@ -1304,8 +1304,9 @@ class ToolExecutor:
         # read call answered with a stub. See _read_file_once; forget_shown_results.
         self._shown_reads: dict[tuple, tuple[str, str, int, int]] = {}
         self._last_stubbed_read: tuple | None = None
-        # The request the last read call answered with an outline (see _read_file).
-        self._last_outlined_read: tuple | None = None
+        # Requests answered with an outline (see _read_file): the same request again, even
+        # after other reads in between (a batch), gets the whole file.
+        self._outlined_reads: set[tuple] = set()
         # Characters of a read_file body the conversation has room for now, set
         # by the orchestrator per batch on a known served window (None: MAX_FILE_READ).
         self.result_chars_cap: int | None = None
@@ -1346,7 +1347,8 @@ class ToolExecutor:
         eviction, a fresh repair conversation, a resume): show them in full."""
         self._shown_reads.clear()
         self._last_stubbed_read = None
-        self._last_outlined_read = None
+        with self._bookkeeping_lock:
+            self._outlined_reads.clear()
         self._reported_findings.clear()
 
     def forget_full_views(self, paths) -> None:
@@ -2889,8 +2891,10 @@ class ToolExecutor:
         """
         key = (self._rel_key(args["path"]), args.get("offset") or 0, args.get("limit"))
         insisted, self._last_stubbed_read = key == self._last_stubbed_read, None
-        # The same request again right after an outline: the model wants the whole file.
-        whole, self._last_outlined_read = key == self._last_outlined_read, None
+        # The same request again after an outline: the model wants the whole file.
+        with self._bookkeeping_lock:
+            whole = key in self._outlined_reads
+            self._outlined_reads.discard(key)
         # A frozen path is not editable, so the stub's read_id would be no use.
         covering = None if insisted or self._frozen(key[0]) else self._covering_read(key)
         if covering:
@@ -2907,7 +2911,8 @@ class ToolExecutor:
             }
         result = self._read_file(args, whole=whole)
         if "outline" in result:
-            self._last_outlined_read = key
+            with self._bookkeeping_lock:
+                self._outlined_reads.add(key)
         view = self._read_views.get(result.get("read_id"))
         if view is not None:
             with self._bookkeeping_lock:

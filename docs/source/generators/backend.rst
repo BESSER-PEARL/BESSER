@@ -337,6 +337,11 @@ For many-to-many relationships, additional endpoints are generated:
      - ``/{entity}/{id}/{relationship}/{related_id}/``
      - Remove a relationship
 
+When an association class carries the association, the ``POST`` body holds the link's attributes
+(``{"savedAt": "2026-12-09T10:00:00"}``). Each is parsed as the same field of
+``<AssocClass>LinkCreate``, as the create and update routes parse links: a date or time arrives as ISO
+text, and a value that does not parse is refused with ``422`` naming the attribute.
+
 
 Model Rules Across Associations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

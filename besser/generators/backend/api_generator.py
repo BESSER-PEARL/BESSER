@@ -332,7 +332,7 @@ def generate_modular_api(
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    write("bal_stdlib.py", bal_stdlib_template.render())
+    write("bal_stdlib.py", bal_stdlib_template.render(link_routes=bool(assoc_classes)))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")

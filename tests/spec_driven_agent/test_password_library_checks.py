@@ -184,3 +184,27 @@ def test_a_reset_token_hashed_with_sha256_is_not_a_weak_password_hash(tmp_path):
         '''})
     [finding] = _weak_password_hashes(app)
     assert finding.startswith("weak password hash: backend/auth.py line 23 ")
+
+
+def test_a_peppered_password_or_one_in_a_function_not_ending_in_password_is_still_reported(tmp_path):
+    """A pepper key beside the password does not make the digest a token's, and `password_matches` still says
+    password; a token function hashing a one-letter name (the review's own example) is no password."""
+    app = _app(tmp_path, {"auth.py": '''
+        import hashlib
+
+        SECRET_KEY = "pepper"
+
+
+        def hash_password(plain):
+            return hashlib.sha256((plain + SECRET_KEY).encode()).hexdigest()
+
+
+        def password_matches(plain, stored):
+            return hashlib.sha256(plain.encode()).hexdigest() == stored
+
+
+        def hash_password_token(t):
+            return hashlib.sha256(t.encode()).hexdigest()
+        '''})
+    [finding] = _weak_password_hashes(app)
+    assert finding.startswith("weak password hash: backend/auth.py lines 8, 12 ")

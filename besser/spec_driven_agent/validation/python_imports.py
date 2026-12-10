@@ -24,7 +24,7 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from besser.generators.structural_utils import NAME_WORDS_PATTERN, is_password_name
+from besser.generators.structural_utils import NAME_WORDS_PATTERN, PASSWORD_WORD_PATTERN, is_password_name
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
@@ -546,9 +546,17 @@ _FAST_DIGESTS = frozenset({"md5", "sha1", "sha224", "sha256", "sha384", "sha512"
 # Calls that stretch what they are given: a fast digest fed into one is a pre-hash, not the stored hash.
 _SLOW_HASH_CALLS = frozenset({"hashpw", "checkpw", "pbkdf2_hmac", "scrypt", "hash", "verify"})
 _NAME_WORDS = _re.compile(NAME_WORDS_PATTERN)
-# The last word of a digest's input that makes it no password, even in a function named for one: hashing a
-# reset token (``reset_password(token, new_password)``) with sha256 is standard practice.
-_NOT_PASSWORD_INPUTS = frozenset({"token", "code", "key", "otp", "nonce", "seed"})
+_PASSWORD_WORD = _re.compile(PASSWORD_WORD_PATTERN)
+# A last word that names something other than a password, in a function's name or a digest's input: hashing a
+# reset token (``hash_password_token``, ``reset_password(token, new_password)``) with sha256 is standard practice.
+_NOT_PASSWORD_WORDS = frozenset({"token", "code", "key", "otp", "nonce", "seed", "reset"})
+
+
+def _says_password(name: str) -> bool:
+    """``hash_password``, ``password_matches``: a word of the name is a password word, and its last word
+    names nothing else (``hash_password_token``, ``create_password_reset``)."""
+    words = [word.lower() for word in _NAME_WORDS.findall(name)]
+    return any(_PASSWORD_WORD.fullmatch(word) for word in words) and words[-1] not in _NOT_PASSWORD_WORDS
 
 
 def _call_name(node: _ast.AST) -> str | None:
@@ -556,10 +564,26 @@ def _call_name(node: _ast.AST) -> str | None:
     return func.attr if isinstance(func, _ast.Attribute) else func.id if isinstance(func, _ast.Name) else None
 
 
-def _names_no_password(name: str) -> bool:
-    """``token``, ``reset_code``, ``api_key``: an input whose last word is in ``_NOT_PASSWORD_INPUTS``."""
-    words = _NAME_WORDS.findall(name)
-    return bool(words) and words[-1].lower() in _NOT_PASSWORD_INPUTS
+def _data_names(node: _ast.AST) -> list[str]:
+    """The values an expression reads, by name: ``user.reset_token`` for ``user.reset_token.encode()``,
+    ``plain`` and ``SECRET_KEY`` for ``(plain + SECRET_KEY).encode()``; a called method is no value."""
+    if isinstance(node, _ast.Name):
+        return [node.id]
+    if isinstance(node, _ast.Attribute):
+        return [node.attr]
+    if isinstance(node, _ast.Call):
+        receiver = [node.func.value] if isinstance(node.func, _ast.Attribute) else []
+        return [name for child in [*receiver, *node.args, *(k.value for k in node.keywords)]
+                for name in _data_names(child)]
+    return [name for child in _ast.iter_child_nodes(node) for name in _data_names(child)]
+
+
+def _only_no_password(call: _ast.Call) -> bool:
+    """Whether every value a digest reads ends in one of ``_NOT_PASSWORD_WORDS`` (``token``, ``reset_code``);
+    a password with a pepper key (``plain + SECRET_KEY``) does not."""
+    names = [name for argument in call.args for name in _data_names(argument)]
+    return bool(names) and all((words := _NAME_WORDS.findall(name)) and words[-1].lower() in _NOT_PASSWORD_WORDS
+                               for name in names)
 
 
 def _fast_digest_calls(tree: _ast.AST) -> list[_ast.Call]:
@@ -587,12 +611,12 @@ def _weak_password_hashes(output_dir: str) -> list[str]:
     """``weak password hash:`` per file that hashes a password with a fast digest.
 
     A digest counts when its input names a password (``user.password``, ``password_hash``), or it
-    sits in a function whose name says password (``hash_password(plain)``, ``verify_password``,
-    b16-a4's ``auth_utils.py``) and its input names no token, code or key. Not counted: a digest in
-    a function that only mentions a password (``hash_password_token``, ``create_password_reset``), of
-    a token in a password function (``reset_password(token, ...)``), as HMAC's ``digestmod`` (a
-    reference, not a call), and a pre-hash fed into bcrypt, ``pbkdf2_hmac``, ``scrypt`` or argon2,
-    directly or through a variable."""
+    sits in a function named for one (``hash_password(plain)``, b16-a4's ``auth_utils.py``;
+    ``_says_password``) and reads something besides a token, code or key (``plain + SECRET_KEY``
+    does). Not counted: a digest in a function named for a token or reset (``hash_password_token``,
+    ``create_password_reset``), of a token alone in a password function (``reset_password(token,
+    ...)``), as HMAC's ``digestmod`` (a reference, not a call), and a pre-hash fed into bcrypt,
+    ``pbkdf2_hmac``, ``scrypt`` or argon2, directly or through a variable."""
     problems: list[str] = []
     for path in _python_files(output_dir):
         try:
@@ -614,7 +638,7 @@ def _weak_password_hashes(output_dir: str) -> list[str]:
             names = [n.id if isinstance(n, _ast.Name) else n.attr for argument in call.args for n in _ast.walk(argument)
                      if isinstance(n, (_ast.Name, _ast.Attribute))]
             if not (any(is_password_name(name) for name in names)
-                    or (function and is_password_name(function.name) and not any(map(_names_no_password, names)))):
+                    or (function and _says_password(function.name) and not _only_no_password(call))):
                 continue
             # ``digest = sha256(password)...`` then ``bcrypt.hashpw(digest, ...)``: a pre-hash.
             assigned = parents.get(call)

@@ -401,7 +401,10 @@ last run has expired, the editor imports the branch head before the run
   (repairs rolled back, requirements missing from the code, what the screen and
   authorization checks saw when the app ran, checks not done, tasks left out),
   the commits made since, and the repository's ``AGENTS.md``. The same failure
-  on several screens is one item;
+  on several screens is one item, and so are the findings of one cause (the same
+  404 behind each screen, the records of each entity missing from the screens),
+  which says how many more it stands for, so one cause cannot fill the eight
+  items;
 - every push of a run with a recipe keeps a section in ``AGENTS.md``, for people
   and for other coding tools. It sits between ``<!-- besser:begin -->`` and ``<!-- besser:end -->``,
   and anything outside those markers stays as it is, also when the run never held

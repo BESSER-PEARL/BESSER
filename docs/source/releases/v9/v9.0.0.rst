@@ -210,6 +210,12 @@ More in this release
      Python or BAL body is no longer pasted into Java (the method throws
      ``UnsupportedOperationException`` with a TODO); a Java body is kept.
      What could not be translated is listed in ``GENERATION_WARNINGS.md``.
+   * **The FastAPI backend never returns a password.** No answer carries a
+     field named like a password or its hash (``passwordHash``,
+     ``hashed_password``), including the login answers a coding agent adds,
+     and ``PUT`` never replaces a stored password: it may be left out of the
+     body and is ignored. Change one through a route of your own. See
+     :doc:`../../generators/backend`.
 
 .. admonition:: Modeling assistant and agents
    :collapsible:

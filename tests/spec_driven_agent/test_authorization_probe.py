@@ -571,6 +571,8 @@ def _login_scaffold(tmp_path, *, member_accounts: bool = False, own_tasks: bool 
     BackendGenerator(model=DomainModel(name="Board", types=types, associations=associations),
                      output_dir=str(backend)).generate()
     _write_login(backend, len(types), _REGISTER_AS_MEMBER if member_accounts else _REGISTER_IN_MEMORY)
+    if member_accounts:
+        _as_generated_before_passwords_were_kept(backend)
 
     if own_tasks:
         router = backend / "routers" / "task.py"
@@ -586,6 +588,22 @@ def _login_scaffold(tmp_path, *, member_accounts: bool = False, own_tasks: bool 
         assert (heads, checks, records) == (4, 2, 1) and ("for task_id in ids" in text) is own_bulk_delete
         router.write_text("from auth import OWNERS, get_current_user, require_owner\n" + text, encoding="utf-8")
     return str(tmp_path)
+
+
+def _as_generated_before_passwords_were_kept(backend) -> None:
+    """Undo the generator's password protection (2026-12-10), so these probes still meet the open
+    account they must catch: every app built before then (campaign b06-a4 .. m27-a4) answers with
+    the stored password and lets PUT /member/{id}/ replace it."""
+    main = backend / "main_api.py"
+    text = main.read_text(encoding="utf-8")
+    assert "    default_response_class=PasswordFreeJSONResponse,\n" in text
+    main.write_text(text.replace("    default_response_class=PasswordFreeJSONResponse,\n", ""), encoding="utf-8")
+    router = backend / "routers" / "member.py"
+    text = router.read_text(encoding="utf-8")
+    old_put = ("member_data: MemberUpdate", "    setattr(db_member, 'phone', member_data.phone)\n")
+    assert all(part in text for part in old_put)
+    router.write_text(text.replace(old_put[0], "member_data: MemberCreate").replace(
+        old_put[1], "    setattr(db_member, 'password', member_data.password)\n" + old_put[1]), encoding="utf-8")
 
 
 def _guard_members(backend) -> None:
@@ -907,6 +925,9 @@ def test_a_password_shown_beside_a_username_account_is_named(tmp_path):
     backend = tmp_path / "web_app" / "backend"
     BackendGenerator(model=DomainModel(name="Board", types={member}), output_dir=str(backend)).generate()
     _write_login(backend, 1, _USERNAME_LOGIN)
+    main = backend / "main_api.py"
+    main.write_text(main.read_text(encoding="utf-8").replace(  # an app built before the response class
+        "    default_response_class=PasswordFreeJSONResponse,\n", ""), encoding="utf-8")
     _edit(str(tmp_path), "auth.py", lambda text: text.replace(
         "    email: str\n    password: str\n    phone: str\n", "    username: str\n    password: str\n"))
     _guard_members(backend)

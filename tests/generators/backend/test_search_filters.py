@@ -85,11 +85,14 @@ SECRET_SCRIPT = """
     one = client.get(f"/account/{account}/").json()
     listed = client.get("/account/").json()
     detailed = client.get("/session/", params={"detailed": True}).json()
+    from database import get_db
+    from sql_alchemy import Account
+    stored_hash = next(get_db()).query(Account).first().passwordHash
     parameters = client.get("/openapi.json").json()["paths"]["/account/search/"]["get"]["parameters"]
     print(json.dumps({
         "statuses": [created.status_code, session.status_code, updated.status_code],
         "created": keys(created.json()), "updated": keys(updated.json()), "one": keys(one),
-        "listed": sorted(listed[0]), "stored": [listed[0]["passwordHash"], listed[0]["apiToken"]],
+        "listed": sorted(listed[0]), "stored": [stored_hash, listed[0]["apiToken"]],
         "related": sorted(detailed[0]["account"]),
         "filters": sorted(parameter["name"] for parameter in parameters),
         # An unknown query parameter is ignored, so it narrows nothing.
@@ -115,18 +118,21 @@ def _account_model() -> DomainModel:
 
 
 def test_a_stored_secret_is_not_a_search_filter_and_is_otherwise_unchanged(run_generated_backend):
-    """A partial match on a password hash would reveal it one character at a time; nothing else changes."""
+    """A partial match on a password hash would reveal it one character at a time.
+
+    The hash is never returned and the update keeps it (test_password_fields.py); the token is
+    returned and updated like any other field."""
     result = run_generated_backend(_account_model(), SECRET_SCRIPT)
 
     assert result["filters"] == ["email", "tokensUsed"]
     assert result["by_hash"] == result["by_email"] == 1
 
-    columns = ["apiToken", "email", "id", "passwordHash", "tokensUsed"]
+    columns = ["apiToken", "email", "id", "tokensUsed"]
     assert result["statuses"] == [200, 200, 200]
     assert result["created"] == {"account": columns, "sessions_ids": []}
     assert result["updated"] == {"account": columns, "sessions_ids": [1]}
     assert result["one"] == {"account": columns, "sessions_ids": [1]}
     assert result["listed"] == columns
     assert result["related"] == columns
-    # The update stores what it is sent, including clearing an optional value.
-    assert result["stored"] == ["digest-2", None]
+    # The update clears an optional value it is sent, and keeps the stored password.
+    assert result["stored"] == ["digest-1", None]

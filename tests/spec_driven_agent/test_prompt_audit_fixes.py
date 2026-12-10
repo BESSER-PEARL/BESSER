@@ -109,3 +109,13 @@ def test_a_repeated_error_sends_the_model_to_the_line_before_blaming_the_environ
     assert "previous fix" not in first
     assert "Leave the code as is" not in retry
     assert "Read the file and line the error names" in retry and "Otherwise fix the code there" in retry
+
+
+def test_rule_8_matches_what_a_read_without_a_range_returns():
+    """read_file now returns an outline and the first lines of a large source file read
+    without offset and limit; rule 8 said such a read "comes back whole"."""
+    from besser.spec_driven_agent.agent.tool_executor import WHOLE_READ_MAX_CHARS
+
+    rule = " ".join(_prompt(_model()).split("8. **Read before modify**", 1)[1].split("9.", 1)[0].split())
+    assert WHOLE_READ_MAX_CHARS < 60_000
+    assert "except a large source file: an outline with line spans" in rule

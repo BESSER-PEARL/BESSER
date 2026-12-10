@@ -1910,7 +1910,8 @@ class Phase3RepairMixin:
             # As read_file numbers it.
             if sum(len(gutter_line(n, line)) + 1 for n, line in enumerate(lines, 1)) - 1 > budget:
                 continue
-            result = self.executor.execute_typed("read_file", {"path": rel})
+            # A limit: read_file outlines a large file read without a range.
+            result = self.executor.execute_typed("read_file", {"path": rel, "limit": len(lines)})
             payload = result.payload if result.succeeded else {}
             content = payload.get("content")
             if not content:

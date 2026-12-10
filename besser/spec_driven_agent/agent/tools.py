@@ -84,7 +84,9 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "read_file",
         "description": (
-            "Read a workspace file; without offset and limit, the whole file. Every line "
+            "Read a workspace file; without offset and limit, the whole file (a Python or "
+            "TS/JS file over 16,000 chars: an outline of its declarations with line spans, and "
+            "its first 60 lines). Every line "
             "comes back as 'N| code' with N its 1-based line number (quote the code without "
             "the prefix). offset is a 0-based skip: offset=50, limit=30 shows lines 51-80. "
             "The first line names the lines shown and their read_id for replace_file_lines, "
@@ -100,8 +102,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max lines to read. Default: all remaining lines, which is "
-                                   "usually what you want",
+                    "description": "Max lines to read. Default: all remaining lines",
                 },
             },
             "required": ["path"],
@@ -527,8 +528,10 @@ def dumps_for_model(value: Any) -> str:
 # A read_file result as the model reads it: a header line, the numbered lines, then a
 # ``[name: text]`` line per note. Plain text: inside a JSON string every quote,
 # backslash and line break of the file is escaped (about 12% more tokens on generated code).
-_READ_FIELDS = ("content", "read_id", "start_line", "end_line", "total_lines", "truncated", "lines_read")
+_READ_FIELDS = ("content", "read_id", "start_line", "end_line", "total_lines", "truncated", "lines_read", "outline")
 _READ_NOTES = ("hint", "ignored_arguments")
+# A large file's outline (read_file without a range) follows the lines, under this line.
+_READ_OUTLINE_HEAD = re.compile(r"\[outline of all \d+ lines\]")
 _READ_HEADER = re.compile(
     r"\[(?P<path>.*) lines (?P<start_line>\d+)-(?P<end_line>\d+)(?: of (?P<total_lines>\d+))?"
     r"(?P<truncated>, truncated)?(?:, read_id (?P<read_id>[^\s\]]+))?\]")
@@ -540,7 +543,8 @@ def tool_result_text(tool_name: str, path: str, payload: dict[str, Any]) -> str:
     text (see ``parse_tool_result``), anything else as JSON."""
     if (tool_name != "read_file" or not isinstance(payload.get("content"), str)
             or not set(payload) <= {*_READ_FIELDS, *_READ_NOTES}
-            or not all(isinstance(payload.get(note, ""), str) for note in _READ_NOTES)):
+            or not all(isinstance(payload.get(note, ""), str) for note in (*_READ_NOTES, "outline"))
+            or (payload.get("outline") and not isinstance(payload.get("total_lines"), int))):
         return dumps_for_model(payload)
     header = f"[{path.replace(chr(10), ' ')} lines {payload.get('start_line')}-{payload.get('end_line')}"
     if "total_lines" in payload:
@@ -550,7 +554,8 @@ def tool_result_text(tool_name: str, path: str, payload: dict[str, Any]) -> str:
     if payload.get("read_id"):
         header += f", read_id {payload['read_id']}"
     notes = [f"[{note}: {payload[note].replace(chr(10), ' ')}]" for note in _READ_NOTES if payload.get(note)]
-    return "\n".join([header + "]", payload["content"], *notes])
+    outline = [f"[outline of all {payload['total_lines']} lines]", payload["outline"]] if payload.get("outline") else []
+    return "\n".join([header + "]", payload["content"], *outline, *notes])
 
 
 def parse_tool_result(text: Any) -> dict[str, Any] | None:
@@ -574,6 +579,10 @@ def parse_tool_result(text: Any) -> dict[str, Any] | None:
     while lines and (note := _READ_NOTE.fullmatch(lines[-1])) and note["name"] not in notes:
         notes[note["name"]] = note["text"]
         lines.pop()
+    outline = next((index for index in range(len(lines) - 1, -1, -1) if _READ_OUTLINE_HEAD.fullmatch(lines[index])), None)
+    if outline is not None:
+        notes["outline"] = "\n".join(lines[outline + 1:])
+        del lines[outline:]
     result: dict[str, Any] = {"path": header["path"], "content": "\n".join(lines),
                               "start_line": int(header["start_line"]), "end_line": int(header["end_line"])}
     if header["total_lines"]:

@@ -480,6 +480,14 @@ _LIST_FILES_MAX_DIRS = 20
 # generated file with headroom and costs ~15k tokens against an 80k
 # compaction threshold.
 MAX_FILE_READ = 60_000
+# A read_file without offset and limit of a Python or TS/JS file over this many
+# characters returns an outline of its declarations with their line spans and
+# its first READ_WINDOW_LINES lines instead of the whole file (SWE-agent's filemap
+# view starts at 16,000; Claude Code's Read stops at 2,000 lines). Whole-file reads
+# were 46% of all tool-result characters in the 2026-12-09 campaign. The same for
+# every model; on a known served window ``result_chars_cap`` still shrinks a read.
+WHOLE_READ_MAX_CHARS = 16_000
+READ_WINDOW_LINES = 60
 
 
 # Run records live at the workspace root: every ``.besser_*`` file or
@@ -765,6 +773,94 @@ def _outline(rel_path: str, code: str) -> _Outline | None:
             "<Route> elements": len(_ROUTE_ELEMENT_RE.findall(code)),
             "re-exports": len(_REEXPORT_RE.findall(code))})
     return None
+
+
+# An indented TS/JS function: `function name(` or `const name = (...) =>` / `= function`.
+_NESTED_FUNCTION_RE = re.compile(
+    r"^[ \t]+(?:export\s+)?(?:async\s+)?(?:function\*?\s+[A-Za-z_$][\w$]*\s*\("
+    r"|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=\n]+)?=\s*(?:async\s+)?"
+    r"(?:function\b|(?:\([^()\n]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=>))",
+    re.MULTILINE,
+)
+_IMPORT_LINE_RE = re.compile(r"^import\b", re.MULTILINE)
+# A read outline with fewer declarations than this, or longer than this share of the
+# file, saves nothing over the whole file: read_file returns the file instead.
+_READ_OUTLINE_MIN_ENTRIES = 3
+_READ_OUTLINE_MAX_SHARE = 0.4
+_READ_OUTLINE_LINE_CHARS = 160
+
+
+def _read_outline(rel_path: str, code: str) -> str | None:
+    """Python or TS/JS source as ``start-end | first line`` per declaration, for read_file's
+    view of a large file; None for other files, unparsable Python, or an outline that
+    would not save much. Parsed as ``_outline`` parses (``ast``, ``_TOP_LEVEL_DECL_RE``)."""
+    # (first line, last line or None, header lines to show), in source order
+    entries: list[tuple[int, int | None, list[int]]] = []
+    if rel_path.lower().endswith(".py"):
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError):
+            return None
+
+        def declaration(node) -> tuple[int, int | None, list[int]]:
+            heads = [decorator.lineno for decorator in node.decorator_list] + [node.lineno]
+            return heads[0], node.end_lineno, heads
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                entries.append(declaration(node))
+                for member in node.body if isinstance(node, ast.ClassDef) else ():
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        entries.append(declaration(member))
+                    elif isinstance(member, (ast.Assign, ast.AnnAssign)):
+                        entries.append((member.lineno, member.end_lineno, [member.lineno]))
+            elif (isinstance(node, (ast.Import, ast.ImportFrom)) and entries
+                    and entries[-1][2] == [-1]):
+                entries[-1] = (entries[-1][0], node.end_lineno, [-1])  # one entry per import block
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                entries.append((node.lineno, node.end_lineno, [-1]))
+            else:
+                entries.append((node.lineno, node.end_lineno, [node.lineno]))
+    elif frontend_source.supports(rel_path):
+        stripped = _strip_comments(code, rel_path)
+        last_line = stripped.count("\n") + 1
+
+        def line_of(match) -> int:
+            return stripped.count("\n", 0, match.start()) + 1
+
+        imports = {line_of(m) for m in _IMPORT_LINE_RE.finditer(stripped)}
+        tops = sorted(imports | {line_of(m) for regex in (_TOP_LEVEL_DECL_RE, _EXPORT_DEFAULT_RE, _REEXPORT_RE)
+                                 for m in regex.finditer(stripped)})
+        nested = {line_of(m) for m in _NESTED_FUNCTION_RE.finditer(stripped)}
+        source_lines = code.split("\n")
+        for index, first in enumerate(tops):
+            if first in imports and entries and entries[-1][2] == [-1]:
+                continue  # one entry per import block; its span runs to the next declaration
+            last = (tops[index + 1] - 1 if index + 1 < len(tops) else last_line)
+            while last > first and not source_lines[last - 1].strip():
+                last -= 1
+            entries.append((first, last, [-1] if first in imports else [first]))
+            entries.extend((line, None, [line]) for line in sorted(nested) if first < line <= last)
+        for position, (first, last, heads) in enumerate(entries):
+            if heads == [-1]:  # an import block runs to the next entry
+                following = entries[position + 1][0] - 1 if position + 1 < len(entries) else last
+                while following > first and not source_lines[following - 1].strip():
+                    following -= 1
+                entries[position] = (first, following, heads)
+    else:
+        return None
+    if sum(heads != [-1] for _, _, heads in entries) < _READ_OUTLINE_MIN_ENTRIES:
+        return None
+    source = code.split("\n")
+    rows = []
+    for first, last, heads in entries:
+        for number in heads:
+            shown = first if number == -1 else number
+            label = (f"{first}-{last}" if last and last > first else str(first)) if number == heads[0] else str(number)
+            rows.append((label, source[shown - 1].rstrip()[:_READ_OUTLINE_LINE_CHARS]))
+    width = max(len(label) for label, _ in rows)
+    outline = "\n".join(f"{label:>{width}} | {text}" for label, text in rows)
+    return outline if len(outline) <= _READ_OUTLINE_MAX_SHARE * len(code) else None
 
 
 def _non_blank_lines(text: str) -> int:
@@ -1186,6 +1282,8 @@ class ToolExecutor:
         # read call answered with a stub. See _read_file_once; forget_shown_results.
         self._shown_reads: dict[tuple, tuple[str, str, int, int]] = {}
         self._last_stubbed_read: tuple | None = None
+        # The request the last read call answered with an outline (see _read_file).
+        self._last_outlined_read: tuple | None = None
         # Characters of a read_file body the conversation has room for now, set
         # by the orchestrator per batch on a known served window (None: MAX_FILE_READ).
         self.result_chars_cap: int | None = None
@@ -1226,6 +1324,7 @@ class ToolExecutor:
         eviction, a fresh repair conversation, a resume): show them in full."""
         self._shown_reads.clear()
         self._last_stubbed_read = None
+        self._last_outlined_read = None
         self._reported_findings.clear()
 
     def forget_full_views(self, paths) -> None:
@@ -2768,6 +2867,8 @@ class ToolExecutor:
         """
         key = (self._rel_key(args["path"]), args.get("offset") or 0, args.get("limit"))
         insisted, self._last_stubbed_read = key == self._last_stubbed_read, None
+        # The same request again right after an outline: the model wants the whole file.
+        whole, self._last_outlined_read = key == self._last_outlined_read, None
         # A frozen path is not editable, so the stub's read_id would be no use.
         covering = None if insisted or self._frozen(key[0]) else self._covering_read(key)
         if covering:
@@ -2782,7 +2883,9 @@ class ToolExecutor:
                     "again anyway, repeat this exact call next."
                 ),
             }
-        result = self._read_file(args)
+        result = self._read_file(args, whole=whole)
+        if "outline" in result:
+            self._last_outlined_read = key
         view = self._read_views.get(result.get("read_id"))
         if view is not None:
             with self._bookkeeping_lock:
@@ -2817,13 +2920,15 @@ class ToolExecutor:
         return next(((read_id, first, last, (start, end)) for seen, read_id, first, last in reversed(shown)
                      if seen == digest and read_id in live and first <= start and end <= last), None)
 
-    def _read_file(self, args: dict) -> dict:
+    def _read_file(self, args: dict, whole: bool = False) -> dict:
         """
         Read a file with optional line-based pagination, numbered ``7| code``.
 
         Supports offset (start line, 0-indexed) and limit (number of lines)
         for reading specific sections of large files without dumping
-        everything into context.
+        everything into context. Without either, a Python or TS/JS file over
+        ``WHOLE_READ_MAX_CHARS`` comes back as an outline and its first lines,
+        unless ``whole`` or the edit-recovery ladder asks for the whole file.
         """
         path = self._safe_path(args["path"])
         if not os.path.isfile(path):
@@ -2843,6 +2948,20 @@ class ToolExecutor:
                 or (limit is not None and (type(limit) is not int or limit < 1))):
             return {"error": "offset must be a non-negative integer and limit a positive integer."}
 
+        cap = MAX_FILE_READ if self.result_chars_cap is None else min(MAX_FILE_READ, self.result_chars_cap)
+        # A large file read without a range: its declarations with their line spans and
+        # its first lines, no read_id for the rest. A rewrite needs the whole file, so the
+        # ladder's own step ("read the WHOLE file, then write_file") still gets it.
+        outline = None
+        if (not offset and limit is None and not whole and len(content) > WHOLE_READ_MAX_CHARS
+                and self.rewrite_step(args["path"]) is None):
+            outline = _read_outline(args["path"], content)
+            if outline is not None and len(outline) > cap // 2:
+                outline = None  # leave room for the first lines; the read is clipped as before
+            if outline is not None:
+                limit = READ_WINDOW_LINES
+                cap -= len(outline)
+
         # Apply line-based slicing if offset or limit specified
         start = min(offset, total_lines)
         end = total_lines
@@ -2860,7 +2979,6 @@ class ToolExecutor:
         # Only complete, actually displayed lines are eligible for a range
         # edit. Never authorize the unseen tail of a truncated read. On a known
         # served window the cap is also what the conversation has room for.
-        cap = MAX_FILE_READ if self.result_chars_cap is None else min(MAX_FILE_READ, self.result_chars_cap)
         requested_chars = len(selected)
         truncated = requested_chars > cap
         clipped = False
@@ -2896,6 +3014,14 @@ class ToolExecutor:
                 + (" (what the model's context window has room for now)" if cap < MAX_FILE_READ else "")
                 + f"; read_file with offset={end} continues]")
             result["hint"] = f"Read continues at offset={end}; unseen lines cannot be edited with this read_id."
+        if outline is not None:
+            result["outline"] = outline
+            result["truncated"] = True
+            result["hint"] = (
+                f"This file has {total_lines:,} lines ({len(content):,} characters), too many to show "
+                f"whole: lines {start + 1}-{end} and the outline of its declarations, as 'start-end | "
+                "first line'. Read the lines you need with offset = start - 1 and limit (offset=62, "
+                "limit=27 shows lines 63-89); repeat this call, or set limit, to read all of it.")
         known = args["path"].replace("\\", "/").strip()
         self._known_paths.add(known)
         digest = self._content_digest(content)
@@ -2931,7 +3057,7 @@ class ToolExecutor:
         # Paging without a limit through a file larger than one read is not a crawl.
         continues = (args.get("limit") is not None and last is not None
                      and last[0] < start <= last[1] < end)
-        if (self._read_counts[rel] >= 3 and not truncated
+        if (self._read_counts[rel] >= 3 and not truncated and outline is None
                 and 0 < window and (window < 40 or continues) and total_lines > 2 * window):
             result["hint"] = (
                 f"This is read {self._read_counts[rel]} of {rel}, covering {window} "

@@ -149,3 +149,39 @@ def test_an_app_without_passwords_only_gains_the_response_class(tmp_path, librar
         assert "Update(" not in source and "from typing import Any" not in source, name
     with open(os.path.join(str(tmp_path), "API.md"), encoding="utf-8") as handle:
         assert "PUT replaces every field):" in handle.read()
+
+
+_LINK_PUT = """
+from database import get_db
+from sql_alchemy import Enrollment
+
+student = client.post("/student/", json={"name": "s"}).json()
+student = student.get("student", student)["id"]
+course = client.post("/course/", json={"title": "c"}).json()
+course = course.get("course", course)["id"]
+created = client.post("/enrollment/", json={"students": student, "courses": course, "grade": 1, "passcode": "kept"})
+response = client.put(f"/enrollment/{student}/{course}/", json={"students": student, "courses": course, "grade": 2,
+                                                              "passcode": "replaced"})
+database = next(get_db())
+print(json.dumps({"statuses": [created.status_code, response.status_code], "answer": response.json(),
+                  "stored": [database.query(Enrollment).first().passcode, database.query(Enrollment).first().grade]}))
+"""
+
+
+def test_an_association_class_put_keeps_its_password(run_generated_backend):
+    from besser.BUML.metamodel.structural import (
+        AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    )
+
+    student = Class(name="Student", attributes={Property(name="name", type=StringType)})
+    course = Class(name="Course", attributes={Property(name="title", type=StringType)})
+    takes = BinaryAssociation(name="takes", ends={
+        Property(name="students", type=student, multiplicity=Multiplicity(0, "*")),
+        Property(name="courses", type=course, multiplicity=Multiplicity(0, "*"))})
+    enrollment = AssociationClass(name="Enrollment", association=takes, attributes={
+        Property(name="grade", type=IntegerType), Property(name="passcode", type=StringType)})
+    result = run_generated_backend(DomainModel(name="School", types={student, course, enrollment},
+                                               associations={takes}), _LINK_PUT)
+
+    assert result["statuses"] == [200, 200], result
+    assert "passcode" not in str(result["answer"]) and result["stored"] == ["kept", 2]

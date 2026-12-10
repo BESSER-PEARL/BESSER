@@ -107,8 +107,9 @@ _HANDLER_CALLS = {
         "besser.generators.json:JSONSchemaGenerator", model=m["domain_model"], output_dir=out,
         mode=a.get("mode", "regular"))),
     "generate_rest_api": ("rest_api", lambda m, a, out: _run(
+        # Without the option the generator's own default applies (every method): the tool passes none.
         "besser.generators.rest_api:RESTAPIGenerator", model=m["domain_model"], output_dir=out,
-        http_methods=a.get("http_methods", _DEFAULT_METHODS))),
+        **({"http_methods": a["http_methods"]} if "http_methods" in a else {}))),
     "generate_react": ("react", lambda m, a, out: _run(
         "besser.generators.react:ReactGenerator", model=m["domain_model"], gui_model=m["gui_model"],
         output_dir=out, app_name=m["app_name"])),

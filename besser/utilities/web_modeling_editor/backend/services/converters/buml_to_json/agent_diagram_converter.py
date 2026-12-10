@@ -12,9 +12,9 @@ concern handled by the agent processor's ``_normalise_agent_transitions``.
 import ast
 import logging
 import textwrap
-import uuid
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.buml_code_builder.agent_model_builder import GUI_BUILDER_FUNCTION_PREFIX
 from ..json_to_buml.a2a_tags import format_a2a_line
 from .gui_diagram_converter import gui_buml_to_json
@@ -195,7 +195,7 @@ def _row(reply_type: str, name: str, **fields: Any) -> Dict[str, Any]:
 
     A code row also carries its source on ``code`` (``name`` doubles as label).
     """
-    row = {"id": str(uuid.uuid4()), "name": name, "actionType": REPLY_TYPE_TO_ACTION_TYPE[reply_type], **fields,
+    row = {"id": new_id(), "name": name, "actionType": REPLY_TYPE_TO_ACTION_TYPE[reply_type], **fields,
            "replyType": reply_type}
     if reply_type == "code":
         row["code"] = name
@@ -478,7 +478,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                         isinstance(node.value.func, ast.Attribute)
                         and node.value.func.attr == "new_intent"
                     ):
-                        intent_id = str(uuid.uuid4())
+                        intent_id = new_id()
                         intent_name = None
                         sentences = []
                         intent_description = ""
@@ -495,7 +495,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                 if isinstance(elt, ast.Constant) and isinstance(
                                     elt.value, str
                                 ):
-                                    sentence_id = str(uuid.uuid4())
+                                    sentence_id = new_id()
                                     components[sentence_id] = {
                                         "id": sentence_id,
                                         "name": elt.value,
@@ -585,7 +585,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                         rag_embedding_model = rag_embedding_params.get("model", "")
 
                         if isinstance(rag_name, str) and rag_name.strip():
-                            rag_id = str(uuid.uuid4())
+                            rag_id = new_id()
                             components[rag_id] = {
                                 "id": rag_id,
                                 "name": rag_name,
@@ -638,7 +638,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
             if not isinstance(primitive_name, str) or not primitive_name.strip():
                 continue
 
-            primitive_id = str(uuid.uuid4())
+            primitive_id = new_id()
             if builder_attr == "new_tool":
                 primitive = {
                     "id": primitive_id,
@@ -1142,7 +1142,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
         # Emit AgentLLM components (one per registered LLM) so the WME
         # round-trips the LLM list defined in the agent customization tab.
         for llm_name, llm_def in llm_definitions.items():
-            llm_id = str(uuid.uuid4())
+            llm_id = new_id()
             components[llm_id] = {
                 "id": llm_id,
                 "name": llm_name,
@@ -1164,7 +1164,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     and isinstance(node.value.func, ast.Attribute)
                     and node.value.func.attr == "new_reasoning_state"
                 ):
-                    state_id = str(uuid.uuid4())
+                    state_id = new_id()
                     state_name = var_name
                     is_initial = False
                     rs_kwargs: Dict[str, Any] = {}
@@ -1238,7 +1238,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     continue
 
                 if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "new_state":
-                    state_id = str(uuid.uuid4())
+                    state_id = new_id()
                     state_name = var_name  # Default to variable name
                     is_initial = False
 
@@ -1317,7 +1317,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                 ):
                     if node.value.func.attr == "go_to":
                         source_state = node.value.func.value.id if isinstance(node.value.func.value, ast.Name) else None
-                        rel_id = str(uuid.uuid4())
+                        rel_id = new_id()
                         condition_name = "auto"
                         transition_payload = ""
                         event_name = None
@@ -1508,7 +1508,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
         # 1. Agent comment (unlinked)
         if agent_comment:
             nodes.append(make_node(
-                node_id=str(uuid.uuid4()), type_="comment", data={"name": agent_comment},
+                node_id=new_id(), type_="comment", data={"name": agent_comment},
                 position={"x": comment_x, "y": comment_y}, width=200, height=100,
             ))
             comment_y += 130
@@ -1518,7 +1518,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
             if state_var in states:
                 state_id = states[state_var]["id"]
                 comment = make_node(
-                    node_id=str(uuid.uuid4()), type_="comment", data={"name": comment_text},
+                    node_id=new_id(), type_="comment", data={"name": comment_text},
                     position={"x": comment_x, "y": comment_y}, width=200, height=100,
                 )
                 nodes.append(comment)
@@ -1526,14 +1526,14 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     _bounds(comment), _bounds(state_nodes[state_id])
                 )
                 edges.append(make_edge(
-                    str(uuid.uuid4()), comment["id"], state_id, "CommentLink", {},
+                    new_id(), comment["id"], state_id, "CommentLink", {},
                     source_handle=source_dir, target_handle=target_dir,
                 ))
                 comment_y += 130
 
         # AgentGUI components: the GUI design plus the settings carried by its replies.
         for gui_id, gui_json in gui_jsons.items():
-            gui_element_id = str(uuid.uuid4())
+            gui_element_id = new_id()
             settings = gui_settings.get(gui_id, {"persist": True, "width": "", "is_form": False})
             components[gui_element_id] = {
                 "id": gui_element_id,

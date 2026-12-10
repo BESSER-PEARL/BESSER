@@ -10,8 +10,8 @@ Provides two entry points:
 Both emit the v4 wire shape directly (``{nodes, edges}``).
 """
 
-import uuid
 import ast
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.state_machine.state_machine import (
     StateMachine, CustomCodeAction,
 )
@@ -76,7 +76,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     code_blocks_x = -970
     code_blocks_y = 80
 
-    initial_node_id = str(uuid.uuid4())
+    initial_node_id = new_id()
     nodes.append(make_node(
         node_id=initial_node_id,
         type_="StateInitialNode",
@@ -107,7 +107,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
 
     def _emit_code_block(name: str, source: str, code_block_id: str = None) -> None:
         nonlocal code_blocks_x
-        code_block_id = code_block_id or str(uuid.uuid4())
+        code_block_id = code_block_id or new_id()
         cleaned = "\n".join(line.rstrip() for line in source.splitlines() if line.strip())
         nodes.append(make_node(
             node_id=code_block_id,
@@ -153,9 +153,9 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
         bodies_data: list = []
         fallbacks_data: list = []
         if state.body and state.body.name in created_code_blocks:
-            bodies_data.append({"id": str(uuid.uuid4()), "name": state.body.name})
+            bodies_data.append({"id": new_id(), "name": state.body.name})
         if state.fallback_body and state.fallback_body.name in created_code_blocks:
-            fallbacks_data.append({"id": str(uuid.uuid4()), "name": state.fallback_body.name})
+            fallbacks_data.append({"id": new_id(), "name": state.fallback_body.name})
 
         nodes.append(make_node(
             node_id=state_id,
@@ -180,7 +180,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     for state in sm.states:
         if state.initial:
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=new_id(),
                 source=initial_node_id,
                 target=state_id_map[state],
                 type_="StateTransition",
@@ -227,7 +227,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     comment_y = -300
     if sm.metadata and sm.metadata.description:
         nodes.append(make_node(
-            node_id=str(uuid.uuid4()),
+            node_id=new_id(),
             type_="comment",
             data={"name": sm.metadata.description},
             position={"x": comment_x, "y": comment_y},
@@ -238,7 +238,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
 
     for state in sm.states:
         if state.metadata and state.metadata.description:
-            comment_id = str(uuid.uuid4())
+            comment_id = new_id()
             nodes.append(make_node(
                 node_id=comment_id,
                 type_="comment",
@@ -248,7 +248,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
                 height=100,
             ))
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=new_id(),
                 source=comment_id,
                 target=state_id_map[state],
                 type_="CommentLink",
@@ -303,7 +303,7 @@ def state_machine_to_json(content: str):
                                     if meta_kw.arg == "description":
                                         sm_comment = ast.literal_eval(meta_kw.value)
 
-    initial_node_id = str(uuid.uuid4())
+    initial_node_id = new_id()
     nodes.append(make_node(
         node_id=initial_node_id,
         type_="StateInitialNode",
@@ -320,7 +320,7 @@ def state_machine_to_json(content: str):
                     isinstance(node.value.func, ast.Attribute)
                     and node.value.func.attr == "new_state"
                 ):
-                    state_id = str(uuid.uuid4())
+                    state_id = new_id()
                     state_name = None
                     is_initial = False
                     is_final = False
@@ -366,7 +366,7 @@ def state_machine_to_json(content: str):
     for state_info in states.values():
         if state_info["is_initial"]:
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=new_id(),
                 source=initial_node_id,
                 target=state_info["id"],
                 type_="StateTransition",
@@ -376,7 +376,7 @@ def state_machine_to_json(content: str):
 
     for state_info in states.values():
         if state_info["is_final"]:
-            final_node_id = str(uuid.uuid4())
+            final_node_id = new_id()
             state_id = state_info["id"]
             state_node = nodes_by_id.get(state_id)
             if not state_node:
@@ -394,7 +394,7 @@ def state_machine_to_json(content: str):
                 height=45,
             ))
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=new_id(),
                 source=state_id,
                 target=final_node_id,
                 type_="StateTransition",
@@ -407,7 +407,7 @@ def state_machine_to_json(content: str):
             function_name = node.name
             if function_name in created_code_blocks:
                 continue
-            code_block_id = str(uuid.uuid4())
+            code_block_id = new_id()
             function_source = ast.get_source_segment(content, node) or ""
             cleaned_source = "\n".join(
                 line.rstrip()
@@ -438,7 +438,7 @@ def state_machine_to_json(content: str):
                             state_node = nodes_by_id.get(state["id"])
                             if state_node:
                                 state_node["data"]["bodies"].append({
-                                    "id": str(uuid.uuid4()),
+                                    "id": new_id(),
                                     "name": body_func,
                                 })
 
@@ -452,7 +452,7 @@ def state_machine_to_json(content: str):
                                     # The editor keeps one guard per transition.
                                     data["guard"] = guards[0]
                                 edges.append(make_edge(
-                                    edge_id=str(uuid.uuid4()),
+                                    edge_id=new_id(),
                                     source=states[source_state]["id"],
                                     target=states[target_state]["id"],
                                     type_="StateTransition",
@@ -467,7 +467,7 @@ def state_machine_to_json(content: str):
                             state_node = nodes_by_id.get(state["id"])
                             if state_node:
                                 state_node["data"]["fallbackBodies"].append({
-                                    "id": str(uuid.uuid4()),
+                                    "id": new_id(),
                                     "name": fallback_func,
                                 })
 
@@ -486,7 +486,7 @@ def state_machine_to_json(content: str):
 
     if sm_comment:
         nodes.append(make_node(
-            node_id=str(uuid.uuid4()),
+            node_id=new_id(),
             type_="comment",
             data={"name": sm_comment},
             position={"x": comment_x, "y": comment_y},
@@ -497,7 +497,7 @@ def state_machine_to_json(content: str):
 
     for state_var, comment_text in state_comments.items():
         if state_var in states:
-            comment_id = str(uuid.uuid4())
+            comment_id = new_id()
             nodes.append(make_node(
                 node_id=comment_id,
                 type_="comment",
@@ -507,7 +507,7 @@ def state_machine_to_json(content: str):
                 height=100,
             ))
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=new_id(),
                 source=comment_id,
                 target=states[state_var]["id"],
                 type_="CommentLink",

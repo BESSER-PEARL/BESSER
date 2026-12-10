@@ -48,6 +48,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
     """
 
     regenerable = True
+    # The generated app loads what this file exports (src/extensions.runtime.tsx): hand-written pages, menu
+    # entries, table columns and links, sections of a page. It is the user's: not generated, kept by regenerate.
+    frontend_extension_file = "src/extensions.tsx"
 
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
                  built_with_besser: bool = True,

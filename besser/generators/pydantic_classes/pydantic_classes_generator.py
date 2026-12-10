@@ -15,7 +15,7 @@ from besser.generators.structural_utils import (
 )
 from besser.generators.pydantic_classes.ocl_utils import (
     ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
-    format_enforced_at_commit_comment,
+    format_enforced_at_commit_comment, skip_rules_on_server_owned_attributes,
 )
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
@@ -62,7 +62,7 @@ class PydanticGenerator(GeneratorInterface):
         for entries in constraints_map.values():
             for entry in entries:
                 name = entry.get("constraint_name")
-                if entry.get("skipped") and name in checked | unique:
+                if entry.get("skipped") and not entry.get("server_owned") and name in checked | unique:
                     entry["comment_lines"] = format_enforced_at_commit_comment(
                         name, " ".join(entry["constraint"].expression.split()),
                         ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE if name in unique else ENFORCED_AT_COMMIT_TEMPLATE)
@@ -119,6 +119,8 @@ class PydanticGenerator(GeneratorInterface):
         constraints_map = build_constraints_map(
             self.domain_model, include_model_level=True, include_skipped=True
         )
+        if self.backend:
+            skip_rules_on_server_owned_attributes(constraints_map, self.domain_model)
         if self.rules_checked_at_commit:
             self._note_rules_checked_at_commit(constraints_map)
 

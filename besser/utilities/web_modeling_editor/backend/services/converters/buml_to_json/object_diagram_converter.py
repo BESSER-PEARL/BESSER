@@ -4,9 +4,9 @@ Object converter module for BUML to v4 JSON.
 Emits the v4 wire shape (``{nodes, edges}``) directly.
 """
 
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 import ast
 import logging
-import uuid
 from typing import Dict, Any, List
 
 from besser.utilities.buml_code_builder.common import safe_class_name
@@ -248,7 +248,7 @@ def object_buml_to_json(
         object_var_to_node_id: dict = {}
         object_nodes: list = []
         for obj_name, obj_info in objects_by_name.items():
-            object_id = str(uuid.uuid4())
+            object_id = new_id()
             class_id = obj_info["class_id"]
             class_attributes = class_id_to_attributes.get(class_id, {})
             attribute_rows: list = []
@@ -266,7 +266,7 @@ def object_buml_to_json(
                 # frontend's v3 round-trip from re-parsing the row and
                 # dropping the type.
                 row: dict = {
-                    "id": str(uuid.uuid4()),
+                    "id": new_id(),
                     "name": attr_name,
                     "value": formatted_value,
                     "attributeType": attr_type,
@@ -348,7 +348,7 @@ def object_buml_to_json(
                     if not target_id:
                         continue
                     edges.append(make_edge(
-                        edge_id=str(uuid.uuid4()),
+                        edge_id=new_id(),
                         source=source_id,
                         target=target_id,
                         type_=link_edge_type,
@@ -367,7 +367,7 @@ def object_buml_to_json(
         comment_y = -300
         if om_comment:
             nodes.append(make_node(
-                node_id=str(uuid.uuid4()),
+                node_id=new_id(),
                 type_="comment",
                 data={"name": om_comment},
                 position={"x": comment_x, "y": comment_y},
@@ -378,7 +378,7 @@ def object_buml_to_json(
 
         for obj_var, comment_text in object_comments.items():
             if obj_var in object_var_to_node_id:
-                comment_id = str(uuid.uuid4())
+                comment_id = new_id()
                 nodes.append(make_node(
                     node_id=comment_id,
                     type_="comment",
@@ -388,7 +388,7 @@ def object_buml_to_json(
                     height=100,
                 ))
                 edges.append(make_edge(
-                    edge_id=str(uuid.uuid4()),
+                    edge_id=new_id(),
                     source=comment_id,
                     target=object_var_to_node_id[obj_var],
                     type_="CommentLink",

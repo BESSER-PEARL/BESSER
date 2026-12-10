@@ -25,6 +25,12 @@ longer read it. A timestamp, counter or derived value that moved on its own
 counts for nothing. A change is reported where the app refused B on that record
 elsewhere, and always on A's own account record.
 
+A password is stored hashed, so its read-back never matches what was sent. It
+is judged by its effect instead: a caller who is not logged in, then B, sends a
+new password for a third account through the account record's update routes,
+and that account logs in with it through the app's own login route (refused
+just before the request, accepted after it).
+
 Runs in two halves, like the constructibility probe: the parent
 (``authorization_issues``) is orchestrator code, the child is this file
 executed by path inside a scratch copy of the app, importing its sibling probes
@@ -242,6 +248,11 @@ def _findings(report: dict, rel: str, request: str = "", *, upstream=(), walled:
     if contact and not public:
         issues.append(f"{PREFIX} {rel}: a caller who is not logged in could read an account's "
                       f"{' and '.join(contact)} through {_listed([e['route'] for e in exposed if e['fields']])}")
+
+    for entry in report.get("password_reset") or []:
+        who = "a caller who is not logged in" if entry["actor"] == "anonymous" else "another account"
+        issues.append(f"{PREFIX} {rel}: {who} could set an account's password through {entry['route']}, "
+                      "and that account then logged in with the password sent")
 
     stale = report.get("stale_token") or []
     if stale:
@@ -515,7 +526,7 @@ class _Check:
         self.report: dict = {"boot": "ok", "account_entity": None,
                              "creates": {entity: path for entity, (path, _) in sorted(self.creates.items())},
                              "created": self.created, "uncovered": {}, "entities": {}, "effects": [],
-                             "anonymous": [], "exposed": [], "stale_token": []}
+                             "anonymous": [], "exposed": [], "stale_token": [], "password_reset": []}
 
     # ------------------------------------------------------------ requests
 
@@ -921,6 +932,57 @@ class _Check:
                 elif status in _REFUSED:
                     self.guarded.add(f"{method.upper()} {path}")
 
+    async def password_reset(self) -> None:
+        """A caller who is not logged in, then account B, sends a new password for a third account
+        through the account record's update routes, keeping that account's other values; the third
+        account then logs in with it. Counted only when that login was refused just before the request
+        and accepted after it, so a login route that accepts anything says nothing."""
+        entity, route = self.account_entity, (self.routes.get(self.account_entity) or {}).get("item")
+        if not route or "login" not in self.auth_routes:
+            return
+        updates = []
+        for method in self.update_methods(entity):
+            schema = self.schemas.get(self.body_schema(self.paths[route][method])[1]) or {}
+            field = next((name for name in sorted(schema.get("properties", {}))
+                          if set(_scenarios.name_words(name)) & _PASSWORD_WORDS), None)
+            if field:
+                updates.append((method, schema, field))
+        if not updates:
+            return
+        victim = await self.open_account("victim")
+        victim_id = None if "error" in victim else await self.account_id("victim", victim)
+        login_path, login_op = self.auth_routes["login"]
+        kind, login = self.credentials(login_op, "victim", victim.get("ordinal", 0))
+        secrets = [name for name in login or {} if set(_scenarios.name_words(name)) & _PASSWORD_WORDS]
+        if victim_id is None or kind is None or not secrets:
+            return
+        url = re.sub(r"\{[^/{}]+\}", str(victim_id), route, count=1)
+        status, answer = await self.api.call("victim", "GET", url)
+        record = (_record(answer) if status == 200 else None) or {}
+        kept = {key: value for key, value in record.items() if value is not None and not isinstance(value, (dict, list))}
+        tries = [(actor, method, schema, field) for actor in ("anonymous", "b") for method, schema, field in updates]
+        for number, (actor, method, schema, field) in enumerate(tries):
+            body = self.payload(entity, schema, self.as_b(), extra=field)
+            if body is None:
+                continue
+            new = f"Reset{number}-pw-{_ACCOUNT_ORDINAL}"
+            # The account's own values, so the request changes its password and nothing it logs in by.
+            fields = schema.get("properties", {})
+            body.update({key: kept[key] for key in fields if key in kept})
+            body.update({key: login[key] for key in fields if key in login and key not in secrets})
+            body[field] = new
+            attempt = {**login, **{name: new for name in secrets}}
+            before, _ = await self.api.call(f"login before {number}", "POST", login_path, **{kind: attempt})
+            if before not in _LOGIN_REFUSED:
+                return  # the login route does not answer whether this password is the account's
+            status, _ = await self.api.call(actor, method.upper(), url, json=body)
+            if not 200 <= status < 300:
+                continue
+            after, _ = await self.api.call(f"login after {number}", "POST", login_path, **{kind: attempt})
+            if 200 <= after < 300:
+                self.report["password_reset"].append({"route": f"{method.upper()} {route}", "actor": actor})
+                return
+
     async def stale_token(self) -> None:
         """An account deletes itself; its old token is then sent to routes that require login."""
         route = self.routes.get(self.account_entity) or {}
@@ -1000,6 +1062,7 @@ class _Check:
         if self.account_entity and a_id is not None and b_id is not None:
             self.subjects[self.account_entity] = a_id
             self.mine[self.account_entity] = b_id
+        await self.password_reset()
         await self.create_records()
         await self.exposures(a)
         for entity in self.order():

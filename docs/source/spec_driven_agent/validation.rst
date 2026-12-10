@@ -614,8 +614,13 @@ rule too. A reads its record back after each request, and that read-back is the
 result: a request counts only when a field now holds the value B sent under
 that name, a link now points at B's record, the record is gone, or A is refused
 its own record right after B's request was accepted. A timestamp, counter or
-derived value that moved on its own does not count. A's own account record is
-tested last. A caller who is not logged in sends every write route a valid
+derived value that moved on its own does not count. A password is stored
+hashed, so it never reads back as sent: it is judged by its effect. A caller who
+is not logged in, then B, sends a new password for a third account through the
+account record's update routes, keeping that account's other values, and the
+account then logs in with it through the app's own login route; it counts only
+when that login was refused just before the request and accepted after it. A's
+own account record is tested last. A caller who is not logged in sends every write route a valid
 request and reads every ``GET`` route, and an account that deleted itself sends
 its old token again.
 
@@ -639,6 +644,11 @@ its old token again.
        itself
    * - B changed or deleted a record on which the app refused B nowhere
      - nothing: shared data, or a record locked for everyone
+   * - A caller who is not logged in, or B, set another account's password
+       and that account then logged in with it
+     - ``a caller who is not logged in could set an account's password
+       through PUT /user/{user_id}/, and that account then logged in with the
+       password sent``
    * - A write route answers a caller who is not logged in with success
        (register, login, session routes and the account entity's own create
        are left out, and so are the account routes the probe already reports)

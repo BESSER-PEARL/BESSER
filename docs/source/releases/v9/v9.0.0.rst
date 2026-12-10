@@ -162,6 +162,10 @@ More in this release
      data request answered with the web page is reported, and is a blocker when
      no screen's request reaches the backend. A server configuration the check
      cannot fully read is reported as not checked, never as a blocker.
+   * **The authorization check finds a password reset by its effect.** A
+     password stored hashed never reads back as sent, so a route that let
+     anyone set another account's password went unreported: the check now
+     sends a new password and logs in with it.
    * **Finish now.** The running run card stops the run without a repair turn
      and keeps what it has; a stopped run that wrote files keeps its result as
      the base of the next edit.

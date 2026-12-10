@@ -140,6 +140,8 @@ def test_a_record_its_owner_cannot_read_is_not_tested():
 @pytest.mark.parametrize("field, value, leaked", [
     ("passwordHash", "pbkdf2_sha256$240000$c2FsdA==$ZGlnZXN0", True),
     ("password", "$2b$12$abcdefghijklmnopqrstuv", True),
+    # b16-a4's fallback when bcrypt is not installed (auth_utils.py): unsalted SHA-256.
+    ("passwordHash", "sha256$9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", True),
     ("password", "Probe-Passw0rd-2817", True),          # the password the account registered with
     ("apiKey", "sk4f9a0c2e7b1d4f6a8c0e2b4d", True),
     ("accessToken", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln", True),
@@ -859,6 +861,8 @@ def test_an_account_router_left_as_generated_is_reported(tmp_path):
         "a caller who is not logged in could read an account's email and phone through GET /member/, "
         "GET /member/paginated/, GET /member/search/, GET /member/{member_id}/",
         "another account could delete a Member account through DELETE /member/{member_id}/",
+        "another account could set an account's password through PUT /member/{member_id}/, and that account "
+        "then logged in with the password sent",
     ])
 
 
@@ -915,6 +919,45 @@ def test_a_login_kept_in_a_secure_cookie_is_followed(tmp_path):
 
     assert _said_of(authorization_issues(workspace, collect_constructibility_report(workspace)["backends"])) \
         == _SIDE_DOORS
+
+
+def _hashed_member_passwords(workspace: str, *, open_to_visitors: bool) -> None:
+    """Store members' passwords hashed, as the a4 marketplace builds do: an update that sends a new
+    password stores its hash, so the record never reads back what was sent. ``open_to_visitors``:
+    the member router takes writes without a token, as the delivered ``PUT /user/{user_id}/`` did."""
+    _edit(workspace, "auth.py", lambda text: text.replace(
+        "TOKENS: dict = {}", "import hashlib\n\n\ndef hash_password(value):\n"
+        "    return 'h$' + hashlib.sha256(value.encode()).hexdigest()\n\n\nTOKENS: dict = {}").replace(
+        "password=data.password)", "password=hash_password(data.password))").replace(
+        "Member.password == data.password", "Member.password == hash_password(data.password)"))
+    _edit(workspace, "routers/member.py", lambda text: "from auth import hash_password\n" + text.replace(
+        "setattr(db_member, 'password', member_data.password)",
+        "setattr(db_member, 'password', hash_password(member_data.password))"))
+    if open_to_visitors:
+        _edit(workspace, "main_api.py", lambda text: text.replace(
+            "app.include_router(member_router.router, dependencies=[Depends(get_current_user)])",
+            "app.include_router(member_router.router)"))
+
+
+@pytest.mark.parametrize("open_to_visitors, who", [
+    (True, "a caller who is not logged in"),
+    (False, "another account"),
+])
+def test_a_password_reset_is_found_by_logging_in_with_it(tmp_path, open_to_visitors, who):
+    """Campaign 2026-12-09, b06-a4 (worker run ad74edd8d1ca42e1bba6000ce4da3acb) and b16-a4
+    (aababdf8caad4ad98259ee2e59794bdb): an anonymous ``PUT /user/{id}/`` with a new ``passwordHash``
+    was accepted and the victim's login with it succeeded, yet the check reported no takeover: the app
+    stored a hash of the value, so the read-back never showed what was sent."""
+    workspace = _login_scaffold(tmp_path, member_accounts=True)
+    _hashed_member_passwords(workspace, open_to_visitors=open_to_visitors)
+    assert (f"{who} could set an account's password through PUT /member/{{member_id}}/, and that account then "
+            "logged in with the password sent") in _said_of(_check(workspace))
+
+
+def test_a_password_only_its_owner_can_change_is_no_finding(tmp_path):
+    workspace = _club_scaffold(tmp_path)
+    _hashed_member_passwords(workspace, open_to_visitors=False)
+    assert not [line for line in _said_of(_check(workspace)) if "set an account's password" in line]
 
 
 def test_a_team_built_from_other_members_is_named_whatever_the_request_says(tmp_path):
@@ -1041,8 +1084,10 @@ def test_a_sign_up_limit_reads_as_not_covered_and_changes_nothing_else(tmp_path)
 
 
 def test_the_sweep_reports_an_account_route_once(tmp_path):
-    """The probe's own account check and this one both see PUT /member/{member_id}/."""
+    """The probe's own account check and this one both see PUT /member/{member_id}/: the change of the
+    record is named once; that the account then logs in with the password sent is a fact of its own."""
     orchestrator = _orchestrator(_login_scaffold(tmp_path, member_accounts=True))
     found, _score, _verified = _sweep(orchestrator)
-    named = [issue.message for issue in found if "PUT /member/{member_id}/" in issue.message]
+    named = [issue.message for issue in found if "PUT /member/{member_id}/" in issue.message
+             and "logged in with the password sent" not in issue.message]
     assert len(named) == 1 and named[0].startswith(OPEN_ACCOUNT_PREFIX), named

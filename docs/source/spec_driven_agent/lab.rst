@@ -161,6 +161,10 @@ Who may do what:
    * - Stop a run (``POST /spec-driven/cancel/{run_id}``)
      - Who started the run, the change's owner, or an admin; anyone else gets
        403
+   * - Finish a run now (``POST /spec-driven/finish/{run_id}``): the loop
+       ends at its next turn, the running check stops, no other check or fix
+       round runs, and the build ends completed with its work kept
+     - Every allowed login
    * - Refresh the bases, read the settings and the audit log
      - Every allowed login
 

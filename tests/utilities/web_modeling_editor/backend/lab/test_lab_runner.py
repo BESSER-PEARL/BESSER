@@ -752,3 +752,19 @@ def test_an_unreadable_class_diagram_is_a_bad_request(lab, spec_driven_runtime, 
     assert got[-1]["code"] == "BAD_REQUEST" and "class diagram could not be read" in got[-1]["message"]
     assert session_script.sessions == []
     assert_free(lab, change)
+
+
+def test_a_lab_run_sees_the_editors_finish_now(lab, draft, spec_driven_runtime, lab_settings, session_script):
+    seen = []
+
+    def script(session, text):
+        before = session.callbacks.finish_requested()
+        for finish in spec_driven_runtime.active_runs._finish.values():  # what POST /spec-driven/finish sets
+            finish.set()
+        seen.append((before, session.callbacks.finish_requested()))
+        return plan_outcome(draft)
+
+    session_script(script)
+    run_lab(lab, spec_driven_runtime, lab_settings, message(draft))
+
+    assert seen == [(False, True)]

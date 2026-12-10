@@ -412,8 +412,11 @@ class LabRunner:
                 self.ticket.step = phase  # the home's runs in progress and a busy refusal name it
             put(PhaseEvent(phase=phase, message=text))
 
+        # The editor's "Finish now" (POST /spec-driven/finish/{run_id}) sets it; None for a run not reserved.
+        finish = self._runtime.active_runs.finish_event(self.run_id)
         callbacks = LabCallbacks(on_progress=on_progress, on_text=on_text, on_phase=on_phase,
-                                 should_continue=lambda: not self._cancel_event.is_set())
+                                 should_continue=lambda: not self._cancel_event.is_set(),
+                                 finish_requested=lambda: finish is not None and finish.is_set())
         limits = LabLimits(max_cost_usd=self.ticket.cost_cap_usd,
                            max_runtime_seconds=float(settings.lab_max_runtime_seconds))
         reader = LabGitHubReader(GitHubService(self._user.access_token), self._lab.workspace.base_repos, loop,

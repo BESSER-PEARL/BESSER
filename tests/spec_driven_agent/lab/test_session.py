@@ -510,10 +510,11 @@ def test_the_build_runs_in_the_changes_sandbox_and_ensures_each_touched_environm
     trees = ws.change_repos(change)
     [(paths, writable, mounts)] = policies
     assert paths == {key: spec.path for key, spec in trees.items()} and writable is True
-    assert runner.made == [(mounts, callbacks.should_continue)]
+    [(made_mounts, keep_going)] = runner.made
+    assert made_mounts == mounts and keep_going() is True  # the run's stop (and finish now) end a check
     # One ensure per touched repository, in its own tree, with the sandboxed install runner, before its checks.
     [install] = INSTALL_RUNNERS
-    assert install[1] is mounts and install[2] is callbacks.should_continue
+    assert install[1] is mounts and install[2]() is True
     assert environments.calls == [(REPO_MODELING_AGENT, trees[REPO_MODELING_AGENT].path, install)]
     assert log[0] == "ensure modeling_agent" and log[1:] == [f"check {i}" for i in check_ids(ws, change, outcome)]
 
@@ -868,7 +869,8 @@ def test_a_stopped_build_reports_the_checks_that_ran_and_lets_the_runner_stop_a_
 
     assert outcome.stop_reason == "cancelled" and len(client.calls) == 2
     # The session's runner hands the run's stop to the check, so a running check can be ended.
-    assert stops == [callbacks.should_continue]
+    [keep_going] = stops
+    assert keep_going() is False and stopped
     ruff, imports = outcome.build.checks
     assert ruff.spec_id == "modeling_agent:ruff" and ruff.passed and ruff.duration_seconds > 0
     assert imports.spec_id == "modeling_agent:imports" and imports.skipped
@@ -980,3 +982,33 @@ def test_a_sandbox_home_that_cannot_be_removed_is_logged_not_raised(ws, monkeypa
     assert home in caplog.text and "Permission denied" in caplog.text
     with pytest.raises(LabWorkspaceError):
         ws.get_change(change.id)
+
+
+def test_finish_now_during_the_models_checks_keeps_the_work_and_runs_no_more_checks(ws, scripted_client,
+                                                                                    monkeypatch):
+    # Jordi on bootstrapped (2026-12-10): a small change, then minutes of checks; "Finish now" got a 401 and,
+    # behind it, a lab run never read the finish request.
+    change = open_change(ws)
+    ran, keep_going = [], []
+
+    def check_during_which_the_user_presses_finish(spec, cwd):
+        ran.append(spec.id)
+        return 0, "4 passed"
+
+    def runner(mounts, *, should_continue=None):
+        keep_going.append(should_continue)
+        return check_during_which_the_user_presses_finish
+
+    monkeypatch.setattr(checks, "confined_runner", runner)
+    callbacks = LabCallbacks(finish_requested=lambda: bool(ran))
+    client = scripted_client([tool_use(*GREETING), tool_use("run_checks", {}), end_turn("never sent")])
+
+    outcome = session(ws, client, callbacks=callbacks).handle("Build it", change_id=change.id, login="jordi")
+
+    # One check ran, nothing after it (no final checks, no fix round), and the build ended completed.
+    assert ran == ["modeling_agent:ruff"] and len(client.calls) == 2
+    assert outcome.stop_reason == "completed"
+    assert [c.spec_id for c in outcome.build.checks] == ["modeling_agent:ruff"]
+    assert "## Build result (completed)" in ws.notes(change)
+    # The check runner is told to stop the running check once finish is asked.
+    assert keep_going and keep_going[0]() is False

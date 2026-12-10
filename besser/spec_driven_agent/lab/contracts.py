@@ -197,6 +197,10 @@ def _no_phase(phase: str, message: str) -> None:
     return None
 
 
+def _never() -> bool:
+    return False
+
+
 def _always() -> bool:
     return True
 
@@ -212,6 +216,9 @@ class LabCallbacks:
     on_phase: Callable[[str, str], None] = _no_phase
     #: False once the user stopped the run
     should_continue: Callable[[], bool] = _always
+    #: True once the user asked to finish now: the loop ends at its next turn, the running check stops and no
+    #: other starts; the work is kept and the build ends completed
+    finish_requested: Callable[[], bool] = _never
 
 
 @dataclass

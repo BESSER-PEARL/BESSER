@@ -207,7 +207,7 @@ def run_checks(specs: Sequence[CheckSpec], repos: Mapping[str, RepoSpec], *,
     callbacks = callbacks or LabCallbacks()
     results: list[CheckResult] = []
     for spec in specs:
-        if not callbacks.should_continue():
+        if not callbacks.should_continue() or callbacks.finish_requested():
             break
         if not spec.argv:
             results.append(CheckResult(spec_id=spec.id, repo=spec.repo, title=spec.title,

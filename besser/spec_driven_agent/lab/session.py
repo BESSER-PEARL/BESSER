@@ -287,8 +287,8 @@ class LabSession:
         mounts = self.sandbox_policy(repos, writable=True)
         self.callbacks.on_phase("build", f"Building: {change.title}")
         runner = _CheckRunner(
-            check=lab_checks.confined_runner(mounts, should_continue=self.callbacks.should_continue),
-            install=lab_checks.confined_command_runner(mounts, should_continue=self.callbacks.should_continue),
+            check=lab_checks.confined_runner(mounts, should_continue=self._keep_checking),
+            install=lab_checks.confined_command_runner(mounts, should_continue=self._keep_checking),
             environments=self.environments, repos=repos, limits=self.limits,
             time_left=self._time_left(run.started))
         tool_checks: list[list[CheckResult]] = []  # each run_checks call's results
@@ -322,10 +322,14 @@ class LabSession:
                                    sandbox_mounts=mounts)
         try:
             loop = self._loop(executor, system, messages, run.started)
-            changes, checks = self._final_checks(change, repos, runner, tool_checks, checked)
+            if self.callbacks.finish_requested():
+                # Finish now: no checks after the loop and no fix round; the last run_checks call is what ran.
+                changes, checks = self.workspace.repo_changes(change), (tool_checks[-1] if tool_checks else [])
+            else:
+                changes, checks = self._final_checks(change, repos, runner, tool_checks, checked)
             checks = _what_ran(checks, tool_checks)
             rounds = 0
-            while True:
+            while not self.callbacks.finish_requested():
                 failed = [c for c in checks if not c.passed and not c.skipped]
                 # A loop that stopped on a cap or a cancel cannot go on; only a finished one gets a fix round.
                 if not failed or loop.stop_reason != "completed" or rounds >= self.max_check_rounds:
@@ -367,6 +371,10 @@ class LabSession:
         return run_lab_loop(client=self.client, executor=executor, system=system, messages=messages,
                             limits=self.limits, callbacks=self.callbacks, finish_tool=finish_tool,
                             started_at=started, model=model)
+
+    def _keep_checking(self) -> bool:
+        """Whether a check (or its install) may go on: a stop and a finish now both end the running one."""
+        return self.callbacks.should_continue() and not self.callbacks.finish_requested()
 
     def _time_left(self, started: float) -> Callable[[], float]:
         """Seconds left of the message's runtime budget, which caps every shell command and check."""

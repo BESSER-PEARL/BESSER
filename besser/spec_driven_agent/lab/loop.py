@@ -81,6 +81,8 @@ def run_lab_loop(*, client, executor: LabToolExecutor, system: str, messages: li
     for turn in range(1, limits.max_turns + 1):
         if not callbacks.should_continue():
             return finish("cancelled")
+        if callbacks.finish_requested():
+            return finish("completed", "the user asked to finish now")
         if time.monotonic() - started >= limits.max_runtime_seconds:
             return finish("timeout", f"the run reached its {limits.max_runtime_seconds:.0f} s limit")
         if client.usage.estimated_cost >= limits.max_cost_usd:

@@ -377,3 +377,11 @@ def test_compaction_keeps_the_request_and_shows_re_reads_in_full(workspace, scri
     # The earlier read of one.txt is gone from the conversation, so the re-read is not a stub.
     reread = json.loads(_results(messages[-2])[0]["content"])
     assert "unchanged" not in reread and reread["content"].count("one") > 1000
+
+
+def test_finish_now_ends_the_loop_as_completed_at_the_next_turn(scripted_client, make_executor):
+    turns = []
+    client = scripted_client([tool_use("read_file", {"path": "a.py"}) for _ in range(3)])
+    result, _ = _run(client, make_executor(),
+                     callbacks=LabCallbacks(finish_requested=lambda: not turns.append(1) and len(turns) > 1))
+    assert (result.stop_reason, result.turns, result.detail) == ("completed", 1, "the user asked to finish now")

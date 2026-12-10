@@ -88,3 +88,13 @@ def test_on_a_lab_every_run_route_needs_a_lab_sign_in(client, lab_run):
         expected = (404, 422) if "/resume/" in path else (401,)
         assert response.status_code in expected, (method, path, response.status_code)
     assert not event.is_set()
+
+
+def test_finish_now_on_a_lab_run_is_accepted_with_the_lab_session(client, lab_run, spec_driven_runtime):
+    # Jordi's "Finish now" (2026-12-10) was sent without the session and got 401.
+    run_id, event = lab_run
+
+    response = client.post(f"/besser_api/spec-driven/finish/{run_id}", headers={"X-GitHub-Session": "sess-ana"})
+
+    assert response.status_code == 200 and response.json()["status"] == "finishing"
+    assert spec_driven_runtime.active_runs.finish_event(run_id).is_set() and not event.is_set()

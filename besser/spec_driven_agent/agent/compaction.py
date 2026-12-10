@@ -103,6 +103,8 @@ _SMALL_CONTEXT_WINDOWS: tuple = (
 # were at most 17,117 characters at p90.
 _CODE_CHARS_PER_TOKEN = 4.83
 _WORKING_SET_READS = 4
+# (model, budget) pairs already warned about: the check runs before every loop request.
+_WARNED_FLOORS: set[tuple[str, int]] = set()
 
 
 def _min_workable_threshold() -> int:
@@ -350,7 +352,8 @@ def _guard_floor(model: str, effective: int, window: int, reserve: int, prefix_t
     effective = max(8_000, effective)
     # History, instructions, schemas and output all share the served window.
     budget = min(effective, max(1, window - reserve - prefix_tokens)) if prefix_tokens else effective
-    if budget < _min_workable_threshold():
+    if budget < _min_workable_threshold() and (model, budget) not in _WARNED_FLOORS:
+        _WARNED_FLOORS.add((model, budget))
         logger.warning(
             "Compaction threshold for %s is %d tokens (window=%d, "
             "reserve=%d, prefix=%d). That is under ~4 whole-file reads, so "

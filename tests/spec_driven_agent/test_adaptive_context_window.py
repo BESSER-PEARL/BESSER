@@ -146,6 +146,7 @@ class TestCatalogLayer:
 
     def test_advertised_path_keeps_the_workable_floor_and_warning(self, monkeypatch, caplog):
         _install_catalog(monkeypatch, {"tiny-model": 40_000})
+        monkeypatch.setattr(c, "_WARNED_FLOORS", set())
         with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
             threshold = effective_threshold("tiny-model", reserve=RESERVE)
         assert threshold == 8_000
@@ -430,14 +431,19 @@ def test_the_workable_floor_is_four_whole_reads_of_a_source_file(monkeypatch):
     assert c._min_workable_threshold() == 26_501
 
 
-def test_the_floor_warning_reads_the_history_budget_beside_the_prefix(caplog):
+def test_the_floor_warning_reads_the_history_budget_beside_the_prefix(caplog, monkeypatch):
     """devstral (32,000): a 16,900-token prefix leaves the history 7,550 tokens, two
-    whole reads. The warning looked only at window - reserve (24,450) and stayed silent."""
+    whole reads. The warning looked only at window - reserve (24,450) and stayed silent.
+    It is given once per model and budget: the check runs before every loop request."""
+    monkeypatch.setattr(c, "_WARNED_FLOORS", set())
     with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
         reserve = c.output_reserve("devstral:24b", RESERVE, 16_900)
         assert c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900) == 7_550
     assert "under ~4 whole-file reads" in caplog.text
     caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900)
+    assert "whole-file reads" not in caplog.text
     # qwen4 (60,000) beside a 22,110-token prefix: 25,890 tokens, no warning.
     with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
         reserve = c.output_reserve("qwen4:35b-a3b", RESERVE, 22_110)

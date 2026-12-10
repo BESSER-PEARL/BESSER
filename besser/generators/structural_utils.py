@@ -45,6 +45,17 @@ def is_password_name(name: object) -> bool:
     return bool(words) and words[0] not in ("is", "has") and _PASSWORD_WORD.fullmatch(words[-1]) is not None
 
 
+#: Attribute types whose values are no text; the generated response filter keeps such a value whatever its key.
+NON_TEXT_TYPE_NAMES = ("bool", "int", "float")
+
+
+def is_password_field(name: object, type_name: object) -> bool:
+    """Whether a model field holds a password or its hash: a password name (:func:`is_password_name`)
+    whose type is not ``bool``, ``int`` or ``float``. A flag or number so named
+    (``mustChangePassword: bool``, ``passcode: int``) is returned and updated like any other field."""
+    return type_name not in NON_TEXT_TYPE_NAMES and is_password_name(name)
+
+
 def is_secret_attribute(attribute: Property) -> bool:
     """Whether a text attribute's name marks it as a stored secret, such as a password hash.
 
@@ -57,7 +68,7 @@ def is_secret_attribute(attribute: Property) -> bool:
     or ``session``. Any other last word (``passwordHint``, ``tokenCount``) and an
     ``is`` / ``has`` prefix make ordinary data. Only the search filter depends
     on this: the attribute is stored and validated like any other, and returned unless
-    :func:`is_password_name` holds for it.
+    :func:`is_password_field` holds for it.
     """
     if attribute.type.name not in ("str", "string"):
         return False

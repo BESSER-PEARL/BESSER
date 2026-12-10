@@ -185,3 +185,67 @@ def test_an_association_class_put_keeps_its_password(run_generated_backend):
 
     assert result["statuses"] == [200, 200], result
     assert "passcode" not in str(result["answer"]) and result["stored"] == ["kept", 2]
+
+
+@pytest.fixture
+def office_model():
+    """Review of 2026-12-10 (N1), a model without login: a flag and a number named for a password, and the
+    password of a wifi network."""
+    from besser.BUML.metamodel.structural import BooleanType, Class, DomainModel, IntegerType, Property, StringType
+
+    network = Class(name="WifiNetwork", attributes={
+        Property(name="id", type=StringType, is_id=True), Property(name="ssid", type=StringType),
+        Property(name="wifiPassword", type=StringType)})
+    member = Class(name="Member", attributes={
+        Property(name="name", type=StringType), Property(name="mustChangePassword", type=BooleanType),
+        Property(name="passcode", type=IntegerType)})
+    return DomainModel(name="Office", types={network, member})
+
+
+_FLAGS = """
+from database import get_db
+import sql_alchemy
+
+def stored(cls, field):
+    database = next(get_db())
+    try:
+        return getattr(database.query(cls).first(), field)
+    finally:
+        database.close()
+
+results = {}
+member = client.post("/member/", json={"name": "Ann", "mustChangePassword": True, "passcode": 1234}).json()
+member_id = member["member"]["id"] if "member" in member else member["id"]
+results["member_read"] = client.get("/member/").json()[0]
+response = client.put(f"/member/{member_id}/", json={"name": "Ann", "mustChangePassword": False, "passcode": 4321})
+results["member_put"] = [response.status_code, stored(sql_alchemy.Member, "mustChangePassword"),
+                         stored(sql_alchemy.Member, "passcode")]
+client.post("/wifinetwork/", json={"id": "n1", "ssid": "Guest", "wifiPassword": "hunter22"})
+results["wifi_read"] = client.get("/wifinetwork/").json()[0]
+response = client.put("/wifinetwork/n1/", json={"id": "n1", "ssid": "Guest2", "wifiPassword": "newpass99"})
+results["wifi_put"] = [response.status_code, stored(sql_alchemy.WifiNetwork, "ssid"),
+                       stored(sql_alchemy.WifiNetwork, "wifiPassword")]
+print(json.dumps(results))
+"""
+
+
+def test_a_flag_or_number_named_for_a_password_is_returned_and_updated(run_generated_backend, office_model):
+    """`mustChangePassword: bool` was never returned and its PUT answered 200 storing nothing; the rule is
+    about text. A wifi network's password stays one: never returned, kept by PUT."""
+    results = run_generated_backend(office_model, _FLAGS)
+
+    assert results["member_read"]["mustChangePassword"] is True and results["member_read"]["passcode"] == 1234
+    assert results["member_put"] == [200, False, 4321]
+    assert "wifiPassword" not in results["wifi_read"] and results["wifi_read"]["ssid"] == "Guest"
+    assert results["wifi_put"] == [200, "Guest2", "hunter22"]
+
+
+def test_the_contract_lists_a_flag_named_for_a_password_as_returned(office_model):
+    contract = build_api_contract(office_model)
+    reads = {entity["name"]: [field["name"] for field in entity["read"]] for entity in contract["entities"]}
+
+    assert {"mustChangePassword", "passcode"} <= set(reads["Member"])
+    assert "wifiPassword" not in reads["WifiNetwork"]
+    markdown = render_api_markdown(contract)
+    assert "`MemberCreate` (POST and PUT body; PUT replaces every field)" in markdown
+    assert "PUT replaces every field but `wifiPassword`" in markdown

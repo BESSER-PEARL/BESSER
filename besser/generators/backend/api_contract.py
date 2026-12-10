@@ -26,7 +26,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
-    is_password_name,
+    is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -197,7 +197,7 @@ class _ContractBuilder:
         return [
             _field(attribute.name, attribute.type.name, nullable=attribute.is_optional and not attribute.is_id)
             for attribute in sorted(cls.attributes, key=lambda a: a.name)
-            if not is_shadowed_by_association_end(attribute) and not is_password_name(attribute.name)
+            if not is_shadowed_by_association_end(attribute) and not is_password_field(attribute.name, attribute.type.name)
         ]
 
     def read_fields(self, cls: Class) -> List[dict]:
@@ -664,7 +664,7 @@ def render_api_markdown(contract: dict) -> str:
         lines.append(f"- Primary key `{entity['primary_key']}` ({entity['id_type']}); path parameter {key}."
                      + (f" {'; '.join(notes).capitalize()}." if notes else ""))
         lines.append(f"- Record (what reads return): {_record_keys(entity['read'], enums)}")
-        kept = ", ".join(f"`{field['name']}`" for field in entity["write"] if is_password_name(field["name"]))
+        kept = ", ".join(f"`{field['name']}`" for field in entity["write"] if is_password_field(field["name"], field["type"]))
         replaces = f"every field but {kept}, which it may leave out and never changes" if kept else "every field"
         lines.append(f"- `{name}Create` (POST and PUT body; PUT replaces {replaces}): "
                      f"{_body_keys(entity['write'], enums)}")

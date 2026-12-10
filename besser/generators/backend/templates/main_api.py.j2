@@ -20,7 +20,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # No answer of this API carries a password or its hash, whichever route builds it: a field whose
-# name says password (passwordHash, hashed_password, password_digest, ...) is dropped at any depth.
+# name says password (passwordHash, hashed_password, password_digest, ...) is dropped at any depth,
+# unless its value is a flag or a number (mustChangePassword: true).
 _NAME_WORDS = re.compile(r"{{ name_words_pattern }}")
 _PASSWORD_WORD = re.compile(r"{{ password_word_pattern }}")
 _PASSWORD_TRAILING_WORDS = {{ password_trailing_words | list }}
@@ -37,7 +38,8 @@ def _is_password_key(key) -> bool:
 
 def _without_passwords(value):
     if isinstance(value, dict):
-        return {key: _without_passwords(item) for key, item in value.items() if not _is_password_key(key)}
+        return {key: _without_passwords(item) for key, item in value.items()
+                if isinstance(item, (bool, int, float)) or not _is_password_key(key)}
     if isinstance(value, list):
         return [_without_passwords(item) for item in value]
     return value

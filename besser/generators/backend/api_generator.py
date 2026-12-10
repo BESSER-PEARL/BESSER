@@ -53,7 +53,7 @@ from besser.generators.structural_utils import (
     NAME_WORDS_PATTERN,
     PASSWORD_TRAILING_WORDS,
     PASSWORD_WORD_PATTERN,
-    is_password_name,
+    is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -161,6 +161,7 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
             "attributes": [
                 {
                     "name": attribute.name,
+                    "type_name": attribute.type.name,
                     "is_enum": attribute.type.__class__.__name__ == "Enumeration",
                     "is_id": attribute.is_id,
                     "is_optional": attribute.is_optional,
@@ -237,7 +238,7 @@ def _make_env() -> Environment:
                        is_secret_attribute=is_secret_attribute,
                        is_shadowed_by_association_end=is_shadowed_by_association_end,
                        # One password rule for the PUT body, the contract and the response filter.
-                       is_password_name=is_password_name,
+                       is_password_field=is_password_field,
                        name_words_pattern=NAME_WORDS_PATTERN,
                        password_word_pattern=PASSWORD_WORD_PATTERN,
                        password_trailing_words=PASSWORD_TRAILING_WORDS)

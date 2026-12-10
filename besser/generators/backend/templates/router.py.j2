@@ -38,15 +38,15 @@ from pydantic_classes import *
 from sql_alchemy import *
 from database import get_db, integrity_error_detail
 from bal_stdlib import *
-{# The client-supplied password fields of the class (see is_password_name): PUT takes them in
+{# The client-supplied password fields of the class (see is_password_field): PUT takes them in
     <Class>Update, optional and ignored, so a read-then-PUT round trip works without them. #}
 {% set put_password_fields = [] %}
 {% if class.is_read_only == False and "PUT" in http_methods %}
 {% if class.name in assoc_classes %}
-{% for attribute in assoc_classes[class.name].attributes if not attribute.is_id and is_password_name(attribute.name) %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
+{% for attribute in assoc_classes[class.name].attributes if not attribute.is_id and is_password_field(attribute.name, attribute.type_name) %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
 {% else %}
 {% for owner in (class.all_parents() | sort(attribute='name') | list) + [class] %}
-{% for attribute in owner.attributes|sort(attribute='name') if attribute.name != (class.name | pk) and _client_supplied(attribute) | trim == 'True' and is_password_name(attribute.name) and attribute.name not in put_password_fields %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
+{% for attribute in owner.attributes|sort(attribute='name') if attribute.name != (class.name | pk) and _client_supplied(attribute) | trim == 'True' and is_password_field(attribute.name, attribute.type.name) and attribute.name not in put_password_fields %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
 {% endfor %}
 {% endif %}
 {% endif %}

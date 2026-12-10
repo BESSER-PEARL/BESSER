@@ -348,8 +348,9 @@ The delivered server is read from the output
   it, never a string prefix as in Vite, so an API path ``/note`` does not take
   a ``/notes`` screen; a ``rewrite`` that removes the key (``path.replace(/^\/api/,
   '')``) removes it in nginx too. An entry nginx cannot forward the same way (a
-  RegExp key, another rewrite, a target other than the local backend) gets no
-  location and a ``screen warning:`` naming it. The ``nginx.conf`` is rewritten
+  RegExp key, a key that is not a plain path, another rewrite, a target other
+  than the local backend) gets no location and a ``screen warning:`` naming
+  it. The ``nginx.conf`` is rewritten
   from the Vite config while its first line is BESSER's marker; without it the
   file is the user's, and the check reads it.
 - A frontend ``Dockerfile`` of the author's own is read too: the nginx config

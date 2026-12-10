@@ -578,3 +578,27 @@ def test_an_app_reading_vite_api_url_with_an_empty_fallback_gets_no_blocker(tmp_
     assert not [issue for issue in issues if issue.startswith(ui_probe.API_ROUTE_PREFIX)], issues
     assert any("not checked:" in issue and "VITE_API_URL" in issue for issue in issues), issues
 
+
+# S5 (repro-f6/a): server.proxy keys went into nginx ``location`` lines verbatim. A key with a space
+# gives an invalid config, one with ``;}`` injects directives, ``$host`` is read as a variable.
+def test_proxy_keys_that_are_not_plain_paths_are_skipped_not_written_into_nginx(tmp_path):
+    frontend = _app(tmp_path, vite_config="""export default {
+  server: {
+    proxy: {
+      '/my api': 'http://localhost:8000',
+      '/x;} location / { return 200 "pwn"; } location /y': 'http://localhost:8000',
+      '/a$host': 'http://localhost:8000',
+      '/note': 'http://localhost:8000',
+      '/v1.2/items_x~y-z': 'http://localhost:8000',
+    },
+  },
+};
+""")
+    rules, skipped = scaffold_repair._vite_proxy_rules(str(frontend))
+    assert [rule[0] for rule in rules] == ["/note", "/v1.2/items_x~y-z"]
+    assert [entry.split("' (")[0] for entry in skipped] == [
+        "'/my api", "'/x;} location / { return 200 \"pwn\"; } location /y", "'/a$host"]
+    ensure_frontend_scaffold(str(tmp_path))
+    conf = (frontend / "nginx.conf").read_text(encoding="utf-8")
+    assert "pwn" not in conf and "$host" not in conf and "my api" not in conf
+    assert "location /note/ {" in conf

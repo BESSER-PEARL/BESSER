@@ -712,6 +712,8 @@ _NGINX_LOCATION_RE = _re.compile(r"\blocation\s+(=\s*|\^~\s*)?(/[^\s{]*)\s*\{([^
 _NGINX_PROXY_PASS_RE = _re.compile(r"\bproxy_pass\s+https?://[^/\s;]+(/[^\s;]*)?\s*;")
 # A directive that hands a request to another server: each must sit in a location the check reads.
 _NGINX_PASS_RE = _re.compile(r"\b(?:proxy|fastcgi|uwsgi|scgi|grpc)_pass\b")
+# A server.proxy key nginx can take as a prefix location verbatim: no space, ';', '{', '$' or quote.
+_PLAIN_PROXY_KEY_RE = _re.compile(r"/[A-Za-z0-9._~/-]*")
 # ``import.meta.env.VITE_API_URL || 'http://localhost:8000'``: the address used when it is unset.
 _API_URL_FALLBACK_RE = _re.compile(r"""VITE_API_URL\s*(?:\|\||\?\?)\s*(['"`])(https?://[^'"`\s]+)\1""")
 # A Dockerfile that serves the build as plain files (``serve -s``, ``http-server``).
@@ -825,6 +827,8 @@ def _vite_proxy_rules(frontend_dir: str) -> tuple[list, list]:
             why = "a RegExp key"
         elif not key.startswith("/") or not path:
             why = "not a path below the site's root"
+        elif not _PLAIN_PROXY_KEY_RE.fullmatch(key):
+            why = "not a plain path nginx can match"
         elif not why and not _LOCAL_PROXY_TARGET_RE.fullmatch(target):
             why = f"its target {target or '(none)'} is not the local backend"
         elif not why and _re.search(r"\brewrite\s*:", value):

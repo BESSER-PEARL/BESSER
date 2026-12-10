@@ -95,6 +95,10 @@ def test_user_diagram_with_multiple_profiles_downloads_all_json_files(tmp_path, 
             ]}
             (tmp_path / 'profiles.json').write_text(json.dumps(document), encoding='utf-8')
 
+    # The handler builds its generator from the registry (build_generator), not from generator_info.
+    monkeypatch.setattr(dispatch, 'build_generator',
+                        lambda _type, models, output_dir, _options=None: FakeGenerator(models['object'], output_dir))
+
     output = asyncio.run(dispatch._handle_user_diagram_generation(
         {'id': 'diagram', 'title': 'profiles', 'model': {}}, 'jsonobject',
         SimpleNamespace(generator_class=FakeGenerator), {}, str(tmp_path),

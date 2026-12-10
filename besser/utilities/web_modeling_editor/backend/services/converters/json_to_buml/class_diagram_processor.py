@@ -335,6 +335,7 @@ def _process_classes(
             is_id = attr.get("isId", False)
             is_external_id = attr.get("isExternalId", False)
             is_derived = attr.get("isDerived", False)
+            is_read_only = bool(attr.get("isReadOnly", False))
             default_value = attr.get("defaultValue")
 
             if not name:
@@ -352,7 +353,7 @@ def _process_classes(
                     name=name, type=type_obj, visibility=visibility,
                     is_optional=is_optional, is_id=is_id,
                     is_external_id=is_external_id, is_derived=is_derived,
-                    default_value=default_value,
+                    is_read_only=is_read_only, default_value=default_value,
                     timestamp=parse_iso_timestamp(attr.get("timestamp")),
                     id=attr.get("id"),
                 )

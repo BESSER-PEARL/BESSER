@@ -14,6 +14,7 @@ from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import path_inside
 
 from besser.generators.agents.agent_personalization import (
     DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
@@ -726,7 +727,7 @@ class BAFGenerator(GeneratorInterface):
             if rag_configs:
                 rag_base_dir = self.build_generation_dir()
                 for idx, rag in enumerate(rag_configs):
-                    target_dir = os.path.join(rag_base_dir, rag_slug(getattr(rag, 'name', ''), idx))
+                    target_dir = path_inside(rag_base_dir, rag_slug(getattr(rag, "name", ""), idx))
                     os.makedirs(target_dir, exist_ok=True)
                     readme_path = os.path.join(target_dir, "README.txt")
                     if not os.path.exists(readme_path):

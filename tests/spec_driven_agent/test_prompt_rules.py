@@ -69,8 +69,9 @@ class TestRulesDoNotPrescribeTheFailures:
                            "after three successful edits"):
                 assert banned not in flat.lower(), banned
             # The escalation that is allowed, and the only trigger for it.
-            assert "After two refused edits on one file, switch strategy:" in flat
-            assert "read_file` the WHOLE file, then `write_file` it back" in flat
+            # Worded once with the executor's ladder (prompt audit 2026-12-09, F4).
+            assert ("after two refused edits on one file, call read_file on the WHOLE file "
+                    "(no offset/limit), then write_file the complete file back") in flat
             # Read-first: the rewrite is of a file just read, never of memory.
             assert "Do not rewrite a file you have not read this run." in flat
             assert ("Use `write_file` for new files, and to replace any file "
@@ -99,5 +100,5 @@ class TestRulesDoNotPrescribeTheFailures:
             instructions="Build it", max_turns=10, gap_tasks=["Add authentication"],
         )
         assert "mark it done with a brief reason" not in prompt
-        assert "task_list(action='drop', id=N, reason=...)" in prompt
+        assert "task_list(drop=[{id, reason}])" in prompt
         assert "never mark undone work done" in prompt

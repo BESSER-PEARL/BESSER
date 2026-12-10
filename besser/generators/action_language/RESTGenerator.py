@@ -12,15 +12,21 @@ from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeC
 
 
 def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
-    warning, errors = check_bal(method)
+    try:
+        warning, errors = check_bal(method)
+    except Exception as exc:  # a checker defect still names the method instead of a bare 500
+        raise ValueError(f"Method {class_name}.{method.name} could not be checked; look for a misspelled "
+                         f"attribute, method or variable name in its code ({type(exc).__name__}: {exc})") from exc
     if errors:
         msgs = [error.message() for error in errors]
-        raise Exception("\n".join(msgs))
+        # ValueError: the editor shows it to the user (HTTP 400) instead of a bare 500
+        raise ValueError(f"Method {class_name}.{method.name} has errors in its code:\n" + "\n".join(msgs))
     generator = BALRESTGenerator(class_name)
     return generator.generate(method)
 
 class RESTGenerationContext:
-    pass
+    def __init__(self):
+        self.loops = 0  # numbers each for loop's sequence variables
 
 def indent(lines):
     out = []
@@ -35,7 +41,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         self.root_function = True
 
     def generate(self, node: FunctionDefinition):
-        lines = node.accept(self, None)
+        lines = node.accept(self, RESTGenerationContext())
         return "\n".join(lines)
 
     def visit_AssignTarget(self, node: AssignTarget, context: RESTGenerationContext) -> list[str]:
@@ -187,13 +193,15 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
     def visit_For(self, node: For, context: RESTGenerationContext) -> list[str]:
         lines = []
         body = []
+        context.loops += 1
+        loop = context.loops
+        first = f"_{node.iterators[0].var_name.name}_seq{loop}"
         for iterator in node.iterators:
             expr = iterator.sequence.accept(self, context)[0]
-            name = iterator.var_name.name + "_" + str(node.__hash__())
-            lines.append(f"{name} = {expr}")
-            body.append(f"{iterator.var_name.name} = {next(iter(node.iterators)).var_name.name}_{node.__hash__()}[i]")
+            lines.append(f"_{iterator.var_name.name}_seq{loop} = {expr}")
+            body.append(f"{iterator.var_name.name} = {first}[i]")
 
-        lines.append(f"for i in range(0, len({next(iter(node.iterators)).var_name.name}_{node.__hash__()})):")
+        lines.append(f"for i in range(0, len({first})):")
         body.extend(node.body.accept(self, context))
         lines.extend(indent(body))
 

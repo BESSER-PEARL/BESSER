@@ -2,9 +2,11 @@
 
 import logging
 import re
-import uuid
+from contextlib import contextmanager
 
 from besser.BUML.metamodel.structural import DomainModel, Enumeration
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,21 @@ _ELEMENT_ID_PATTERN = re.compile(rf"[A-Za-z0-9_:-]{{1,{MAX_ELEMENT_ID_LENGTH}}}"
 def is_valid_element_id(value) -> bool:
     """True when ``value`` can be used as an editor element id."""
     return isinstance(value, str) and bool(_ELEMENT_ID_PATTERN.fullmatch(value)) and value != "__proto__"
+
+
+@contextmanager
+def errors_about(*element_ids):
+    """Mark a conversion error raised inside the block as being about these editor elements.
+
+    The ``ConversionError`` or ``ValueError`` gets ``element_ids`` (most specific first) unless an
+    inner block gave it some already; ``/validate-diagram`` points its finding at them.
+    """
+    try:
+        yield
+    except (ConversionError, ValueError) as error:
+        if not getattr(error, "element_ids", ()):
+            error.element_ids = tuple(i for i in element_ids if is_valid_element_id(i))
+        raise
 
 
 class EditorIds:
@@ -50,7 +67,7 @@ def element_id_taker():
     """Return ``take(element)``: the id to write for ``element`` in the editor JSON.
 
     The element's own ``id`` while it is valid and unused, else the editor id a processor kept in
-    its ``layout`` (BPMN, deployment and component elements), else a fresh uuid. Reusing the id
+    its ``layout`` (BPMN, deployment and component elements), else a minted id (``new_id``). Reusing the id
     keeps it stable across a JSON -> B-UML -> JSON round trip, so a trace that refers to the
     element still finds it; the uniqueness check keeps two elements that share an id (a copied
     element, a merged model) from overwriting each other in the JSON maps. Each call returns a
@@ -72,7 +89,7 @@ def element_id_taker():
         if isinstance(stashed, str) and stashed and stashed not in used:
             used.add(stashed)
             return stashed
-        element_id = str(uuid.uuid4())
+        element_id = new_id()
         used.add(element_id)
         return element_id
 
@@ -152,3 +169,14 @@ def _all_elements(model: DomainModel):
             yield from getattr(model_type, members, ())
     yield from model.associations
     yield from model.generalizations
+
+
+def type_layout_key(type_) -> str:
+    """The key of a class or enumeration in a model's saved diagram layout: its name, or its id when it is
+    a placeholder (``"..."``), since several placeholders share that name."""
+    return type_.id if getattr(type_, "is_placeholder", False) else type_.name
+
+
+def generalization_layout_key(specific, general) -> str:
+    """The key of a generalization in a model's saved diagram layout."""
+    return f"gen_{type_layout_key(specific)}_{type_layout_key(general)}"

@@ -9,7 +9,8 @@ from besser.generators import GeneratorInterface
 from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
-from besser.utilities.generation_trace import FileTrace, TraceRegion
+from besser.utilities.generation_trace import FileTrace, TraceRegion, element_ref
+from besser.utilities.subprocess_env import safe_subprocess_env
 
 # Marker of the trailing "database connection" section of the SQLAlchemy module.
 # Everything from here on (``create_engine(DATABASE_URL)``, the ``__main__``
@@ -58,7 +59,8 @@ class SQLGenerator(GeneratorInterface):
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, ``tables_<dialect>.sql`` with the lines of
             each ``CREATE TABLE`` (of a class, association class or many-to-many association that has an ``id``)
-            and ``CREATE TYPE`` (of an enumeration that has an ``id``) statement. The DDL is produced by running
+            and ``CREATE TYPE`` (of an enumeration that has an ``id``) statement, and an abstract class with no
+            table of its own on the ``CREATE TABLE`` of each subclass that holds its columns. The DDL is produced by running
             the generated SQLAlchemy module, so a statement is matched back to its element by the name of the
             table or type the SQLAlchemy generator gave it; a statement that matches no such name is left untraced.
     """
@@ -97,7 +99,9 @@ class SQLGenerator(GeneratorInterface):
 
             # Generate SQLAlchemy code into the temporary folder
             alchemy_gen = SQLAlchemyGenerator(model=self.model, output_dir=temp_dir)
-            alchemy_gen.generate(dbms=self.sql_dialect, ocl_check_constraints=self.ocl_check_constraints)
+            # Without the methods: this module is run below, and a method's code comes from the model.
+            alchemy_gen.generate(dbms=self.sql_dialect, ocl_check_constraints=self.ocl_check_constraints,
+                                 methods=False)
 
             # Keep only the model definitions: drop the database connection
             # section (engine creation needs a driver, __main__ creates tables).
@@ -215,10 +219,11 @@ with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
             with open(temp_py_path, "w", encoding="utf-8") as f:
                 f.write(content)
 
-            # Run the temporary Python file (in the temp dir, so it leaves nothing behind)
+            # Run the temporary Python file (in the temp dir, so it leaves nothing behind). It is
+            # generated from the model, so it gets no server secret (the agent's worker holds keys).
             result = subprocess.run(
                 [sys.executable, temp_py_path], text=True, capture_output=True, cwd=temp_dir, check=False,
-                timeout=subprocess_timeout(),
+                timeout=subprocess_timeout(), env=safe_subprocess_env(),
             )
             src_sql = os.path.join(temp_dir, f"tables_{self.sql_dialect}.sql")
             if result.returncode != 0 or not os.path.isfile(src_sql):
@@ -232,8 +237,27 @@ with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
             dst_sql = os.path.join(final_output_dir, f"tables_{self.sql_dialect}.sql")
             shutil.copyfile(src_sql, dst_sql)
             with open(dst_sql, encoding="utf-8") as ddl:
-                self.traced_files[os.path.basename(dst_sql)] = FileTrace(
-                    tuple(self._statement_regions(ddl.read(), alchemy_regions)))
+                regions = self._statement_regions(ddl.read(), alchemy_regions)
+            regions += self._inherited_table_regions(alchemy_gen.get_concrete_table_inheritance(), regions)
+            self.traced_files[os.path.basename(dst_sql)] = FileTrace(tuple(regions))
+
+    def _inherited_table_regions(self, tableless: list, regions: list) -> list:
+        """Link each abstract class without a table of its own (``tableless``: SQLAlchemy's concrete-table
+        parents) to the ``CREATE TABLE`` of every direct subclass, which holds its columns. A deeper subclass
+        joins its parent's table, so it holds none of them."""
+        tables = {region.element_id: region for region in regions if region.rule.endswith("#create_table")}
+        inherited = []
+        for parent in self.model.get_classes():
+            ref = element_ref(parent)
+            if parent.name not in tableless or ref is None:
+                continue
+            for child in sorted(parent.specializations(), key=lambda c: c.name):
+                table = tables.get(getattr(child, "id", None))
+                if table:
+                    inherited.append(TraceRegion(ref.element_id, ref.element_type, ref.element_name,
+                                                 "sql_generator.py#inherited_columns",
+                                                 table.start_line, table.end_line))
+        return inherited
 
     @staticmethod
     def _table_regions(alchemy_gen: SQLAlchemyGenerator, module_code: str) -> dict:

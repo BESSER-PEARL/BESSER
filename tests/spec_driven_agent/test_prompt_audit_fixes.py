@@ -38,13 +38,6 @@ def test_the_gap_prompt_no_longer_asks_for_delete_tasks():
     assert "read_file/write_file" not in gap_analyzer._SYSTEM_PROMPT
 
 
-def test_model_query_tools_are_named_only_when_they_are_offered():
-    offered_without_model = {t["name"] for t in get_tools_for(has_domain_model=False, has_gui_model=True)}
-    assert "query_class" not in offered_without_model
-    assert "query_class(name)" not in _prompt(None)
-    assert "query_class(name)" in _prompt(_model())
-
-
 def test_the_search_glob_contract_matches_the_executor():
     """The executor matches the glob against the bare file name, so the old
     '**/*.ts' example could never match anything."""
@@ -62,9 +55,9 @@ def test_run_command_documents_truncation_and_the_skipped_result():
         assert fact in doc
 
 
-def test_check_syntax_says_what_it_does_not_check():
-    assert "validate_app" in TOOLS["check_syntax"]["description"]
-    assert "neither file" in TOOLS["install_dependencies"]["description"]
+def test_install_dependencies_is_folded_into_run_command():
+    assert "install_dependencies" not in TOOLS
+    assert "install" in TOOLS["run_command"]["input_schema"]["properties"]["timeout"]["description"]
 
 
 def _claude(model="claude-sonnet-5"):
@@ -87,3 +80,42 @@ def test_a_forced_tool_call_turns_thinking_off_and_a_free_call_does_not():
     client.chat(system="s", messages=[{"role": "user", "content": "x"}], tools=[tool])
     assert "thinking" not in client._client.messages.create.call_args.kwargs
 
+
+
+def test_a_repeated_error_sends_the_model_to_the_line_before_blaming_the_environment(tmp_path):
+    """Prompt audit F10: an incomplete first fix gives the same error line, and the
+    fix prompt then told the model to stop editing ("an environment issue. Leave the
+    code as is"). It now reads the named file and line first."""
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+    from besser.spec_driven_agent.providers.llm_client import UsageTracker
+
+    class _Client:
+        model = "mock-model"
+        usage = UsageTracker("mock-model")
+
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        def chat(self, system, messages, tools):
+            self.prompts.append(messages[0]["content"])
+            return {"stop_reason": "end_turn", "content": [SimpleNamespace(type="text", text="Done.")]}
+
+    client = _Client()
+    orch = LLMOrchestrator(llm_client=client, domain_model=_model(), output_dir=str(tmp_path))
+    error = "Traceback (most recent call last):\n  File \"backend/main_api.py\", line 3\nNameError: name 'x' is not defined"
+    orch.fix_error(error)
+    orch.fix_error(error)
+    first, retry = client.prompts
+    assert "previous fix" not in first
+    assert "Leave the code as is" not in retry
+    assert "Read the file and line the error names" in retry and "Otherwise fix the code there" in retry
+
+
+def test_rule_8_matches_what_a_read_without_a_range_returns():
+    """read_file now returns an outline and the first lines of a large source file read
+    without offset and limit; rule 8 said such a read "comes back whole"."""
+    from besser.spec_driven_agent.agent.tool_executor import WHOLE_READ_MAX_CHARS
+
+    rule = " ".join(_prompt(_model()).split("8. **Read before modify**", 1)[1].split("9.", 1)[0].split())
+    assert WHOLE_READ_MAX_CHARS < 60_000
+    assert "except a large source file: an outline with line spans" in rule

@@ -14,11 +14,12 @@ them.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
-from typing import Any, List, Literal, Optional
+from typing import Any, List, Literal, Optional, get_args
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
 from besser.BUML.metamodel.traceability import RequirementKind
 from besser.spec_driven_agent.planning.specification import (
@@ -39,6 +40,13 @@ from besser.utilities.web_modeling_editor.backend.settings import get_settings
 # model name.
 _LLM_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:\-/]+$")
 
+logger = logging.getLogger(__name__)
+
+# The model kinds a run can be driven from (``primary_kind_override``).
+_PrimaryKind = Literal["class", "gui", "agent", "state_machine", "object", "bpmn", "nn", "quantum"]
+# How much of an ignored override value its warning quotes.
+_MAX_QUOTED_OVERRIDE_CHARS = 80
+
 # A requirement id is a trace artifact id: the assistant turn's id plus the
 # requirement's label, well under this.
 _MAX_REQUIREMENT_ID_CHARS = 200
@@ -55,13 +63,67 @@ class RequirementInput(BaseModel):
     id: str = Field(..., min_length=1, max_length=_MAX_REQUIREMENT_ID_CHARS)
     text: str = Field(..., min_length=1, max_length=MAX_REQUIREMENT_CHARS)
     kind: RequirementKind
+    # What code meets it, as the requirements ledger's extraction labels it; left out, "check".
+    met_by: Optional[Literal["declaration", "type", "check"]] = None
 
 
 # GitHub login / repository name charset.
 _GITHUB_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
-class SmartGenerateRequest(BaseModel):
+class _PlanOverrides(BaseModel):
+    """The plan override fields a request declares, narrow-only: a value the backend does not know is
+    dropped with a warning (``ignored_overrides``), not refused, and a blank one means unset."""
+
+    # The warnings of the override values dropped; the runner and the preview show them.
+    _ignored_overrides: List[str] = PrivateAttr(default_factory=list)
+
+    @property
+    def ignored_overrides(self) -> List[str]:
+        """One warning per override value the request carried that the backend does not know."""
+        return list(self._ignored_overrides)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _drop_unknown_overrides(cls, data: Any, handler: Any) -> "_PlanOverrides":
+        ignored: List[str] = []
+        if isinstance(data, dict):
+            data = dict(data)
+            from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
+
+            kinds = get_args(_PrimaryKind)
+            known = {
+                "target_generator_override": (
+                    {tool["name"] for tool in GENERATOR_TOOLS},
+                    "The plan's generator {} (target_generator_override) is not a BESSER generator: "
+                    "it was ignored, and the run selects its generator itself."),
+                "primary_kind_override": (
+                    set(kinds),
+                    "The plan's primary model {} (primary_kind_override) is not one of "
+                    f"{', '.join(kinds)}: it was ignored, and the run picks the model it is driven from."),
+            }
+            for field, (names, warning) in known.items():
+                if field not in cls.model_fields:
+                    continue
+                value = data.get(field)
+                name = value.strip() if isinstance(value, str) else None
+                if value is None or name in names:
+                    data[field] = name
+                    continue
+                if name == "":  # blank means unset
+                    data[field] = None
+                    continue
+                del data[field]
+                quoted = repr(value if isinstance(value, str) else type(value).__name__)
+                ignored.append(warning.format(quoted[:_MAX_QUOTED_OVERRIDE_CHARS]))
+        request = handler(data)
+        for note in ignored:
+            logger.warning("Spec-driven request: %s", note)
+        request._ignored_overrides = ignored
+        return request
+
+
+class SmartGenerateRequest(_PlanOverrides):
     """Body of ``POST /besser_api/spec-driven/generate``.
 
     Attributes
@@ -89,6 +151,10 @@ class SmartGenerateRequest(BaseModel):
         user's request. When given, the requirements ledger is built from
         them instead of extracting its own, and each verdict names its
         requirement's trace id. Left out, the run extracts them.
+    followup_states_nothing_new
+        True when the modeling assistant judged that the newest message of
+        ``instructions`` (a retry, a fix) states nothing new: it does not stop
+        ``requirements`` from being used for the request before it.
     actorName
         Optional name of the person starting the run (the project owner), the
         Person the run's trace (``done.trace``) records besides the agent.
@@ -102,6 +168,7 @@ class SmartGenerateRequest(BaseModel):
     project: ProjectInput
     instructions: str = Field(..., min_length=1, max_length=MAX_SPECIFICATION_CHARS)
     requirements: Optional[List[RequirementInput]] = Field(default=None, max_length=MAX_REQUIREMENTS)
+    followup_states_nothing_new: bool = False
     actorName: Optional[str] = Field(default=None, max_length=TRACE_MAX_ACTOR_NAME_LENGTH)
     traceabilityEnabled: bool = False
     # Optional: the ``"free"`` provider needs no key (the server injects a
@@ -124,16 +191,12 @@ class SmartGenerateRequest(BaseModel):
     max_cost_usd: float = Field(default=get_settings().llm_default_max_cost_usd, gt=0.0)
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     max_turns: int = Field(default=get_settings().llm_default_max_turns, gt=0)
-    # Optional plan override from the preview screen. When the user
-    # clicks "Adjust" and picks a different primary model or target
-    # generator, those overrides travel here. Unset values fall back to
-    # auto-detection — the backend never forces a primary.
-    primary_kind_override: Optional[
-        Literal[
-            "class", "gui", "agent", "state_machine", "object",
-            "bpmn", "nn", "quantum",
-        ]
-    ] = None
+    # Optional plan fields from the preview screen ("Adjust") or the modeling
+    # agent's handoff. Unset values fall back to auto-detection — the backend
+    # never forces a primary. Both are narrow-only: they pick among what the
+    # run would accept and mark nothing verified, and a value the backend does
+    # not know is ignored with a warning (``ignored_overrides``), not refused.
+    primary_kind_override: Optional[_PrimaryKind] = None
     # Optional binding choice of the Phase-1 deterministic generator.
     # When set (e.g. from an approved /spec-driven/preview plan), the
     # orchestrator skips its own LLM/keyword selection entirely — the
@@ -218,20 +281,8 @@ class SmartGenerateRequest(BaseModel):
     @field_validator("target_generator_override")
     @classmethod
     def _validate_target_generator(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value:
-            return None
-        from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS
-
-        registered = {tool["name"] for tool in GENERATOR_TOOLS}
-        if value not in registered:
-            raise ValueError(
-                f"target_generator_override must be one of: "
-                f"{', '.join(sorted(registered))}"
-            )
-        return value
+        # An unregistered name was dropped by ``_drop_unknown_overrides``.
+        return (value or "").strip() or None
 
     @model_validator(mode="after")
     def _validate_generator_plan(self) -> "SmartGenerateRequest":
@@ -390,7 +441,7 @@ class RecapRun(ResponseModel):
 class RecapOpenItem(ResponseModel):
     """Something the last run left open."""
 
-    kind: Literal["rolled_back", "missing", "not_checked", "left_out"]
+    kind: Literal["rolled_back", "missing", "failing", "seen", "not_checked", "left_out"]
     text: str
 
 
@@ -415,6 +466,15 @@ class RepoRecap(ResponseModel):
     commits_since_run: list[RecapCommit]
     # The true total; ``commits_since_run`` is capped.
     commit_count: int
+
+
+class RunModelResponse(ResponseModel):
+    """Body of ``GET /besser_api/spec-driven/download/{run_id}/model``."""
+
+    run_id: str
+    # The run's project with the class diagram its model sync changed: the generation
+    # request's project, which the push puts in the editor's envelope before it writes it.
+    project_export: dict
 
 
 class PushSmartToGitHubResponse(ResponseModel):
@@ -581,7 +641,17 @@ class ImportGeneratedCodeResponse(ResponseModel):
     run_id: str
 
 
-class SmartPreviewRequest(BaseModel):
+class RunPrincipalResponse(ResponseModel):
+    """Response of ``POST /besser_api/run-principal``."""
+
+    # Sent back in the ``X-BESSER-Principal`` header of every spec-driven request.
+    principal: str
+    # "github": the same for every session of the signed-in GitHub user;
+    # "anonymous": a new random token.
+    kind: Literal["github", "anonymous"]
+
+
+class SmartPreviewRequest(_PlanOverrides):
     """Body of ``POST /besser_api/spec-driven/preview``.
 
     Same shape as ``SmartGenerateRequest`` minus the ``api_key`` —
@@ -595,12 +665,8 @@ class SmartPreviewRequest(BaseModel):
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     mode: Literal["generate", "modify"] = "generate"
     base_run_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-    primary_kind_override: Optional[
-        Literal[
-            "class", "gui", "agent", "state_machine", "object",
-            "bpmn", "nn", "quantum",
-        ]
-    ] = None
+    # Narrow-only, as for generate: an unknown kind is ignored with a note.
+    primary_kind_override: Optional[_PrimaryKind] = None
 
     @field_validator("instructions")
     @classmethod
@@ -676,6 +742,9 @@ class SmartPreviewResponse(ResponseModel):
     model_summary: SmartPreviewModelSummaryResponse
     # Modify with a known base run only; None = unknown, keep modifying.
     model_change: Optional[ModelChangeResponse]
+    # Modify only: whether the base run can still be edited (its workspace, else its
+    # download, is kept). False: a modify run of it builds the app again from scratch.
+    base_available: Optional[bool] = None
 
 
 class SpecDrivenCapsResponse(ResponseModel):
@@ -702,6 +771,8 @@ class SpecDrivenFeaturesResponse(ResponseModel):
     event_replay_enabled: bool
     cancel_abandoned_runs: bool
     disconnected_grace_seconds: int
+    finish_now_enabled: bool = Field(
+        description="POST /spec-driven/finish/{run_id} is served: a run can be told to finish now.")
 
 
 class CatalogModelResponse(ResponseModel):

@@ -85,6 +85,41 @@ class PhaseUpdateEvent(BaseSseEvent):
     message: Optional[str] = None
 
 
+class StepEvent(BaseSseEvent):
+    """What the current phase is doing now, while one of its steps runs.
+
+    Covers history compaction, check rounds, requirement judging and fix attempts. A step lasts until the next
+    step, phase or terminal event. ``elapsedSeconds`` is the run's elapsed
+    time when the step started, measured like the ``cost`` event, so a client
+    can show how long the step has been running from the ``cost`` ticks.
+    """
+
+    event: Literal["step"] = "step"
+    phase: PhaseName
+    message: str
+    elapsedSeconds: Optional[float] = None
+
+
+ChecklistState = Literal["open", "done", "blocked", "dropped"]
+
+
+class ChecklistItem(BaseModel):
+    """One item of the agent's checklist (the ``task_list`` tool's items)."""
+
+    id: int
+    text: str
+    state: ChecklistState
+
+
+class ChecklistEvent(BaseSseEvent):
+    """The agent's checklist, whole, each time it changes: when planning seeds it, after a
+    Phase 2 turn that changed it, and after a validation round settled items from the code.
+    ``items`` is capped (``run_progress.MAX_CHECKLIST_ITEMS``) and each text clipped."""
+
+    event: Literal["checklist"] = "checklist"
+    items: list[ChecklistItem] = Field(default_factory=list)
+
+
 class TextDeltaEvent(BaseSseEvent):
     """A streaming text delta from the underlying LLM response.
 
@@ -106,6 +141,7 @@ class ToolCallEvent(BaseSseEvent):
     event: Literal["tool_call"] = "tool_call"
     turn: int
     tool: str
+    callId: Optional[str] = None
     status: ToolCallStatus = "executing"
     summary: Optional[str] = None
     # What the call was about (path / action / ids) plus how many calls the model
@@ -113,6 +149,14 @@ class ToolCallEvent(BaseSseEvent):
     # the durable store (e.g. many task_list calls: bookkeeping or a
     # livelock?). Never contains file content.
     detail: Optional[str] = None
+
+
+class ToolFinishedEvent(BaseSseEvent):
+    event: Literal["tool_finished"] = "tool_finished"
+    turn: int
+    tool: str
+    callId: str
+    status: Literal["done", "error", "skipped"]
 
 
 class ModelUpdateEvent(BaseSseEvent):
@@ -150,6 +194,13 @@ class CostEvent(BaseSseEvent):
     turns: int
     elapsedSeconds: float
     servedModel: Optional[str] = None
+    # Text deltas and cost ticks this stream has left out so far because its
+    # reader fell behind (the next one repairs the gap). None when none were.
+    droppedEvents: Optional[int] = None
+    # Run, phase, tool, findings or model events lost so far: the reader did not
+    # take one within the runner's wait bound. The stream is missing real
+    # progress, not just live text. None when none were.
+    lostEvents: Optional[int] = None
 
 
 class FindingsEvent(BaseSseEvent):
@@ -176,8 +227,9 @@ VerificationKind = Literal["requirement", "ocl_constraint", "api_workflow", "che
 class VerificationItem(BaseModel):
     """One thing the run checked, could not check, or found missing.
 
-    ``how`` is set on a verified item (what was actually run); ``why`` on the
-    other two (why nothing reached it, or what the delivered code is missing).
+    ``how`` is set on a verified item (what was actually run) and on a
+    found-in-code item (the cited source); ``why`` on the other two (why
+    nothing reached it, or what the delivered code is missing).
     Rendered in full by the client, so a value cut server-side ends in a
     visible truncation mark rather than mid-word.
     """
@@ -201,25 +253,62 @@ class VerificationCounts(BaseModel):
     """
 
     verified: int = 0
+    foundInCode: int = 0
     notVerified: int = 0
     shippedUnenforced: int = 0
+    failed: int = 0
+    advisory: int = 0
 
 
 class VerificationReport(BaseModel):
-    """The three states a blocker count collapses into one number.
+    """The four states a blocker count collapses into one number.
 
     An app scored 11/11 with a passing booking workflow still double-sold
     rooms: two OCL constraints failed conversion and never reached the code.
     The run knew — it listed both and reported 21 blockers — but the number
-    hid which. ``verified`` is "we checked and it works", ``notVerified`` is
-    "we could not check", ``shippedUnenforced`` is "we checked and it is
-    missing". ``counts`` holds the true totals; the lists are capped.
+    hid which. ``verified`` is "we ran it against the app and it works",
+    ``foundInCode`` is "its source is cited, but nothing ran it",
+    ``notVerified`` is "we could not check" (a finding not confirmed, a check
+    that did not run), ``shippedUnenforced`` is "we checked and it is not met"
+    (a rule missing in the code, a cited implementation that does not do it),
+    ``failed`` is "we ran it and it failed" (a test workflow the agent wrote;
+    the test or the app may be wrong, so it is not a rule shipped unenforced).
+    ``advisory`` is "seen, not blocking": a finding a check observed that
+    blocks nothing and is not a verdict (a screen that reported an error, a
+    call to a route no backend serves, a lint finding), one item per finding.
+    A finding counted as a blocker is never in ``notVerified``. ``counts``
+    holds the true totals; the lists are capped. ``failed`` and ``advisory``
+    are additive.
     """
 
     verified: list[VerificationItem] = Field(default_factory=list)
+    foundInCode: list[VerificationItem] = Field(default_factory=list)
     notVerified: list[VerificationItem] = Field(default_factory=list)
     shippedUnenforced: list[VerificationItem] = Field(default_factory=list)
+    failed: list[VerificationItem] = Field(default_factory=list)
+    advisory: list[VerificationItem] = Field(default_factory=list)
     counts: VerificationCounts = Field(default_factory=VerificationCounts)
+
+
+class UpdatedModel(BaseModel):
+    """The project model a modify run's model sync changed, offered to the editor."""
+
+    # ``GET`` it for ``{run_id, project_export}``: the generation request's project with the
+    # synced class diagram, the model the GitHub push writes. Kept as long as the download.
+    url: str
+    # What model sync added, the ``modelChanges`` lines ending "added from the request".
+    changes: list[str] = Field(default_factory=list)
+
+
+class LeftToAgentFile(BaseModel):
+    """A generated file a modify run's regeneration could not bring up to the model change, so
+    the agent applied it by hand. ``reason``: ``edits_conflict`` (earlier edits overlap the change),
+    ``edited_without_stored_output`` (an edited file of an app with no stored generator output),
+    ``no_longer_generated``, ``class_renamed``, ``still_in_use`` (no longer generated, but another
+    file uses it) or ``not_checked`` (binary, too large, a link or not writable)."""
+
+    path: str
+    reason: str
 
 
 class DoneEvent(BaseSseEvent):
@@ -258,12 +347,52 @@ class DoneEvent(BaseSseEvent):
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
-    # Number of unresolved blocker-severity validation issues left by a run
-    # whose customization loop COMPLETED. Lets the client distinguish
-    # "finished, but with issues that may stop the app from running" from a
-    # run that was genuinely cut short (which reports 0 here) — the two need
-    # different user-facing framing. 0 when there is nothing to distinguish.
+    # True when the user asked the run to finish early ("Finish now"): it stopped working,
+    # ran its final checks on what it had, and its open checklist items are not done. Additive.
+    finishedEarly: bool = False
+    # 0 on a run that was cut short (the loop did not finish, or a cancel stopped
+    # Phase 3), so clients use their cut-short copy. Otherwise, with
+    # ``incomplete`` true: the unresolved blockers. With ``incomplete`` false:
+    # the legacy "could not be verified" count released editors show, the
+    # blockers (requirements found missing or unsupported, failed workflows,
+    # which never set ``incomplete``) plus ``notConfirmedCount`` plus the notes
+    # of checks the server has switched off (counted there before), and at
+    # least one per class of checks that never ran when ``unverified``. New
+    # clients read ``unresolvedBlockerCount`` and ``notConfirmedCount``.
     blockerCount: int = 0
+    # Findings that are not confirmed: a check that reached no conclusion (a
+    # citation not located, a guessed create refused, a check that did not run,
+    # a dependency install left undone). Never blockers. A check the server has
+    # switched off (``checksOff``) is not counted here. Additive.
+    notConfirmedCount: int = 0
+    # The real unresolved blockers, on every run (also one cut short): what
+    # ``blockerCount`` cannot say on a finished run, where it is padded for
+    # released editors. Additive.
+    unresolvedBlockerCount: int = 0
+    # True when the run is not incomplete but a whole class of checks left no
+    # evidence on the delivered app: it was not checked against the request, it
+    # was never started, no record could be created through its API, or its
+    # frontend was never built. ``unverifiedReason`` is the sentence to show
+    # ("The app was generated, but ..."; "The app was updated, but ..." on a
+    # modify run). False whenever ``incomplete`` is true. Additive.
+    unverified: bool = False
+    unverifiedReason: Optional[str] = None
+    # The classes of checks (``requirements``, ``runtime``, ``build``) this server has
+    # switched off: the requirements check, the startup check, the build check or shell
+    # tools, ``build`` when sources were not compiled (no compiler for their language here),
+    # ``runtime`` when ``notCheckable`` is set, and ``records`` when a Django project started
+    # and no check creates a record in it (the editor renders only this list
+    # so far). No edit can change it, so it never sets ``unverified``; the editor may say it once. Additive.
+    checksOff: list[str] = Field(default_factory=list)
+    # Why no check can run what the run built, a limit of its kind and not a server
+    # setting ("no check can start this kind of backend", "no check can run this kind of
+    # program"); None otherwise. Like ``checksOff`` it never sets ``unverified``. Additive.
+    notCheckable: Optional[str] = None
+    # How the run ended, the run record's ``outcome``: ``completed``,
+    # ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
+    # ``budget_stop`` or ``failed``. The run's stored status and its telemetry
+    # derive from it. Additive.
+    outcome: Optional[str] = None
     # What the run verified, could not verify, and shipped unenforced. This is
     # the field to render: blockerCount is one number over all three states.
     # Additive — existing clients that ignore it are unaffected.
@@ -293,13 +422,19 @@ class DoneEvent(BaseSseEvent):
     # existing one; ``changedFiles`` are the paths the agent wrote, edited or
     # deleted through its file tools (capped; ``changedFileCount`` is the
     # total); ``modelChanges`` describe how the model differs from the one
-    # the base app was built from (modify runs only).
+    # the base app was built from, then what model sync added to it, each
+    # ending "added from the request" (modify runs only).
     mode: Literal["create", "modify"] = "create"
     changedFiles: list[str] = Field(default_factory=list)
     changedFileCount: int = 0
     modelChanges: list[str] = Field(default_factory=list)
     # Set only by a BESSER Lab run (``services/lab/runner.py``): its plan or build.
     lab: Optional[LabDone] = None
+    # The generated files the model change was left to the agent for, and why (modify runs only,
+    # capped like ``changedFiles``). Additive.
+    leftToAgent: list[LeftToAgentFile] = Field(default_factory=list)
+    # Set only when model sync changed the project model; older editors ignore it. Additive.
+    updatedModel: Optional[UpdatedModel] = None
 
 
 ErrorCode = Literal[
@@ -327,8 +462,12 @@ class ErrorEvent(BaseSseEvent):
 
     ``INTERNAL`` errors are always sent with the literal string
     ``"Internal server error"``; tracebacks go to ``logger.exception``
-    only, never to the client. The one other ``INTERNAL`` message is the fixed
-    one a server restart adds to a run it interrupted, with ``resumeAvailable``.
+    only, never to the client. The other ``INTERNAL`` messages are the fixed
+    ones that end a run the server process stopped, with ``resumeAvailable``
+    and ``cause``: ``shutdown`` when a SIGTERM ended the live run, and
+    ``worker_lost`` when the next start found it without a terminal frame
+    (the process was killed). ``cause`` is additive: a client that ignores it
+    reads the frame as before.
     """
 
     event: Literal["error"] = "error"
@@ -336,6 +475,7 @@ class ErrorEvent(BaseSseEvent):
     message: str
     reason: Optional[Literal["user", "abandoned"]] = None
     resumeAvailable: Optional[bool] = None
+    cause: Optional[Literal["shutdown", "worker_lost"]] = None
 
 
 def format_sse(event: BaseSseEvent, secrets: Iterable[str] = ()) -> bytes:

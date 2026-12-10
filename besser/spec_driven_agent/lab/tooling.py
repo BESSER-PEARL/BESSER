@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 READ_TOOLS = frozenset({"list_files", "read_file", "search_in_files"})
 WRITE_TOOLS = frozenset({"write_file", "modify_file", "replace_file_lines", "delete_file"})
 SHELL_TOOLS = frozenset({"run_command"})
-STATE_TOOLS = frozenset({"task_list", "check_syntax"})
+STATE_TOOLS = frozenset({"task_list"})
 
 # Refused under any .git: config written there (filter, textconv, gpg) runs when the lab's own git commands read
 # it, outside the sandbox; nor does the lab agent need to read a repository's internals.

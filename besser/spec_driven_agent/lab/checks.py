@@ -18,9 +18,9 @@ is flat). A module whose package has more than :data:`_WHOLE_PACKAGE_MAX_TESTS`
 test files (``besser/spec_driven_agent/model_serializer.py``) maps to those
 that import it, and to all of them only when none does. A module the change adds maps only to ``test_<name>.py`` in its
 package's mirror and to the tests of its area that import it. A file that maps
-to nothing is reported in a skipped "No tests found" result. The editor package
-(``packages/editor``) has no test runner, so its files get a skipped result
-saying that its tests go in ``packages/webapp``.
+to nothing is reported in a skipped "No tests found" result. A change to the
+editor's library (``packages/library``) runs its lint and its whole test suite, as
+the editor's CI does.
 
 Checks run in the lab's sandbox (:func:`confined_runner`): the change's trees
 read-write, the git root read-only, the lab's own folders hidden and no network
@@ -48,6 +48,7 @@ from besser.spec_driven_agent.execution.process import (
     _captured_size,
     _decode,
     _kill_tree,
+    apply_child_limits,
 )
 from besser.spec_driven_agent.execution.sandbox import (
     SANDBOX_POLICY_ENV,
@@ -146,6 +147,7 @@ _API_TYPES_SCRIPT = (
 )
 
 _WEBAPP = "packages/webapp/"
+_LIBRARY = "packages/library/"
 _WEBAPP_TEST = re.compile(r"\.(test|spec)\.tsx?$")
 _SCRIPT_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
@@ -346,7 +348,7 @@ def _run_with_private_network(plan_argv: Sequence[str], command: Sequence[str], 
         try:
             proc = subprocess.Popen(network_wait_argv(plan_argv, command, info_w), cwd=cwd, env=env,
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True,
-                                    pass_fds=(info_w,))
+                                    pass_fds=(info_w,), preexec_fn=apply_child_limits)
         except OSError:
             os.close(info_r)
             raise
@@ -378,7 +380,8 @@ def _run_stoppable(argv: Sequence[str], *, cwd: str, env: dict[str, str], timeou
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, **group)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                preexec_fn=None if os.name == "nt" else apply_child_limits, **group)
         code, note = _wait_stoppable(proc, out, err, timeout=timeout, should_continue=should_continue)
         return code, _decode(out) + _decode(err) + note
 
@@ -664,7 +667,6 @@ def _module_name(path: str) -> str:
 def _frontend_checks(change: RepoChange, root: str) -> list[CheckSpec]:
     tests: set[str] = set()
     unmapped: list[str] = []
-    editor_files: list[str] = []
     for file in change.files:
         path = file.path
         if path.startswith(_WEBAPP + "src/"):
@@ -677,13 +679,14 @@ def _frontend_checks(change: RepoChange, root: str) -> list[CheckSpec]:
                 tests.update(found)
             elif path.endswith(_SCRIPT_EXTENSIONS):
                 unmapped.append(path)
-        elif path.startswith("packages/editor/src/") and path.endswith(_SCRIPT_EXTENSIONS):
-            editor_files.append(path)
     paths = [f.path for f in change.files]
+    library = any(p.startswith(_LIBRARY) and p.endswith(_SCRIPT_EXTENSIONS) for p in paths)
     specs: list[CheckSpec] = []
     if any(p.startswith((_WEBAPP, "packages/server/")) and p.endswith(_SCRIPT_EXTENSIONS) for p in paths):
         specs.append(_lint_check())
-    if any(p.startswith((_WEBAPP, "packages/editor/")) and _type_checked(p) for p in paths):
+    if library:
+        specs.append(_library_lint())
+    if any(p.startswith((_WEBAPP, _LIBRARY)) and _type_checked(p) for p in paths):
         specs.append(_typecheck())
     if tests:
         specs.append(CheckSpec(id="frontend:tests", repo=REPO_FRONTEND, title="Tests of the touched areas",
@@ -691,14 +694,10 @@ def _frontend_checks(change: RepoChange, root: str) -> list[CheckSpec]:
                                timeout_seconds=_TESTS_TIMEOUT))
     if any(p.startswith("packages/server/") for p in paths):
         specs.append(_server_tests())
+    if library:
+        specs.append(_library_tests())
     if unmapped:
         specs.append(_no_tests(REPO_FRONTEND, unmapped))
-    if editor_files:
-        # packages/editor has no test script or config, and the editor CI runs only webapp and server tests;
-        # the webapp's vitest resolves @besser/wme to the editor's source.
-        specs.append(CheckSpec(id="frontend:editor-tests", repo=REPO_FRONTEND, argv=(), title=(
-            f"No tests run for {_listing(editor_files)}: the editor package has no test runner and CI runs "
-            "none of its tests; tests of editor code go in packages/webapp")))
     if any(p.startswith("packages/i18n/") for p in paths):
         specs.append(_i18n_check())
     if _EDITOR_SCHEMA in paths or _EDITOR_API_TYPES in paths:
@@ -733,9 +732,11 @@ def _webapp_tests(root: str, path: str) -> list[str]:
 def _full_frontend() -> list[CheckSpec]:
     return [
         _lint_check(),
+        _library_lint(),
         _typecheck(),
         CheckSpec(id="frontend:tests", repo=REPO_FRONTEND, title="Webapp test suite",
                   argv=("npm", "test", "--workspace=webapp"), timeout_seconds=_FULL_SUITE_TIMEOUT),
+        _library_tests(),
         _server_tests(),
         _i18n_check(),
         _api_types_check(),
@@ -751,6 +752,17 @@ def _typecheck() -> CheckSpec:
     # scripts/typecheck.mjs fails above its own error baseline, as CI counts it.
     return CheckSpec(id="frontend:types", repo=REPO_FRONTEND, title="Type check (no errors above the baseline)",
                      argv=("npm", "run", "typecheck"), kind="types")
+
+
+def _library_lint() -> CheckSpec:
+    return CheckSpec(id="frontend:library-lint", repo=REPO_FRONTEND, title="ESLint (library)",
+                     argv=("npm", "run", "lint", "--workspace=@besser/wme"), timeout_seconds=600, kind="lint")
+
+
+def _library_tests() -> CheckSpec:
+    # The whole suite (about 90 s), as the editor's CI runs it: its tests are not laid out by source file.
+    return CheckSpec(id="frontend:library-tests", repo=REPO_FRONTEND, title="Library test suite",
+                     argv=("npm", "test", "--workspace=@besser/wme"), timeout_seconds=_TESTS_TIMEOUT)
 
 
 def _server_tests() -> CheckSpec:

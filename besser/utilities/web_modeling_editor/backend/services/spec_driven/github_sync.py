@@ -22,19 +22,22 @@ import time
 import uuid
 import zipfile
 import zlib
+from itertools import zip_longest
 from typing import Optional
 
 import httpx
+import pygit2
 
+from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
 from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
+from besser.spec_driven_agent.state import agent_trace
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     PROVENANCE_FILENAME,
     add_agents_block,
     add_readme_block,
-    get_besser_version,
     readme_about,
     readme_besser_block,
 )
@@ -68,14 +71,19 @@ from besser.utilities.web_modeling_editor.backend.services.reverse_engineering i
     propose_model_with_ai,
     should_read_with_ai,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     _EXCLUDED_OUTPUT_DIRS,
     CARRIED_RUN_FILES,
+    COMMIT_MESSAGE_FILE,
+    DELIVERY_FILE,
     GITHUB_SOURCE_FILENAME,
     SmartRunEntry,
     SmartRunRegistry,
     create_run_workspace,
     run_changes,
+    run_download_dir,
+    run_updated_project_export,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
     read_run_json,
@@ -91,9 +99,20 @@ def _scrub_secret_env_files(workdir: str) -> list[str]:
     return list(scrub_secret_files(workdir).removed_files)
 
 
+# Files a download carries that describe the download itself.
+_DOWNLOAD_ONLY_FILES = frozenset({DELIVERY_FILE, COMMIT_MESSAGE_FILE})
 # The run's own files the push never sends; the import and the seed skip build
 # output too, so a repo path under one of these was never in the run.
 _RUN_INTERNAL_FILES = ".besser_*"
+# What a push marks ``linguist-generated``: the run records, not the app's code.
+_GENERATED_RUN_RECORDS = (*CARRIED_RUN_FILES, PROVENANCE_FILENAME, f"{agent_trace.TRACE_DIRNAME}/**")
+# An Agent Trace record of one run: ``<run id>.json``.
+_RUN_RECORD_NAME = re.compile(r"[0-9a-f]{32}\.json")
+# The commits since a repo's last run whose changed files an import reads (one GitHub call each).
+_MAX_COMMITS_WITH_FILES = 30
+# ``Co-authored-by`` addresses of AI coding tools, by the end of the address.
+_AI_CO_AUTHORS = {"@anthropic.com": "claude", "@cursor.com": "cursor", "@aider.chat": "aider",
+                  "@openai.com": "codex", "+copilot@users.noreply.github.com": "copilot"}
 
 
 def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
@@ -112,6 +131,64 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
         for part in path.split("/")
         for pattern in (*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES)
     )
+
+
+def _gitignored_files(workdir: str) -> set[str]:
+    """The files the tree's own ``.gitignore`` files exclude. libgit2 matches them (a throwaway
+    ``.git`` in ``workdir``, removed after); it differs from git on one form: ``!name`` in a deeper
+    ``.gitignore`` does not re-include a file a shallower one excludes by a glob (``!*.ext`` does)."""
+    git_dir = os.path.join(workdir, ".git")
+    if os.path.lexists(git_dir):  # never in a push copy: .git is not copied
+        return set()
+    ignored: set[str] = set()
+    try:
+        repo = pygit2.init_repository(workdir)
+        repo.config["core.excludesFile"] = os.devnull  # the tree's rules, not the server's own
+        for directory, dirs, names in os.walk(workdir):
+            if directory == workdir:
+                dirs[:] = [name for name in dirs if name != ".git"]
+            for name in names:
+                rel = os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
+                if repo.path_is_ignored(rel):
+                    ignored.add(rel)
+    finally:
+        shutil.rmtree(git_dir, ignore_errors=True)
+    return ignored
+
+
+def _set_aside(workdir: str, paths: set[str]) -> dict[str, bytes]:
+    """Remove ``paths`` from ``workdir`` and return the content of those still there."""
+    aside = {}
+    for rel in paths:
+        full = os.path.join(workdir, *rel.split("/"))
+        if is_plain_entry(full) and os.path.isfile(full):
+            with open(full, "rb") as fh:
+                aside[rel] = fh.read()
+            os.remove(full)
+    return aside
+
+
+async def _restore_tracked(github, owner: str, repo: str, commit_sha: Optional[str], workdir: str,
+                           aside: dict[str, bytes]) -> list[str]:
+    """Put back the set-aside files ``commit_sha`` already tracks, as ``git add`` commits a tracked
+    file its ``.gitignore`` matches; a file the push wrote since keeps the push's copy. Returns the
+    paths left out."""
+    tracked = await github.get_tree_entries(owner, repo, commit_sha) if commit_sha else {}
+    left_out = []
+    for rel, content in sorted(aside.items()):
+        full = os.path.join(workdir, *rel.split("/"))
+        if rel not in tracked:
+            left_out.append(rel)
+        elif not os.path.lexists(full):
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as fh:
+                fh.write(content)
+    return left_out
+
+
+def _push_writes(workdir: str):
+    """Credit the lines the enclosed push step writes to ``besser_push``; a tree without a state keeps none."""
+    return agent_trace.harness_writes(workdir, agent_trace.PUSH_CONTRIBUTOR, _EXCLUDED_OUTPUT_DIRS, create=False)
 
 
 def _resolve_target_branch(
@@ -180,6 +257,8 @@ async def push_run_to_github(
             entry.temp_dir, workdir, [*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES],
             dirs_exist_ok=True,
         )
+        # The app's own .gitignore applies too; the run records copied below are BESSER's.
+        gitignored = _gitignored_files(workdir)
         for _internal in CARRIED_RUN_FILES:
             _src = os.path.join(entry.temp_dir, _internal)
             if is_plain_entry(_src) and os.path.isfile(_src):
@@ -190,15 +269,25 @@ async def push_run_to_github(
                 "spec-driven push-to-github: scrubbed %d secret env file(s): %s",
                 len(scrubbed), scrubbed,
             )
+        # Set aside after the scrub, so a file put back for the push is redacted too.
+        gitignored_aside = _set_aside(workdir, gitignored)
 
         # ---- 4. Inject the model source into buml/ ----
         # Prefer the run's model-synced export (a MODIFY run whose
         # instruction added domain entities stores it on the registry
         # entry) so the pushed buml/ matches the code. Fall back to the
         # request's projectExport for every other run.
-        run_export = getattr(entry, "updated_project_export", None)
+        synced_export = run_updated_project_export(entry)
+        # The run's export is the bare generation payload: put it in the editor's envelope
+        # (trace, versions, assistant chat and usage; BESSER#853).
+        run_export = repo_model.in_editor_envelope(synced_export, req.projectExport) if synced_export else None
         effective_export = run_export or req.projectExport
         repo_model.write_model_files(workdir, effective_export)
+        # The editor's model can be newer than the one the run built from: say whether they match.
+        # Model sync changed what the run read, so a synced run is compared with its own output.
+        run_model = repo_model.run_model_record(
+            effective_export, (read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}).get("run"),
+            "run_export" if run_export else "editor_export", run_output=synced_export)
 
         # ---- 5. Resolve the repo + target branch ----
         is_first_push = not deploy_config.use_existing
@@ -232,22 +321,29 @@ async def push_run_to_github(
             )
 
         # ---- 5b. Keep the app's deploy files current ----
-        deploy_warnings = (
-            [] if is_first_push
-            else await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
-        )
+        # Lines the push writes are BESSER's, not a person's at the next seed.
+        with _push_writes(workdir):
+            deploy_warnings = (
+                [] if is_first_push
+                else await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
+            )
 
         # ---- 5c. Link the README back to BESSER and the model ----
         # Only a new repo gets a README the run lacks; an existing one keeps its own.
         # That new README says what the project is and when it was generated (#750).
         model_source = f"{repo_model.MODEL_DIR}/{repo_model.DOMAIN_SOURCE}"
         project = repo_model.project_of(effective_export) if isinstance(effective_export, dict) else {}
-        add_readme_block(workdir, readme_besser_block(
-            owner, repo_name, target_branch,
-            model_source=model_source if os.path.isfile(os.path.join(workdir, *model_source.split("/"))) else None,
-            has_provenance=os.path.isfile(os.path.join(workdir, PROVENANCE_FILENAME)),
-        ), title=repo_name if is_first_push else None,
-            about=readme_about(project.get("description"), "Generated"))
+        # The editor's ?buml= link opens a private repo's model through the user's GitHub sign-in, and
+        # the block says so. Only a new repo's visibility is known here; an existing repo gets no such line.
+        with _push_writes(workdir):
+            add_readme_block(workdir, readme_besser_block(
+                owner, repo_name, target_branch,
+                model_source=model_source if os.path.isfile(os.path.join(workdir, *model_source.split("/"))) else None,
+                has_provenance=os.path.isfile(os.path.join(workdir, PROVENANCE_FILENAME)),
+                is_private=is_first_push and bool(deploy_config.is_private),
+                has_trace=bool(project.get("trace")),
+            ), title=repo_name if is_first_push else None,
+                about=readme_about(project.get("description"), "Generated"))
 
         # Whoever comes back to this repo, here or in another coding tool, reads what the run left.
         seed_sha, held_files = _run_seed(entry.temp_dir, owner, repo_name)
@@ -271,7 +367,10 @@ async def push_run_to_github(
                 owner, repo_name, repo_model.GITATTRIBUTES_FILE, ref=target_branch,
             )
             repo_gitattributes = current.get("content") if current else None
-        repo_model.mark_generated(workdir, CARRIED_RUN_FILES, repo_gitattributes)
+        if repo_gitattributes is not None:
+            repo_model.mark_generated(workdir, (), repo_gitattributes)  # the repo's own lines are not the push's
+        with _push_writes(workdir):
+            repo_model.mark_generated(workdir, _GENERATED_RUN_RECORDS)
 
         # ---- 6. Push what the run changed ----
         # The tree is compared with the commit the run started from;
@@ -280,16 +379,16 @@ async def push_run_to_github(
         # moved on (a pull after the run started), and pushing over the
         # link's newer base would revert what was pulled.
         run_recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME)) or {}
-        history = run_recipe.get("history")
-        modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
+        run = run_recipe.get("run") if isinstance(run_recipe.get("run"), dict) else {}
+        added_runs = _added_runs(workdir, held_files, is_first_push)
         commit_message = repo_model.with_origin(
-            deploy_config.commit_message or "Spec-driven app + model — BESSER",
+            deploy_config.commit_message or run_record.RUN_COMMIT_MESSAGE,
             repo_model.ORIGIN_AGENT,
-            {
-                "AI-Tool": f"besser-spec-driven-agent/{get_besser_version()}",
-                "AI-Model": run_recipe.get("llm_model"),
-                "AI-Role": "feature-modification" if modified else "code-generation",
-            },
+            [
+                *run_record.commit_trailers(run_recipe, run_record.public_run_id(req.run_id)),
+                # A push that carries several stored runs names each, oldest first.
+                *(("BESSER-Runs", run_id) for run_id in (added_runs if len(added_runs) > 1 else ())),
+            ],
         )
         pull_request_url = None
         if deploy_config.push_mode == "pull_request" and not is_first_push:
@@ -302,12 +401,22 @@ async def push_run_to_github(
         else:
             push_branch = target_branch
             base_sha = seed_sha or deploy_config.base_commit_sha
+        if gitignored_aside:
+            left_out = await _restore_tracked(
+                github, owner, repo_name,
+                None if is_first_push else base_sha or await github.get_branch_head(owner, repo_name, target_branch),
+                workdir, gitignored_aside,
+            )
+            logger.info("spec-driven push-to-github: left out %d file(s) the app's .gitignore excludes: %s",
+                        len(left_out), left_out[:20])
         # What the push adds over the commit it starts from is credited to whoever pushes.
         effective_export = await repo_model.attribute_new_elements(
             github, owner, repo_name, effective_export, login=login, ref=base_sha, branch=target_branch,
         )
         if effective_export:
             repo_model.write_model_files(workdir, effective_export)
+        repo_model.write_run_model_record(workdir, run_model)
+        agent_trace.anchor_attribution(workdir, run.get("run_id") or run_record.public_run_id(req.run_id), base_sha)
         push_results = await github.push_directory_to_repo(
             owner=owner,
             repo_name=repo_name,
@@ -416,6 +525,25 @@ async def _hold_repo_agents_md(
     return True
 
 
+# The recipe's usage counters, under the names of the AI-Tokens trailer (github.com/dspinellis/ai-commit-headers).
+# ``input`` excludes ``cached`` (cache reads) and ``cache_write`` (cache writes); see ``usage.token_basis``.
+def _added_runs(workdir: str, held_files: Optional[dict], is_first_push: bool) -> list[str]:
+    """The runs whose Agent Trace records the push adds to the repo, oldest first (the folder's
+    index order); empty when the repo's own records are unknown (a run that did not start from it)."""
+    if held_files is None and not is_first_push:
+        return []
+    trace_dir = os.path.join(workdir, agent_trace.TRACE_DIRNAME)
+    try:
+        names = os.listdir(trace_dir) if is_plain_entry(trace_dir) else []
+    except OSError:
+        return []
+    added = {name[:-len(".json")] for name in names
+             if _RUN_RECORD_NAME.fullmatch(name) and f"{agent_trace.TRACE_DIRNAME}/{name}" not in (held_files or {})}
+    index = read_run_json(os.path.join(trace_dir, agent_trace.TRACE_INDEX_FILENAME))
+    order = [entry.get("run_id") for entry in index if isinstance(entry, dict)] if isinstance(index, list) else []
+    return sorted(added, key=lambda run_id: (order.index(run_id) if run_id in order else len(order), run_id))
+
+
 def _model_changes(entry) -> list[str]:
     """What the run changed in the model, from its recipe (empty when it changed none)."""
     recipe = read_run_json(os.path.join(entry.temp_dir, ".besser_recipe.json"))
@@ -478,10 +606,13 @@ def _run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optio
 
 
 def _record_run_seed(run_dir: str, owner: str, repo: str, commit_sha: str, files: dict[str, str]) -> None:
-    """Record that the run's files now match ``commit_sha``, as ``repo path -> content_hash`` (best effort)."""
+    """Record that the run's files now match ``commit_sha``, as ``repo path -> content_hash`` (best effort);
+    also beside the run's download, from which a modify run seeds once the workspace is gone."""
+    record = {"owner": owner, "repo": repo, "commitSha": commit_sha, "paths": files}
     try:
-        write_run_json(os.path.join(run_dir, GITHUB_SOURCE_FILENAME),
-                       {"owner": owner, "repo": repo, "commitSha": commit_sha, "paths": files})
+        write_run_json(os.path.join(run_dir, GITHUB_SOURCE_FILENAME), record)
+        if os.path.isdir(run_download_dir(run_dir)):
+            write_run_json(os.path.join(run_download_dir(run_dir), GITHUB_SOURCE_FILENAME), record)
     except OSError:
         logger.warning("Could not record the pushed commit in run %s", run_dir, exc_info=True)
 
@@ -521,11 +652,53 @@ async def _note_commits_since_run(github, owner: str, repo: str, commit_sha: str
     except httpx.HTTPError:
         logger.warning("Could not read the commits of %s/%s since its last run", owner, repo, exc_info=True)
         return
-    recipe[COMMITS_SINCE_RUN] = [
-        {"sha": commit["sha"], "message": commit["message"].partition("\n")[0], "author": commit["author"]}
-        for commit in compared["commits"] if len(commit["parents"]) < 2  # a merge adds nothing to read
-    ]
+    commits = [commit for commit in compared["commits"] if len(commit["parents"]) < 2]  # a merge adds nothing
+    # The paths each commit changed, so the seed credits a changed line to its commit's author.
+    files = await asyncio.gather(*(github.get_commit_files(owner, repo, commit["sha"])
+                                   for commit in commits[:_MAX_COMMITS_WITH_FILES]), return_exceptions=True)
+    recipe[COMMITS_SINCE_RUN] = []
+    for commit, changed in zip_longest(commits, files):
+        entry = {"sha": commit["sha"], "message": commit["message"].partition("\n")[0], "author": commit["author"],
+                 "committed_at": commit.get("date") or None, "contributor": _commit_contributor(commit)}
+        if isinstance(changed, list):
+            entry["files"] = changed
+        elif changed is not None:
+            logger.warning("Could not read the files of commit %s in %s/%s", commit["sha"], owner, repo)
+        recipe[COMMITS_SINCE_RUN].append(entry)
     write_run_json(path, recipe)
+
+
+def _commit_contributor(commit: dict) -> dict:
+    """Who made a commit: BESSER (its origin trailer), another AI tool (its trailers) or a person,
+    by GitHub login only (never a git name or email)."""
+    message = commit.get("message") or ""
+    if repo_model.commit_origin(message):
+        return {"kind": "besser"}
+    login = commit.get("author_login")
+    tool = _external_ai_tool(message)
+    contributor = {"kind": "ai_external", "tool": tool} if tool else {"kind": "human"}
+    if isinstance(login, str) and login:
+        contributor["login"] = login
+    return contributor
+
+
+def _external_ai_tool(message: str) -> Optional[str]:
+    """The AI coding tool a commit's trailer block names (``AI-Tool``, or a ``Co-authored-by`` of a known tool)."""
+    paragraphs = message.replace("\r\n", "\n").rstrip().split("\n\n")
+    if len(paragraphs) < 2:
+        return None
+    for line in paragraphs[-1].splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip().lower(), value.strip()
+        name = value.split("/", 1)[0].split()
+        if key == "ai-tool" and name:
+            return name[0].lower()
+        if key == "co-authored-by":
+            email = value.rpartition("<")[2].rstrip(">").lower()
+            for suffix, tool in _AI_CO_AUTHORS.items():
+                if email.endswith(suffix):
+                    return tool
+    return None
 
 
 async def _import_repo_as_run(
@@ -573,13 +746,15 @@ MAX_GENERATED_CODE_BYTES = MAX_REQUEST_SIZE
 GENERATED_CODE_FILENAME = ".besser_generated_code"
 
 
-def _extract_generated_zip(archive: zipfile.ZipFile, dest_dir: str) -> None:
+def _extract_generated_zip(archive: zipfile.ZipFile, dest_dir: str, keep: frozenset[str] = frozenset()) -> None:
     """Extract ``archive`` into ``dest_dir``; refuses unsafe paths and an archive past the caps.
 
     Links and other non-regular members are skipped, and so are BESSER's own
-    run records (``.besser_*``): the run's are written by BESSER alone.
-    Everything is checked before anything is written, so a refused archive
-    writes nothing.
+    run records (``.besser_*``) other than the member names in ``keep``: the
+    run's are written by BESSER alone. Everything is checked before anything
+    is written, so a refused archive writes nothing. Of a member's mode only
+    its execute bits are applied (``mvnw``, ``*.sh``), never setuid, setgid,
+    sticky or write bits.
     """
     dest_abs = os.path.abspath(dest_dir)
     members = []
@@ -587,7 +762,10 @@ def _extract_generated_zip(archive: zipfile.ZipFile, dest_dir: str) -> None:
     for info in archive.infolist():
         if info.is_dir() or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG):
             continue
-        if any(fnmatch.fnmatch(part, _RUN_INTERNAL_FILES) for part in info.filename.replace("\\", "/").split("/")):
+        if info.filename not in keep and any(
+                fnmatch.fnmatch(part, _RUN_INTERNAL_FILES) for part in info.filename.replace("\\", "/").split("/")):
+            continue
+        if info.filename in _DOWNLOAD_ONLY_FILES:  # about that download, not part of the app
             continue
         target = os.path.abspath(os.path.join(dest_abs, info.filename))
         if not target.startswith(dest_abs + os.sep):
@@ -602,6 +780,12 @@ def _extract_generated_zip(archive: zipfile.ZipFile, dest_dir: str) -> None:
             # The reader stops at the declared size, which the caps above counted.
             with archive.open(info) as source, open_plain_write(target, "wb", root=dest_abs) as handle:
                 shutil.copyfileobj(source, handle)
+                executable = (info.external_attr >> 16) & 0o111
+                if executable:
+                    # Through the open descriptor where the platform has one, as copy_plain_file does.
+                    fd = handle.fileno()
+                    mode = stat.S_IMODE(os.fstat(fd).st_mode) & 0o775 | executable
+                    os.chmod(fd if os.chmod in os.supports_fd else target, mode)
     except OSError as exc:
         # E.g. both ``a`` and ``a/b``: the archive has no tree a run can hold.
         raise ValueError("The generated ZIP could not be unpacked.") from exc
@@ -689,6 +873,22 @@ def _ai_reading_provider(req: ImportGitHubRunRequest) -> str:
     return SPONSORED_PROVIDER if demo else FREE_TIER_PROVIDER
 
 
+class _AIReading:
+    """One import's AI reading, run in a worker thread under its own deadline.
+
+    The deadline has no time cap (the import bounds the wait); its ``cancel()``
+    stops the model call at the socket, so a reading the import stopped waiting
+    for does not keep spending on the server-paid tier.
+    """
+
+    def __init__(self):
+        self.deadline = Deadline(lambda: None)
+
+    @under_deadline
+    def propose(self, extract_dir, analysis, provider):
+        return propose_model_with_ai(extract_dir, analysis, provider)
+
+
 async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_analysis, owner, repo):
     """``(model, analysis, message)`` from the AI fallback reader; the message explains a missing model.
 
@@ -702,11 +902,15 @@ async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_anal
         logger.warning("import-github-run: no readable data classes in %s/%s and no %s model "
                        "for an AI reading", owner, repo, provider)
         return None, code_analysis, _AI_READING_UNAVAILABLE
-    # A copy: a timed-out reading keeps running in its thread and must not mark this response.
+    # A copy: a timed-out reading ends in its thread after this returns and must not mark this response.
     ai_analysis = dataclasses.replace(code_analysis)
+    reading = _AIReading()
+    task = asyncio.ensure_future(
+        asyncio.to_thread(reading.propose, extract_dir, ai_analysis, provider)
+    )
     try:
         model = await asyncio.wait_for(
-            asyncio.to_thread(propose_model_with_ai, extract_dir, ai_analysis, provider),
+            asyncio.shield(task),
             timeout=AI_READ_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
@@ -716,6 +920,24 @@ async def _read_repo_with_ai(req: ImportGitHubRunRequest, extract_dir, code_anal
     except Exception:
         logger.warning("import-github-run: AI reading of %s/%s failed", owner, repo, exc_info=True)
         model = None
+    finally:
+        # A timeout or a cancelled request leaves the thread running: stop its model call
+        # and wait for the worker thread to unwind before returning or releasing the slot.
+        reading.deadline.cancel()
+        pending_cancel: Optional[asyncio.CancelledError] = None
+        if not task.done():
+            waiter = asyncio.ensure_future(asyncio.wait([task], timeout=5.0))
+            while not waiter.done():
+                try:
+                    await asyncio.shield(waiter)
+                except asyncio.CancelledError as exc:
+                    pending_cancel = exc
+        if task.done() and not task.cancelled():
+            task.exception()
+        elif not task.done():
+            task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        if pending_cancel is not None:
+            raise pending_cancel
     if model is None:
         return None, code_analysis, (
             "This repo has no data classes BESSER can read directly, and the AI model "
@@ -754,101 +976,109 @@ async def import_run_from_github(
         raise UpstreamError("repo_missing", status_code=404)
     run_id, extract_dir = await _import_repo_as_run(github, owner, repo, commit_sha, registry)
 
-    # ---- 5. Read the re-importable model (buml/diagrams.json) ----
-    project: Optional[dict] = None
-    has_model = False
-    message: Optional[str] = None
-    diagrams_path = os.path.join(extract_dir, *repo_model.MODEL_FILE.split("/"))
-    model_path: Optional[str] = None
-    if req.model_path not in (None, repo_model.MODEL_FILE):
-        # The file the user picked; when it is gone, the usual order below.
-        saved = await asyncio.to_thread(repo_model.find_saved_project, extract_dir, req.model_path)
-        if saved is not None:
-            model_path, project = saved
-            has_model = True
-    if not has_model and os.path.isfile(diagrams_path):
-        try:
-            with open(diagrams_path, "r", encoding="utf-8") as fh:
-                project = json.load(fh)
-            has_model = True
-            model_path = repo_model.MODEL_FILE
-        except (OSError, ValueError, RecursionError):
-            logger.warning(
-                "import-github-run: buml/diagrams.json present but "
-                "unreadable for %s/%s@%s",
-                owner, repo, branch, exc_info=True,
-            )
-            message = (
-                "This repo's BESSER model (buml/diagrams.json) could not "
-                "be parsed."
-            )
-    if not has_model and message is None:
-        saved = await asyncio.to_thread(repo_model.find_saved_project, extract_dir)
-        if saved is not None:
-            model_path, project = saved
-            has_model = True
-            logger.info("import-github-run: read the model of %s/%s from %s, saved by an older editor",
-                        owner, repo, model_path)
-    analysis = proposed_diagram = None
-    ai_reading_offered = False
-    if not has_model:
-        # Not a BESSER repo: read its code for a model the user can accept.
-        code_analysis, domain_model = await asyncio.to_thread(analyze_repository, extract_dir)
-        ai_message = None
-        if should_read_with_ai(code_analysis, domain_model) and not req.allow_ai_reading:
-            # The code would leave the server: the user decides, then imports again.
-            ai_reading_offered = ai_reading_available(_ai_reading_provider(req))
-            ai_message = _AI_READING_OFFER if ai_reading_offered else _AI_READING_UNAVAILABLE
-            logger.info("import-github-run: %s/%s needs an AI reading; %s", owner, repo,
-                        "offered it" if ai_reading_offered else "none available")
-        elif should_read_with_ai(code_analysis, domain_model):
-            ai_model, ai_analysis, ai_message = await _read_repo_with_ai(
-                req, extract_dir, code_analysis, owner, repo)
-            if ai_model is not None:
-                domain_model, code_analysis = ai_model, ai_analysis
-            elif domain_model is not None:
-                logger.warning("import-github-run: proposing the %s of %s/%s, as the AI reading gave no model",
-                               code_analysis.model_source, owner, repo)
-        analysis = code_analysis.to_dict()
-        if domain_model is not None:
-            proposed_diagram = {
-                "title": f"{repo} model",
-                "model": {**class_buml_to_json(domain_model), "type": "ClassDiagram"},
-                "diagramType": "ClassDiagram",
-            }
-            message = (
-                "This repo has no data classes BESSER can read directly, so an AI "
-                "model read its code and proposes one. Check it before accepting."
-            ) if code_analysis.ai else (
-                f"This repo has no BESSER model. BESSER read its "
-                f"{code_analysis.model_source} and proposes one."
-            )
-            if code_analysis.skipped_relationships:
-                message += (
-                    f" {len(code_analysis.skipped_relationships)} relationship(s) could not be "
-                    f"read and are not in it: {', '.join(code_analysis.skipped_relationships)}."
+    try:
+        # ---- 5. Read the re-importable model (buml/diagrams.json) ----
+        project: Optional[dict] = None
+        has_model = False
+        message: Optional[str] = None
+        diagrams_path = os.path.join(extract_dir, *repo_model.MODEL_FILE.split("/"))
+        model_path: Optional[str] = None
+        if req.model_path not in (None, repo_model.MODEL_FILE):
+            # The file the user picked; when it is gone, the usual order below.
+            saved = await asyncio.to_thread(repo_model.find_saved_project, extract_dir, req.model_path)
+            if saved is not None:
+                model_path, project = saved
+                has_model = True
+        if not has_model and os.path.isfile(diagrams_path):
+            try:
+                with open(diagrams_path, "r", encoding="utf-8") as fh:
+                    project = json.load(fh)
+                has_model = True
+                model_path = repo_model.MODEL_FILE
+            except (OSError, ValueError, RecursionError):
+                logger.warning(
+                    "import-github-run: buml/diagrams.json present but "
+                    "unreadable for %s/%s@%s",
+                    owner, repo, branch, exc_info=True,
                 )
-            if ai_reading_offered:
-                message += f" {_AI_READING_OFFER}"
-        elif message is None:
-            message = ai_message or (
-                "This repo has no BESSER model and no data classes BESSER "
-                "can read; you can still work on its code."
-            )
+                message = (
+                    "This repo's BESSER model (buml/diagrams.json) could not "
+                    "be parsed."
+                )
+        if not has_model and message is None:
+            saved = await asyncio.to_thread(repo_model.find_saved_project, extract_dir)
+            if saved is not None:
+                model_path, project = saved
+                has_model = True
+                logger.info("import-github-run: read the model of %s/%s from %s, saved by an older editor",
+                            owner, repo, model_path)
+        analysis = proposed_diagram = None
+        ai_reading_offered = False
+        if not has_model:
+            # Not a BESSER repo: read its code for a model the user can accept.
+            code_analysis, domain_model = await asyncio.to_thread(analyze_repository, extract_dir)
+            ai_message = None
+            if should_read_with_ai(code_analysis, domain_model) and not req.allow_ai_reading:
+                # The code would leave the server: the user decides, then imports again.
+                ai_reading_offered = ai_reading_available(_ai_reading_provider(req))
+                ai_message = _AI_READING_OFFER if ai_reading_offered else _AI_READING_UNAVAILABLE
+                logger.info("import-github-run: %s/%s needs an AI reading; %s", owner, repo,
+                            "offered it" if ai_reading_offered else "none available")
+            elif should_read_with_ai(code_analysis, domain_model):
+                ai_model, ai_analysis, ai_message = await _read_repo_with_ai(
+                    req, extract_dir, code_analysis, owner, repo)
+                if ai_model is not None:
+                    domain_model, code_analysis = ai_model, ai_analysis
+                elif domain_model is not None:
+                    logger.warning("import-github-run: proposing the %s of %s/%s, as the AI reading gave no model",
+                                   code_analysis.model_source, owner, repo)
+            analysis = code_analysis.to_dict()
+            if domain_model is not None:
+                proposed_diagram = {
+                    "title": f"{repo} model",
+                    "model": {**class_buml_to_json(domain_model), "type": "ClassDiagram"},
+                    "diagramType": "ClassDiagram",
+                }
+                message = (
+                    "This repo has no data classes BESSER can read directly, so an AI "
+                    "model read its code and proposes one. Check it before accepting."
+                ) if code_analysis.ai else (
+                    f"This repo has no BESSER model. BESSER read its "
+                    f"{code_analysis.model_source} and proposes one."
+                )
+                if code_analysis.skipped_relationships:
+                    message += (
+                        f" {len(code_analysis.skipped_relationships)} relationship(s) could not be "
+                        f"read and are not in it: {', '.join(code_analysis.skipped_relationships)}."
+                    )
+                if ai_reading_offered:
+                    message += f" {_AI_READING_OFFER}"
+            elif message is None:
+                message = ai_message or (
+                    "This repo has no BESSER model and no data classes BESSER "
+                    "can read; you can still work on its code."
+                )
 
-    return ImportGitHubRunResponse(
-        run_id=run_id,
-        project=project,
-        has_model=has_model,
-        owner=owner,
-        repo=repo,
-        branch=branch,
-        commit_sha=commit_sha,
-        message=message,
-        analysis=analysis,
-        proposed_diagram=proposed_diagram,
-        ai_reading_offered=ai_reading_offered,
-        model_path=model_path,
-        has_code=await asyncio.to_thread(repo_model.has_app_code, extract_dir, model_path),
-        recap=build_recap(read_run_json(os.path.join(extract_dir, RECIPE_FILENAME))),
-    )
+        return ImportGitHubRunResponse(
+            run_id=run_id,
+            project=project,
+            has_model=has_model,
+            owner=owner,
+            repo=repo,
+            branch=branch,
+            commit_sha=commit_sha,
+            message=message,
+            analysis=analysis,
+            proposed_diagram=proposed_diagram,
+            ai_reading_offered=ai_reading_offered,
+            model_path=model_path,
+            has_code=await asyncio.to_thread(repo_model.has_app_code, extract_dir, model_path),
+            recap=build_recap(read_run_json(os.path.join(extract_dir, RECIPE_FILENAME))),
+        )
+    except BaseException:
+        try:
+            await asyncio.shield(registry.pop(run_id))
+        finally:
+            shutil.rmtree(extract_dir, ignore_errors=True)
+            shutil.rmtree(run_download_dir(extract_dir), ignore_errors=True)
+        raise

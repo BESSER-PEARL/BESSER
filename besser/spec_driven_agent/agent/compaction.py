@@ -16,8 +16,10 @@ import json
 import logging
 import os
 import urllib.request
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator
 from besser.utilities.workspace_fs import walk_plain
+from besser.spec_driven_agent.errors import ContextBudgetExceeded
 from besser.spec_driven_agent.pipeline.constants import _RECIPE_EXCLUDED_DIRS
 from besser.spec_driven_agent.settings import AgentSettings
 
@@ -87,14 +89,28 @@ _SMALL_CONTEXT_WINDOWS: tuple = (
     # dropping the system prompt. 60_000 keeps history plus the 32_768 output
     # reserve under that ceiling. Covers every self-hosted qwen3 tag.
     ("qwen3", 60_000),
+    # qwen4:35b-a3b replaced qwen3-coder on the same server (2026-12-04),
+    # loaded at the same ceiling.
+    ("qwen4", 60_000),
 )
 
-# A threshold this close to the cost of a single tool result cannot hold a
-# working set, so compaction fires between reads and the model re-reads
-# what it just lost. Sized against tool_executor.MAX_FILE_READ (20_000
-# chars, ~4_100 tokens at the measured 4.83 chars/token for code): fewer
-# than ~4 whole-file reads of headroom is pathological, not tight.
-_MIN_WORKABLE_THRESHOLD = 16_500
+# A history budget this close to the cost of a single tool result cannot hold a
+# working set, so compaction fires between reads and the model re-reads what it
+# just lost: fewer than ~4 whole reads of a source file is pathological, not
+# tight. A read without a range returns at most WHOLE_READ_MAX_CHARS of a source
+# file (an outline and a window above it), ~3.3k tokens at the 4.83 characters
+# per token measured on generated code; whole reads in the 2026-12-09 campaign
+# were at most 17,117 characters at p90.
+_CODE_CHARS_PER_TOKEN = 4.83
+_WORKING_SET_READS = 4
+# (model, budget) pairs already warned about: the check runs before every loop request.
+_WARNED_FLOORS: set[tuple[str, int]] = set()
+
+
+def _min_workable_threshold() -> int:
+    # Imported here: tool_executor reaches this module back through requirements_ledger.
+    from besser.spec_driven_agent.agent.tool_executor import WHOLE_READ_MAX_CHARS
+    return int(_WORKING_SET_READS * WHOLE_READ_MAX_CHARS / _CODE_CHARS_PER_TOKEN)
 
 
 # Advertised context windows from the provider's model catalog.
@@ -107,6 +123,8 @@ _MIN_WORKABLE_THRESHOLD = 16_500
 # and never allowed to fail a run: this runs inside the generation loop, so a
 # dead endpoint costs one short timeout and then the fall-through.
 _CATALOG_TIMEOUT_S = 3.0
+# Cloudflare refuses Python's default urllib agent (403, error 1010).
+_CATALOG_USER_AGENT = "BESSER (+https://github.com/BESSER-PEARL/BESSER)"
 _CATALOG: dict[str, int] | None = None
 _CATALOG_LOADED = False
 
@@ -150,6 +168,24 @@ _KNOWN_CONTEXT_WINDOWS: tuple = (
 # re-read spiral.
 _USABLE_WINDOW_FRACTION = 0.8
 
+# Smallest reply a request is sent with on a known served window: one write_file
+# of a typical generated module (~12k characters, ~3k tokens) plus its call
+# envelope. Below it the reply is cut off mid-call and the turn is spent on an
+# output-limit retry, so the request is not sent at all.
+MIN_OUTPUT_TOKENS = 4_096
+# Most a known served window too small for the requested reply reserves for it
+# (``output_reserve``). Replies on qwen4's 60,000-token window: p99 3,588 and at
+# most 7,470 tokens in 2,904 loop turns. The served tokenizer counts up to 1.18x
+# the estimate, so the largest input this leaves (60,000 - 12,000 estimated) is
+# ~56.6k served, still ~8.9k under the 65,536 at which Ollama cuts from the front.
+OUTPUT_RESERVE_CEILING = 12_000
+# Headroom between the estimated input and what the server counts: the
+# tokenizer gap, the provider's message framing and its tool-schema wrapping
+# (the OpenAI shape adds ~45 characters per tool). A share of the estimated
+# input, so it grows with the request, and at least one schema-sized block.
+_FIT_MARGIN_FRACTION = 0.05
+_FIT_MARGIN_MIN_TOKENS = 1_024
+
 # Absolute ceiling on what an advertised window may hand back. A 1M window
 # would otherwise send ~800k-token prompts every turn: metered credits on a
 # paid plan, and prefill latency the runtime cap cannot absorb. 200k is 2.5x
@@ -160,7 +196,8 @@ MAX_COMPACT_THRESHOLD = AgentSettings().llm_max_compact_threshold
 
 def _fetch_models(base_url: str, token: str) -> dict[str, int]:
     """``{model id: context_length}`` from one endpoint's GET /models."""
-    request = urllib.request.Request(base_url.rstrip("/") + "/models")
+    request = urllib.request.Request(base_url.rstrip("/") + "/models",
+                                     headers={"User-Agent": _CATALOG_USER_AGENT})
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=_CATALOG_TIMEOUT_S) as response:
@@ -170,7 +207,9 @@ def _fetch_models(base_url: str, token: str) -> dict[str, int]:
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
-        model_id, window = entry.get("id"), entry.get("context_length")
+        # Mistral names the field max_context_length.
+        model_id = entry.get("id")
+        window = entry.get("context_length") or entry.get("max_context_length")
         if isinstance(model_id, str) and isinstance(window, int) and window > 0:
             windows[model_id] = window
     return windows
@@ -185,6 +224,7 @@ def _fetch_catalog() -> dict[str, int]:
     settings = AgentSettings()
     endpoints: list[tuple[str, str]] = []
     for base_url, token in ((settings.free_llm_base_url, settings.free_llm_token),
+                            (settings.free_llm_secondary_base_url, settings.free_llm_secondary_token),
                             (settings.sponsored_llm_base_url, settings.sponsored_llm_token)):
         base_url = base_url.strip()
         if base_url and base_url not in (b for b, _ in endpoints):
@@ -218,27 +258,28 @@ def effective_threshold(
     model: str | None,
     threshold: int = COMPACT_TOKEN_THRESHOLD,
     reserve: int = COMPACT_RESERVE_TOKENS,
+    prefix_tokens: int = 0,
 ) -> int:
     """Resolve the compaction threshold for ``model``.
-
-    Most trusted source first:
 
     1. ``_SMALL_CONTEXT_WINDOWS`` - measured on the deployment we call.
        Always wins, even over a larger advertised figure: ``window -
        reserve``, never above ``threshold``.
-    2. The keyless tier's catalog ``context_length`` for the exact model id.
-    3. ``_KNOWN_CONTEXT_WINDOWS`` by family substring.
-    4. The unchanged ``threshold`` for anything else (unknown names are
-       assumed frontier-sized - wrongly clamping a big model would compact
-       constantly).
+    2. ``_KNOWN_CONTEXT_WINDOWS`` by family substring, else the unchanged
+       ``threshold`` (unknown names are assumed frontier-sized - wrongly
+       clamping a big model would compact constantly).
+    3. The tiers' catalog ``context_length`` for the exact model id may
+       lower that result, never raise it: a window is what the provider
+       serves, not a budget, and a raise multiplies every turn's prompt.
 
-    An advertised window (2, 3) yields ``(window - reserve) * fraction``,
-    capped at ``MAX_COMPACT_THRESHOLD`` and, when BESSER_LLM_COMPACT_THRESHOLD
-    is set explicitly, at that value too.
+    A window yields ``(window - reserve) * fraction``, capped at
+    ``MAX_COMPACT_THRESHOLD`` and, when BESSER_LLM_COMPACT_THRESHOLD is set
+    explicitly, at that value too.
 
     ``reserve`` should be the live ``client.max_tokens`` when the caller
     has raised it above the default, so the headroom actually matches the
-    response the model is allowed to produce.
+    response the model is allowed to produce. A measured prefix also bounds
+    the history by the remaining capacity of a known served window.
     """
     if not model:
         return threshold
@@ -253,36 +294,75 @@ def effective_threshold(
     if "/" not in low:
         for marker, window in _SMALL_CONTEXT_WINDOWS:
             if marker in low:
-                return _guard_floor(model, min(threshold, window - reserve), window, reserve)
-    window = _advertised_window(model)
+                return _guard_floor(model, min(threshold, window - reserve), window, reserve, prefix_tokens)
+    known = next((window for marker, window in _KNOWN_CONTEXT_WINDOWS if marker in low), None)
+    advertised = _advertised_window(model)
+    if not (known or advertised):
+        return threshold
+    effective = threshold if not known else _from_window(known, reserve)
+    if advertised:
+        effective = min(effective, _from_window(advertised, reserve))
+    return _guard_floor(model, effective, min(w for w in (known, advertised) if w), reserve, prefix_tokens)
+
+
+def served_window(model: str | None) -> int | None:
+    """The context window ``effective_threshold`` resolves for ``model``; None when unknown.
+
+    Same order: a measured self-hosted row wins, else the smaller of the
+    family row and the catalog's figure for the exact id.
+    """
+    if not model:
+        return None
+    low = model.lower()
+    if "/" not in low:
+        measured = next((window for marker, window in _SMALL_CONTEXT_WINDOWS if marker in low), None)
+        if measured:
+            return measured
+    windows = [w for w in (next((window for marker, window in _KNOWN_CONTEXT_WINDOWS if marker in low), None),
+                           _advertised_window(model)) if w]
+    return min(windows) if windows else None
+
+
+def output_reserve(model: str | None, requested: int, prefix_tokens: int) -> int:
+    """Output tokens the history budget leaves free for the next reply.
+
+    ``requested`` (the client's ``max_tokens``) unless a known served window
+    cannot hold it beside the prefix; then the reply gets half of what the
+    prefix leaves, at most ``OUTPUT_RESERVE_CEILING`` and never under
+    ``MIN_OUTPUT_TOKENS``, and the history the rest. A 32,768 reservation on a
+    32,000-token window otherwise budgets the history at one token; half without
+    the ceiling held a 60,000-token window's history at ~19k beside a 22k prefix.
+    """
+    window = served_window(model)
     if window is None:
-        for marker, known in _KNOWN_CONTEXT_WINDOWS:
-            if marker in low:
-                window = known
-                break
-    if window:
-        effective = min(
-            MAX_COMPACT_THRESHOLD, int((window - reserve) * _USABLE_WINDOW_FRACTION)
-        )
-        if _OPERATOR_CAP is not None:
-            effective = min(effective, _OPERATOR_CAP)
-        return _guard_floor(model, effective, window, reserve)
-    return threshold
+        return requested
+    half = (window - prefix_tokens) // 2
+    if half >= requested:
+        return requested
+    return max(MIN_OUTPUT_TOKENS, min(half, OUTPUT_RESERVE_CEILING))
 
 
-def _guard_floor(model: str, effective: int, window: int, reserve: int) -> int:
-    """Floor at 8k and warn when the result cannot hold a working set."""
+def _from_window(window: int, reserve: int) -> int:
+    effective = min(MAX_COMPACT_THRESHOLD, int((window - reserve) * _USABLE_WINDOW_FRACTION))
+    return effective if _OPERATOR_CAP is None else min(effective, _OPERATOR_CAP)
+
+
+def _guard_floor(model: str, effective: int, window: int, reserve: int, prefix_tokens: int = 0) -> int:
+    """Floor at 8k and warn when the history budget cannot hold a working set."""
     effective = max(8_000, effective)
-    if effective < _MIN_WORKABLE_THRESHOLD:
+    # History, instructions, schemas and output all share the served window.
+    budget = min(effective, max(1, window - reserve - prefix_tokens)) if prefix_tokens else effective
+    if budget < _min_workable_threshold() and (model, budget) not in _WARNED_FLOORS:
+        _WARNED_FLOORS.add((model, budget))
         logger.warning(
             "Compaction threshold for %s is %d tokens (window=%d, "
-            "reserve=%d). That is under ~4 whole-file reads, so "
+            "reserve=%d, prefix=%d). That is under ~4 whole-file reads, so "
             "compaction will fire between tool calls and the model "
             "will re-read what it loses. Verify the SERVED context "
             "window for this model.",
-            model, effective, window, reserve,
+            model, budget, window, reserve, prefix_tokens,
         )
-    return effective
+    return budget
 
 
 def _is_tool_result_message(msg: dict) -> bool:
@@ -341,6 +421,11 @@ def _count_tokens(text: str) -> int:
     return len(text) // 4
 
 
+def estimate_prefix_tokens(system: str, tools: list[dict]) -> int:
+    """Estimate the stable part of a request once per tool loop."""
+    return _count_tokens(system) + _count_tokens(json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
+
+
 def _estimate_tokens(messages: list[dict]) -> int:
     """Estimate token count of a message list, preferring a real tokenizer."""
     total = 0
@@ -366,6 +451,106 @@ def _estimate_tokens(messages: list[dict]) -> int:
                 elif hasattr(block, "input"):
                     total += _count_tokens(str(block.input))
     return total
+
+
+def _jsonable(block: Any) -> Any:
+    """An SDK content block as the dict it is sent as."""
+    dump = getattr(block, "model_dump", None)
+    return dump() if callable(dump) else str(block)
+
+
+def _fit_margin(input_tokens: int) -> int:
+    return max(_FIT_MARGIN_MIN_TOKENS, int(input_tokens * _FIT_MARGIN_FRACTION))
+
+
+def _serialized(value: Any) -> str:
+    """``value`` as a request carries it: JSON, escapes included (default separators)."""
+    return json.dumps(value, ensure_ascii=False, default=_jsonable)
+
+
+# Per content block (a plain-string message is one): what ``_estimate_tokens``
+# leaves out of a message - role and turn markers (~3-4 tokens per message in
+# OpenAI's chat framing) and a tool call's id and name (~8 tokens). Counting the
+# re-serialized JSON instead escapes every tool result a second time (~14% high).
+_FIT_TOKENS_PER_BLOCK = 12
+
+
+def _framing_tokens(messages: list[dict]) -> int:
+    return _FIT_TOKENS_PER_BLOCK * sum(
+        len(m["content"]) if isinstance(m.get("content"), list) else 1 for m in messages)
+
+
+def fit_output_tokens(model: str | None, requested: int, system: str, tools: list[dict],
+                      messages: list[dict]) -> int:
+    """``max_tokens`` for one request: ``requested``, capped at what a known served window leaves.
+
+    The window must hold the prefix (``estimate_prefix_tokens``), the history
+    (``_estimate_tokens``, the estimator compaction uses, plus
+    ``_FIT_TOKENS_PER_BLOCK`` per block), the reply, and ``_fit_margin``. An unknown window returns
+    ``requested`` unchanged.
+
+    Raises:
+        ContextBudgetExceeded: less than ``MIN_OUTPUT_TOKENS`` (or ``requested``
+            when smaller) would be left for the reply. Nothing was sent.
+    """
+    window = served_window(model)
+    if window is None:
+        return requested
+    needed = min(requested, MIN_OUTPUT_TOKENS)
+    # Fast accept without tokenizing: a token is at least one character, and the
+    # serialized request is longer than the text the estimators count.
+    chars = len(_serialized(system)) + len(_serialized(tools)) + len(_serialized(messages))
+    framing = _framing_tokens(messages)
+    if window - _fit_margin(chars) - requested - framing >= chars:
+        return requested
+    prefix, history = estimate_prefix_tokens(system, tools), _estimate_tokens(messages) + framing
+    room = window - prefix - history - _fit_margin(prefix + history)
+    if room >= needed:
+        return min(requested, room)
+    history_can_help = window - prefix - _fit_margin(prefix) >= needed
+    raise ContextBudgetExceeded(
+        f"Request not sent: {model} serves a {window:,}-token context window. The fixed instructions and "
+        f"tool definitions take ~{prefix:,} tokens"
+        + (f" and the conversation ~{history:,}" if history_can_help else "")
+        + f", leaving under {needed:,} tokens for the model's reply. Use a model with a larger context "
+        "window, or a smaller diagram (fewer classes and associations) or a shorter request.",
+        model=model or "", window=window, prefix_tokens=prefix, history_tokens=history,
+        history_can_help=history_can_help)
+
+
+def fitting_input_tokens(window: int, reply_tokens: int, blocks: int = 1) -> int:
+    """The most estimated input tokens (prefix and history) a request of ``blocks`` content blocks
+    may carry so that ``fit_output_tokens`` still leaves ``reply_tokens`` for the reply."""
+    room = window - reply_tokens
+    total = min(room - _FIT_MARGIN_MIN_TOKENS, int(room / (1 + _FIT_MARGIN_FRACTION)))
+    return max(0, total - _FIT_TOKENS_PER_BLOCK * blocks)
+
+
+@contextmanager
+def fitted_output(client: Any, system: str, tools: list[dict], messages: list[dict],
+                  model: str | None = None) -> Iterator[None]:
+    """Cap ``client.max_tokens`` for the request sent inside this block; see ``fit_output_tokens``.
+
+    The one pre-send budget check of gap analysis, customization and repair.
+    ``model`` names a per-call override (the planning model); restored on exit.
+    """
+    try:
+        requested = client.max_tokens
+    except (AttributeError, NotImplementedError):
+        requested = None
+    if not isinstance(requested, int):  # a client without an output limit to fit
+        yield
+        return
+    fitted = fit_output_tokens(model or getattr(client, "model", None), requested, system, tools, messages)
+    if fitted == requested:
+        yield
+        return
+    logger.info("Output reservation fitted to the served window: max_tokens %d -> %d", requested, fitted)
+    client.max_tokens = fitted
+    try:
+        yield
+    finally:
+        client.max_tokens = requested
 
 
 def _tail_cut_index(messages: list[dict], budget: int) -> int:
@@ -405,7 +590,11 @@ def maybe_compact(
     primary_kind: str | None = None,
     model: str | None = None,
     reserve: int = COMPACT_RESERVE_TOKENS,
-    work_state: Any | None = None,
+    work_state: dict | Callable[[], dict] | None = None,
+    estimated_tokens: int | None = None,
+    recover_overflow: bool = False,
+    history_limit: int | None = None,
+    brief: str | None = None,
 ) -> tuple[list[dict], bool]:
     """
     Compact conversation history if it exceeds the token threshold.
@@ -425,13 +614,28 @@ def maybe_compact(
             model's context window (small local models overflow the
             fixed default long before it trips).
         work_state: Optional open-work state; see :func:`_work_state_section`.
-            Omitted, no work-state section is rendered.
+            A factory is evaluated only when constructing a summary.
+        estimated_tokens: Count already computed for these messages by eviction.
+        recover_overflow: Shorten a rejected history while retaining its initial text objective.
+        history_limit: Resolved history budget after accounting for the stable request prefix.
+        brief: Text the compacted history opens with verbatim, ahead of the summary (a
+            repair attempt's instructions and findings). Without it, overflow recovery
+            keeps the initial text objective (``messages[0]``) and a threshold compaction
+            keeps nothing verbatim.
 
     Returns:
         A tuple of (compacted_messages, did_compact).
     """
-    threshold = effective_threshold(model, threshold, reserve)
-    est_tokens = _estimate_tokens(messages)
+    threshold = effective_threshold(model, threshold, reserve) if history_limit is None else history_limit
+    est_tokens = _estimate_tokens(messages) if estimated_tokens is None else estimated_tokens
+    if recover_overflow:
+        # The served window can be smaller than its catalog entry. Keep the
+        # user's initial objective verbatim when shortening on a rejection.
+        if brief is None and (not messages or messages[0].get("role") != "user"
+                              or not isinstance(messages[0].get("content"), str)):
+            return messages, False
+        brief = messages[0]["content"] if brief is None else brief
+        threshold = min(threshold, max(1, est_tokens // 2))
     if est_tokens < threshold:
         return messages, False
     if preserve_tokens is None:
@@ -447,44 +651,63 @@ def maybe_compact(
     # Walk the cut back until the tail opens on a clean boundary.
     while cut > 0 and _is_tool_result_message(messages[cut]):
         cut -= 1
-    if cut <= 0:
+    if cut <= 0 and not recover_overflow:
         return messages, False
+    state: list = []  # the work state, built once and only for a summary
 
-    logger.info(
-        "Compacting: ~%d tokens (threshold %d) -> summarizing %d messages, "
-        "preserving the last %d (~%d token tail budget)",
-        est_tokens, threshold, cut, len(messages) - cut, preserve_tokens,
-    )
-
-    to_summarize = messages[:cut]
-    to_preserve = messages[cut:]
-    summary = _summarize_messages(
-        to_summarize, tool_calls_log, output_dir,
-        domain_model=domain_model,
-        gui_model=gui_model,
-        agent_model=agent_model,
-        state_machines=state_machines,
-        object_model=object_model,
-        quantum_circuit=quantum_circuit,
-        bpmn_model=bpmn_model,
-        nn_model=nn_model,
-        primary_kind=primary_kind,
-        work_state=work_state,
-    )
-
-    compacted = [
-        {"role": "user", "content": f"[Earlier work summarized]\n\n{summary}\n\nContinue."},
-    ]
-    # Only insert the synthetic assistant turn when the preserved tail
-    # opens with a user message — if the boundary walk above landed the
-    # cut on an assistant tool_use message, adding another assistant
-    # message would produce two consecutive assistant turns (invalid).
-    if to_preserve and to_preserve[0].get("role") != "assistant":
-        compacted.append(
-            {"role": "assistant", "content": [{"type": "text", "text": "Continuing."}]}
+    def summarized(count: int) -> list[dict]:
+        """``messages[:count]`` as one summary turn opening with ``brief``, then the rest."""
+        if not state:
+            state.append(work_state() if callable(work_state) else work_state)
+        summary = _summarize_messages(
+            messages[:count], tool_calls_log, output_dir,
+            domain_model=domain_model,
+            gui_model=gui_model,
+            agent_model=agent_model,
+            state_machines=state_machines,
+            object_model=object_model,
+            quantum_circuit=quantum_circuit,
+            bpmn_model=bpmn_model,
+            nn_model=nn_model,
+            primary_kind=primary_kind,
+            work_state=state[0],
         )
-    compacted.extend(to_preserve)
-    if _estimate_tokens(compacted) >= est_tokens:
+        to_preserve = messages[count:]
+        compacted = [
+            {"role": "user", "content": f"[Earlier work summarized]\n\n{summary}\n\nContinue."},
+        ]
+        # Only insert the synthetic assistant turn when the preserved tail
+        # opens with a user message — if the boundary walk above landed the
+        # cut on an assistant tool_use message, adding another assistant
+        # message would produce two consecutive assistant turns (invalid).
+        if to_preserve and to_preserve[0].get("role") != "assistant":
+            compacted.append(
+                {"role": "assistant", "content": [{"type": "text", "text": "Continuing."}]}
+            )
+        if brief:
+            compacted[0]["content"] = brief + "\n\n" + compacted[0]["content"]
+        return compacted + to_preserve
+
+    if cut > 0:
+        logger.info(
+            "Compacting: ~%d tokens (threshold %d) -> summarizing %d messages, "
+            "preserving the last %d (~%d token tail budget)",
+            est_tokens, threshold, cut, len(messages) - cut, preserve_tokens,
+        )
+        compacted = summarized(cut)
+        if _estimate_tokens(compacted) < est_tokens:
+            return compacted, True
+    if recover_overflow and len(messages) > 1:
+        # The newest exchange alone holds what the rejected request could not:
+        # summarize it too, as a whole-history compaction does (OpenCode, Pi),
+        # and continue from the objective and the summary. The files stay on
+        # disk; the summary names the ones already read.
+        whole = summarized(len(messages))
+        if _estimate_tokens(whole) < est_tokens:
+            logger.warning("Overflow recovery summarized the whole history (~%d tokens), the newest "
+                           "exchange included: keeping it would free nothing", est_tokens)
+            return whole, True
+    if cut > 0:
         # Everything in front of the kept tail costs less than its summary
         # (the newest turn alone fills the budget). Applying it would grow the
         # history, rewrite message 0 (a full prompt-cache miss), drop every
@@ -492,10 +715,9 @@ def maybe_compact(
         logger.warning(
             "Compaction frees nothing (~%d tokens over a %d threshold, the kept "
             "tail alone is ~%d): sending the history as it is",
-            est_tokens, threshold, _estimate_tokens(to_preserve),
+            est_tokens, threshold, _estimate_tokens(messages[cut:]),
         )
-        return messages, False
-    return compacted, True
+    return messages, False
 
 
 def _summarize_messages(

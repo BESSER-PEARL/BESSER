@@ -11,6 +11,7 @@ never change the request for another, and gpt-5.6 measures 12/12 on the current
 no-sampling configuration.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -44,9 +45,13 @@ def _captured_kwargs(provider) -> dict:
     choice.message.tool_calls = None
     choice.finish_reason = "stop"
     response.choices = [choice]
+    # A gateway's reply is read as a stream even by chat().
+    chunk = SimpleNamespace(usage=None, model=provider.model, choices=[SimpleNamespace(
+        delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])
 
     provider._client = MagicMock()
-    provider._client.chat.completions.create.return_value = response
+    provider._client.chat.completions.create.side_effect = (
+        lambda **kw: iter([chunk]) if kw.get("stream") else response)
     provider.chat(system="s", messages=[{"role": "user", "content": "u"}], tools=[])
     return provider._client.chat.completions.create.call_args.kwargs
 
@@ -194,7 +199,10 @@ class TestSamplingReachesTheRequest:
         # affects non-streaming calls.
         provider = NebiusProvider(api_key="k", model=NEBIUS_QWEN)
         provider._client = MagicMock()
-        provider._client.chat.completions.create.return_value = iter(())
+        # A complete stream ends on a finish_reason; one without is retried as cut.
+        provider._client.chat.completions.create.return_value = iter([SimpleNamespace(
+            usage=None, model=NEBIUS_QWEN,
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])])
         list(provider.chat_stream(system="s",
                                   messages=[{"role": "user", "content": "u"}],
                                   tools=[]))
@@ -209,8 +217,10 @@ class TestUnknownModelsAreUntouched:
     @pytest.mark.parametrize("model", ["gpt-4o", "mistral-large-latest"])
     def test_request_carries_no_sampling_keys(self, model):
         kwargs = _captured_kwargs(OpenAIProvider(api_key="k", model=model))
-        for key in ("temperature", "top_p", "extra_body", "top_k", "min_p"):
+        for key in ("temperature", "top_p", "top_k", "min_p"):
             assert key not in kwargs
+        # OpenAI's own API gets the run's prompt cache key and nothing else there.
+        assert set(kwargs.get("extra_body", {})) <= {"prompt_cache_key"}
 
     def test_gpt_5_6_gets_no_temperature(self):
         # OpenAI reasoning models reject temperature/top_p, and this model is
@@ -218,7 +228,7 @@ class TestUnknownModelsAreUntouched:
         kwargs = _captured_kwargs(OpenAIProvider(api_key="k", model="gpt-5.6-terra"))
         assert "temperature" not in kwargs
         assert "top_p" not in kwargs
-        assert "extra_body" not in kwargs
+        assert set(kwargs.get("extra_body", {})) <= {"prompt_cache_key"}
 
 
 # ======================================================================

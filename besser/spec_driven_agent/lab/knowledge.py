@@ -79,7 +79,7 @@ _LANDMARKS: dict[str, _Landmarks] = {
         converters=(_CONVERTERS + "json_to_buml/", _CONVERTERS + "buml_to_json/"),
     ),
     REPO_FRONTEND: _Landmarks(
-        layout=("packages/*", "packages/*/src/main/*", "packages/editor/src/main/packages/*",
+        layout=("packages/*", "packages/*/src/main/*", "packages/library/lib/*", "packages/library/lib/nodes/*",
                 "packages/webapp/src/main/features/*"),
     ),
     REPO_MODELING_AGENT: _Landmarks(

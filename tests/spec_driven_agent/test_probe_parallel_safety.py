@@ -157,8 +157,7 @@ def test_run_command_calls_in_one_turn_run_in_order(tmp_path, monkeypatch):
     orchestrator = LLMOrchestrator(
         llm_client=client, domain_model=DomainModel(name="Probe", types={Class(name="Note")}),
         output_dir=str(tmp_path), enable_checkpointing=False, enable_tracing=False,
-        enable_requirements_ledger=False, enable_toolchain_validation=False)
-    orchestrator.executor.allow_shell = True
+        enable_requirements_ledger=False, enable_toolchain_validation=False, allow_shell_tools=True)
     blocks = [SimpleNamespace(id=f"t{i}", name="run_command", input={"command": f"cmd{i}"}) for i in range(3)]
     blocks.insert(1, SimpleNamespace(id="r", name="list_files", input={}))
 
@@ -170,7 +169,7 @@ def test_run_command_calls_in_one_turn_run_in_order(tmp_path, monkeypatch):
     assert all(event[2] == 1 for event in starts), f"run_command calls overlapped: {events}"
 
 
-@pytest.mark.parametrize("name", ["run_command", "install_dependencies"])
+@pytest.mark.parametrize("name", ["run_command"])
 def test_shell_tools_share_one_serial_group(tmp_path, name):
     from besser.BUML.metamodel.structural import Class, DomainModel
     from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator

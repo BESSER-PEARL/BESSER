@@ -20,12 +20,53 @@ the ``generate`` method as follows:
 The ``dbms`` parameter specifies the target database management system. 
 In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, or ``oracle``.
 
+A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
+PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on
+SQL Server 2012 and later, and ``VARCHAR2(4000)`` on Oracle, where ``TEXT`` would be a ``CLOB`` that CHECK constraints,
+equality filters and sorting cannot compare. A ``str`` attribute that is the primary key or part of an
+external-id key or unique through an OCL invariant (below) becomes ``String(255)`` instead, because MySQL, SQL Server and Oracle cannot index
+these long types; foreign keys that reference it get the same type. To index or constrain another
+``str`` column as unique, give it ``String(255)`` first.
+
+The external ids (``is_external_id``) a class declares together form its key; an external id that is
+also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique
+together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` (capped at 30 characters) in the
+table's ``__table_args__``: two records may share some of the values, not all of them. Inherited
+external ids are the parent's key, enforced on the parent's table, or on each child's table for an
+abstract parent that has none. An external id named like a to-one association end of the class is its
+foreign-key column in the key; when there is no such column, the key gets no constraint rather than a
+stricter one over its other members.
+
+An attribute that must be unique on its own, besides the key, is written as an OCL invariant of this
+exact form, and becomes a ``unique=True`` column whatever ``ocl_check_constraints`` says:
+
+.. code-block:: text
+
+    context Customer inv uniqueLogin: Customer.allInstances()->isUnique(login)
+
+The class before ``allInstances()`` is the context class, and it has a table of its own: the rule of
+an abstract parent without one is not enforced, since its instances are spread over its children's
+tables. The attribute is declared on that class (not inherited), single-valued and not derived. A
+primary key or a one-column key is unique already and gets nothing more. The OCL parser accepts
+neither the iterator form ``isUnique(c | c.login)`` nor a tuple of attributes: several attributes
+unique together are a key of external ids. The :doc:`django` generator reads the same rule as a
+``unique=True`` field, and under the :doc:`backend` generator a request that would store a duplicate
+value is refused with HTTP 409.
+
 Pass ``ocl_check_constraints=True`` to ``generate`` to turn the simple OCL invariants of the model
 into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by default). Which invariants
 are translated is described in :ref:`sql-ocl-check-constraints`.
 
 Both can also be given to the generator when you create it, which is how
 :doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
+
+An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
+mapped attribute takes a trailing underscore (``metadata_``, another one while the model already
+uses that name): SQLAlchemy's declarative base keeps these names for itself (2.0 refuses
+``metadata``, 2.1 warns on ``metadata`` and ``registry``). Code that reads the record writes
+``question.metadata_``; ``Question.metadata`` is the ``MetaData`` of every table, not the column.
+The :doc:`backend` generator reads and writes the attribute under its mapped name and answers with
+the model's.
 
 Generated Output
 ----------------

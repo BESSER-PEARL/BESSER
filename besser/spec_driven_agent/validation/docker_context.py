@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import os
 import shlex
+from collections.abc import Collection
+
 from besser.utilities.workspace_fs import walk_plain
 
 _COMPOSE_NAMES = ("docker-compose.yml", "docker-compose.yaml",
@@ -27,13 +29,12 @@ def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(path)))
 
 
-def compose_build_contexts(output_dir: str) -> dict[str, str]:
-    """``{normalised Dockerfile path: build context dir}`` from compose files."""
+def _compose_builds(output_dir: str):
+    """``(normalised Dockerfile path, build context dir, build mapping)`` of every compose service that builds."""
     try:
         import yaml
     except ImportError:
-        return {}
-    contexts: dict[str, str] = {}
+        return
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in ("node_modules", ".git") and not d.startswith(".")]
         for name in files:
@@ -52,8 +53,26 @@ def compose_build_contexts(output_dir: str) -> dict[str, str]:
                     continue
                 context = os.path.join(root, str(build.get("context") or "."))
                 dockerfile = os.path.join(context, str(build.get("dockerfile") or "Dockerfile"))
-                contexts[_norm(dockerfile)] = context
-    return contexts
+                yield _norm(dockerfile), context, build
+
+
+def compose_build_contexts(output_dir: str) -> dict[str, str]:
+    """``{normalised Dockerfile path: build context dir}`` from compose files."""
+    return {dockerfile: context for dockerfile, context, _ in _compose_builds(output_dir)}
+
+
+def compose_build_args(output_dir: str) -> dict[str, dict[str, str]]:
+    """``{normalised Dockerfile path: {build arg: value}}`` from compose files (``build.args``,
+    mapping or ``NAME=value`` list form; a name without a value maps to "")."""
+    found: dict[str, dict[str, str]] = {}
+    for dockerfile, _, build in _compose_builds(output_dir):
+        args = build.get("args")
+        if isinstance(args, list):
+            args = dict(str(arg).partition("=")[::2] for arg in args)
+        if isinstance(args, dict):
+            found.setdefault(dockerfile, {}).update(
+                {str(name): "" if value is None else str(value) for name, value in args.items()})
+    return found
 
 
 def _copy_sources(content: str) -> list[str]:
@@ -103,11 +122,13 @@ def missing_copy_manifests(dockerfile: str, content: str,
 
 
 def dockerfile_copy_issues(output_dir: str, dockerfile: str, content: str,
-                           contexts: dict[str, str]) -> list[str]:
-    """One issue per missing package.json / requirements.txt COPY source."""
+                           contexts: dict[str, str], restored: Collection[str] = ()) -> list[str]:
+    """One issue per missing package.json / requirements.txt COPY source, but
+    those in ``restored``, which a repair puts back before the build."""
     rel = os.path.relpath(dockerfile, output_dir).replace("\\", "/")
     return [
         f"{rel} references {os.path.relpath(path, output_dir).replace(chr(92), '/')} "
         "but it doesn't exist"
         for path in missing_copy_manifests(dockerfile, content, contexts)
+        if path not in restored
     ]

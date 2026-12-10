@@ -347,6 +347,26 @@ def test_a_removed_id_attribute_is_not_the_generators_primary_key(tmp_path):
     assert model_conformance_issues(_app(tmp_path, FOLLOWED_ORM, FOLLOWED_SCHEMAS), old, new) == []
 
 
+def test_a_column_type_with_a_dialect_variant_is_still_read(tmp_path):
+    """``Text_().with_variant(...)`` is the generated str column; only the annotation was updated."""
+    orm = _HEADER + '''
+class Booking(Base):
+    __tablename__ = "booking"
+    id: Mapped_[int] = mapped_column(primary_key=True)
+    bookingNumber: Mapped_[int] = mapped_column(Text_().with_variant(String_(4000), "oracle"))
+'''
+    schemas = '''
+from pydantic import BaseModel
+
+class BookingCreate(BaseModel):
+    bookingNumber: int
+'''
+    old = _summary({"Booking": {"bookingNumber": "str"}})
+    new = _summary({"Booking": {"bookingNumber": "int"}})
+    assert _rules(model_conformance_issues(_app(tmp_path, orm, schemas), old, new)) == [
+        "Booking.bookingNumber changed type str -> int [orm]"]
+
+
 def test_non_primitive_type_changes_are_not_judged(tmp_path):
     old = _summary({"Booking": {"bookingNumber": "str"}})
     new = _summary({"Booking": {"bookingNumber": "any"}})
@@ -466,3 +486,41 @@ def test_a_modify_run_on_another_stack_reports_the_check_as_not_run(tmp_path):
     [note] = orch._collect_model_conformance_issues()
     assert note.startswith("validation: the model conformance check did not run")
     assert _classify_issue(note).severity == "warning"
+
+
+# A column whose model name SQLAlchemy reserves is mapped under another attribute name (b05-n1's
+# Question.metadata, generated as ``metadata_ = mapped_column("metadata", ...)``).
+_RESERVED_ORM = _HEADER + '''
+class Question(Base):
+    __tablename__ = "question"
+    id: Mapped_[int] = mapped_column(Integer_, primary_key=True)
+    text: Mapped_[str] = mapped_column(String_(255))
+    metadata_: Mapped_[str] = mapped_column("metadata", String_(255))
+'''
+_RESERVED_SCHEMAS = '''
+from pydantic import BaseModel
+
+class QuestionCreate(BaseModel):
+    text: str
+    metadata: str
+'''
+
+
+def test_an_added_attribute_mapped_under_another_name_is_defined(tmp_path):
+    """After the generator fix, an edit run that added Question.metadata got the blocker "does not
+    define it on Question" from a backend that does."""
+    old = _summary({"Question": {"text": "str"}})
+    new = _summary({"Question": {"text": "str", "metadata": "str"}})
+    assert model_conformance_issues(_app(tmp_path, _RESERVED_ORM, _RESERVED_SCHEMAS), old, new) == []
+
+
+def test_a_column_mapped_under_another_name_is_still_judged(tmp_path):
+    """Removed, retyped and now optional: the column ``metadata`` answers for ``Question.metadata``."""
+    app = _app(tmp_path, _RESERVED_ORM, _RESERVED_SCHEMAS)
+    base = _summary({"Question": {"text": "str", "metadata": "str"}})
+    assert _rules(model_conformance_issues(app, base, _summary({"Question": {"text": "str"}}))) == [
+        "Question.metadata was removed [orm]", "Question.metadata was removed [schema]"]
+    assert "Question.metadata changed type str -> int [orm]" in _rules(model_conformance_issues(
+        app, base, _summary({"Question": {"text": "str", "metadata": "int"}})))
+    assert "Question.metadata is now optional [orm]" in _rules(model_conformance_issues(
+        app, base, _summary({"Question": {"text": "str", "metadata": "str"}}, optional={"Question.metadata"})))

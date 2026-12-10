@@ -220,7 +220,8 @@ def _generator_checkout(root: Path) -> RepoChange:
            json.dumps({"generator_tools": [{"name": "generate_notes"}]}))
     _write(root, "tests/generators/regenerable_builders.py", 'BUILDERS = {\n    "notes": _on_library(),\n}\n')
     _write(root, "tests/generators/test_regenerable_generators.py", 'NOT_REGENERABLE = {"terraform": "sets"}\n')
-    _write(root, "besser/spec_driven_agent/agent/tool_executor.py", '_handlers = {\n    "generate_notes": _gen,\n}\n')
+    _write(root, "tests/spec_driven_agent/test_generic_generator_runner.py",
+           '_HANDLER_CALLS = {\n    "generate_notes": ("notes", _run),\n}\n')
     _write(root, "docs/source/spec_driven_agent/tools.rst", "   * - ``generate_notes``\n")
     _write(root, "docs/source/generators.rst", _GENERATORS_RST)
     _write(root, "docs/source/generators/notes.rst", "Notes Generator\n")
@@ -267,8 +268,8 @@ def _replace(root: Path, rel: str, old: str, new: str) -> None:
      "generator.docs_toctree", "generators/notes"),
     (lambda r: _replace(r, "besser/generators/registry.py", '("notes",)', "()"),
      "generator.agent_tool", "AGENT_TOOL_ORDER"),
-    (lambda r: _replace(r, "besser/spec_driven_agent/agent/tool_executor.py", "generate_notes", "other"),
-     "generator.agent_tool", "ToolExecutor._handlers"),
+    (lambda r: _replace(r, "tests/spec_driven_agent/test_generic_generator_runner.py", "generate_notes", "other"),
+     "generator.agent_tool", "_HANDLER_CALLS"),
     (lambda r: _replace(r, "docs/source/spec_driven_agent/tools.rst", "generate_notes", "other"),
      "generator.agent_tool", "tools.rst"),
     (lambda r: _replace(r, "tests/generators/test_generator_registry.py", '{"notes": "generate_notes"}', "{}"),
@@ -338,8 +339,8 @@ def test_a_nested_package_missing_its_init_is_reported_as_itself(tmp_path):
 
 _AGENT_TOOL_CHANGE = {  # offering an existing generator to the agent adds no package (CLAUDE.md step 5)
     "besser/generators/registry.py": "modified",
-    "besser/spec_driven_agent/agent/tool_executor.py": "modified",
     "docs/source/spec_driven_agent/tools.rst": "modified",
+    "tests/spec_driven_agent/test_generic_generator_runner.py": "modified",
     "tests/generators/test_generator_registry.py": "modified",
     "tests/generators/snapshots/agent_generator_tools.json": "modified",
 }
@@ -406,10 +407,12 @@ _DIAGRAM_TYPE_CHANGES = {
                   _BUML_TO_JSON + "note_diagram_converter.py": "added",
                   _BUML_TO_JSON + "project_converter.py": "modified",
                   "tests/utilities/web_modeling_editor/backend/test_note.py": "added"},
-    REPO_FRONTEND: {"packages/editor/src/main/packages/diagram-type.ts": "modified",
-                    **{f"packages/editor/src/main/packages/{n}": "modified"
-                       for n in ("components.ts", "uml-elements.ts", "popups.ts", "note-diagram/note-preview.ts")},
-                    "packages/editor/src/main/components/create-pane/create-pane.tsx": "modified",
+    REPO_FRONTEND: {"packages/library/lib/types/DiagramType.ts": "modified",
+                    "packages/library/lib/nodes/noteDiagram/NoteNode.tsx": "added",
+                    "packages/library/lib/nodes/noteDiagram/index.ts": "added",
+                    "packages/library/lib/types/nodes/NodeProps.ts": "modified",
+                    "packages/library/lib/components/inspectors/noteDiagram/NoteEditPanel.tsx": "added",
+                    "packages/library/lib/components/svgs/nodes/noteDiagram/NoteDiagramSVGs.tsx": "added",
                     "packages/webapp/src/main/shared/types/project.ts": "modified",
                     "packages/webapp/src/main/shared/types/__tests__/project.test.ts": "modified"},
     REPO_MODELING_AGENT: {"src/diagram_handlers/types/note_diagram_handler.py": "added",
@@ -441,38 +444,38 @@ def test_diagram_type_rules_of_a_repository_outside_the_workspace_are_not_judged
                for i in agent_items)
 
 
-# The registries the Comments element (editor commit 6d4abb4f) changed; its palette entry is in class-preview.ts.
-_COMMENTS_ELEMENT = {f"packages/editor/src/main/packages/{n}": "modified"
-                     for n in ("components.ts", "uml-elements.ts", "popups.ts", "uml-class-diagram/class-preview.ts")}
+# The library files Jordi's value ranges changed (change f3f460510377): the node, its data, inspector and preview.
+_RANGE_ELEMENT = {f"packages/library/lib/{n}": "modified"
+                  for n in ("nodes/classDiagram/Class.tsx", "types/nodes/NodeProps.ts",
+                            "components/inspectors/classDiagram/ClassEditPanel.tsx",
+                            "components/svgs/nodes/classDiagram/ClassSVG.tsx")}
 
 
 def test_an_editor_element_registered_as_the_editor_does_passes(tmp_path):
-    items = _by_id(evaluate_checklist(ChangeKind.EDITOR_ELEMENT, [_change(REPO_FRONTEND, _COMMENTS_ELEMENT)],
+    items = _by_id(evaluate_checklist(ChangeKind.EDITOR_ELEMENT, [_change(REPO_FRONTEND, _RANGE_ELEMENT)],
                                       _repos(frontend=tmp_path)))
     assert items["editor_element.registries"].done is True
 
 
 @pytest.mark.parametrize("drop, evidence", [
-    ("packages/editor/src/main/packages/popups.ts", "unchanged: packages/editor/src/main/packages/popups.ts"),
-    # compose-preview.ts only declares the preview types: it is no palette entry.
-    ("packages/editor/src/main/packages/uml-class-diagram/class-preview.ts",
-     "unchanged: packages/editor/src/main/packages/<package>/*-preview.ts"),
+    ("packages/library/lib/types/nodes/NodeProps.ts", "unchanged: packages/library/lib/types/nodes/NodeProps.ts"),
+    ("packages/library/lib/components/svgs/nodes/classDiagram/ClassSVG.tsx",
+     "unchanged: packages/library/lib/components/svgs/nodes/"),
 ])
-def test_an_editor_element_missing_a_registry_or_its_palette_entry_fails(tmp_path, drop, evidence):
-    files = {**{p: s for p, s in _COMMENTS_ELEMENT.items() if p != drop},
-             "packages/editor/src/main/packages/compose-preview.ts": "modified"}
+def test_an_editor_element_missing_its_data_shape_or_its_palette_preview_fails(tmp_path, drop, evidence):
+    files = {p: s for p, s in _RANGE_ELEMENT.items() if p != drop}
     items = _by_id(evaluate_checklist(ChangeKind.EDITOR_ELEMENT, [_change(REPO_FRONTEND, files)],
                                       _repos(frontend=tmp_path)))
     assert items["editor_element.registries"].done is False
     assert items["editor_element.registries"].evidence == evidence
 
 
-def test_a_diagram_type_needs_its_create_pane_case(tmp_path):
-    files = {p: s for p, s in _DIAGRAM_TYPE_CHANGES[REPO_FRONTEND].items() if not p.endswith("create-pane.tsx")}
+def test_a_diagram_type_needs_its_inspector_panels(tmp_path):
+    files = {p: s for p, s in _DIAGRAM_TYPE_CHANGES[REPO_FRONTEND].items() if "/inspectors/" not in p}
     items = _by_id(evaluate_checklist(ChangeKind.DIAGRAM_TYPE, [_change(REPO_FRONTEND, files)],
                                       _repos(frontend=tmp_path)))
     assert items["diagram_type.editor_registries"].done is False
-    assert "create-pane.tsx" in items["diagram_type.editor_registries"].evidence
+    assert items["diagram_type.editor_registries"].evidence == "unchanged: packages/library/lib/components/inspectors/"
 
 
 # -- Rules of every change --------------------------------------------------------------------------
@@ -512,7 +515,7 @@ def _frontend_with_strings(root: Path) -> None:
     strings = {"lab": {"title": "BESSER Lab", "files_one": "{{count}} file", "files_other": "{{count}} files"}}
     _write(root, "packages/i18n/en/webapp.json", json.dumps(strings))
     _write(root, "packages/i18n/en/editor.json", json.dumps({"popup": {"name": "Name"}}))
-    _write(root, "packages/editor/src/main/packages/note/note-update.tsx", "this.props.translate('popup.name')\n")
+    _write(root, "packages/library/lib/nodes/noteDiagram/NoteNode.tsx", "const { t } = useTranslation(); t('popup.name')\n")
     _write(root, "packages/webapp/src/main/features/lab/__tests__/LabPage.test.tsx", "i18n.t('only.inATest')\n")
 
 
@@ -525,7 +528,7 @@ def test_editor_strings_used_in_changed_files_must_be_in_the_english_bundle(tmp_
     _write(tmp_path, "packages/webapp/src/main/features/lab/LabPage.tsx", source)
     change = _change(REPO_FRONTEND, {"packages/webapp/src/main/features/lab/LabPage.tsx": "added",
                                      "packages/webapp/src/main/features/lab/__tests__/LabPage.test.tsx": "added",
-                                     "packages/editor/src/main/packages/note/note-update.tsx": "added"})
+                                     "packages/library/lib/nodes/noteDiagram/NoteNode.tsx": "added"})
     item = _by_id(evaluate_checklist(ChangeKind.OTHER, [change], _repos(frontend=tmp_path)))["common.i18n"]
     if missing is None:
         assert item.done is True and item.evidence == "3 keys used in changed files, all present"

@@ -21,6 +21,7 @@ from besser.spec_driven_agent.execution.process import (
     _SECRET_SUBSTRINGS,
     _safe_subprocess_env,
 )
+from besser.utilities.subprocess_env import QUIET_ENV
 
 
 def _upper(names):
@@ -74,7 +75,7 @@ def test_nothing_outside_the_allowlist_gets_through(monkeypatch):
 
     kept = _upper(_safe_subprocess_env())
 
-    assert kept - {"PATH", "PYTHONDONTWRITEBYTECODE"} == set()
+    assert kept - {"PATH", "PYTHONDONTWRITEBYTECODE"} - _upper(QUIET_ENV) == set()
 
 
 def test_the_deny_list_is_not_dead_weight():
@@ -86,3 +87,24 @@ def test_the_deny_list_is_not_dead_weight():
         "an allowlist entry now looks secret-shaped; decide which rule wins"
     )
     assert any(s in "NPM_AUTH_TOKEN" for s in _SECRET_SUBSTRINGS)
+
+
+def test_the_jvm_mitigation_flags_reach_generated_apps(monkeypatch):
+    """CVE-2026-114938: the image's JAVA_TOOL_OPTIONS must reach the Java/Kotlin apps the worker runs."""
+    flags = "-XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -XX:UseAVX=2"
+    monkeypatch.setattr(os, "environ", {"JAVA_TOOL_OPTIONS": flags})
+
+    assert _safe_subprocess_env().get("JAVA_TOOL_OPTIONS") == flags
+
+
+def test_children_get_only_the_harness_jvm_flags(monkeypatch):
+    """JAVA_TOOL_OPTIONS used to be passed through unchecked: whatever the host
+    set (a -javaagent, a -D...Password) reached, and was printable by, the
+    agent's commands. It exists for the CVE flags alone, so only those pass."""
+    from besser.utilities.subprocess_env import JVM_MITIGATION_TOOL_OPTIONS
+
+    host_value = "-javaagent:/tmp/agent.jar -Djavax.net.ssl.keyStorePassword=hunter2"
+    monkeypatch.setattr(os, "environ", {"JAVA_TOOL_OPTIONS": host_value})
+
+    assert _safe_subprocess_env()["JAVA_TOOL_OPTIONS"] == JVM_MITIGATION_TOOL_OPTIONS
+    assert "UseBASE64Intrinsics" in JVM_MITIGATION_TOOL_OPTIONS

@@ -23,7 +23,7 @@ import functools
 import hmac
 import os
 import re
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Optional
 from urllib.parse import urlsplit
 
 from pydantic import BeforeValidator, Field, SecretStr, model_validator
@@ -74,6 +74,17 @@ def _number_or_default(parse):
         except ValueError:
             raise PydanticUseDefault() from None
     return validate
+
+
+def _days(value) -> int:
+    """A blank or unparsable value gives the default; a negative one is 0."""
+    raw = str(value).strip()
+    if not raw:
+        raise PydanticUseDefault()
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        raise PydanticUseDefault() from None
 
 
 def _flag(value) -> bool:
@@ -140,6 +151,18 @@ def _origins(value) -> tuple[str, ...]:
     return tuple(origins)
 
 
+_RUN_ACCESS_MODES = ("log", "enforce")
+_LAB_TEST_SUITES = ("lab", "ci")
+
+
+def _run_access_mode(value) -> str:
+    """``log`` or ``enforce``, any case; anything else gives the default."""
+    raw = str(value).strip().lower()
+    if raw not in _RUN_ACCESS_MODES:
+        raise PydanticUseDefault()
+    return raw
+
+
 def _one_or_true(value) -> bool:
     return str(value).strip().lower() in ("1", "true")
 
@@ -155,6 +178,7 @@ def _simulator_url(value) -> str:
 _PositiveInt = Annotated[int, BeforeValidator(_positive(int))]
 _PositiveFloat = Annotated[float, BeforeValidator(_positive(float))]
 _Flag = Annotated[bool, BeforeValidator(_flag)]
+_Days = Annotated[int, BeforeValidator(_days)]
 _FlagOrDefault = Annotated[bool, BeforeValidator(_flag_or_default)]
 _FlagOrUnset = Annotated[Optional[bool], BeforeValidator(_flag_or_default)]
 _IntOrDefault = Annotated[Optional[int], BeforeValidator(_number_or_default(int))]
@@ -166,6 +190,18 @@ _Text = Annotated[str, BeforeValidator(_text_or_default)]
 _Origins = Annotated[tuple[str, ...], NoDecode, BeforeValidator(_origins)]
 
 _Upstream = Annotated[str, BeforeValidator(_upstream)]
+_RunAccessMode = Annotated[str, BeforeValidator(_run_access_mode)]
+
+
+def _lab_test_suites(value) -> str:
+    """``lab`` or ``ci``, any case; anything else gives the default."""
+    raw = str(value).strip().lower()
+    if raw not in _LAB_TEST_SUITES:
+        raise PydanticUseDefault()
+    return raw
+
+
+_LabTestSuites = Annotated[str, BeforeValidator(_lab_test_suites)]
 
 
 class BackendSettings(BaseSettings):
@@ -197,10 +233,21 @@ class BackendSettings(BaseSettings):
         description="/validate-diagram evaluates OCL invariants against object and user diagrams; "
                     "off, it checks their syntax only.")
 
+    # -- Test links on the app host -----------------------------------------
+    app_host_url: str = Field(
+        "", validation_alias="BESSER_APP_HOST_URL",
+        description="Deploy service of the app host; unset (or no token) turns test links off.")
+    app_host_token: SecretStr = Field(
+        SecretStr(""), validation_alias="BESSER_APP_HOST_TOKEN",
+        description="Bearer token of the app host's deploy service; also the key of each app's HMAC.")
+    app_host_lifetime_hours: _PositiveInt = Field(
+        168, validation_alias="BESSER_APP_HOST_LIFETIME_HOURS",
+        description="Hours a test app lives before the app host removes it (the app host accepts 1 to 720).")
+
     # -- Spec-Driven Agent: per-run caps -----------------------------------
     # The UI reads the hard caps from /spec-driven/config, so they are what a
-    # run is actually allowed. The turns cap fits models that make one tool
-    # call per turn (about 4x the turns of one that batches).
+    # run is actually allowed. max_turns budgets four executed tool calls per
+    # turn; the same multiple of turns is only a runaway guard.
     llm_max_cost_usd_hard_cap: _PositiveFloat = Field(
         5.0, validation_alias="BESSER_LLM_MAX_COST_USD_HARD_CAP",
         description="Ceiling (USD) a run's max_cost_usd is clamped to.")
@@ -245,9 +292,29 @@ class BackendSettings(BaseSettings):
     llm_max_concurrent_runs: _PositiveInt = Field(
         10, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS",
         description="Runs (and other LLM jobs) allowed at once.")
+    # Off without a trusted proxy: behind an unknown proxy every user shares
+    # its address, so a cap on that address would turn the whole site away.
+    llm_max_concurrent_runs_per_client: _PositiveInt = Field(
+        2, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT",
+        description="Runs (and resumes) one client IP address, or one IPv6 /64, may have at once, on every "
+                    "tier; applied only when BESSER_TRUSTED_PROXIES is set.")
+    trusted_proxies: str = Field(
+        "", validation_alias="BESSER_TRUSTED_PROXIES",
+        description="Comma-separated addresses or CIDR networks of the reverse proxies in front of the backend; "
+                    "only their X-Forwarded-For names the client. Unset, or any entry that is not an address: "
+                    "no proxy is trusted and the per-client run cap is off.")
+    llm_run_evidence_retention_days: _Days = Field(
+        30, validation_alias="BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS",
+        description="Days a run's full record is kept in the runs/ folder of BESSER_INCIDENT_LOG_DIR, "
+                    "when that is set; 0 (or less) keeps none. Read per call.")
     llm_run_store_path: _AbsPath = Field(
         None, validation_alias="BESSER_LLM_RUN_STORE_PATH",
         description="SQLite file of the durable run store (unset: the system temp dir). Read per call.")
+    # Only ever disables: no content of the file turns a tier or the shell on.
+    llm_tier_switch_file: _AbsPath = Field(
+        None, validation_alias="BESSER_LLM_TIER_SWITCH_FILE",
+        description="Kill-switch file naming the tiers to switch off (free, sponsored, shell); its content "
+                    "is read at each run start and resume (unset: besser_tiers_off next to the run store).")
 
     # -- Spec-Driven Agent: feature flags ----------------------------------
     llm_enable_tracing: _Flag = Field(
@@ -268,7 +335,7 @@ class BackendSettings(BaseSettings):
     # Off: on a shared BYOK host they are user-steerable remote code execution.
     llm_enable_shell_tools: _Flag = Field(
         False, validation_alias="BESSER_LLM_ENABLE_SHELL_TOOLS",
-        description="Let the agent run shell commands (run_command, install_dependencies).")
+        description="Let the agent run shell commands (run_command).")
     # Runs LLM-authored Python on the host, with the stripped subprocess
     # environment, no network and a 30 s timeout.
     llm_enable_import_smoke_check: _Flag = Field(
@@ -285,6 +352,16 @@ class BackendSettings(BaseSettings):
     demo_token: SecretStr = Field(
         SecretStr(""), validation_alias="BESSER_DEMO_TOKEN",
         description="Secret that unlocks the sponsored tier; unset refuses it. Read per call.")
+    public_run_id_secret: SecretStr = Field(
+        SecretStr(""), validation_alias="BESSER_PUBLIC_RUN_ID_SECRET",
+        description="Key of the public run id that a run's download and GitHub push carry instead of "
+                    "its run id; the backend and the worker must share it. Unset: a fixed key.")
+    # log until every client sends a principal; then enforce, and log goes.
+    run_access_mode: _RunAccessMode = Field(
+        "log", validation_alias="BESSER_RUN_ACCESS_MODE",
+        description="What a request whose X-BESSER-Principal is not the run's does on a run-scoped route: "
+                    "log (logged and counted, then served) or enforce (404, as for an unknown run); "
+                    "the backend and the worker must agree.")
 
     # -- Telemetry and incidents -------------------------------------------
     telemetry_enabled: Annotated[bool, BeforeValidator(_one_or_true)] = Field(
@@ -298,8 +375,8 @@ class BackendSettings(BaseSettings):
         description="Token GET /telemetry/report requires; unset answers 404. Read per call.")
     incident_log_dir: Optional[str] = Field(
         None, validation_alias="BESSER_INCIDENT_LOG_DIR",
-        description="Incident log directory (unset: /app/incidents); set, it also keeps run traces. "
-                    "Read per call.")
+        description="Incident log directory (unset or blank: /app/incidents); set, it also keeps run "
+                    "traces and each run's full record (runs/). Read per call.")
 
     # -- SDMX import ---------------------------------------------------------
     # The largest message seen (Eurostat Comext DS-045409) is 23.6 MB; parsing
@@ -470,7 +547,7 @@ class BackendSettings(BaseSettings):
     lab_max_concurrent_runs: _PositiveInt = Field(
         2, validation_alias="BESSER_LAB_MAX_CONCURRENT_RUNS",
         description="Lab runs in progress at once across all changes; more are refused.")
-    lab_test_suites: Literal["lab", "ci"] = Field(
+    lab_test_suites: _LabTestSuites = Field(
         "lab", validation_alias="BESSER_LAB_TEST_SUITES",
         description="Where a build's test suites run. lab: the tests of the touched areas run in the lab before "
                     "a push. ci: the lab runs only the test files the change added or modified, with its lint, "
@@ -540,6 +617,15 @@ class BackendSettings(BaseSettings):
             if self.lab_state_dir is None:
                 self.lab_state_dir = self.lab_workspace_root + "-state"
         return self
+
+
+def server_secrets() -> tuple[str, ...]:
+    """Every secret this server holds (tokens, passwords) that is set, for literal redaction."""
+    from besser.spec_driven_agent.settings import AgentSettings
+
+    return tuple(value.get_secret_value() for settings in (BackendSettings(), AgentSettings())
+                 for value in (getattr(settings, name) for name in type(settings).model_fields)
+                 if isinstance(value, SecretStr) and value.get_secret_value())
 
 
 @functools.cache

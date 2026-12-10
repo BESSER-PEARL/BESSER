@@ -13,6 +13,8 @@ import asyncio
 import contextlib
 import sqlite3
 
+from fastapi import Request
+
 from besser.utilities.web_modeling_editor.backend.routers import (
     spec_driven_router as router_module,
 )
@@ -25,6 +27,9 @@ from tests.utilities.web_modeling_editor.backend.spec_driven.test_runner import 
     _FakeClient,
     _FakeOrchestrator,
 )
+
+# A direct call of the route has no connection: no peer, no forwarded header.
+_DIRECT_CALL_REQUEST = Request({"type": "http", "headers": []})
 
 
 def test_subscriber_count_failure_at_start_releases_the_slot_once(monkeypatch, spec_driven_runtime):
@@ -42,7 +47,7 @@ def test_subscriber_count_failure_at_start_releases_the_slot_once(monkeypatch, s
         assert runtime.slots.try_acquire(), "a slot held by another run"
         with contextlib.suppress(sqlite3.OperationalError):
             await router_module.smart_generate(
-                _build_request(), runtime, get_settings().model_copy(), idempotency_key=None,
+                _build_request(), runtime, get_settings().model_copy(), _DIRECT_CALL_REQUEST, idempotency_key=None,
             )
         started = list(runtime.durable_runs._tasks.values())
         for task in started:

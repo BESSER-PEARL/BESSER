@@ -14,11 +14,12 @@ from besser.spec_driven_agent.planning.requirements_ledger import ledger_issues
 from besser.spec_driven_agent.validation.acceptance import matrix_issues
 from besser.spec_driven_agent.validation.constructibility import _issues_from_report
 from besser.spec_driven_agent.validation.issues import (
-    _check_did_not_run, required_check_unverified, runtime_check_unverified,
+    _check_did_not_run, _classify_issue, required_check_unverified, runtime_check_unverified,
 )
 from besser.spec_driven_agent.validation.user_wording import (
     GENERIC_SENTENCE, Finding, summary_lines, user_sentence,
 )
+from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 
 # What an agent-facing message carries that a user sentence never may.
 FORBIDDEN = (
@@ -79,10 +80,16 @@ def _action_crashed():
                         "attempt": {"status": 500, "body": "Internal Server Error"}}])[0]
 
 
-def _requirement(status, kind="rule"):
+def _requirement(status, kind="rule", **extra):
     return ledger_issues([{"id": 4, "kind": kind, "text": "An order total is never negative.", "status": status,
                            "evidence": [{"path": "backend/routers/order.py", "line": "total: float"}],
-                           "note": "[citation 1 (backend/routers/order.py): declares data]"}])[0]
+                           "note": "[citation 1 (backend/routers/order.py): declares data]", **extra}])[0]
+
+
+# A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
+NEGATIVE_TOTAL = counterexample("POST /order/", "stores an order with total -5", "refuses a negative total")
+ADMIN_ONLY = counterexample("DELETE /orders/{id}", "deletes the order for a non-admin user",
+                            "refuses a non-admin user with 403")
 
 
 CASES = [
@@ -99,10 +106,18 @@ CASES = [
     (_requirement("unverified"),
      "Requirement R4 could not be confirmed in the code: An order total is never negative."),
     (_requirement("missing"), "Requirement R4 is not implemented: An order total is never negative."),
-    (_requirement("partial"), "Requirement R4 is only partly implemented: An order total is never negative."),
+    (_requirement("partial", **NEGATIVE_TOTAL),
+     "Requirement R4 is only partly implemented: An order total is never negative."),
+    # The mirror: a partial without a counterexample is not confirmed.
+    (_requirement("partial"), "Requirement R4 could not be confirmed in the code: An order total is never negative."),
     ("task unverified: task 3 remains unresolved: Add a page listing open orders. Blocked: no route. "
      "Inspect and implement the required work; record exact current evidence with task_list.",
      "A planned change could not be confirmed as done: Add a page listing open orders"),
+    # The agent recorded the item as blocked: its own account that the work was not done.
+    ("task unverified: task 5 was not confirmed: Add a page listing open orders. The agent recorded it as "
+     "blocked: the screens are still being written. The files it names were not touched. Nothing closed it; "
+     "the other checks still cover the app.",
+     "A planned change is not done: Add a page listing open orders (the agent recorded it as blocked)"),
     ("api scenario: order_flow failed: {\"assertion_failures\": [1]}. Inspect its exact requests and expected "
      "values with test_api(action='get', scenario_id='order_flow').",
      "The test workflow 'order_flow' ran and failed."),
@@ -119,11 +134,19 @@ CASES = [
      "The operation POST /order/{order_id}/methods/ship/ of the model is not implemented."),
     ("requirement unverified: requirement extraction failed; the original specification has not been checked.",
      "Your request could not be turned into checkable requirements, so the result was not checked against it."),
-    ("verification setup: the frontend build requires installed project dependencies. Use install_dependencies.",
+    ("verification setup: the frontend build requires installed project dependencies. Use run_command.",
      "The app's dependencies were not installed, so some checks could not run."),
     ("ruff: backend/main_api.py:3:1: F821 Undefined name `Order`",
      "The backend code uses a name that is undefined or defined twice, so it fails when that code runs."),
     ("something new: an agent-facing text nobody has worded yet; use test_api", GENERIC_SENTENCE),
+    # A modify run's labels: before, both read as the generic sentence.
+    ("open since the previous version: ruff: backend/main_api.py:3:1: F821 Undefined name `Order`",
+     "Open since the previous version: The backend code uses a name that is undefined or defined twice, "
+     "so it fails when that code runs."),
+    ("regression: api scenario add-book passed on the previous version and fails now: "
+     '{"assertion_failures": []}. Its requests: []. Restore that behaviour; if this run\'s request changed it, '
+     "run the corrected workflow with test_api under scenario_id 'add-book', which replaces this one.",
+     "The test workflow 'add-book' passed on the previous version and fails now."),
 ]
 
 
@@ -177,8 +200,12 @@ TRUE_TO_SEVERITY = [
                      "note": "no export route"}])[0],
      "Requirement R1 is not implemented: Users export orders (CSV) every week"),
     (ledger_issues([{"id": 2, "kind": "rule", "text": "Only admins delete orders", "status": "partial",
-                     "note": "check in routes.py line 4"}])[0],
+                     "note": "check in routes.py line 4", **ADMIN_ONLY}])[0],
      "Requirement R2 is only partly implemented: Only admins delete orders"),
+    # The mirror: a partial without a counterexample is not confirmed.
+    (ledger_issues([{"id": 2, "kind": "rule", "text": "Only admins delete orders", "status": "partial",
+                     "note": "check in routes.py line 4"}])[0],
+     "Requirement R2 could not be confirmed in the code: Only admins delete orders"),
     # A server path in a reason is not the user's.
     (_check_did_not_run("the constructibility probe",
                         "backend: RuntimeError: Event loop is closed in /srv/runs/besser_llm_ab12_x/backend/main.py"),
@@ -196,3 +223,35 @@ TRUE_TO_SEVERITY = [
 @pytest.mark.parametrize("message, sentence", TRUE_TO_SEVERITY, ids=[s[:40] for _, s in TRUE_TO_SEVERITY])
 def test_each_sentence_stays_true_to_its_finding(message, sentence):
     assert user_sentence(message) == sentence
+
+
+def _authorization_findings():
+    from besser.spec_driven_agent.validation.authorization_probe import _findings
+
+    return _findings({
+        "boot": "ok", "account_entity": "Account", "entities": {},
+        "effects": [{"entity": "Account", "kind": "update", "route": "PUT /account/{account_id}/",
+                     "keys": ["email", "passwordHash"]}],
+        "anonymous": [{"route": "POST /product/"}],
+        "exposed": [{"route": "GET /account/", "credentials": ["passwordHash"], "fields": ["email"]}],
+    }, "backend")
+
+
+def test_what_the_authorization_check_saw_is_said_with_what_it_exposes():
+    """Each observed access is named, never the generic sentence."""
+    findings = _authorization_findings()
+    sentences = [user_sentence(message) for message in findings]
+
+    assert sentences == [
+        "The access check saw: another account could change Account.email, Account.passwordHash through "
+        "PUT /account/{account_id}/; Account.email, Account.passwordHash identify the account.",
+        "The access check saw: a caller who is not logged in could successfully send POST /product/.",
+        "The access check saw: GET /account/ returned an account's passwordHash to other callers.",
+        "The access check saw: a caller who is not logged in could read an account's email through GET /account/.",
+    ]
+    assert not [s for s in sentences for fragment in FORBIDDEN if fragment in s]
+
+
+def test_what_the_authorization_check_saw_stays_seen_not_blocking():
+    """The check's own rule: what it saw is listed for the user to judge, never a blocker."""
+    assert {_classify_issue(message).severity for message in _authorization_findings()} == {"warning"}

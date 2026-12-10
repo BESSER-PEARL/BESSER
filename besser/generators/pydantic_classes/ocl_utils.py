@@ -113,6 +113,20 @@ SKIP_COMMENT_TEMPLATE = (
     "related rows via the database session. Do not add this check here."
 )
 
+#: Emitted instead of :data:`SKIP_COMMENT_TEMPLATE` for a constraint the generated backend
+#: checks before each commit (``besser/generators/backend/ocl_invariants.py``).
+ENFORCED_AT_COMMIT_TEMPLATE = (
+    "OCL constraint '{name}' is enforced when a change is committed (database.py).\n"
+    "OCL: {expression}"
+)
+
+#: Emitted instead of :data:`SKIP_COMMENT_TEMPLATE` for a constraint a unique column of the
+#: generated database enforces (``SQLAlchemyGenerator.get_unique_invariants``).
+ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE = (
+    "OCL constraint '{name}' is enforced by a unique column (sql_alchemy.py).\n"
+    "OCL: {expression}"
+)
+
 #: Reason text for a constraint that reached this module but could not be
 #: translated (as opposed to one rejected upstream by the OCL converter,
 #: which carries its own reason -- see ``get_rejected_constraints_for_class``).
@@ -128,6 +142,13 @@ def _format_unenforced_comment(name: Optional[str], expression: str, reason: str
     context into executable code.
     """
     text = SKIP_COMMENT_TEMPLATE.format(name=name or "unnamed", expression=expression, reason=reason)
+    return [f"# {line}".rstrip() for line in text.splitlines()]
+
+
+def format_enforced_at_commit_comment(name: Optional[str], expression: str,
+                                      template: str = ENFORCED_AT_COMMIT_TEMPLATE) -> List[str]:
+    """``template`` (:data:`ENFORCED_AT_COMMIT_TEMPLATE` by default) as ``#``-prefixed lines, one prefix per line."""
+    text = template.format(name=name or "unnamed", expression=expression)
     return [f"# {line}".rstrip() for line in text.splitlines()]
 
 
@@ -315,6 +336,52 @@ def build_constraints_map(
             constraints_map[cls.name] = class_constraints
 
     return constraints_map
+
+
+#: Reason given for a rule that reads an attribute the Create and Update schemas of a backend leave out.
+_SERVER_OWNED_REASON = (
+    "it reads '{attribute}', which the server sets (derived or read-only): request bodies do not carry it, "
+    "so the schema cannot check it"
+)
+
+
+def rule_attributes(parsed: Dict[str, Any]) -> set:
+    """The attributes of its class a translated rule reads: its property, or each ``self.x`` of its expression."""
+    if 'model_expression' in parsed:
+        return set(re.findall(r"\bself\.(\w+)", parsed['model_expression']))
+    return {parsed['property']} if 'property' in parsed else set()
+
+
+def skip_rules_on_server_owned_attributes(constraints_map: Dict[str, List[Dict[str, Any]]], domain_model) -> None:
+    """Turn each rule that reads a server-owned attribute into a skipped one, in place.
+
+    A backend's Create and Update schemas leave out the attributes the server sets
+    (``is_server_owned_attribute``). A ``field_validator`` on a field the schema does not have stops the
+    module from importing, and a ``model_validator`` that reads it raises on every request: such a rule
+    gets the trace comment of a rule the schemas cannot enforce instead.
+    """
+    from besser.generators.structural_utils import is_server_owned_attribute  # it imports this package
+    for cls in domain_model.get_classes():
+        entries = constraints_map.get(cls.name)
+        if not entries:
+            continue
+        owned = {attribute.name for attribute in cls.all_attributes() if is_server_owned_attribute(attribute)}
+        for index, parsed in enumerate(entries):
+            if parsed.get('skipped') or parsed.get('rejected'):
+                continue
+            read = sorted(rule_attributes(parsed) & owned)
+            if not read:
+                continue
+            constraint = parsed.get('constraint')
+            entries[index] = {
+                'skipped': True,
+                'server_owned': True,
+                'constraint_name': parsed.get('constraint_name'),
+                'constraint': constraint,
+                'comment_lines': _format_unenforced_comment(
+                    parsed.get('constraint_name'), getattr(constraint, 'expression', ''),
+                    _SERVER_OWNED_REASON.format(attribute=read[0])),
+            }
 
 
 # ---------------------------------------------------------------------------

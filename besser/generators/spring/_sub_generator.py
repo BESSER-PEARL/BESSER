@@ -9,6 +9,7 @@ they are plain helpers composed by the public generator, in the same way
 ``WebAppGenerator`` composes its own writers.
 """
 
+import logging
 import os
 from pathlib import Path
 
@@ -34,6 +35,8 @@ from besser.generators.spring.java_types import (
     to_java_field_name,
 )
 
+logger = logging.getLogger(__name__)
+
 TEMPLATES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 
 #: B-UML types that get an extra ``findAllBy<Attribute>Between`` range finder.
@@ -53,6 +56,8 @@ class SpringSubGenerator:
         self.output_dir: Path = Path(output_dir)
         #: What each file written so far was rendered from, by path relative to ``output_dir``.
         self.traced_files: dict[str, FileTrace] = {}
+        #: What the generated code leaves out of the model, one message each (logged as well).
+        self.warnings: list[str] = []
         self.enumerations: set[Enumeration] = model.get_enumerations()
         self.classes: list[Class] = model.classes_sorted_by_inheritance()
         # Names of every user-defined type, used to tell a class/enum reference
@@ -60,6 +65,11 @@ class SpringSubGenerator:
         self.model_type_names: set[str] = (
             {cls.name for cls in self.classes} | {enum.name for enum in self.enumerations}
         )
+
+    def warn(self, message: str) -> None:
+        """Log ``message`` at warning level and keep it for the project's ``GENERATION_WARNINGS.md``."""
+        logger.warning(message)
+        self.warnings.append(message)
 
     def concrete_classes(self) -> list[Class]:
         """list[Class]: The non-abstract classes, in a deterministic order."""

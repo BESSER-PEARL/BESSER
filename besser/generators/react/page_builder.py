@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set
 from jinja2 import DictLoader
 
 from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.provenance import BESSER_URL
 
 from .routes import page_route
 
@@ -29,6 +30,15 @@ _SVG_TAGS = {name.lower(): name for name in (
 _TRACED_TEXT = traced_environment(
     DictLoader({"page_builder.py": "{% trace element, label %}{{ text }}{% endtrace %}"})
 ).get_template("page_builder.py")
+
+# A small link back to BESSER at the foot of every page.
+_BUILT_WITH_BESSER = (
+    "        <footer style={{ padding: \"12px 16px\", textAlign: \"center\", fontSize: \"12px\", opacity: 0.7 }}>\n"
+    f"          <a href=\"{BESSER_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" style={{{{ color: \"inherit\" }}}}>\n"
+    "            Built with BESSER\n"
+    "          </a>\n"
+    "        </footer>\n"
+)
 
 
 class _PageRenderContext:
@@ -51,6 +61,17 @@ class PageBuilderMixin:
 
         page_infos = self._write_page_components(pages, selector_style_map)
         self._write_app_tsx(page_infos, meta)
+
+    @staticmethod
+    def _with_page_extras(jsx: str, component_name: str) -> str:
+        """The page's JSX with the section ``src/extensions.tsx`` adds to it (``pageSections``) as the last
+        child of its root element, so hand-written content needs no edit of the generated page."""
+        extras = f"      <PageExtras page={json.dumps(component_name)} />\n"
+        closing = "    </div>\n"
+        if jsx.endswith(closing):
+            body = jsx[:-len(closing)]
+            return body + ("" if body.endswith("\n") else "\n") + extras + closing
+        return "    <>\n" + jsx + extras + "    </>\n"
 
     def _build_selector_style_map(self) -> Dict[str, Dict[str, Any]]:
         selector_style_map: Dict[str, Dict[str, Any]] = {}
@@ -85,7 +106,7 @@ class PageBuilderMixin:
             used_names.add(component_name)
 
             context = _PageRenderContext()
-            jsx = self._render_page_jsx(page, selector_style_map, context)
+            jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
             navigate_hook = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
@@ -139,7 +160,10 @@ class PageBuilderMixin:
         return page_path_map
 
     def _build_page_imports(self, context: _PageRenderContext) -> str:
-        imports: List[str] = []
+        names = "MenuExtras, PageExtras" if "MenuExtras" in context.imports else "PageExtras"
+        imports: List[str] = [f'import {{ {names} }} from "../extensions.runtime";']
+        if "ReadAloud" in context.imports:
+            imports.append('import { ReadAloud } from "../components/runtime/ReadAloud";')
         if "ChartBlock" in context.imports:
             imports.append("import { ChartBlock } from \"../components/runtime/ChartBlock\";")
         if "TableBlock" in context.imports:
@@ -241,6 +265,11 @@ class PageBuilderMixin:
         indent: int,
     ) -> str:
         comp_type = node.get("type") or "component"
+        if comp_type == "text" and (node.get("tag") or "").lower() == "a":
+            # A text element written as <a> is a link: render it as one, not as a dead <div href>
+            comp_type = "link"
+            href = (node.get("attributes") or {}).get("href")
+            node = {**node, "url": href, "label": node.get("content") or ""}
         component_id = node.get("id") or ""
         class_list = node.get("class_list") or []
         attributes = dict(node.get("attributes") or {})
@@ -254,6 +283,8 @@ class PageBuilderMixin:
             selector_style_map=selector_style_map,
             has_children=bool(children),
         )
+        if comp_type == "menu" or (node.get("tag") or "").lower() == "nav":
+            style = self._nav_style(style)
 
         indent_str = " " * indent
         # Continuation lines of a multi-line prop align under this component.
@@ -277,8 +308,39 @@ class PageBuilderMixin:
             tag = self._select_text_tag(node.get("tag"))
             content = node.get("content") or ""
             content_expr = f"{{{json.dumps(content, ensure_ascii=False)}}}"
+            attributes.pop("data-besser-audio", None)  # Ignore legacy backend cache references.
             props = self._build_element_props(component_id, class_list, style, attributes, None)
-            return f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
+            text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
+            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", False):
+                from besser.generators.gui.gui_audio import (
+                    ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
+                )
+                from besser.generators.gui.tts import create_text2speech
+                spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
+                if spoken_content:
+                    self.read_aloud_budget.spend(spoken_content)
+                    provider = getattr(self, "_gui_tts_provider", None)
+                    if provider is None:
+                        try:
+                            provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
+                        except ValueError as error:
+                            raise ReadAloudAudioError(
+                                "Read-aloud audio needs a text-to-speech service, but none is available "
+                                "(no OpenAI API key is configured)."
+                            ) from error
+                    language = attributes.get("lang")
+                    asset_id = audio_signature(spoken_content, language, provider.configuration)
+                    audio_dir = self.build_generation_path("public/audio")
+                    os.makedirs(audio_dir, exist_ok=True)
+                    audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
+                    if not os.path.isfile(audio_path):
+                        clip = synthesize_audio_text(spoken_content, provider, language=language)
+                        with open(audio_path, "wb") as stream:
+                            stream.write(clip)
+                    context.imports.add("ReadAloud")
+                    summary = "true" if attributes.get("data-besser-gui-summary") else "false"
+                    return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
+            return text_jsx
 
         # Button
         if comp_type in {"button", "action-button"}:
@@ -423,6 +485,9 @@ class PageBuilderMixin:
                     + (f" rel={json.dumps(rel)}" if rel else "")
                     + f">{label_expr}</a></li>"
                 )
+            # The entries src/extensions.tsx adds (menuLinks), styled as the generated ones.
+            context.imports.add("MenuExtras")
+            item_lines.append(f"{indent_str}    <MenuExtras {list_item_style.replace('style=', 'itemStyle=', 1)} />")
             items_jsx = "\n".join(item_lines)
             return (
                 f"{indent_str}<nav{props}>\n"
@@ -780,10 +845,12 @@ class PageBuilderMixin:
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
             lines = [f'{indent_str}<div role="radiogroup" id={json.dumps(component_id)} {grp_style}>']
+            radio_required = " required" if required else ""
             for o in options:
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="radio" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))} />'
+                    f'<input type="radio" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))}'
+                    f'{radio_required} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -1064,6 +1131,7 @@ class PageBuilderMixin:
                     "parameters": parameters if parameters else None,
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
+                    "confirmMessage": attributes.get("confirm-message"),
                 },
             )
             return f"{indent_str}<MethodButton{props} />"
@@ -1178,6 +1246,23 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # Style helpers for page rendering
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _nav_style(style: Dict[str, Any]) -> Dict[str, Any]:
+        """A navigation bar's fixed height becomes its minimum height, so the bar
+        grows when its items wrap on a narrow screen (``src/index.css``) instead
+        of spilling over the page. A bar that scrolls inside its height, is laid
+        out against the viewport (fixed, absolute) or is collapsed (0) keeps it."""
+        height = str(style.get("height", "")).strip()
+        if not height or height == "auto" or "minHeight" in style or re.fullmatch(r"0(\.0*)?[a-z%]*", height):
+            return style
+        if str(style.get("position", "")).strip() in ("fixed", "absolute"):
+            return style
+        if any(str(style.get(key, "visible")).strip() != "visible" for key in ("overflow", "overflowX", "overflowY")):
+            return style
+        style = {key: value for key, value in style.items() if key != "height"}
+        style["minHeight"] = height
+        return style
+
     def _compute_style(
         self,
         component_id: str,
@@ -1373,6 +1458,7 @@ class PageBuilderMixin:
             "import React from \"react\";\n"
             "import { Routes, Route, Navigate } from \"react-router-dom\";\n"
             "import { TableProvider } from \"./contexts/TableContext\";\n"
+            "import { extensionRoutes } from \"./extensions.runtime\";\n"
             + imports
             + "\n\n"
             "function App() {\n"
@@ -1383,11 +1469,13 @@ class PageBuilderMixin:
             "          <Routes>\n"
             + routes
             + "\n"
+            "            {extensionRoutes()}\n"
             f"            <Route path=\"/\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
             f"            <Route path=\"*\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
             "          </Routes>\n"
             "        </main>\n"
-            "      </div>\n"
+            + (_BUILT_WITH_BESSER if self.built_with_besser else "")
+            + "      </div>\n"
             "    </TableProvider>\n"
             "  );\n"
             "}\n"

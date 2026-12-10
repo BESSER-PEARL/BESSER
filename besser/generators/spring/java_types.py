@@ -235,3 +235,33 @@ def get_id_attribute(cls: Class):
             "marked with 'is_id=True' (directly or inherited)."
         )
     return sorted(id_attributes, key=lambda attr: attr.name)[0]
+
+
+#: A value of each Java type that the generated controller tests set on a sample entity. Fixed values keep the
+#: generated tests byte-identical across runs.
+SAMPLE_JAVA_VALUES: dict[str, str] = {
+    "String": '"sample"',
+    "Boolean": "true",
+    "Integer": "1",
+    "Float": "1.5f",
+    "LocalDate": "LocalDate.of(2024, 1, 15)",
+    "LocalDateTime": "LocalDateTime.of(2024, 1, 15, 9, 30)",
+    "LocalTime": "LocalTime.of(9, 30)",
+    "Duration": "Duration.ofMinutes(90)",
+}
+
+#: Escapes of the characters a Java string literal cannot hold as they are.
+_JAVA_STRING_ESCAPES: dict[str, str] = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def java_string_literal(value: str) -> str:
+    """str: ``value`` as a quoted Java string literal.
+
+    Backslashes are doubled, which also keeps a ``\\uXXXX`` in a model name from being read as a
+    Unicode escape by the Java compiler; other control characters become octal escapes.
+    """
+    escaped = "".join(
+        _JAVA_STRING_ESCAPES.get(char) or (f"\\{ord(char):03o}" if ord(char) < 0x20 else char)
+        for char in str(value)
+    )
+    return f'"{escaped}"'

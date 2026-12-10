@@ -5,6 +5,7 @@ Handles all diagram validation endpoints for the BESSER web modeling editor back
 """
 
 import logging
+import re
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -17,16 +18,24 @@ from besser.utilities.web_modeling_editor.backend.models.responses import (
     ValidationResponse,
 )
 
+from besser.BUML.metamodel.structural import ValidationIssue
+
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
+    process_bpmn_diagram,
     process_state_machine,
     process_agent_diagram,
     process_object_diagram,
     process_nn_diagram,
     process_component_diagram,
     process_deployment_diagram,
-    process_bpmn_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
+from besser.utilities.web_modeling_editor.backend.constants.constants import (
+    BPMN_DIAGRAM_TYPES,
+    DEPLOYMENT_DIAGRAM_TYPE,
+    KG_DIAGRAM_TYPE,
 )
 from besser.utilities.web_modeling_editor.backend.services.kg.payloads import parse_kg_diagram
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import (
@@ -35,15 +44,14 @@ from besser.utilities.web_modeling_editor.backend.services.kg.validation import 
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
 )
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    BPMN_DIAGRAM_TYPE,
-    DEPLOYMENT_DIAGRAM_TYPE,
-    KG_DIAGRAM_TYPE,
-)
 
 # Backend services - Validators
 from besser.utilities.web_modeling_editor.backend.services.validators import (
     check_ocl_constraint,
+    contract_warnings,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import (
+    OCL_CHECK_FAILED_MESSAGE,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,
@@ -62,6 +70,9 @@ from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
+from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+    reinject_hidden_containers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +82,60 @@ OCL_SYNTAX_ONLY_WARNING = (
     "OCL invariants were checked for syntax only; evaluation is disabled on this server "
     "(BESSER_ENABLE_OCL_EVALUATION)."
 )
+
+
+def _unnamed_users(model: dict) -> tuple[list[str], list[str]]:
+    """Return unnamed User node ids and those needing a ``name`` attribute row."""
+    unnamed, missing = [], []
+    for node in model.get("nodes") or []:
+        data = node.get("data") if isinstance(node, dict) else None
+        if not isinstance(data, dict) or node.get("type") != "UserModelName" or data.get("className") != "User":
+            continue
+        name_rows = []
+        for row in data.get("attributes") or []:
+            if not isinstance(row, dict):
+                continue
+            # A row has a bare name with its value in ``value``, or a legacy "name = value" name.
+            parts = re.split(r"<=|>=|==|=|<|>", str(row.get("name") or ""), maxsplit=1)
+            if parts[0].strip() == "name":
+                value = parts[1] if len(parts) > 1 else row.get("value", row.get("defaultValue"))
+                name_rows.append(str(value or "").strip())
+        if not name_rows or not any(name_rows):
+            unnamed.append(node.get("id"))
+            if not name_rows:
+                missing.append(node.get("id"))
+    return unnamed, missing
+
+
+def _diagram_element_ids(model: dict) -> set[str]:
+    """The ids of the diagram's nodes, edges and node rows (attributes, methods, OCL rows, ...)."""
+    ids = set()
+    items = [item for key in ("nodes", "edges") if isinstance(model.get(key), list) for item in model[key]]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ids.add(item.get("id"))
+        data = item.get("data")
+        for rows in (data.values() if isinstance(data, dict) else ()):
+            if isinstance(rows, list):
+                ids.update(row.get("id") for row in rows if isinstance(row, dict))
+    return {i for i in ids if is_valid_element_id(i)}
+
+
+def _findings(result: dict, diagram_ids: set[str]) -> list[dict]:
+    """One finding per message of the result's lists, pointing at the elements of the diagram it names."""
+    findings = []
+    for key, severity in (("errors", "error"), ("invalid_constraints", "error"),
+                          ("warnings", "warning"), ("valid_constraints", "info")):
+        for message in result.get(key) or []:
+            element_ids = [i for i in getattr(message, "element_ids", ()) if i in diagram_ids]
+            findings.append({"message": str(message), "severity": severity, "elementIds": element_ids})
+    return findings
+
+
+def _about(error: Exception) -> list[ValidationIssue]:
+    """The lines of a conversion error, each pointing at the elements the error is about."""
+    return [ValidationIssue(line, *getattr(error, "element_ids", ())) for line in str(error).splitlines()]
 
 
 @router.post("/validate-diagram", response_model=ValidationResponse)
@@ -83,11 +148,32 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
     1. Converts JSON to BUML (construction validation)
     2. Calls .validate() method on the model for structured metamodel validation
     3. For ClassDiagram/ObjectDiagram/UserDiagram: runs OCL constraint checks if conversion succeeded
-    4. Returns unified validation results with errors, warnings, and OCL results
+    4. Returns unified validation results with errors, warnings, and OCL results; ``findings``
+       repeats each message with the ids of the diagram elements it is about
+
+    ``contract_warnings`` repeats, with a code, the warnings the Spec-Driven Agent turns
+    into blockers. ``failure`` is set when a check could not run to the end.
     """
+    result = await _validation_result(input_data, kg_slots, settings)
+    result["findings"] = _findings(result, _diagram_element_ids(input_data.model or {}))
+    return result
+
+
+async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> dict:
+    """The validation response of ``validate_diagram`` without its ``findings``."""
     diagram_type = input_data.model.get("type") if input_data.model else None
     validation_errors = []
     validation_warnings = []
+    failure = None
+    missing_user_name_fields = []
+    if diagram_type == "UserDiagram":
+        # A warning, not an error: profiles saved before User.name existed, and those the
+        # modeling agent builds, have none. The editor adds the missing rows.
+        unnamed, missing_user_name_fields = _unnamed_users(input_data.model)
+        if unnamed:
+            validation_warnings.append(ValidationIssue(
+                "One or more User profiles have no name. Enter a name for each User profile.", *unnamed
+            ))
     buml_model = None
     object_model = None
 
@@ -115,12 +201,16 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     "message": "\u274c Validation failed"
                 }
 
-            # Process the reference class diagram first
+            # Process the reference class diagram first. v4 models always
+            # carry ``title``; migrated ones may leave it empty.
+            reference_title = reference_data.get("title")
+            if not (reference_title or "").strip():
+                reference_title = "Reference Classes"
             reference_json = {
-                "title": reference_data.get("title", "Reference Classes"),
+                "title": reference_title,
                 "model": {
-                    "elements": reference_data.get("elements", {}),
-                    "relationships": reference_data.get("relationships", {})
+                    "nodes": reference_data.get("nodes", []),
+                    "edges": reference_data.get("edges", []),
                 }
             }
             buml_model = process_class_diagram(reference_json)
@@ -145,7 +235,8 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
             # and the editor asks before generating from a model with warnings.
 
             if domain_validation.get("success", False):
-                object_model = process_object_diagram(input_data.model_dump(), buml_model)
+                preprocessed = reinject_hidden_containers(input_data.model_dump())
+                object_model = process_object_diagram(preprocessed, buml_model)
                 object_validation = object_model.validate(raise_exception=False)
                 validation_errors.extend(object_validation.get("errors", []))
                 validation_warnings.extend(object_validation.get("warnings", []))
@@ -182,7 +273,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
             kg = parse_kg_diagram(input_data.model_dump())
             # The preflight and the OWL/SHACL consistency check, as in the
             # editor's Refine KG modal (see services/kg/validation.py).
-            kg_errors, kg_warnings = await validate_knowledge_graph(kg, kg_slots)
+            kg_errors, kg_warnings, failure = await validate_knowledge_graph(kg, kg_slots)
             validation_errors.extend(kg_errors)
             validation_warnings.extend(kg_warnings)
 
@@ -205,15 +296,15 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     validation_errors.extend(nn_validation["errors"])
                     validation_warnings.extend(nn_validation["warnings"])
 
-        elif diagram_type == BPMN_DIAGRAM_TYPE:
+        elif diagram_type in BPMN_DIAGRAM_TYPES:
             try:
                 bpmn_model = process_bpmn_diagram(input_data.model_dump())
             except (ConversionError, ValueError) as e:
                 validation_errors.extend(str(e).splitlines())
             else:
                 bpmn_validation = bpmn_model.validate(raise_exception=False)
-                validation_errors.extend(bpmn_validation["errors"])
-                validation_warnings.extend(bpmn_validation["warnings"])
+                validation_errors.extend(bpmn_validation.get("errors", []))
+                validation_warnings.extend(bpmn_validation.get("warnings", []))
 
         elif diagram_type == "QuantumCircuitDiagram":
             return {
@@ -243,17 +334,18 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         # Structured conversion errors (e.g. malformed multiplicity strings).
         # These are expected user-input problems, not server bugs.
         logger.warning("Conversion error during validation: %s", e)
-        validation_errors.extend(str(e).splitlines())
+        validation_errors.extend(_about(e))
     except ValueError as e:
         # Construction validation errors (from BUML creation setters)
         logger.warning("Construction validation error: %s", e)
-        validation_errors.extend(str(e).splitlines())
+        validation_errors.extend(_about(e))
     except Exception:
         # A bug, not a problem with the diagram: the message describes our
         # internals and helps nobody drawing a diagram. Traceback to the log, one
         # sentence to the caller - as the OCL check below already does.
         logger.exception("Unexpected error during diagram conversion/validation")
         validation_errors.append("An unexpected error occurred during validation.")
+        failure = "internal_error"
 
     # Step 2: If BUML model created successfully AND it's a diagram with OCL support
     ocl_results = None
@@ -269,6 +361,8 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
                     validation_warnings.append(OCL_SYNTAX_ONLY_WARNING)
             else:
                 ocl_results = check_ocl_constraint(buml_model)
+            if ocl_results.get("message") == OCL_CHECK_FAILED_MESSAGE:
+                failure = "internal_error"
 
             # Add OCL warnings if present
             if hasattr(buml_model, "ocl_warnings") and buml_model.ocl_warnings:
@@ -279,6 +373,7 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         except Exception:
             logger.exception("Unexpected error during OCL constraint check")
             validation_warnings.append("OCL constraint check encountered an unexpected error.")
+            failure = "internal_error"
 
     # Step 3: Build unified response
     is_valid = len(validation_errors) == 0
@@ -286,8 +381,12 @@ async def validate_diagram(input_data: DiagramInput, kg_slots: KgConsistencySlot
         "isValid": is_valid,
         "errors": validation_errors,
         "warnings": validation_warnings,
-        "message": "\u2705 Diagram is valid" if is_valid else "\u274c Validation failed"
+        "message": "\u2705 Diagram is valid" if is_valid else "\u274c Validation failed",
+        "contract_warnings": contract_warnings(validation_warnings),
+        "failure": failure,
     }
+    if missing_user_name_fields:
+        response["missing_user_name_fields"] = missing_user_name_fields
 
     # Add OCL-specific results if available
     if ocl_results:

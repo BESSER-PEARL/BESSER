@@ -54,17 +54,29 @@ EVENT_TURN_START = "turn_start"
 # judge, a runtime gate's checks) is not the turn's.
 EVENT_TURN_END = "turn_end"
 EVENT_TOOL_CALL = "tool_call"
+# A reply wrote a tool call as text (``tool``, ``phase``) and the model was asked
+# to send it again (``resend``: the run's count so far).
+EVENT_TEXT_TOOL_CALL = "text_tool_call"
 EVENT_COST_UPDATE = "cost_update"
 # One LLM call outside the Phase 2 tool loop (planner, requirements judge,
 # repair, ...). Payload: ``purpose``, ``outcome``, the call's ``*_tokens``
 # counters and ``cost_usd``, so a run's whole cost is visible in the trace.
 EVENT_LLM_CALL = "llm_call"
+# The loop's history was summarized (``tokens_before``/``tokens_after``) or had stale
+# file bodies stubbed (``stubbed``) before the request of ``turn``: either rewrites the
+# prefix the provider caches, so that turn's cache miss is expected.
 EVENT_COMPACTION = "compaction"
+EVENT_EVICTION = "eviction"
 EVENT_SNAPSHOT = "snapshot"
 EVENT_ROLLBACK = "rollback"
+# A Phase 3 fix attempt's edit scope (``allowed``: the files it may edit, None
+# when open), or one write outside it justified by ``needed_for``.
+EVENT_EDIT_SCOPE = "edit_scope"
 EVENT_REGENERATION = "regeneration"
 EVENT_TARGET = "target"
 EVENT_VALIDATION_ISSUE = "validation_issue"
+# The fix agent's verified citation of a requirement (validate_app citations).
+EVENT_REQUIREMENT_CITED = "requirement_cited"
 EVENT_CHECKPOINT = "checkpoint"
 EVENT_ERROR = "error"
 EVENT_RUN_END = "run_end"
@@ -75,6 +87,10 @@ EVENT_GENERATOR_OUTPUT = "generator_output"
 # The requirements ledger was built: its source ("editor" or "extracted"), its
 # items and, for an extraction, the tokens that call used.
 EVENT_REQUIREMENTS = "requirements"
+# What Phase 2's fixed prefix is made of: ``system_chars`` and ``sections`` (characters per
+# system prompt section, ``prompt_builder.prompt_sections``), ``tools_chars`` and ``tools``
+# (per tool schema), ``recap_model`` and the estimated ``prefix_tokens``.
+EVENT_PROMPT_PREFIX = "prompt_prefix"
 
 # Events stamped with the LLM client's cumulative token counters (``usage``),
 # when the writer has a ``usage`` source. They bound the run's LLM turns, so the
@@ -106,6 +122,10 @@ class TraceWriter:
         Optional callable returning the LLM client's cumulative token
         counters; its result is stamped as ``usage`` on the
         :data:`USAGE_EVENTS`.
+    mirror
+        Optional callable given every record as well, with the ``uncut``
+        fields of :meth:`write` in its payload. The backend keeps the
+        run's full record server-side through it.
     """
 
     def __init__(
@@ -114,23 +134,26 @@ class TraceWriter:
         run_id: str = "",
         primary_kind: str | None = None,
         usage: Callable[[], dict[str, Any]] | None = None,
+        mirror: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.output_dir = output_dir
         self.run_id = run_id
         self.primary_kind = primary_kind
         self._usage = usage
+        self._mirror = mirror
         self._path = os.path.join(output_dir, TRACE_FILENAME)
 
     @property
     def path(self) -> str:
         return self._path
 
-    def write(self, event: str, **payload: Any) -> None:
+    def write(self, event: str, uncut: dict[str, Any] | None = None, **payload: Any) -> None:
         """Append a single trace record. Never raises.
 
         Extra keyword arguments become the ``payload`` object. The
         framing fields (``ts``, ``run_id``, ``primary_kind``, ``event``)
         are written unconditionally so every record is self-describing.
+        ``uncut`` fields replace payload fields in the mirror's copy only.
         """
         if self._usage is not None and event in USAGE_EVENTS:
             try:
@@ -155,6 +178,11 @@ class TraceWriter:
         except Exception as exc:
             # Instrumentation must not break the run.
             logger.debug("Failed to write trace record (%s): %s", event, exc)
+        if self._mirror is not None:
+            try:
+                self._mirror({**record, "payload": {**payload, **(uncut or {})}})
+            except Exception as exc:
+                logger.debug("Failed to mirror trace record (%s): %s", event, exc)
 
     def tail(self, limit: int = 50) -> list[dict[str, Any]]:
         """Return the last ``limit`` records from the trace file.
@@ -193,7 +221,7 @@ class NullTraceWriter:
 
     path = ""
 
-    def write(self, event: str, **payload: Any) -> None:  # noqa: D401
+    def write(self, event: str, uncut: dict[str, Any] | None = None, **payload: Any) -> None:  # noqa: D401
         return None
 
     def tail(self, limit: int = 50) -> list[dict[str, Any]]:

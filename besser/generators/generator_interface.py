@@ -1,3 +1,5 @@
+import contextlib
+import copy
 import functools
 import os
 from abc import ABC, abstractmethod
@@ -11,6 +13,26 @@ from besser.utilities.generation_trace import (
 if TYPE_CHECKING:
     from besser.BUML.metamodel.traceability import LLM
     from besser.generators.regeneration import RegenerationReport
+
+class UnsafeOutputPathError(ValueError):
+    """A path a generator would write to, built from a model's names, leads out of its output folder."""
+
+
+def path_inside(folder: str, relative: str) -> str:
+    """``relative`` joined to ``folder``, refusing a path that would leave it.
+
+    Generators build file names from model names (an agent's, a class's), which come from
+    the user's model: ``../x`` or an absolute path there must not write outside the output.
+
+    Raises:
+        UnsafeOutputPathError: ``relative`` is absolute or goes up out of ``folder``.
+    """
+    rel = os.path.relpath(os.path.normpath(os.path.join(folder, relative)), os.path.normpath(folder))
+    if os.path.isabs(relative) or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        raise UnsafeOutputPathError(f"{relative!r} cannot be written: it leads out of the output folder "
+                                    "(a name in the model holds '..' or a path separator)")
+    return os.path.join(folder, relative)
+
 
 class InvalidIdentifierError(ValueError):
     """A model name that a generator would write into code is not a valid identifier."""
@@ -46,7 +68,7 @@ def _one_run(generate: Callable) -> Callable:
         self.ai_llm = None
         self._in_run = True
         try:
-            with trace_run():
+            with trace_run(), self._placeholders_pruned():
                 return generate(self, *args, **kwargs)
         finally:
             self._in_run = False
@@ -69,6 +91,20 @@ class GeneratorInterface(ABC):
     # Opt-in for regenerate(): the output must be byte-identical for one model, or a merge
     # could not tell a model change from noise (tests/generators/test_regenerable_generators.py).
     regenerable = False
+    # The file, beside the generated entry point, that the generated code loads hand-written code
+    # from and that no generation writes (``extensions.py`` of the backend); None when there is none.
+    extension_file = None
+
+    # The file of a generated frontend that is the user's, relative to the output folder: the frontend
+    # loads what it exports (pages, menu entries, columns), so hand-written UI needs no edit of a
+    # generated page. Not generated, and kept by regenerate. None: the generator has no such file.
+    frontend_extension_file = None
+
+    # What ``AGENTS.md`` of a ``besser`` project tells a coding agent about this generator's output, in
+    # place of the guide to BESSER's own backend and web app: where hand-written code goes, what the
+    # generated API looks like. Markdown; ``{dir}`` is replaced by the output's folder. None: the
+    # generator has nothing of its own to say.
+    agent_guide = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -117,6 +153,32 @@ class GeneratorInterface(ABC):
     def _without_secrets(self, files: dict[str, bytes]) -> dict[str, bytes]:
         """``files`` as the record holds them: it stays with the code, even once a secret has moved out of it."""
         return files
+
+    @contextlib.contextmanager
+    def _placeholders_pruned(self):
+        """Run with ``self.model`` as ``DomainModel.without_placeholders()``: the classes and enumeration
+        literals named ``"..."`` (hidden from the editor's diagram) are not generated. The model given to
+        the generator is put back afterwards and never modified.
+
+        ``generate()`` is wrapped by it; a generator's other public method that reads the model uses it too.
+        """
+        original = getattr(self, "model", None)
+        if not isinstance(original, DomainModel) or not original.has_placeholders():
+            yield
+            return
+        original_gui = getattr(self, "gui_model", None)
+        try:
+            # A GUI model refers to the classes of the domain model: copying it in the same pass makes it
+            # refer to the copies, which are the ones generated.
+            copies: dict = {}
+            self.model = original.without_placeholders(copies)
+            if original_gui is not None:
+                self.gui_model = copy.deepcopy(original_gui, copies)
+            yield
+        finally:
+            self.model = original
+            if original_gui is not None:
+                self.gui_model = original_gui
 
     @property
     def traced_files(self) -> Dict[str, FileTrace]:
@@ -188,13 +250,14 @@ class GeneratorInterface(ABC):
     def _record_file(self, relative_path: str, code: str, regions: Sequence[TraceRegion],
                      sources: Sequence[Optional[TraceSource]], output_dir: Optional[str]) -> None:
         base = os.path.realpath(output_dir if output_dir is not None else self.build_generation_dir())
-        file_path = os.path.realpath(os.path.join(base, relative_path))
+        file_path = os.path.realpath(path_inside(base, relative_path))
         try:
             inside = os.path.commonpath([base, file_path]) == base
         except ValueError:  # on different drives
             inside = False
-        if not inside:
-            raise ValueError(f"Refusing to write {relative_path!r}: it is outside the output folder.")
+        if not inside:  # a link inside the folder points out of it
+            raise UnsafeOutputPathError(f"{relative_path!r} cannot be written: it leads out of the output folder "
+                                        "through a link")
         os.makedirs(os.path.dirname(file_path) or ".", exist_ok=True)
         with open(file_path, mode="w", encoding="utf-8", newline="\n") as f:
             f.write(code)
@@ -236,8 +299,12 @@ class GeneratorInterface(ABC):
         self.__output_dir = output_dir
 
     def build_generation_path(self, file_name:str) -> str:
-        file_path = os.path.join(self.build_generation_dir(), file_name)
-        return file_path
+        """``file_name`` in the output folder.
+
+        Raises:
+            UnsafeOutputPathError: ``file_name`` leads out of the output folder.
+        """
+        return path_inside(self.build_generation_dir(), file_name)
 
     def build_generation_dir(self) -> str:
         if self.output_dir is not None:

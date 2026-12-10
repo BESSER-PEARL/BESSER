@@ -57,8 +57,8 @@ def _library(diagram_id: str = "d2", class_name: str = "Library", **config) -> d
     return {"id": diagram_id, "title": class_name, "model": model, **({"config": config} if config else {})}
 
 
-def _elements_by_name(model: dict) -> dict:
-    return {e["name"]: e for e in model["elements"].values() if e.get("name")}
+def _nodes_by_name(model: dict) -> dict:
+    return {node["data"]["name"]: node for node in model["nodes"] if node["data"].get("name")}
 
 
 def test_a_plan_model_becomes_an_editor_class_diagram():
@@ -68,21 +68,22 @@ def test_a_plan_model_becomes_an_editor_class_diagram():
     assert proposal["diagramType"] == "ClassDiagram"
     model = proposal["model"]
     assert model["type"] == "ClassDiagram"
-    elements = _elements_by_name(model)
-    assert {"Diagram", "Element", "Note", "Color"} <= set(elements)
-    assert elements["Diagram"]["type"] == "AbstractClass"
-    assert elements["Color"]["type"] == "Enumeration"
+    assert model["version"].startswith("4.")
+    nodes = _nodes_by_name(model)
+    assert {"Diagram", "Element", "Note", "Color"} <= set(nodes)
+    assert nodes["Diagram"]["data"]["stereotype"] == "Abstract"
+    assert nodes["Color"]["data"]["stereotype"] == "Enumeration"
 
 
 def test_the_whole_of_a_composition_is_the_target_in_the_editor():
     model = proposal_from_plan(_plan(SPEC))["model"]
-    ids = {element_id: e.get("name") for element_id, e in model["elements"].items()}
+    names = {node["id"]: node["data"].get("name") for node in model["nodes"]}
 
-    compositions = [r for r in model["relationships"].values() if r["type"] == "ClassComposition"]
+    compositions = [edge for edge in model["edges"] if edge["type"] == "ClassComposition"]
 
     assert len(compositions) == 1
-    assert ids[compositions[0]["target"]["element"]] == "Diagram"
-    assert ids[compositions[0]["source"]["element"]] == "Note"
+    assert names[compositions[0]["target"]] == "Diagram"
+    assert names[compositions[0]["source"]] == "Note"
 
 
 def test_the_reviewed_diagram_comes_back_as_the_same_spec():
@@ -188,8 +189,8 @@ def test_a_project_without_classes_has_no_model_spec():
 
 
 def _boxes(model: dict) -> dict[str, dict]:
-    return {e["name"]: e["bounds"] for e in model["elements"].values()
-            if e["type"] in ("Class", "AbstractClass", "Enumeration")}
+    return {node["data"]["name"]: {**node["position"], "width": node["width"], "height": node["height"]}
+            for node in model["nodes"] if node["type"] == "class"}
 
 
 def test_the_proposal_is_laid_out_parents_above_children_without_overlaps():

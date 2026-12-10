@@ -11,6 +11,7 @@ returned nor changed. The FIFO cases run in a thread with a timeout so a
 regression fails instead of hanging the suite.
 """
 import os
+import stat
 import threading
 
 import pytest
@@ -98,15 +99,6 @@ def test_read_file_does_not_follow_a_swapped_link(monkeypatch, setup, race):
 
 
 @pytest.mark.parametrize("race", RACES)
-def test_check_syntax_does_not_follow_a_swapped_link(monkeypatch, setup, race):
-    executor, rel, _ = arm(monkeypatch, setup, race, "def broken(:\n")
-
-    result = call(executor, "check_syntax", path=rel)
-
-    assert "Syntax error" not in str(result), result
-
-
-@pytest.mark.parametrize("race", RACES)
 def test_write_file_does_not_write_through_a_swapped_link(monkeypatch, setup, race):
     executor = setup[0]
     call(executor, "read_file", path=race[0])  # write_file needs a full read first
@@ -153,15 +145,6 @@ def test_search_does_not_follow_a_swapped_link(monkeypatch, setup):
     assert result["matches"] == [], result
 
 
-def test_task_evidence_does_not_read_through_a_swapped_link(monkeypatch, setup):
-    executor, rel, _ = arm(monkeypatch, setup, LEAF, SECRET)
-
-    _, error = executor._task_implementation_evidence(1, {"evidence": [
-        {"id": 1, "path": rel, "quote": "sk-live-must-not-leak"}], "existing": True})
-
-    assert error and "not a readable workspace file" in error, error
-
-
 # -- FIFOs: never opened, never block the per-path lock ---------------------
 
 needs_mkfifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no mkfifo on this platform")
@@ -171,7 +154,6 @@ needs_mkfifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no mkfifo o
 @pytest.mark.parametrize("tool,args", [
     ("write_file", {"content": "x"}),
     ("read_file", {}),
-    ("check_syntax", {}),
 ])
 def test_a_fifo_is_refused_without_blocking(setup, tool, args):
     executor, workspace, _ = setup
@@ -184,23 +166,25 @@ def test_a_fifo_is_refused_without_blocking(setup, tool, args):
 
 def fifo_after(monkeypatch, owner, attr, target, concerns):
     """Wrap ``owner.attr`` so that the first call ``concerns`` accepts is
-    followed by ``target`` being replaced with a FIFO (the racer's window)."""
+    followed by ``target`` being replaced with a FIFO (the racer's window).
+    Returns a list that is empty until the swap has happened."""
     real = getattr(owner, attr)
-    armed = [True]
+    swapped = []
 
     def checked_then_fifo(*args, **kwargs):
         answer = real(*args, **kwargs)
-        if armed[0] and concerns(*args, **kwargs):
-            armed[0] = False
+        if not swapped and concerns(*args, **kwargs):
+            swapped.append(target)
             os.remove(target)
             os.mkfifo(target)
         return answer
 
     monkeypatch.setattr(owner, attr, checked_then_fifo)
+    return swapped
 
 
 # Each check a FIFO can slip past: the tool's own isfile, open_plain's lstat,
-# and open_plain_write's lstat of the name it is about to open.
+# and the edit tools' lstat of the name they are about to replace.
 SWAP_POINTS = {
     "isfile": lambda target: (os.path, "isfile", lambda path: os.fspath(path) == target),
     "read_check": lambda target: (workspace_fs, "_refuse_unless_plain_file",
@@ -212,10 +196,8 @@ SWAP_POINTS = {
 
 @needs_mkfifo
 @pytest.mark.parametrize("tool,args,point", [
-    # A range other than the setup read's, or it is an "unchanged" stub.
     ("read_file", {"limit": 1}, "isfile"),
     ("read_file", {"limit": 1}, "read_check"),
-    ("check_syntax", {}, "read_check"),
     ("modify_file", {"old_text": "alpha = 1", "new_text": "alpha = 2"}, "read_check"),
     ("modify_file", {"old_text": "alpha = 1", "new_text": "alpha = 2"}, "write_check"),
     ("write_file", {"content": "beta = 2\n"}, "write_check"),
@@ -223,12 +205,20 @@ SWAP_POINTS = {
 def test_a_fifo_swapped_in_after_a_check_does_not_block(monkeypatch, setup, tool, args, point):
     executor, workspace, _ = setup
     call(executor, "read_file", path="x.txt")  # write_file needs a full read first
+    if tool == "read_file":
+        executor.forget_shown_results()  # else the setup read covers it: an "unchanged" stub
     target = str(workspace / "x.txt")
     owner, attr, concerns = SWAP_POINTS[point](target)
-    fifo_after(monkeypatch, owner, attr, target, concerns)
+    swapped = fifo_after(monkeypatch, owner, attr, target, concerns)
 
     result = call(executor, tool, path="x.txt", **args)
 
+    if point == "write_check" and "error" not in result:
+        # The edit tools commit by renaming a temp file over the name (S26):
+        # a FIFO planted after the check is replaced, never opened.
+        assert swapped, "the check this case races was never called"
+        assert stat.S_ISREG(os.lstat(target).st_mode), result
+        return
     assert "error" in result, result
 
 

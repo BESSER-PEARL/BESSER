@@ -601,7 +601,7 @@ def test_an_unexpected_session_error_is_internal_and_logged(
     got = events(frames)
 
     assert got[-1] == {"event": "error", "code": "INTERNAL", "message": "Internal server error", "reason": None,
-                       "resumeAvailable": None}
+                       "resumeAvailable": None, "cause": None}
     assert "boom in the session" not in b"".join(frames).decode()
     assert any("crashed" in r.message for r in caplog.records)
     assert_free(lab, draft)
@@ -740,10 +740,9 @@ def test_an_unreadable_class_diagram_is_a_bad_request(lab, spec_driven_runtime, 
     change = lab.workspace.open_change(lab.workspace.create_draft(owner="jordi"), title="N",
                                        kind=ChangeKind.METAMODEL)
     model = proposal_from_plan(plan_outcome(None).plan)["model"]
-    note = next(i for i, e in model["elements"].items() if e["type"] == "Class")
-    model["relationships"] = {"r1": {"id": "r1", "type": "ClassBidirectional", "name": "bad",
-                                     "source": {"element": note, "multiplicity": "5..2"},
-                                     "target": {"element": note, "multiplicity": "1"}}}
+    note = next(node["id"] for node in model["nodes"] if node["data"]["name"] == "Note")
+    model["edges"] = [{"id": "r1", "type": "ClassBidirectional", "source": note, "target": note,
+                       "data": {"name": "bad", "sourceMultiplicity": "5..2", "targetMultiplicity": "1", "points": []}}]
     session_script(lambda session, text: plan_outcome(change))
 
     _, frames = run_lab(lab, spec_driven_runtime, lab_settings,

@@ -71,8 +71,7 @@ def test_save_load_round_trip(tmp_path):
         "correction_history": [{"reason": "corrected response field", "previous_status": "failed"}],
     }], phase="phase3", messages=[], source_revision="source-sha",
         phase2_stop_reason="validation_required", phase2_exited_cleanly=False,
-        repair_progress={"attempts_run": 3, "no_progress_streak": 1,
-                         "seen_states": [["sha", "obligations", ["syntax error"]]]})
+        repair_progress={"attempts_run": 3, "seen_states": ["blocker-set-digest"]})
     path = save_checkpoint(str(tmp_path), original)
     assert path is not None
     assert os.path.isfile(path)
@@ -133,6 +132,22 @@ def test_load_older_checkpoint_without_tasks_is_backward_compatible(tmp_path):
     assert loaded.api_scenarios == []
     assert loaded.phase == "phase2"
     assert loaded.repair_progress == {}
+
+
+def test_a_validation_checkpoint_of_a_skipped_customization_resumes_as_finished(tmp_path):
+    """Before the skip recorded "completed", it left the old default "max_turns" behind."""
+    save_checkpoint(str(tmp_path), _make_checkpoint(
+        phase="phase3", phase2_stop_reason="max_turns", phase2_exited_cleanly=True))
+
+    assert load_checkpoint(str(tmp_path)).phase2_stop_reason == "completed"
+
+
+def test_a_real_turn_limit_and_a_missing_reason_are_not_read_as_finished(tmp_path):
+    save_checkpoint(str(tmp_path), _make_checkpoint(
+        phase="phase3", phase2_stop_reason="max_turns", phase2_exited_cleanly=False))
+    assert load_checkpoint(str(tmp_path)).phase2_stop_reason == "max_turns"
+
+    assert _make_checkpoint().phase2_stop_reason == ""
 
 
 def test_generator_files_round_trip(tmp_path):

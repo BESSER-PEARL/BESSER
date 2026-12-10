@@ -365,16 +365,17 @@ guides: BESSER's ``CLAUDE.md`` and ``docs/source/contributing/``, and the
    * - ``diagram_type``
      - A new diagram type
      - The backend converters both ways and both project converters; the
-       editor's diagram type, its elements in ``components.ts``,
-       ``uml-elements.ts`` and ``popups.ts``, its palette preview
-       (``*-preview.ts``) and its ``create-pane.tsx`` case, and
+       type in the library's ``types/DiagramType.ts``, its nodes under
+       ``nodes/``, their data shapes in ``types/nodes/NodeProps.ts``,
+       inspector panels and palette previews (``packages/library/lib/``), and
        ``shared/types/project.ts``; the modeling agent's handler, schema,
        ``SUPPORTED_DIAGRAM_TYPES`` and routing.
    * - ``editor_element``
      - A new element on an existing diagram
-     - ``components.ts``, ``uml-elements.ts`` and ``popups.ts`` under
-       ``packages/editor/src/main/packages/``, and its palette entry in its
-       diagram package's ``*-preview.ts``.
+     - A node under ``packages/library/lib/nodes/``, its data shape in
+       ``types/nodes/NodeProps.ts``, an inspector panel under
+       ``components/inspectors/`` and a palette preview under
+       ``components/svgs/nodes/``.
    * - ``backend``, ``agent``, ``bugfix``, ``other``
      - An endpoint or service; a modeling agent change; a fix; anything else
      - None.
@@ -408,7 +409,7 @@ over 80,000 characters is cut, with a note on how to read the rest.
      - yes
      - yes
    * - State
-     - ``task_list``, ``check_syntax``
+     - ``task_list``
      - yes
      - yes
    * - Write
@@ -550,9 +551,9 @@ How a changed file maps to tests:
   ``src/main/shared/<y>/`` maps to every test under that folder; any other
   webapp file to the tests next to it and in its ``__tests__`` folder.
 - A changed file that maps to no tests gets a skipped "No tests found for ..."
-  result rather than nothing. A file of the editor package
-  (``packages/editor/src``) gets a skipped result saying that the package has
-  no test runner and that its tests go in ``packages/webapp``.
+  result rather than nothing. A change to the diagram library
+  (``packages/library``) runs its lint and its whole test suite, as the
+  editor's CI does.
 
 Each check runs with its repository's own environment (venv, ``node_modules``)
 in the change's sandbox, with no network (a check that needs it would set
@@ -943,7 +944,8 @@ another repository, which it pushes to.
        run in the lab before a push. ``ci``: the lab runs only the test files
        the change added or modified (BESSER and the modeling agent), with its
        lint, type, docs and schema checks, and says in a skipped result that
-       the rest runs on the pull request's CI.
+       the rest runs on the pull request's CI. Any other value reads as
+       ``lab``.
    * - ``BESSER_LAB_USER_MONTHLY_CAP_USD``
      - ``75.0``
      - What one login's runs may cost per UTC month.
@@ -1032,7 +1034,7 @@ checks that ran. ``done`` has ``mode: "modify"``, empty ``downloadUrl`` and
      "title": "Add a note element",
      "kind": "editor_element",
      "repoChanges": [{"repo": "frontend", "branch": "lab/jordi/add-a-note-element", "base": "develop",
-                      "files": [{"path": "packages/editor/src/main/packages/components.ts",
+                      "files": [{"path": "packages/library/lib/nodes/classDiagram/index.ts",
                                  "status": "modified"}]}],
      "checks": [{"id": "frontend:tests", "repo": "frontend", "title": "Tests of the touched areas",
                  "passed": true, "skipped": false, "summary": "12 passed", "durationSeconds": 12.4}],

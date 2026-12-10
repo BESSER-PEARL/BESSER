@@ -11,6 +11,7 @@ Run it directly for the table: ``python -m tests.spec_driven_agent.prompt_budget
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from unittest import mock
 
@@ -20,7 +21,8 @@ from besser.BUML.metamodel.structural import (
     FloatType, IntegerType, Method, MethodImplementationType, Multiplicity, Parameter, Property,
     StringType,
 )
-from besser.spec_driven_agent.agent.prompt_builder import build_inventory
+from besser.generators.react import ReactGenerator
+from besser.spec_driven_agent.agent.prompt_builder import build_inventory, prompt_sections, tool_chars
 from besser.spec_driven_agent.pipeline import orchestrator as orchestrator_module
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
@@ -42,28 +44,6 @@ REQUIREMENTS = [
     {"id": 2, "text": "Create and edit reject a missing required field."},
     {"id": 3, "text": "The UI uses a teal theme."},
 ]
-
-# Section headings in the order build_system_prompt emits them; each section
-# runs from its heading to the next heading present in the prompt.
-_SECTION_MARKERS = (
-    ("rules", "\n## Rules\n"),
-    ("model_tools", "\n## Tools for deeper model inspection"),
-    # The cached block shared across runs ends here (llm_client.SYSTEM_CACHE_SPLIT).
-    ("tail_header", "\n## Variable context"),
-    ("models", ("\n## Domain Model", "\n## GUI Model", "\n## Agent Model", "\n## Object Model",
-                "\n## State Machines", "\n## Quantum Circuit", "\n## BPMN Process Model",
-                "\n## Neural Network Model")),
-    ("data_contract", "\n## Data contract"),
-    ("inventory", "\n## What was already generated"),
-    ("endpoint_manifest", "\n## Backend REST API"),
-    ("requirements", "\n## Requirements the user stated"),
-    ("request", "\n## User request"),
-    ("checklist", "\n### Focused checklist"),
-    ("phase1_issues", "\n## Issues to fix from Phase 1 validation"),
-    # The paragraph _run_phase2 appends after build_system_prompt's last line.
-    ("phase2_appendix", "briefly summarize what you changed.\n"),
-)
-
 
 class _RequestCaptured(BaseException):
     """Raised by the stub client: a BaseException, so _run_phase2's ``except Exception`` lets it out."""
@@ -95,6 +75,8 @@ class Fixture:
     # The extracted ledger. Empty and known (no requirement stated) omits the
     # mutation coverage block when the model holds no rule either.
     requirements: tuple = tuple(REQUIREMENTS)
+    # The generated typed client beside the backend: the endpoint section leads with it.
+    client: bool = False
 
 
 def shelf_fixture() -> Fixture:
@@ -156,6 +138,12 @@ def conference_model() -> DomainModel:
     return DomainModel(name="Conference", types={*classes.values(), kind}, associations=associations)
 
 
+def shelf_client_fixture() -> Fixture:
+    """The shelf run with the frontend's generated typed client in the workspace."""
+    return Fixture("shelf_client", domain_model=shelf_model(isbn=True, author=True, library_method=True),
+                   scaffold=True, client=True)
+
+
 def shelf_no_requirements_fixture() -> Fixture:
     """The shelf run with a known-empty ledger: the prompt without the mutation coverage block."""
     return Fixture("shelf_no_requirements", domain_model=shelf_model(isbn=True, author=True, library_method=True),
@@ -183,11 +171,12 @@ def state_machine_fixture() -> Fixture:
     return Fixture("state_machine", state_machines=(order_state_machine(),))
 
 
-FIXTURES = {"shelf": shelf_fixture, "shelf_no_requirements": shelf_no_requirements_fixture,
+FIXTURES = {"shelf": shelf_fixture, "shelf_client": shelf_client_fixture,
+            "shelf_no_requirements": shelf_no_requirements_fixture,
             "conference": conference_fixture, "state_machine": state_machine_fixture}
 
 
-def phase2_request(fixture: Fixture, workspace) -> tuple[str, list[dict]]:
+def phase2_request(fixture: Fixture, workspace, tracing: bool = False) -> tuple[str, list[dict]]:
     """The system prompt and tool list of the first Phase 2 chat call, as the orchestrator sends them.
 
     Phase 1 is reproduced as ``_run_phase1`` leaves it on success (scaffold,
@@ -205,7 +194,7 @@ def phase2_request(fixture: Fixture, workspace) -> tuple[str, list[dict]]:
         domain_model=fixture.domain_model,
         state_machines=list(fixture.state_machines) or None,
         output_dir=str(workspace),
-        enable_tracing=False,
+        enable_tracing=tracing,
         enable_checkpointing=False,
         use_streaming=False,
     )
@@ -214,6 +203,8 @@ def phase2_request(fixture: Fixture, workspace) -> tuple[str, list[dict]]:
     orch._requirement_extraction_attempts = 1  # extracted by this process, as in a run
     if fixture.scaffold:
         generate_backend(workspace, fixture.domain_model)
+        if fixture.client:
+            ReactGenerator(fixture.domain_model, None, output_dir=os.path.join(str(workspace), "frontend")).generate_api_client()
         orch._generator_used = GENERATOR
         orch._inventory = build_inventory(str(workspace), fixture.domain_model, GENERATOR)
     with mock.patch.object(orchestrator_module, "analyze_gaps_via_llm", return_value=list(GAP_TASKS)), \
@@ -225,28 +216,6 @@ def phase2_request(fixture: Fixture, workspace) -> tuple[str, list[dict]]:
     if client.system is None:
         raise AssertionError(f"{fixture.name}: Phase 2 ended before its first chat call")
     return client.system, client.tools
-
-
-def tool_chars(tool: dict) -> int:
-    """A tool schema's size as compact JSON, the form a provider request carries it in."""
-    return len(json.dumps(tool, ensure_ascii=False, separators=(",", ":")))
-
-
-def prompt_sections(system: str) -> dict[str, str]:
-    """Split the system prompt at its section headings; the parts concatenate back to it."""
-    cuts = [("role_plan", 0)]
-    position = 0
-    for name, markers in _SECTION_MARKERS:
-        hits = [system.find(m, position) for m in ((markers,) if isinstance(markers, str) else markers)]
-        hits = [h for h in hits if h >= 0]
-        if not hits:
-            continue
-        position = min(hits)
-        if name == "phase2_appendix":
-            position += len(markers)
-        cuts.append((name, position))
-    bounds = [pos for _, pos in cuts[1:]] + [len(system)]
-    return {name: system[start:end] for (name, start), end in zip(cuts, bounds)}
 
 
 def breakdown(system: str, tools: list[dict]) -> dict:

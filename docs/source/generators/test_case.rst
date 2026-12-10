@@ -1,8 +1,10 @@
-Test Case Generator
-====================
+Python Test Case Generator
+==========================
 
-This code generator produces an automated test suite for the Python domain model
-of a :doc:`../buml_language/model_types/structural`. The generated suite combines
+This code generator produces an automated **Python** test suite for the Python domain model
+of a :doc:`../buml_language/model_types/structural` (the classes of the :doc:`python` generator).
+It targets Python only, whatever stack the rest of the project uses: a :doc:`spring` project
+gets JUnit 5 tests of its own, generated with it. The generated suite combines
 plain `pytest <https://docs.pytest.org/>`_ structural checks with
 `Hypothesis <https://hypothesis.readthedocs.io/>`_ property-based tests.
 

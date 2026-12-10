@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.providers.llm_client import (
     FREE_TIER_PROVIDER,
     SPONSORED_PROVIDER,
@@ -390,11 +391,14 @@ def _parse_reply(reply: str) -> Optional[dict]:
 
 
 def _identifier(value) -> Optional[str]:
-    """A name valid for a B-UML element, or None."""
+    """A name valid for a B-UML element that the generators can emit (``model_name_refusal``), or None."""
     if not isinstance(value, str):
         return None
     name = _IDENTIFIER_RE.sub("", sanitize_name(value.strip()))
-    return name if name and not name[0].isdigit() else None
+    reason = model_name_refusal(name)
+    if reason:
+        logger.warning("AI code reading left out the name %.80r: %s", name, reason)
+    return None if reason else name
 
 
 def _multiplicity(value, default: str) -> str:
@@ -471,7 +475,8 @@ def _normalise_spec(spec: dict) -> dict:
             "type": kind.capitalize(), "source": source, "target": target,
             "sourceMultiplicity": _multiplicity(rel.get("sourceMultiplicity"), "1"),
             "targetMultiplicity": _multiplicity(rel.get("targetMultiplicity"), "*"),
-            "name": _identifier(rel.get("name")) or target[0].lower() + target[1:],
+            # The target's name lower-cased, or as is when that is a reserved word (``Package``).
+            "name": _identifier(rel.get("name")) or _identifier(target[0].lower() + target[1:]) or target,
         })
 
     # In a reading with relationships, an empty class outside all of them says nothing: typically a
@@ -534,13 +539,11 @@ def _spec_to_model(spec: dict) -> tuple[Optional[DomainModel], list[str]]:
 def _with_enumerations(spec: dict) -> dict:
     """``convert_spec_json_to_buml``'s diagram plus the spec's enumerations, which that format lacks."""
     diagram = convert_spec_json_to_buml(spec, title=spec["systemName"])
-    elements = diagram["model"]["elements"]
     for n, enum in enumerate(spec["enumerations"], start=1):
-        literal_ids = []
-        for m, literal in enumerate(enum["literals"], start=1):
-            literal_id = f"enum-{n}-literal-{m}"
-            elements[literal_id] = {"id": literal_id, "type": "ClassAttribute", "owner": f"enum-{n}", "name": literal}
-            literal_ids.append(literal_id)
-        elements[f"enum-{n}"] = {"id": f"enum-{n}", "type": "Enumeration", "name": enum["name"],
-                                 "attributes": literal_ids, "methods": []}
+        literals = [{"id": f"enum-{n}-literal-{m}", "name": literal}
+                    for m, literal in enumerate(enum["literals"], start=1)]
+        diagram["model"]["nodes"].append({
+            "id": f"enum-{n}", "type": "class", "position": {"x": 0, "y": 0},
+            "data": {"name": enum["name"], "stereotype": "Enumeration", "attributes": literals, "methods": []},
+        })
     return diagram

@@ -116,3 +116,17 @@ def test_the_manifest_lists_only_files_the_download_carries(orchestrator, tmp_pa
     listed = sorted(entry["path"] for entry in _recipe(orchestrator, tmp_path)["output_files"])
 
     assert listed == ["database.py", "scaffold_a.py", "scaffold_b.py", "written_by_llm.py"]
+
+
+def test_a_file_the_run_found_and_did_not_write_is_marked_seeded(orchestrator, tmp_path):
+    """Review of 00ba6fe70: every non-generator file is 'llm', so a modify run seeded from GitHub credited
+    a person's committed image to the LLM in the Agent Trace record's bytes and files."""
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\x00\x01")
+    (tmp_path / "notes.md").write_text("by hand\n", encoding="utf-8")
+    orchestrator._files_at_start = frozenset({"logo.png", "notes.md", "scaffold_a.py"})
+    orchestrator.tool_calls_log = [{"tool": "write_file", "input": {"path": "notes.md"}, "success": True}]
+
+    files = {f["path"]: f for f in _recipe(orchestrator, tmp_path)["output_files"]}
+
+    assert files["logo.png"]["seeded"] is True and files["logo.png"]["source"] == "llm"
+    assert {path for path, f in files.items() if f.get("seeded")} == {"logo.png"}

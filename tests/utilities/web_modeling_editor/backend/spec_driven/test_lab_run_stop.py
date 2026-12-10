@@ -26,7 +26,7 @@ def lab_run(lab_env, route_settings, app_state, spec_driven_runtime):  # noqa: F
     service = make_service(lab_env.workspace(), route_settings)
     change = service.workspace.create_draft(owner=OWNER)
     run_id = uuid.uuid4().hex
-    service.begin_run(change.id, run_id, STARTER)
+    service.begin_run(change.id, run_id, STARTER, own_key=True)  # the lab has no key of its own here
     event = asyncio.run(spec_driven_runtime.active_runs.reserve(run_id))
     app.state.lab = service
     yield run_id, event

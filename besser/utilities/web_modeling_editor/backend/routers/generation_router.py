@@ -23,7 +23,7 @@ from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
 )
 
 # BESSER utilities
-from besser.generators.agents.agent_personalization import call_openai_chat
+from besser.generators.agents.agent_personalization import DEFAULT_OPENAI_MODEL, call_openai_chat
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
@@ -45,6 +45,7 @@ from besser.utilities.web_modeling_editor.backend.services.utils.agent_config_re
     load_default_agent_recommendation_config,
     extract_json_object,
     normalize_recommended_agent_config,
+    compute_recommended_changes,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_config_manual_mapping_utils import (
     get_manual_agent_config_mapping,
@@ -69,6 +70,9 @@ from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     GenerationError,
     ValidationError,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+    ensure_not_legacy_payload,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,6 +110,7 @@ async def recommend_agent_config_llm(
     user_profile_model = payload.get("userProfileModel")
     if not isinstance(user_profile_model, dict):
         raise ValidationError("userProfileModel is required and must be a JSON object")
+    ensure_not_legacy_payload(user_profile_model, "UserDiagram", "userProfileModel")
 
     user_profile_name = payload.get("userProfileName") if isinstance(payload.get("userProfileName"), str) else None
     current_config = payload.get("currentConfig") if isinstance(payload.get("currentConfig"), dict) else {}
@@ -113,7 +118,7 @@ async def recommend_agent_config_llm(
     llm_model = (
         requested_model
         if isinstance(requested_model, str) and requested_model.strip()
-        else "gpt-5.5"
+        else DEFAULT_OPENAI_MODEL
     )
 
     profile_document = _generate_user_profile_document(user_profile_model)
@@ -134,6 +139,10 @@ async def recommend_agent_config_llm(
         "Return ONLY a JSON object with this exact shape: "
         "{presentation:{...}, modality:{...}, behavior:{...}, content:{...}, system:{...}}. "
         "Use only allowed values and keep output concise and deterministic. "
+        "Within presentation, conversationalTone controls how the agent addresses the user; "
+        "explanationStyle controls how it explains information (direct, step-by-step, or narrative). "
+        "Both preserve facts and the core message; semantic adaptation belongs to content. "
+        "Explanation style applies where useful, leaving practical answers direct. "
         "Do not include markdown, comments, or explanatory text."
     )
     user_prompt = (
@@ -160,6 +169,7 @@ async def recommend_agent_config_llm(
 
         return {
             "config": normalized_config,
+            "recommendedChanges": compute_recommended_changes(default_config, normalized_config),
             "source": "openai",
             "model": llm_model,
             "generatedAt": _utc_now_iso(),
@@ -189,6 +199,9 @@ async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
         userProfileModel: <UserDiagram UML model JSON>
         pageName: str (optional)
         model: str (optional OpenAI model id)
+        guiPersonalization: {presentation: {language: "french", languageComplexity: "simple", sentenceLength: "concise"}, content: {adaptContentToUserProfile: true, summarizeLongContent: true}} (optional)
+        adaptFromProfile: bool (optional, default true). False uses only explicit
+            text rules, without a general LLM rewrite of the page model.
 
     Returns the same ``{components, css}`` shape adapted in style and content,
     ready to be imported back into the editor as a page variant.
@@ -200,6 +213,7 @@ async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
     # gui_personalization_utils (mirroring agent_personalization). The router
     # only resolves the API key, delegates off the event loop, and shapes the
     # HTTP response; @handle_endpoint_errors maps ValidationError/GenerationError.
+    ensure_not_legacy_payload(payload.get("userProfileModel"), "UserDiagram", "userProfileModel")
     result = await asyncio.to_thread(
         run_gui_personalization,
         payload.get("guiPage"),
@@ -207,6 +221,8 @@ async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
         page_name=payload.get("pageName"),
         model=payload.get("model"),
         openai_api_key=extract_openai_api_key(payload),
+        gui_personalization=payload.get("guiPersonalization"),
+        adapt_from_profile=payload.get("adaptFromProfile", True),
     )
     return {
         "guiPage": {"components": result["components"], "css": result["css"]},
@@ -214,6 +230,23 @@ async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
         "model": result["model"],
         "generatedAt": _utc_now_iso(),
     }
+
+
+@router.post("/generate-gui-audio")
+@handle_endpoint_errors("generate_gui_audio")
+async def generate_gui_audio_endpoint(payload: Dict[str, Any] = Body(...)):
+    """Explicit design-time generation; provider and credentials come only from server env."""
+    from besser.generators.gui.tts import create_text2speech
+    from besser.generators.gui.gui_audio import generate_gui_audio
+    try:
+        provider = create_text2speech()
+        result = await asyncio.to_thread(generate_gui_audio, payload.get("guiPage"), provider, language=payload.get("language"))
+        return Response(content=json.dumps(result), media_type="application/json", headers={"Cache-Control": "no-store"})
+    except ValueError as error:
+        raise ValidationError(str(error)) from error
+    except Exception as error:
+        logger.exception("GUI audio generation failed")
+        raise GenerationError("Audio generation failed. Check the configured TTS provider and server logs.") from error
 
 
 @router.get("/agent-config-manual-mapping")
@@ -249,6 +282,7 @@ async def recommend_agent_config_mapping(
     user_profile_model = payload.get("userProfileModel")
     if not isinstance(user_profile_model, dict):
         raise ValidationError("userProfileModel is required and must be a JSON object")
+    ensure_not_legacy_payload(user_profile_model, "UserDiagram", "userProfileModel")
 
     user_profile_name = payload.get("userProfileName") if isinstance(payload.get("userProfileName"), str) else None
     current_config = payload.get("currentConfig") if isinstance(payload.get("currentConfig"), dict) else {}
@@ -260,8 +294,12 @@ async def recommend_agent_config_mapping(
         current_config=current_config,
     )
 
+    normalized_config = recommendation["config"]
+    default_config = load_default_agent_recommendation_config()
+
     return {
-        "config": recommendation["config"],
+        "config": normalized_config,
+        "recommendedChanges": compute_recommended_changes(default_config, normalized_config),
         "matchedRules": recommendation.get("matchedRules", []),
         "signals": recommendation.get("signals", {}),
         "source": "manual_mapping",

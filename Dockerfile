@@ -1,11 +1,14 @@
 # Targets, all with the Alloy Analyzer and its JRE:
 #   backend          the web editor backend: Python, its requirements and besser.
 #   smartgen-worker  the Spec-Driven Agent worker: backend plus the toolchains
-#                    Phase 3 compiles with and bubblewrap for run_command.
+#                    Phase 3 compiles with, the headless Chromium its screen
+#                    check opens pages in, and bubblewrap for run_command.
 #   lab              BESSER Lab in one container (local mode): the worker plus
 #                    git, uv, Python 3.11 and the lab editor (stage lab-editor).
 #                    Built by docker-compose.lab.yml, which passes the editor
 #                    submodule as the build context "frontend".
+# A third, all-in-one, packs the backend with the editor and the modeling agent
+# into one image (docker/all-in-one/README.md).
 # docker build --target backend|smartgen-worker. Without --target the worker
 # is built (the last stage, "default").
 
@@ -39,9 +42,19 @@ WORKDIR /app
 # and before any COPY, so that no code change downloads them again.
 # Its MIT license must ship with the redistributed jar (THIRD_PARTY_LICENSES.md).
 # default-java is Debian's link to the default JRE, whatever the architecture.
+#
+# CVE-2026-114938 ("Java4Shell"): JAVA_TOOL_OPTIONS reaches every JVM in both
+# images, generated apps in the worker's sandbox included (subprocess_env.py
+# gives them these same flags, never another value). It turns off the
+# vulnerable Base64 intrinsic and keeps the JIT off AVX-512. UseAVX exists only on x86-64; IgnoreUnrecognizedVMOptions
+# lets an arm64 build start. check_java.sh fails the build when Java is older
+# than the fixed release (trixie-security has it) or a flag is not applied.
+ENV JAVA_TOOL_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -XX:UseAVX=2"
+COPY --chmod=0755 docker/check_java.sh /usr/local/bin/check_java
 RUN apt-get update \
     && apt-get install -y --no-install-recommends default-jre-headless \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && check_java
 ADD --checksum=sha256:6b8c1cb5bc93bedfc7c61435c4e1ab6e688a242dc702a394628d9a9801edb78d \
     https://github.com/AlloyTools/org.alloytools.alloy/releases/download/v6.2.0/org.alloytools.alloy.dist.jar /alloy/alloy.jar
 ADD --checksum=sha256:5e84c60adb66216c83e8f2ffbbcabcef06b55d24cadaf9f93d2d29118c8c6ab6 \
@@ -98,6 +111,82 @@ EXPOSE 9000
 CMD ["python", "-m", "besser.utilities.web_modeling_editor.backend.backend"]
 
 
+# all-in-one: the editor, the backend and the modeling agent behind one nginx,
+# for on-prem demos and teaching (docker/all-in-one/README.md). Built from two
+# named contexts besides this repo:
+#   docker build --target all-in-one \
+#     --build-context editor=besser/utilities/web_modeling_editor/frontend \
+#     --build-context modeling-agent=<modeling-agent checkout> -t besser .
+# The editor is built once for http://localhost:8080; the entrypoint rewrites
+# that origin to PUBLIC_URL at start.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS aio-editor
+ARG TRUST_EXTRA_CAS=0
+# node-gyp, for native modules without a prebuilt binary for this platform.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY --from=editor . .
+ENV DEPLOYMENT_URL=http://localhost:8080 \
+    BACKEND_URL=http://localhost:8080/besser_api \
+    UML_BOT_WS_URL=ws://localhost:8080/agent \
+    NODE_OPTIONS=--max-old-space-size=5120
+RUN --mount=type=bind,source=ca-certs-extra,target=/tmp/ca-certs-extra \
+    if [ "$TRUST_EXTRA_CAS" = "1" ]; then \
+        cat /tmp/ca-certs-extra/*.crt > /tmp/extra-ca.pem \
+        && export NODE_EXTRA_CA_CERTS=/tmp/extra-ca.pem; \
+    fi \
+    && npm ci --no-audit --no-fund \
+    && npm run build
+
+
+# The agent gets its own virtualenv: its pins (langchain, chromadb, BAF) are
+# not besser's. Same base image as python-deps, so the venv copies across.
+FROM python:3.12-slim AS aio-agent
+ARG TRUST_EXTRA_CAS=0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/modeling-agent
+COPY --from=modeling-agent requirements.txt ./
+RUN --mount=type=bind,source=ca-certs-extra,target=/tmp/ca-certs-extra \
+    if [ "$TRUST_EXTRA_CAS" = "1" ]; then \
+        cat /etc/ssl/certs/ca-certificates.crt /tmp/ca-certs-extra/*.crt > /tmp/ca.pem \
+        && export PIP_CERT=/tmp/ca.pem; \
+    fi \
+    && python -m venv /opt/agent-venv \
+    && /opt/agent-venv/bin/pip install --no-cache-dir setuptools -r requirements.txt \
+    && if [ -f /tmp/ca.pem ]; then export SSL_CERT_FILE=/tmp/ca.pem; fi \
+    && /opt/agent-venv/bin/python -m nltk.downloader -d /opt/agent-venv/nltk_data punkt punkt_tab
+COPY --from=modeling-agent . .
+# The vendored BAF websocket fix, as in the agent's own Dockerfile.
+RUN cp patches/websocket_platform.py \
+        /opt/agent-venv/lib/python3.12/site-packages/baf/platforms/websocket/websocket_platform.py \
+    && /opt/agent-venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation -e . \
+    && rm -rf ca-certs-extra .git
+
+
+FROM backend AS all-in-one
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nginx-light \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=aio-editor /build/build /opt/editor/build
+RUN mv /opt/editor/build/webapp /opt/editor/webapp.pristine
+COPY --from=aio-agent /opt/agent-venv /opt/agent-venv
+COPY --from=aio-agent /opt/modeling-agent /opt/modeling-agent
+COPY docker/all-in-one/nginx.conf /etc/nginx/nginx.conf
+COPY --chmod=0755 docker/all-in-one/entrypoint.sh /usr/local/bin/besser-all-in-one
+
+ENV PUBLIC_URL=http://localhost:8080 \
+    BESSER_DATA_DIR=/data
+VOLUME /data
+EXPOSE 80
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1/', timeout=4)"
+CMD ["besser-all-in-one"]
+
+
 FROM python-deps AS smartgen-worker
 
 # Phase 3 compile validation soft-skips when these are missing from PATH
@@ -110,6 +199,7 @@ FROM python-deps AS smartgen-worker
 # directory. The worker fails closed without it, and needs
 # seccomp=unconfined to use it (see docker-compose.prod.yml). passt (pasta)
 # gives each shell session a private network; it needs /dev/net/tun.
+# procps gives the shell ps, to find the servers a run left running.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
@@ -118,6 +208,7 @@ RUN apt-get update \
         build-essential \
         bubblewrap \
         passt \
+        procps \
         openjdk-21-jdk-headless \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
@@ -129,8 +220,21 @@ RUN apt-get update \
     && unzip -q /tmp/kotlinc.zip -d /opt \
     && rm /tmp/kotlinc.zip \
     && apt-get purge -y --auto-remove unzip \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && check_java
 ENV PATH="/root/.cargo/bin:/opt/kotlinc/bin:${PATH}"
+
+# Chromium for Phase 3's screen check (validation/ui_probe.py), which opens every
+# screen of a built frontend headless. Debian's headless-only build: about 300 MB
+# installed (chromium-headless-shell 230 MB + chromium-common 67 MB on trixie
+# amd64) plus the shared libraries it pulls in. SCREEN_CHECK_BROWSER=0 leaves it
+# out; the check then reports "screens: not run (no browser available)".
+ARG SCREEN_CHECK_BROWSER=1
+RUN if [ "$SCREEN_CHECK_BROWSER" = "1" ]; then \
+        apt-get update \
+        && apt-get install -y --no-install-recommends chromium-headless-shell \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 # Same code layers and CA strip as the backend target.
 COPY pyproject.toml setup.cfg README.md ./

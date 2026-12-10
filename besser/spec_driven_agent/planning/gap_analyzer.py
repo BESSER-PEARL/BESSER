@@ -45,6 +45,7 @@ import logging
 import re
 from typing import Any, Callable
 
+from besser.spec_driven_agent.agent.compaction import fitted_output
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
 from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
 from besser.spec_driven_agent.planning.target import Target
@@ -248,7 +249,9 @@ def analyze_gaps_via_llm(
     cleaned = _note_dependent_rule_placement(cleaned, domain_model)
     cleaned = _note_model_only_tasks(cleaned, workspace_files or [])
     cleaned = _note_present_relationships(cleaned, domain_model)
-    cleaned = _dedupe(_note_action_placement(cleaned, action_endpoints or []))
+    # Only a handler still to implement: an implemented one is not where the task's work is.
+    stubs = [endpoint for endpoint in action_endpoints or [] if endpoint.stub_reason]
+    cleaned = _dedupe(_note_action_placement(cleaned, stubs))
     # Harness-owned, prepended: a spec-vs-model gap the planner may miss or
     # (worse) judge "nothing to do" — this must survive even an empty list,
     # since [] can short-circuit Phase 2 entirely (see the module docstring).
@@ -438,7 +441,8 @@ _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _drop_present_enumerations(tasks: list, domain_model) -> list:
-    """Drop add-enumeration tasks whose literal set the model already has.
+    """Annotate add-enumeration tasks whose literal set the model already has;
+    the task may ask for more, so it is never dropped.
 
     A planner may propose adding 'commercialStatus' with AWAITING_PAYMENT/
     CONFIRMED/CANCELLED while the model already carries an enumeration with
@@ -464,10 +468,10 @@ def _drop_present_enumerations(tasks: list, domain_model) -> list:
                 None,
             )
             if match:
-                logger.warning(
-                    "Gap sanitizer dropped enumeration already in the model as %s: %r",
-                    match, task[:100],
-                )
+                logger.info("Gap sanitizer annotated enumeration already in the model as %s: %r",
+                            match, task[:100])
+                kept.append(f"{task.rstrip()} (NOTE: the model already has this enumeration as "
+                            f"{match}; use it, do not add another.)")
                 continue
         kept.append(task)
     return kept
@@ -481,26 +485,6 @@ def _drop_present_enumerations(tasks: list, domain_model) -> list:
 _ADD_VERB_RE = re.compile(r"\b(?:add|create|introduce|define|declare)\b", re.IGNORECASE)
 _ATTR_KEYWORD_RE = re.compile(r"\battributes?\b", re.IGNORECASE)
 _QUOTED_IDENT_RE = re.compile(r"['\"`]([A-Za-z_][A-Za-z0-9_]*)['\"`]")
-
-# Naming the attribute is not the same as asking for the BEHAVIOUR behind it:
-# "add a computed 'commercialStatus' attribute ... transitioning from
-# 'awaiting payment' to 'confirmed' when the bill is settled" names an
-# existing attribute, but the transition LOGIC the model does not encode is
-# the real ask. This downgrades a drop to an annotation so the requirement
-# itself is never lost. A rule on the attribute (unique, a check, an index,
-# reject ...) is the same: the declaration is present, the rule is not. The
-# rule words are prefixes ("valid" covers "validate"); they follow
-# requirements_ledger._CONSTRAINT_WORDS, which this module cannot import (that
-# module imports this one).
-_ATTR_BEHAVIOR_RE = re.compile(
-    r"\b(?:derive[ds]?\s+from|computed?\s+from|transition\w*|based\s+on|"
-    r"calculat\w+|whenever|logic)\b"
-    r"|\b(?:unique|constrain|check|index|valid|enforc|reject|refus|must|cannot|can\s+not|"
-    r"may\s+not|never|at\s+least|at\s+most|no\s+more\s+than|exceed|only\s+(?:if|when|after)|"
-    r"format|match|overlap|before|after|greater|less|between|positive|non-negative|"
-    r"minimum|maximum|default|search|filter|sort)",
-    re.IGNORECASE,
-)
 _TYPE_SYNONYMS = {"boolean": "bool", "string": "str", "text": "str", "integer": "int"}
 _TYPE_WORD_RE = re.compile(
     r"\b(float|double|int|integer|str|string|text|bool|boolean|date|datetime|time)\b",
@@ -557,8 +541,9 @@ def _mentioned_classes(sentence: str, classes: list) -> list:
 
 
 def _drop_present_attributes(tasks: list, domain_model) -> list:
-    """Drop (or, when behaviour is also being asked for, annotate) an
-    add-attribute task whose (class, attribute) pair the model already has.
+    """Annotate an add-attribute task whose (class, attribute) pair the model
+    already has. The task may also ask for behaviour, a rule or screen work on
+    the attribute, so it is never dropped.
 
     Example: "Add a 'extraCharges' attribute to the ReservedRoom class" when
     ReservedRoom already declares extraCharges and the generated ORM and
@@ -568,10 +553,7 @@ def _drop_present_attributes(tasks: list, domain_model) -> list:
     the NAMED class's OWN attributes: not a same-named attribute on an
     unrelated class, not a class the sentence never mentions. A type word
     (float/int/bool/...) that contradicts the model's actual type blocks the
-    match entirely - that names a real gap, not a duplicate. Only a task
-    that is PURELY a declaration is dropped; one that also asks for derived
-    behaviour or a rule (see ``_ATTR_BEHAVIOR_RE``) is annotated instead, so the
-    requirement is never silently lost.
+    match entirely - that names a real gap, not a duplicate.
     """
     if domain_model is None:
         return tasks
@@ -588,7 +570,7 @@ def _drop_present_attributes(tasks: list, domain_model) -> list:
                 or _mentions_rejected_constraint(task, rejected):
             noted.append(task)
             continue
-        decision = None  # "drop" | "annotate"
+        present = False
         for sentence in _sentences(task):
             if not (_ADD_VERB_RE.search(sentence) and _ATTR_KEYWORD_RE.search(sentence)):
                 continue
@@ -605,20 +587,16 @@ def _drop_present_attributes(tasks: list, domain_model) -> list:
                     type_name = getattr(getattr(attr_by_lower[quoted[0].lower()], "type", None), "name", None)
                     if type_name and word != str(type_name).lower():
                         continue  # names a type the model disagrees with - a real gap
-                # The whole task: the rule may sit in another sentence.
-                decision = "annotate" if _ATTR_BEHAVIOR_RE.search(task) else "drop"
+                present = True
                 break
-            if decision:
+            if present:
                 break
-        if decision == "drop":
-            logger.warning("Gap sanitizer dropped already-present attribute task: %r", task[:100])
-            continue
-        if decision == "annotate":
+        if present:
             noted.append(
                 f"{task.rstrip()} (NOTE: the model already declares this "
                 "attribute and the generator already carries it into the generated "
-                "ORM/Pydantic code - focus on the requested BEHAVIOUR, not on "
-                "re-adding the field.)"
+                "ORM/Pydantic code - do not re-add the field; do the rest of this "
+                "task, and drop it as already done if nothing else remains.)"
             )
             logger.info("Gap sanitizer annotated already-present attribute task: %r", task[:100])
             continue
@@ -865,6 +843,17 @@ def _note_derived_enum_initial_state(domain_model, instructions: str) -> list[st
     return tasks
 
 
+def derived_attributes(domain_model) -> list[tuple]:
+    """``(class, attribute)`` of each derived attribute the scaffold leaves at its default
+    (:func:`derived_attribute_tasks`), by class and attribute name."""
+    if domain_model is None:
+        return []
+    enums = {enum.name for enum in domain_model.get_enumerations()}
+    return [(cls, attr) for cls in sorted(domain_model.get_classes(), key=lambda c: c.name)
+            for attr in sorted(cls.attributes, key=lambda a: a.name)
+            if attr.is_derived and not attr.is_id and attr.type.name not in enums]
+
+
 def derived_attribute_tasks(domain_model) -> list[str]:
     """The one task that names every derived attribute the scaffold does not compute.
 
@@ -874,13 +863,7 @@ def derived_attribute_tasks(domain_model) -> list[str]:
     is a state the app moves, not a value to compute:
     ``_note_derived_enum_initial_state`` covers it.
     """
-    if domain_model is None:
-        return []
-    enums = {enum.name for enum in domain_model.get_enumerations()}
-    derived = [f"{cls.name}.{attr.name}"
-               for cls in sorted(domain_model.get_classes(), key=lambda c: c.name)
-               for attr in sorted(cls.attributes, key=lambda a: a.name)
-               if attr.is_derived and not attr.is_id and attr.type.name not in enums]
+    derived = [f"{cls.name}.{attr.name}" for cls, attr in derived_attributes(domain_model)]
     if not derived:
         return []
     many = len(derived) > 1
@@ -895,9 +878,10 @@ def derived_attribute_tasks(domain_model) -> list[str]:
 # File paths named inside a task: a dotted basename, optionally preceded
 # by directory segments. Restricted to extensions the generators actually
 # emit so prose like ``domain_model.get_classes`` or a bare ``Booking.`` is
-# not mistaken for a file.
+# not mistaken for a file. A name after ``*`` is the tail of a glob
+# (``routers/*_methods.py``), not a file.
 _TASK_PATH_RE = re.compile(
-    r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w.\-]+"
+    r"(?<![\w/\\.*])((?:[\w.\-]+[/\\])*[\w.\-]+"
     r"\.(?:py|tsx|ts|jsx|js|css|scss|html|json|ya?ml|md|sql|txt|toml|cfg|ini|sh))"
     r"(?![\w/\\])",
     re.IGNORECASE,
@@ -940,6 +924,11 @@ def _nearest_existing(path: str, workspace_files: list[str]) -> list[str]:
 def _normalize_task_path(path: str) -> str:
     """``/``-separated, without a leading ``./`` (a dot-directory keeps its dot)."""
     return re.sub(r"^(?:\./)+", "", path.replace("\\", "/"))
+
+
+def task_paths(text: str) -> list[str]:
+    """The file paths a task's text names, normalised, in order of first mention."""
+    return list(dict.fromkeys(_normalize_task_path(token) for token in _TASK_PATH_RE.findall(text)))
 
 
 def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
@@ -991,15 +980,19 @@ def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
                 missing.append(norm)
         if missing:
             notes = []
+            offered = False
             for path in missing:
                 nearest = _nearest_existing(path, sorted(real))
+                offered = offered or bool(nearest)
                 notes.append(
                     f"{path} does not exist in the workspace"
                     + (f" (nearest existing: {', '.join(nearest)})" if nearest else "")
                 )
+            # Creating comes first: the task may be the one that adds the file.
             text = f"{text.rstrip().rstrip('.')}. NOTE: " + "; ".join(notes) + (
-                ". Do not search for it — edit the nearest existing file, or "
-                "create the file if the task genuinely needs a new one."
+                ". Create a missing file if this task adds it"
+                + ("; otherwise make the change in the nearest existing file named above" if offered else "")
+                + ". Do not search for it."
             )
             logger.info(
                 "Gap sanitizer flagged unresolved path(s) %s in task: %r",
@@ -1208,22 +1201,25 @@ def _call_planner(llm_client, user_prompt: str,
 
     def _chat(prompt: str, model_override: str | None):
         messages = [{"role": "user", "content": prompt}]
-        if structured:
-            return llm_client.chat(
-                system=_SYSTEM_PROMPT,
-                messages=messages,
-                tools=[_SUBMIT_TASKS_TOOL],
-                force_tool="submit_tasks",
-                model_override=model_override,
-            )
-        return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=[])
+        tools = [_SUBMIT_TASKS_TOOL] if structured else []
+        # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
+        with fitted_output(llm_client, _SYSTEM_PROMPT, tools, messages, model_override):
+            if structured:
+                return llm_client.chat(
+                    system=_SYSTEM_PROMPT,
+                    messages=messages,
+                    tools=tools,
+                    force_tool="submit_tasks",
+                    model_override=model_override,
+                )
+            return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=tools)
 
     response = None
     if _refused("the planning call"):
         return None
     try:
         response = _chat(user_prompt, planning_model)
-    except Exception:
+    except Exception as first_error:
         if planning_model:
             # The cheap sibling may not exist on this gateway — retry
             # once on the primary model before giving up.
@@ -1235,11 +1231,11 @@ def _call_planner(llm_client, user_prompt: str,
                 return None
             try:
                 response = _chat(user_prompt, None)
-            except Exception:
-                logger.warning("Gap analyzer LLM call failed; no checklist")
+            except Exception as error:
+                logger.warning("Gap analyzer LLM call failed; no checklist: %s", error)
                 return None
         else:
-            logger.warning("Gap analyzer LLM call failed; no checklist")
+            logger.warning("Gap analyzer LLM call failed; no checklist: %s", first_error)
             return None
 
     tasks = _extract_tasks(response)
@@ -1403,6 +1399,9 @@ _SYSTEM_PROMPT = (
     "scaffold's stack. Label each task's kind honestly: a task labelled "
     "removes_scaffold or switches_framework is dropped.\n"
     "  * Skip anything the generator already provided correctly.\n"
+    "  * Never target the generated API client (src/api/generated/): "
+    "regeneration writes it and the write tools refuse it. A route it lacks "
+    "is called with its apiRequest from a page or another module.\n"
     "  * Use the ACTION IMPLEMENTATION INVENTORY to locate actual operation "
     "handlers. A modeled method may still be an HTTP 501 placeholder. Put "
     "action work in its real handler (or wire the handler to a service), not "
@@ -1414,9 +1413,8 @@ _SYSTEM_PROMPT = (
     "model's structure, basic CRUD endpoints/screens, and any explicit method "
     "bodies supplied in the model. "
     "If, and only if, the user's own words asked for one of the following, "
-    "check whether it is missing from the scaffold — emit concrete tasks for "
-    "missing behavior and do NOT "
-    "return an empty array: authentication, login/registration, "
+    "check whether it is missing from the scaffold and emit a concrete task "
+    "for each missing one: authentication, login/registration, "
     "JWT/session/token handling, authorization, roles/permissions, security, "
     "payments, email, file upload, custom business logic, custom UI "
     "styling/theming/colours, third-party integrations. Never propose one "
@@ -1433,7 +1431,9 @@ _SYSTEM_PROMPT = (
     "them.\n"
     "  * Return an EMPTY array ONLY when the scaffold genuinely and fully "
     "covers the request — i.e. a plain CRUD API/UI over exactly the model "
-    "with no extra features requested. When in doubt, emit tasks.\n"
+    "with no extra features requested. An empty array skips the coding "
+    "pass, so if you cannot tell whether the scaffold already does "
+    "something the request names, add a task for it.\n"
     f"  * Hard cap: {_MAX_TASKS} tasks. Prioritise correctness over completeness.\n\n"
     "Call the submit_tasks tool with your final list. If tool calling is "
     "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ...} "
@@ -1482,8 +1482,8 @@ def _build_user_prompt(
         "Work in two passes.\n\n"
         "PASS 1 — USER REQUEST vs DOMAIN MODEL. Re-read the request and "
         "enumerate every concrete thing it names:\n"
-        "  - operations an entity must support (\"a booking can be "
-        "cancelled\", \"produces a bill\") — one method each, using the "
+        "  - operations an entity must support (\"an order can be "
+        "cancelled\", \"produces an invoice\") — one method each, using the "
         "user's own count and names;\n"
         "  - status or state vocabularies, INCLUDING the exact words used. "
         "Two independent dimensions of status are TWO enumerations, not one "
@@ -1493,14 +1493,14 @@ def _build_user_prompt(
         "\"cannot overlap\", \"must be a valid ...\") — one enforced "
         "constraint each;\n"
         "  - facts that belong to a RELATIONSHIP rather than to either "
-        "entity (\"the price agreed for that room in that booking\") — a "
+        "entity (\"the quantity of that product in that order\") — a "
         "link attribute, which needs its own table or column;\n"
         "  - screens, roles, integrations, styling.\n"
         "For each item, check whether it appears in the DOMAIN MODEL JSON "
         "above. Match on MEANING and on member sets, not on exact names: an "
         "enumeration whose literals are the vocabulary the request describes "
         "IS that element even when its name carries a prefix "
-        "(BookingCommercialStatus for 'commercial status'); the same goes for "
+        "(OrderPaymentStatus for 'payment status'); the same goes for "
         "attributes and methods named with a prefix or different casing. "
         "Every item that does NOT appear is a gap the modelling step "
         "lost: emit a task stating the exact names and values from the "
@@ -1508,8 +1508,9 @@ def _build_user_prompt(
         "PASS 2 — DOMAIN MODEL vs FILE INVENTORY. What the model does carry "
         "but the scaffold did not implement, plus anything the request asks "
         "for that the deterministic generator never emits.\n\n"
-        "Then submit the combined list as a JSON array of short task strings "
-        f"(max {_MAX_TASKS}), Pass-1 gaps FIRST — they are invisible "
+        f"Then submit the combined list as at most {_MAX_TASKS} "
+        '{"task", "kind"} objects (kind: change, removes_scaffold or '
+        "switches_framework), Pass-1 gaps FIRST — they are invisible "
         "everywhere else. Tie every task to either a specific model element "
         "or a specific line of the user's request. Submit an empty array "
         "only if the scaffold "

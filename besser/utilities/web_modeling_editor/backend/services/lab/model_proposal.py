@@ -170,8 +170,9 @@ def _layout(domain_model: DomainModel) -> dict[str, dict[str, float]]:
     A class is one row below its lowest parent and ordered after its parents; enumerations take the last row.
     Heights are the converter's own: it sizes each box first.
     """
-    heights = {e["name"]: e["bounds"]["height"] for e in class_buml_to_json(domain_model)["elements"].values()
-               if e["type"] in ("Class", "AbstractClass", "Enumeration")}
+    names = {t.name for t in (*domain_model.get_classes(), *domain_model.get_enumerations())}
+    heights = {node["data"]["name"]: node["height"] for node in class_buml_to_json(domain_model)["nodes"]
+               if node["data"].get("name") in names}
     parents: dict[str, list[str]] = {}
     for g in domain_model.generalizations:
         parents.setdefault(g.specific.name, []).append(g.general.name)

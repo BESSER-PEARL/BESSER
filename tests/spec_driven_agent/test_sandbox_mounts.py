@@ -43,6 +43,8 @@ def linux_box(monkeypatch):
     monkeypatch.setattr(sandbox_mod.os.path, "isdir",
                         lambda p: (p.startswith("/") and "missing" not in p) or real_isdir(p))
     monkeypatch.setattr(sandbox_mod.os, "makedirs", lambda *_a, **_k: None)
+    # As root, the worker's usual user, which the goldens were recorded as: not mapped to root (--uid 0).
+    monkeypatch.setattr(sandbox_mod, "_runs_as_root", lambda: True)
     monkeypatch.setenv("BESSER_TELEMETRY_DIR", "/app/telemetry")
     monkeypatch.setenv("BESSER_INCIDENT_LOG_DIR", "/app/incidents")
     monkeypatch.setenv("RUSTUP_HOME", "/root/.rustup")
@@ -73,14 +75,14 @@ def _index(args, *triple):
 
 
 # --------------------------------------------------------------------------- #
-# Golden: argv recorded from the pre-change module (D1 test 12)
+# Golden: argv recorded from the pre-change module (D1 test 12), with development's read-only /proc/sys
 # --------------------------------------------------------------------------- #
 _ISOLATION = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
               "--unshare-cgroup-try", "--die-with-parent", "--new-session"]
 _SYSTEM = ["--ro-bind", "/app", "/app", "--symlink", "usr/bin", "/bin",
            "--ro-bind", "/etc", "/etc", "--ro-bind", "/root", "/root",
            "--ro-bind", "/srv", "/srv", "--ro-bind", "/usr", "/usr",
-           "--proc", "/proc", "--dev", "/dev",
+           "--proc", "/proc", "--ro-bind", "/proc/sys", "/proc/sys", "--dev", "/dev",
            "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
            "--tmpfs", "/app/telemetry", "--tmpfs", "/app/incidents",
            "--bind", _HOME, _HOME, "--setenv", "HOME", _HOME,
@@ -97,6 +99,19 @@ _GOLDEN_CONFINED = ["/usr/bin/bwrap", "--unshare-net", *_ISOLATION, *_SYSTEM, "-
                     "--chdir", _RUN, "--", "python", "-c", "pass"]
 
 
+def _without_fds(argv: list[str]) -> list[str]:
+    """``argv`` without bwrap's ``--info-fd`` and ``--block-fd`` and their (varying) numbers."""
+    kept, skip = [], False
+    for arg in argv:
+        if skip:
+            skip = False
+        elif arg in ("--info-fd", "--block-fd"):
+            skip = True
+        else:
+            kept.append(arg)
+    return kept
+
+
 def test_default_arguments_give_the_pre_change_argv(linux_box):
     assert sandboxed_command("echo hi", workspace=_RUN, cwd=_RUN).argv == _GOLDEN_SHELL
     assert sandboxed_command(["python", "-c", "pass"], workspace=_RUN, cwd=_RUN + "/app",
@@ -104,7 +119,8 @@ def test_default_arguments_give_the_pre_change_argv(linux_box):
     session = sandboxed_command(["sup"], workspace=_RUN, cwd=_RUN, shell_network=True)
     assert session.argv == _GOLDEN_SESSION and session.private_network is True
     run_confined(["python", "-c", "pass"], workspace=_RUN, cwd=_RUN, timeout=5)
-    assert linux_box == [_GOLDEN_CONFINED]
+    # run_confined adds the fds through which the process limit is set before the command starts.
+    assert [_without_fds(argv) for argv in linux_box] == [_GOLDEN_CONFINED]
 
 
 def test_empty_mounts_change_nothing(linux_box):
@@ -264,8 +280,9 @@ def test_the_tool_executor_hands_the_mounts_to_its_shell_and_its_import_probe(tm
     result = executor._modify_file({"path": "sql_alchemy.py", "old_text": "Base = declarative_base()",
                                     "new_text": "Base = declarative_base()\nx = 1"})
     assert "error" not in result, result
-    assert calls and all(k["writable"] == (_TREE,) and k["read_only"] == (_GIT_ROOT,)
-                         and k["masked"] == (_LAB_ROOT,) for k in calls)
+    # The probe writes only its scratch copy of the module's folder; the lab's read-only and masked rules hold.
+    assert calls and all(len(k["writable"]) == 1 and "besser_import_probe_" in k["writable"][0]
+                         and k["read_only"] == (_GIT_ROOT,) and k["masked"] == (_LAB_ROOT,) for k in calls)
 
 
 # --------------------------------------------------------------------------- #

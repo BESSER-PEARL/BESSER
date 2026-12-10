@@ -312,5 +312,5 @@ def test_time_left_caps_a_shell_command(tmp_path, executors):
     started = time.monotonic()
     text, is_error = executor.execute(
         "run_command", {"command": f'"{sys.executable}" -c "import time; time.sleep(20)"', "timeout": 600})
-    assert is_error and "timed out after 1 seconds" in text
+    assert is_error and "the run's time limit is reached" in text
     assert time.monotonic() - started < 15

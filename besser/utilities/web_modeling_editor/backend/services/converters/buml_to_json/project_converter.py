@@ -5,25 +5,31 @@ Supports both single-diagram and multi-diagram per type formats.
 """
 
 import ast
+import hashlib
+import json
 import logging
-import uuid
 import re
-from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import (
+    fixed_minted_values,
+    new_id,
+    next_id_scope,
+    now_iso,
+)
 from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.buml_code_builder.project_builder import is_user_reference_domain_model
 from besser.utilities.buml_code_builder.trace_model_builder import TRACE_SECTION_KEYWORD
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 from .class_diagram_converter import parse_buml_content, class_buml_to_json
+from .bpmn_diagram_converter import bpmn_buml_to_json
 from .state_machine_converter import state_machine_to_json
 from .agent_diagram_converter import agent_buml_to_json
 from .object_diagram_converter import object_buml_to_json
 from .gui_diagram_converter import gui_buml_to_json
 from .quantum_diagram_converter import quantum_buml_to_json
 from .nn_diagram_converter import nn_buml_to_json
-from .bpmn_diagram_converter import bpmn_buml_to_json
 from .kg_diagram_converter import kg_buml_to_json
 from .component_diagram_converter import component_buml_to_json
 from .deployment_diagram_converter import deployment_buml_to_json
@@ -57,6 +63,8 @@ _USER_OBJECT_MODEL_ASSIGN = re.compile(
     r'^user_object_model(?:_\d+)?\s*(?::[^=\n]*)?=(?!=)', re.MULTILINE,
 )
 _OBJECT_MODEL_NAME = re.compile(r'ObjectModel\(\s*name\s*=\s*"((?:[^"\\]|\\.)*)"')
+
+
 def _parse_user_reference_section(section_code: str) -> Optional[DomainModel]:
     """Return the parsed model if a STRUCTURAL section is the user reference domain model, else ``None``.
 
@@ -73,6 +81,76 @@ def _parse_user_reference_section(section_code: str) -> Optional[DomainModel]:
     return domain_model if is_user_reference_domain_model(domain_model) else None
 
 
+# The name json_to_buml gives a model whose diagram has no title, by model
+# variable prefix: such a name says nothing about the model, so its diagram
+# gets the default title back rather than this name.
+_UNTITLED_MODEL_NAMES = {
+    'domain_model': 'unnamed',
+    'object_model': 'Generated_Object_Model',
+    'agent': 'Generated_Agent',
+    'gui_model': 'GUI',
+    'quantum_model': 'Quantum_Circuit',
+    'kg_model': 'knowledge_graph',
+    'sm': 'Generated_State_Machine',
+    'nn_model': 'Neural_Network',
+    'bpmn_model': 'Generated_BPMN_Model',
+    'component_model': 'Generated_Component_Model',
+    'deployment_model': 'Generated_Deployment_Model',
+}
+
+
+def _assigned_model_name(section_code: str, variables: List[str]) -> Optional[str]:
+    """The name a section gives the model it binds to one of ``variables``, or ``None``.
+
+    Reads ``var = Kind(name="...")`` or ``var = Kind("...")`` (the code builder
+    writes one of these for every model); a section that does not parse, or
+    builds the model some other way, has no name here.
+    """
+    try:
+        tree = ast.parse(section_code)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if not isinstance(value, ast.Call):
+            continue
+        if not any(isinstance(target, ast.Name) and target.id in variables for target in targets):
+            continue
+        arguments = [kw.value for kw in value.keywords if kw.arg == "name"] or value.args[:1]
+        if arguments and isinstance(arguments[0], ast.Constant) and isinstance(arguments[0].value, str):
+            return arguments[0].value or None
+    return None
+
+
+def _model_title(name: Optional[str], base_name: str, default_title: str) -> Optional[str]:
+    """The diagram title that gives a model back ``name`` on its way into B-UML, or ``None``.
+
+    A diagram's title is what json_to_buml names its model, so a model keeps its
+    name through the editor's JSON. A name that is the default title as json_to_buml
+    writes it ("Class_Diagram"), or the name it gives an untitled diagram, keeps the
+    default title.
+    """
+    if not name:
+        return None
+    if name in (default_title, default_title.replace(" ", "_"), _UNTITLED_MODEL_NAMES.get(base_name)):
+        return default_title
+    return name
+def _string_kwarg(prefix: str, code: str) -> str:
+    """The string literal after ``<prefix> = `` in ``code`` (escapes decoded), or ''."""
+    match = re.search(prefix + r'\s*=\s*"((?:[^"\\]|\\.)*)"', code)
+    if not match:
+        return ""
+    try:
+        return ast.literal_eval(f'"{match.group(1)}"')
+    except (ValueError, SyntaxError):
+        return match.group(1)
+
+
 def _object_model_title(section_code: str) -> str:
     """Return the ``ObjectModel(name=...)`` of an object section, or ''."""
     match = _OBJECT_MODEL_NAME.search(section_code)
@@ -84,6 +162,64 @@ def _object_model_title(section_code: str) -> str:
         return match.group(1)
 
 
+# Written by project_builder in the PROJECT DEFINITION section.
+_DIAGRAM_ID_LINE = re.compile(r'^# diagram-id (\w+): (".*")\s*$', re.MULTILINE)
+_DIAGRAM_TITLE_LINE = re.compile(r'^# diagram-title (\w+): (".*")\s*$', re.MULTILINE)
+_DIAGRAM_REFERENCES_LINE = re.compile(r'^# diagram-references (\w+): (\{.*\})\s*$', re.MULTILINE)
+_CLASS_IDS_LINE = re.compile(r'^# class-ids (\{.*\})\s*$', re.MULTILINE)
+_PROJECT_NAME_LINE = re.compile(r'^# project-name (".*")\s*$', re.MULTILINE)
+
+
+def _project_display_name(definition: str) -> Optional[str]:
+    """The editor's project name, recorded when the B-UML name had to be sanitised."""
+    match = _PROJECT_NAME_LINE.search(definition)
+    if not match:
+        return None
+    try:
+        name = json.loads(match.group(1))
+    except ValueError:
+        return None
+    return name if isinstance(name, str) else None
+
+
+def _parse_recorded_values(pattern: re.Pattern, content: str, value_type: type = str) -> Dict[str, list]:
+    """``{diagram type: [value, ...]}`` from ``# <key> <Type>: <JSON value>`` lines, in order."""
+    values: Dict[str, list] = {}
+    for diagram_type, raw_value in pattern.findall(content):
+        try:
+            value = json.loads(raw_value)
+        except ValueError:
+            continue
+        if isinstance(value, value_type):
+            values.setdefault(diagram_type, []).append(value)
+    return values
+
+
+def _parse_editor_ids(content: str) -> Tuple[Dict[str, List[str]], Dict[str, Dict[str, str]]]:
+    """Read the web editor ids a project export carries.
+
+    Returns ``(diagram ids per diagram type, in section order;
+    {class diagram id: {class name: class node id}})``. Malformed lines are ignored.
+    """
+    diagram_ids = _parse_recorded_values(_DIAGRAM_ID_LINE, content)
+    class_ids: Dict[str, Dict[str, str]] = {}
+    match = _CLASS_IDS_LINE.search(content)
+    if match:
+        try:
+            parsed = json.loads(match.group(1))
+        except ValueError:
+            parsed = {}
+        if isinstance(parsed, dict):
+            class_ids = {k: v for k, v in parsed.items() if isinstance(v, dict)}
+    return diagram_ids, class_ids
+
+
+def _ids_for(diagram_ids: Dict[str, List[str]], diagram_type: str, count: int) -> List[Optional[str]]:
+    """The recorded ids of ``diagram_type``, or Nones when they do not line up with the sections."""
+    ids = diagram_ids.get(diagram_type) or []
+    return list(ids) if len(ids) == count else [None] * count
+
+
 # All known section header keywords used as boundary markers
 ALL_SECTION_KEYWORDS = [
     'STRUCTURAL', 'OBJECT', 'AGENT', 'GUI', 'QUANTUM', 'STATE MACHINE', 'NN',
@@ -92,19 +228,14 @@ ALL_SECTION_KEYWORDS = [
 
 
 def empty_model(diagram_type: str) -> Dict[str, Any]:
-    """
-    Create an empty model template for the specified diagram type.
+    """Create an empty model template for the given diagram type.
 
-    Args:
-        diagram_type: Type of diagram to create empty model for
-
-    Returns:
-        Dictionary representing empty model structure
+    Returns the v4 wire shape (``{nodes, edges}``) for BESSER WME-driven
+    diagrams; ``GUINoCodeDiagram`` keeps its bespoke shape.
     """
-    # GUINoCodeDiagram has a different structure with pages instead of elements
     if diagram_type == "GUINoCodeDiagram":
         return {
-            "version": "3.0.0",
+            "version": "0.21.13",
             "type": diagram_type,
             "size": {"width": 1400, "height": 740},
             "pages": [],
@@ -123,11 +254,11 @@ def empty_model(diagram_type: str) -> Dict[str, Any]:
         }
 
     return {
-        "version": "3.0.0",
+        "version": "4.0.0",
         "type": diagram_type,
         "size": {"width": 1400, "height": 740},
-        "elements": {},
-        "relationships": {},
+        "nodes": [],
+        "edges": [],
         "interactive": {"elements": {}, "relationships": {}},
         "assessments": {}
     }
@@ -237,6 +368,9 @@ def _convert_section(
     domain_sections: List[Tuple[str, str]],
     class_diagram_list: List[Dict[str, Any]],
     user_reference_json: Dict[str, Any] = None,
+    diagram_id: Optional[str] = None,
+    class_ids: Optional[Dict[str, str]] = None,
+    references: Optional[Dict[str, str]] = None,
     warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
@@ -250,31 +384,49 @@ def _convert_section(
         class_diagram_list: Already-converted class diagrams (needed for object diagram references)
         user_reference_json: The user reference domain model as class-diagram
             JSON (needed for ``user_object_model`` sections)
+        diagram_id: The diagram's editor id, kept when the export recorded it
+        class_ids: ``{class name: class node id}`` recorded for a class diagram
+        references: the editor ``references`` recorded for an object diagram
         warnings: Receives a message for every repair made to load the section
 
     Returns:
-        Dictionary with 'id', 'title', 'model', and 'lastUpdate' keys
+        Dictionary with 'id', 'title', 'model', and 'lastUpdate' keys, or
+        ``None`` for a section that is skipped (a Component section that does
+        not load is reported in ``warnings``)
     """
-    diagram_id = str(uuid.uuid4())
-    last_update = datetime.now(timezone.utc).isoformat()
+    next_id_scope()
+    diagram_id = diagram_id or new_id()
+    last_update = now_iso()
 
     try:
         if model_name == "domain_model":
             parsed = parse_buml_content(section_code, warnings)
+            if class_ids:
+                parsed._wme_class_index = {
+                    wid: parsed.get_class_by_name(name)
+                    for name, wid in class_ids.items()
+                    if isinstance(wid, str) and parsed.get_class_by_name(name) is not None
+                }
             model = class_buml_to_json(parsed)
 
         elif model_name == "object_model":
             # Object diagrams need the domain model code prepended for context
             # Combine all domain sections as context prefix
             domain_code = "\n".join(code for _, code in domain_sections)
-            combined_code = domain_code + "\n" + section_code if domain_code else section_code
             # Use the first class diagram's model as reference, or empty dict
             class_model_ref = class_diagram_list[0]["model"] if class_diagram_list else {}
+            # The referenced class diagram instead, when the export recorded it.
+            referenced_id = (references or {}).get("ClassDiagram")
+            for index, class_entry in enumerate(class_diagram_list[:len(domain_sections)]):
+                if referenced_id and class_entry["id"] == referenced_id:
+                    domain_code = domain_sections[index][1]
+                    class_model_ref = class_entry["model"]
+            combined_code = domain_code + "\n" + section_code if domain_code else section_code
             model = object_buml_to_json(combined_code, class_model_ref)
 
         elif model_name == "user_object_model":
             model = object_buml_to_json(
-                section_code, user_reference_json or {"elements": {}, "relationships": {}},
+                section_code, user_reference_json or {"nodes": [], "edges": []},
                 diagram_type="UserDiagram",
             )
 
@@ -307,7 +459,19 @@ def _convert_section(
             model = state_machine_to_json(section_code)
 
         elif model_name == "component_model":
-            model = component_buml_to_json(section_code)
+            # A skipped diagram reports only the skip, not what its partial load read.
+            section_warnings: List[str] = []
+            try:
+                model = component_buml_to_json(section_code, section_warnings)
+            except ConversionError as exc:
+                # One Component diagram that does not load must not lose the project's other diagrams.
+                section_warnings = [f"Skipped the Component diagram {title!r}, which could not be loaded: {exc}"]
+                logger.warning("Project import: %s", section_warnings[0])
+                model = None
+            if warnings is not None:
+                warnings.extend(section_warnings)
+            if model is None:
+                return None
 
         elif model_name == "deployment_model":
             model = deployment_buml_to_json(section_code)
@@ -325,12 +489,18 @@ def _convert_section(
             f"Failed to convert '{title}' section ({model_name}): {e}"
         ) from e
 
-    return {
+    entry = {
         "id": diagram_id,
         "title": title,
         "model": model,
         "lastUpdate": last_update,
     }
+    if references:
+        entry["references"] = references
+    # The editor keeps an agent's default LLM on the diagram config envelope.
+    if model_name == "agent" and isinstance(model.get("config"), dict):
+        entry["config"] = model.pop("config")
+    return entry
 
 
 # Detection heuristics for single-diagram BUML files that omit the Project(...)
@@ -409,11 +579,15 @@ def _fill_diagram_defaults(
     """
     filled: Dict[str, List[Dict[str, Any]]] = {}
     for diagram_type, title in DIAGRAM_DEFAULT_TITLES.items():
-        filled[diagram_type] = diagram_jsons.get(diagram_type) or [{
-            "id": str(uuid.uuid4()),
+        if diagram_jsons.get(diagram_type):
+            filled[diagram_type] = diagram_jsons[diagram_type]
+            continue
+        next_id_scope()
+        filled[diagram_type] = [{
+            "id": new_id(),
             "title": title,
             "model": empty_model(diagram_type),
-            "lastUpdate": datetime.now(timezone.utc).isoformat(),
+            "lastUpdate": now_iso(),
         }]
     # Keep any bucket of a type not listed above (canonical types first).
     for diagram_type, entries in diagram_jsons.items():
@@ -454,6 +628,7 @@ def _build_project_from_single_diagram(
         )
 
     title = DIAGRAM_DEFAULT_TITLES[diagram_type]
+    next_id_scope()
     try:
         if diagram_type == 'ClassDiagram':
             parsed = parse_buml_content(content, warnings)
@@ -469,7 +644,7 @@ def _build_project_from_single_diagram(
         elif diagram_type == 'BPMNDiagram':
             model = bpmn_buml_to_json(content)
         elif diagram_type == 'ComponentDiagram':
-            model = component_buml_to_json(content)
+            model = component_buml_to_json(content, warnings)
         elif diagram_type == 'DeploymentDiagram':
             model = deployment_buml_to_json(content)
         else:
@@ -480,10 +655,10 @@ def _build_project_from_single_diagram(
         ) from e
 
     filled_entry = {
-        "id": str(uuid.uuid4()),
+        "id": new_id(),
         "title": title,
         "model": model,
-        "lastUpdate": datetime.now(timezone.utc).isoformat(),
+        "lastUpdate": now_iso(),
     }
 
     diagram_jsons, current_diagram_indices = _fill_diagram_defaults(
@@ -491,14 +666,15 @@ def _build_project_from_single_diagram(
     )
     current_diagram_type = "BPMN" if diagram_type == "BPMNDiagram" else diagram_type
 
+    next_id_scope()
     return {
-        "id": str(uuid.uuid4()),
+        "id": new_id(),
         "type": "Project",
         "schemaVersion": 3,
         "name": "Imported Project",
         "description": "Imported from single-diagram BUML file",
         "owner": "Unknown",
-        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "createdAt": now_iso(),
         "currentDiagramType": current_diagram_type,
         "currentDiagramIndices": current_diagram_indices,
         "diagrams": diagram_jsons,
@@ -510,7 +686,13 @@ def _build_project_from_single_diagram(
     }
 
 
-def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
+def project_to_json(
+    content: str,
+    warnings: Optional[List[str]] = None,
+    *,
+    id_seed: Optional[str] = None,
+    timestamp: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Convert a BUML project content to JSON format matching the frontend structure.
 
@@ -520,14 +702,53 @@ def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[
     wrapper — they are wrapped into a one-diagram project so that the
     Project Import flow works with any well-formed BUML file.
 
+    The ids (project, diagrams, elements) and timestamps (``createdAt``,
+    ``lastUpdate``) the conversion makes up are fresh by default, as the editor
+    wants on import. With ``id_seed`` every such id is derived from it, and with
+    ``timestamp`` every such time is that value (ISO 8601), so the same content
+    and the same arguments give the same JSON; pass both for that.
+
     Args:
         content: Project Python code as string
         warnings: Receives a message for every repair made to load a model
+        id_seed: Derive the minted ids from this string instead of minting fresh uuids
+        timestamp: Record this time instead of the current one
 
     Returns:
         Dictionary representing the complete project with all diagrams.
         Each diagram type maps to a list of diagram entries.
     """
+    if id_seed is None and timestamp is None:
+        return _project_to_json(content, warnings)
+    if id_seed is None or timestamp is None:
+        raise ValueError("project_to_json fixes the ids and the timestamps together: pass both or neither")
+    with fixed_minted_values(id_seed, timestamp):
+        return _project_to_json(content, warnings)
+
+
+# An editor id: a uuid, or what the GUI converter mints ("page-0123456789").
+_EDITOR_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[a-z-]+-[0-9a-f]{10}\b")
+
+
+def reproducible_project_to_json(
+    content: str, warnings: Optional[List[str]] = None, *, timestamp: str,
+) -> Dict[str, Any]:
+    """``project_to_json`` whose output depends on what it holds alone: the same models give the same JSON.
+
+    The ids are derived from a hash of the project without its ids (a first
+    conversion with a constant seed), so two B-UML files that differ only in
+    form (variable names, comments, a JSON -> B-UML round trip) give the same
+    ids, and different projects get different ones. Every time is ``timestamp``.
+    """
+    draft = project_to_json(content, [], id_seed="", timestamp=timestamp)
+    # In the converters' own order: sorting the keys would order elements by their ids.
+    held = _EDITOR_ID.sub("", json.dumps(draft))
+    seed = hashlib.sha256(held.encode("utf-8")).hexdigest()
+    return project_to_json(content, warnings, id_seed=seed, timestamp=timestamp)
+
+
+def _project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[str, Any]:
+    """``project_to_json`` with the ids and timestamps ``minted_values`` gives."""
     # Detect models included in the project. The project definition closes the file: read it from
     # its last header line, not from the same words in a string (the owner, a file a trace keeps).
     headers = list(_PROJECT_DEFINITION_HEADER.finditer(content))
@@ -544,17 +765,18 @@ def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[
     model_names = re.findall(r'\b(\w+)\b', model_match.group(1))
     logger.debug("Detected model names in project: %s", model_names)
 
-    # Extract project metadata
-    project_name_match = re.search(r'Project\s*\(\s*name\s*=\s*"(.*?)"', project_code)
-    project_desc_match = re.search(r'Metadata\s*\(\s*description\s*=\s*"(.*?)"', project_code)
-    project_owner_match = re.search(r'owner\s*=\s*"(.*?)"', project_code)
-
-    project_name = project_name_match.group(1) if project_name_match else "Unnamed Project"
-    project_description = project_desc_match.group(1) if project_desc_match else "No description"
-    project_owner = project_owner_match.group(1) if project_owner_match else "Unknown"
+    # Extract project metadata from the project definition, not from the
+    # first Metadata(...) / owner= of some model section above it.
+    project_name = (_project_display_name(project_code)
+                    or _string_kwarg(r'Project\s*\(\s*name', project_code) or "Unnamed Project")
+    project_description = _string_kwarg(r'Metadata\s*\(\s*description', project_code) or "No description"
+    project_owner = _string_kwarg(r'\bowner', project_code) or "Unknown"
 
     # diagram_jsons maps diagram type -> list of diagram entries
     diagram_jsons: Dict[str, List[Dict[str, Any]]] = {}
+    recorded_ids, recorded_class_ids = _parse_editor_ids(content)
+    recorded_titles = _parse_recorded_values(_DIAGRAM_TITLE_LINE, content)
+    recorded_references = _parse_recorded_values(_DIAGRAM_REFERENCES_LINE, content, dict)
 
     # First pass: extract all structural/domain sections (needed as context for object diagrams)
     # Check for both exact "domain_model" and suffixed variants like "domain_model_1"
@@ -608,14 +830,16 @@ def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[
         seen_base_names.add(base_name)
 
         if base_name == "user_object_model":
+            user_ids = _ids_for(recorded_ids, "UserDiagram", len(user_object_sections))
             diagram_jsons["UserDiagram"] = [
                 _convert_section(
                     base_name, section_code,
                     _object_model_title(section_code) or title
                     or DIAGRAM_DEFAULT_TITLES["UserDiagram"],
                     domain_sections, [], user_reference_json,
+                    diagram_id=user_id,
                 )
-                for title, section_code in user_object_sections
+                for (title, section_code), user_id in zip(user_object_sections, user_ids)
             ]
             continue
 
@@ -638,12 +862,22 @@ def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[
             logger.info("No sections found for '%s' (keyword: %s), skipping", base_name, keyword)
             continue
 
+        variables = [name for name in model_names if model_aliases.get(re.sub(r'_\d+$', '', name),
+                                                                          re.sub(r'_\d+$', '', name)) == base_name]
         diagram_list = []
+        section_ids = _ids_for(recorded_ids, diagram_type, len(sections))
+        section_titles = _ids_for(recorded_titles, diagram_type, len(sections))
+        section_references = _ids_for(recorded_references, diagram_type, len(sections))
         for idx, (title, section_code) in enumerate(sections):
-            resolved_title = title if title else default_title
-            # Append index suffix for multi-diagram types (only when more than one)
-            if len(sections) > 1 and not title:
-                resolved_title = f"{default_title} {idx + 1}"
+            # A header's title, else the model's own name, else the default title
+            # (numbered when there are several).
+            resolved_title = title or _model_title(
+                _assigned_model_name(section_code, variables), base_name, default_title,
+            )
+            if not resolved_title:
+                resolved_title = f"{default_title} {idx + 1}" if len(sections) > 1 else default_title
+            # The editor's own title, when the export recorded it.
+            resolved_title = section_titles[idx] or resolved_title
 
             logger.debug(
                 "Converting section %d/%d for %s: '%s'",
@@ -654,7 +888,11 @@ def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[
             class_diagrams = diagram_jsons.get("ClassDiagram", [])
             entry = _convert_section(
                 base_name, section_code, resolved_title,
-                domain_sections, class_diagrams, warnings=warnings,
+                domain_sections, class_diagrams,
+                diagram_id=section_ids[idx],
+                class_ids=recorded_class_ids.get(section_ids[idx]) if section_ids[idx] else None,
+                references=section_references[idx],
+                warnings=warnings,
             )
             if entry is not None:
                 diagram_list.append(entry)
@@ -682,8 +920,9 @@ def project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict[
         result["owner"] = project_owner
         return result
 
-    project_id = str(uuid.uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
+    next_id_scope()
+    project_id = new_id()
+    created_at = now_iso()
 
     # Ensure every diagram type has at least one entry (empty default)
     diagram_jsons, current_diagram_indices = _fill_diagram_defaults(diagram_jsons)

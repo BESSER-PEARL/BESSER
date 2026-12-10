@@ -336,11 +336,21 @@ def test_a_modify_run_regenerates_when_the_model_changed(orchestrator, app):
 
 def test_classes_from_the_model_sync_alone_trigger_it(orchestrator, app):
     orchestrator._model_change = None
-    orchestrator._model_sync_classes = [{"name": "Author", "attributes": []}]
+    orchestrator._model_sync_deltas = {"new_classes": [{"name": "Author", "attributes": []}]}
 
     orchestrator._regenerate_generated_files()
 
     assert (app / "backend" / "routers" / "author.py").is_file()
+
+
+def test_an_attribute_from_the_model_sync_alone_triggers_it(orchestrator, app):
+    # Model sync added Book.isbn to the run's model (the fixture's model has it).
+    orchestrator._model_change = None
+    orchestrator._model_sync_deltas = {"new_attributes": [{"class": "Book", "name": "isbn", "type": "str"}]}
+
+    orchestrator._regenerate_generated_files()
+
+    assert "isbn" in (app / "backend" / "sql_alchemy.py").read_text(encoding="utf-8")
 
 
 def test_a_modify_run_with_the_same_model_leaves_the_files(orchestrator, app):
@@ -404,3 +414,21 @@ def test_the_seed_edit_flags_survive_a_resume(orchestrator, app):
     resumed._restore_modify_state(json.loads(json.dumps(state)))
 
     assert resumed._seed_llm_modified == {"backend/main_api.py"}
+
+
+def test_the_files_left_to_the_agent_are_recorded_with_why(orchestrator, app):
+    """library_loans, 2026-12-08: the recipe listed only ``regenerated_files``; which generated files
+    the agent was handed, and why, was in the server's run log alone, so the run card could not say it."""
+    _append(app / "backend" / "pydantic_classes.py", "# validated by hand")
+    orchestrator._modify_mode = True
+    orchestrator._model_change = _change("Book.isbn added (str)")
+
+    orchestrator._regenerate_generated_files()
+
+    left = {"path": "backend/pydantic_classes.py", "reason": "edited_without_stored_output"}
+    assert left in orchestrator._left_to_agent
+    assert any(left in event.get("left_to_agent", []) for event in _trace_events(app, "regeneration"))
+    resumed = LLMOrchestrator(llm_client=_Client(), domain_model=shelf_model(isbn=True),
+                              output_dir=str(app), enable_checkpointing=False)
+    resumed._restore_modify_state(json.loads(json.dumps(orchestrator._modify_checkpoint_state())))
+    assert left in resumed._left_to_agent

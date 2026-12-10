@@ -4,12 +4,15 @@
 ``generate_from_project`` serves ``/generate-output-from-project``; the traced
 endpoints (``services/traceability``) call the same two functions, so a traced
 delivery is the plain one. Both dispatch on the generator's registry entry
-(``category``, ``required_diagram_type``, ``output_type``); the generators that
-read their own options from the request config have a builder in
-``_CLASS_DIAGRAM_BUILDERS``. Every path returns a :class:`Generation`: the
-download, whose packaging (``downloads.py``) carries the traces the generators
-recorded, and the diagrams it was generated from. Bad input raises
-``ValidationError`` / ``ConversionError`` (HTTP 400, see ``routers/error_handler.py``).
+(``category``, ``required_diagram_type``, ``output_type``) and build the
+generator through ``besser.generators.runner.build_generator``, the calling
+contract shared with the ``besser`` command line. The generators that take
+options from the request config have a builder in ``_CLASS_DIAGRAM_BUILDERS``,
+which maps the config to the generator's options. Every path returns a
+:class:`Generation`: the download, whose packaging (``downloads.py``) carries the
+traces the generators recorded, and the diagrams it was generated from. Bad input
+raises ``ValidationError`` / ``ConversionError`` / ``GeneratorInputError`` (HTTP
+400, see ``routers/error_handler.py``).
 """
 
 import asyncio
@@ -20,9 +23,15 @@ import re
 import shutil
 import tempfile
 import uuid
-from typing import Optional, Tuple
+from typing import Any, Mapping, Optional, Tuple
+
+from fastapi import HTTPException
 
 from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.generators.agents.agent_personalization import _resolve_openai_api_key
+from besser.generators.gui.gui_audio import ReadAloudAudioError, ReadAloudBudget
+from besser.generators.generator_interface import GeneratorInterface
+from besser.generators.runner import build_generator
 from besser.utilities.secret_redaction import sanitize_config
 from besser.utilities.web_modeling_editor.backend.config import (
     SUPPORTED_GENERATORS,
@@ -79,23 +88,33 @@ from besser.utilities.web_modeling_editor.backend.services.generation.downloads 
     file_output,
     single_file_output,
     zip_output,
+    zip_directory,
 )
 from besser.utilities.web_modeling_editor.backend.services.governance.swarm_bindings import (
     attach_entry_role_to_agents,
     attach_governance_to_agents,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
+    agent_diagram_without_states,
+    agent_without_states_message,
+    require_agent_when_gui_needs_one,
     collect_agents_from_diagrams,
     normalize_personalization_mapping,
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     generate_user_profile_document as _generate_user_profile_document,
     normalize_user_model_output as _normalize_user_model_output,
+    extract_user_profile_names as _extract_user_profile_names,
+    extract_profile_personalization_rules as _extract_profile_personalization_rules,
+    reinject_hidden_containers as _reinject_hidden_containers,
     safe_path as _safe_path,
     user_criteria_comparators as _user_criteria_comparators,
 )
 
 logger = logging.getLogger(__name__)
+
+# HTTP status of "read-aloud audio could not be generated" (see ``_run_web_app_generator``).
+READ_ALOUD_AUDIO_STATUS = 409
 
 async def generate_from_project(input_data: ProjectInput) -> Generation:
     """Generate from a project: generators that need several diagrams (Web App,
@@ -205,15 +224,15 @@ async def generate_from_diagram(input_data: DiagramInput) -> Generation:
 
         # Handle quantum generators
         if generator_info.category == "quantum":
-            return await _generate_qiskit(json_data, generator_info.generator_class, input_data.config, temp_dir)
+            return await _generate_qiskit(json_data, input_data.config, temp_dir)
 
         # Handle neural network generators
         if generator_info.category == "neural_network":
-            return await _generate_nn(json_data, generator_type, generator_info.generator_class, input_data.config, temp_dir)
+            return await _generate_nn(json_data, generator_type, input_data.config, temp_dir)
 
         # Handle BPMN generators (reads BPMNDiagram via process_bpmn_diagram)
         if generator_info.category == "business_process":
-            return await _generate_bpmn(json_data, generator_type, generator_info.generator_class, temp_dir)
+            return await _generate_bpmn(json_data, generator_type, temp_dir)
 
         if generator_info.category == "object_model":
             diagram_type = _get_diagram_type(json_data)
@@ -256,7 +275,7 @@ async def _handle_backend_project_generation(input_data: ProjectInput, generator
         buml_model = process_class_diagram(class_diagram.model_dump())
         networks = _link_networks(buml_model, input_data)
         generation = await _generate_standard(
-            buml_model, generator_info.generator_class, "backend", generator_info, temp_dir,
+            buml_model, "backend", generator_info, temp_dir,
             DiagramRead.of(class_diagram.id, class_diagram.title, buml_model),
         )
         return Generation(generation.output, generation.diagrams + networks)
@@ -291,6 +310,13 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
     # profile), each already resolved page-by-page. When absent, we generate a
     # single app from the GUI diagram's own model (unchanged behavior).
     web_app_versions = config.get("webAppVersions") if isinstance(config, dict) else None
+    # Read-aloud audio is synthesized while generating, on the key sent with the
+    # request (else the server's). ``readAloudAudio: false`` is the user's answer
+    # to "generate without audio?" after the first attempt could not produce it.
+    read_aloud_audio = not (isinstance(config, dict) and config.get("readAloudAudio") is False)
+    audio_api_key = _resolve_openai_api_key(config=config) if isinstance(config, dict) else None
+    # One audio cap for the whole request: every page of every version.
+    read_aloud_budget = ReadAloudBudget()
     if web_app_versions:
         version_specs = [
             (str(v.get("slug") or f"version-{i + 1}"), v.get("guiModel"))
@@ -344,6 +370,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
                     logger.debug("[WebApp agent] resolved config for %s: %s",
                                  name,
                                  json.dumps(sanitize_config(cfg), indent=2, default=str) if cfg else 'None')
+                require_agent_when_gui_needs_one(agent_models, input_data.diagrams.get("AgentDiagram", []))
                 if not agent_models:
                     logger.warning(
                         "GUI contains agent components but no AgentDiagram was found. "
@@ -361,6 +388,8 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
                 buml_model, gui_model, generator_class, out_dir,
                 agent_models=agent_models, agent_configs=agent_configs,
                 agent_config_yamls=agent_config_yamls, app_name=input_data.name,
+                read_aloud_audio=read_aloud_audio, openai_api_key=audio_api_key,
+                read_aloud_budget=read_aloud_budget,
             ))
 
         options = {"versions": ", ".join(slug for slug, _ in version_specs)} if multi else None
@@ -392,15 +421,24 @@ async def _handle_deployment_project_generation(
         agent_models_by_id: dict = {}
         agent_configs_by_id: dict = {}
         agent_config_yamls_by_id: dict = {}
+        stateless_titles: dict = {}  # agent diagram id -> title, for the agents skipped below
         for entry in input_data.diagrams.get("AgentDiagram", []):
             entry_dict = entry.model_dump()
             model = entry_dict.get("model")
-            if not entry_dict.get("id") or not (isinstance(model, dict) and model.get("elements")):
+            if agent_diagram_without_states(model):
+                # One agent still being drawn must not block Docker Compose for the project.
+                logger.warning("Skipping agent diagram '%s': it has no states.", entry_dict.get("title") or "Agent")
+                if entry_dict.get("id"):
+                    stateless_titles[entry_dict["id"]] = entry_dict.get("title")
+                continue
+            if not entry_dict.get("id") or not (isinstance(model, dict) and model.get("nodes")):
                 continue
             agent_config = entry_dict.get("config")
             if isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list):
                 normalize_personalization_mapping(agent_config, entry_dict, _generate_user_profile_document)
-            agent_model = process_agent_diagram(entry_dict)
+            # Every agent diagram of the project is read: one this deployment does not run
+            # must not block it over a transition BAF would refuse (logged instead).
+            agent_model = process_agent_diagram(entry_dict, warnings=[])
             # The diagram's a2a:in / a2a:out tags become agent._a2a, which the
             # generator prefers over the to_/from_ state-name convention.
             annotate_agent_with_a2a(agent_model, entry_dict)
@@ -414,6 +452,12 @@ async def _handle_deployment_project_generation(
             reads.append(DiagramRead.of(bpmn_diagram.id, bpmn_diagram.title, bpmn_model))
             attach_governance_to_agents(bpmn_model, agent_models_by_id)
             attach_entry_role_to_agents(bpmn_model, agent_models_by_id)
+
+        # An agent skipped above is only harmless while no artifact runs it: its build
+        # folder would never be written, so say why instead of "no Agent diagram found".
+        for artifact in deployment_model.all_artifacts():
+            if artifact.agent_model_ref in stateless_titles:
+                raise ValidationError(agent_without_states_message(stateless_titles[artifact.agent_model_ref]))
 
         generator_instance = generator_info.generator_class(
             deployment_model, output_dir=temp_dir,
@@ -444,15 +488,14 @@ async def _handle_class_diagram_generation(
     """Handle class diagram based generation."""
     # Process the class diagram JSON data
     buml_model = process_class_diagram(json_data)
-    generator_class = generator_info.generator_class
     logger.info("Generator type %s", generator_type)
     read = _read_of(json_data, buml_model)
 
     builder = _CLASS_DIAGRAM_BUILDERS.get(generator_type)
     if builder:
-        return Generation(await builder(buml_model, generator_class, config, temp_dir), (read,))
+        return Generation(await builder(buml_model, config, temp_dir), (read,))
 
-    return await _generate_standard(buml_model, generator_class, generator_type, generator_info, temp_dir, read)
+    return await _generate_standard(buml_model, generator_type, generator_info, temp_dir, read)
 
 
 def _read_of(json_data: dict, model) -> DiagramRead:
@@ -475,9 +518,7 @@ async def _handle_object_diagram_generation(
     domain_model = process_class_diagram(reference_payload)
     object_model = process_object_diagram(json_data, domain_model)
 
-    generator_class = generator_info.generator_class
-    generator_instance = generator_class(object_model, output_dir=temp_dir)
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator(generator_type, {"object": object_model}, temp_dir)
 
     return Generation(file_output(temp_dir, generator_type, [generator_instance]), (_read_of(json_data, object_model),))
 
@@ -491,22 +532,26 @@ async def _handle_user_diagram_generation(
 ) -> Generation:
     """Handle user diagram generation using the preset user reference domain."""
     try:
-        object_model = process_object_diagram(json_data, user_reference_domain_model)
+        object_model = process_object_diagram(_reinject_hidden_containers(json_data), user_reference_domain_model)
     except Exception as conversion_error:
         logger.exception("Failed to convert user diagram to BUML")
         raise ValidationError(
             "Failed to convert user diagram to BUML. Please check the diagram data."
         ) from conversion_error
 
-    generator_class = generator_info.generator_class
-    generator_instance = generator_class(object_model, output_dir=temp_dir)
-    await asyncio.to_thread(generator_instance.generate)
+    await _run_generator(generator_type, {"object": object_model}, temp_dir)
 
     # The output is rewritten after the generator ran, so what the generator recorded no longer
     # holds: the download keeps file-level links only.
-    _normalize_user_model_output(object_model, temp_dir, _user_criteria_comparators(json_data))
-
-    return Generation(file_output(temp_dir, generator_type), (_read_of(json_data, object_model),))
+    written = _normalize_user_model_output(
+        object_model, temp_dir, _user_criteria_comparators(json_data), _extract_user_profile_names(json_data),
+        _extract_profile_personalization_rules(json_data),
+    )
+    if len(written) > 1:
+        output = GeneratedOutput(zip_directory(temp_dir), "user_object_models.zip", is_zip=True)
+    else:
+        output = file_output(temp_dir, generator_type)
+    return Generation(output, (_read_of(json_data, object_model),))
 
 
 def _extract_reference_class_diagram(json_data: dict):
@@ -524,7 +569,10 @@ def _extract_reference_class_diagram(json_data: dict):
         model_payload = reference_data
         title = reference_data.get("title")
 
-    if not isinstance(model_payload, dict) or "elements" not in model_payload:
+    # The reference diagram arrives in the v4 wire shape (``{nodes, edges}``)
+    # — the same gate validation_router applies before calling
+    # ``process_class_diagram``.
+    if not isinstance(model_payload, dict) or "nodes" not in model_payload:
         return None
 
     return {
@@ -548,7 +596,25 @@ def _get_diagram_type(json_data: dict) -> Optional[str]:
     return None
 
 
-async def _generate_django(buml_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _run_generator(
+    generator_type: str, models: Mapping[str, Any], output_dir: str, options: Optional[dict] = None,
+) -> GeneratorInterface:
+    """Build the generator with ``build_generator`` and run it on a worker thread, off the event loop.
+
+    Returns the generator, whose ``traced_files`` the download packages. A
+    generator anchors its filesystem effects on ``output_dir`` (its
+    subprocesses run with an explicit cwd), so it never touches the
+    process-wide working directory.
+    """
+    def build_and_generate() -> GeneratorInterface:
+        generator = build_generator(generator_type, models, output_dir, options)
+        generator.generate()
+        return generator
+
+    return await asyncio.to_thread(build_and_generate)
+
+
+async def _generate_django(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate Django project."""
     project_name = config.get("project_name", DEFAULT_DJANGO_PROJECT_NAME) if config else DEFAULT_DJANGO_PROJECT_NAME
     app_name = config.get("app_name", DEFAULT_DJANGO_APP_NAME) if config else DEFAULT_DJANGO_APP_NAME
@@ -567,18 +633,9 @@ async def _generate_django(buml_model, generator_class, config: dict, temp_dir: 
 
     os.makedirs(temp_dir, exist_ok=True)
 
-    generator_instance = generator_class(
-        model=buml_model,
-        project_name=project_name,
-        app_name=app_name,
-        containerization=containerization,
-        output_dir=temp_dir,
-    )
-
-    # DjangoGenerator anchors all of its filesystem effects on output_dir
-    # (its subprocesses run with an explicit cwd), so it can run directly on
-    # a worker thread without touching the process-wide working directory.
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator("django", {"domain": buml_model}, temp_dir, {
+        "project_name": project_name, "app_name": app_name, "containerization": containerization,
+    })
 
     # Validate generation
     if not os.path.exists(project_dir) or not os.listdir(project_dir):
@@ -589,7 +646,7 @@ async def _generate_django(buml_model, generator_class, config: dict, temp_dir: 
     }, generators=[generator_instance])
 
 
-async def _generate_spring(buml_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _generate_spring(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate a Spring Boot project and return it as a ZIP."""
     config = config or {}
     project_name = config.get("project_name") or DEFAULT_SPRING_PROJECT_NAME
@@ -606,20 +663,11 @@ async def _generate_spring(buml_model, generator_class, config: dict, temp_dir: 
     project_dir = _safe_path(temp_dir, project_name)
     os.makedirs(project_dir, exist_ok=True)
 
-    # An invalid package name is a user input error, not a server fault.
-    try:
-        generator_instance = generator_class(
-            buml_model,
-            output_dir=project_dir,
-            app_name=app_name,
-            spring_boot_version=spring_boot_version,
-            java_version=java_version,
-            package_name=package_name,
-        )
-    except ValueError as exc:
-        raise ValidationError(str(exc)) from exc
-
-    await asyncio.to_thread(generator_instance.generate)
+    # An invalid package name is a user input error (GeneratorInputError), not a server fault.
+    generator_instance = await _run_generator("spring", {"domain": buml_model}, project_dir, {
+        "app_name": app_name, "spring_boot_version": spring_boot_version,
+        "java_version": java_version, "package_name": package_name,
+    })
 
     if not os.listdir(project_dir):
         raise ValueError("Spring Boot project generation failed: Output directory is empty")
@@ -630,16 +678,13 @@ async def _generate_spring(buml_model, generator_class, config: dict, temp_dir: 
     }, generators=[generator_instance])
 
 
-async def _generate_sql(buml_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _generate_sql(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate SQL files."""
     dialect = DEFAULT_SQL_DIALECT
     if config and "dialect" in config:
         dialect = config["dialect"]
 
-    generator_instance = generator_class(
-        buml_model, output_dir=temp_dir, sql_dialect=dialect
-    )
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator("sql", {"domain": buml_model}, temp_dir, {"sql_dialect": dialect})
 
     return file_output(temp_dir, "sql", [generator_instance])
 
@@ -647,7 +692,7 @@ async def _generate_sql(buml_model, generator_class, config: dict, temp_dir: str
 _SUPABASE_USER_ROOT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
-async def _generate_supabase(buml_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _generate_supabase(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate Supabase Postgres DDL."""
     user_root = DEFAULT_SUPABASE_USER_ROOT
     if config and "user_root" in config:
@@ -663,34 +708,30 @@ async def _generate_supabase(buml_model, generator_class, config: dict, temp_dir
                 )
             user_root = raw
 
-    generator_instance = generator_class(
-        buml_model, output_dir=temp_dir, user_root=user_root
-    )
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator("supabase", {"domain": buml_model}, temp_dir, {"user_root": user_root})
 
     return file_output(temp_dir, "supabase", [generator_instance])
 
 
-async def _generate_sqlalchemy(buml_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _generate_sqlalchemy(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate SQLAlchemy files."""
     dbms = DEFAULT_DBMS
-    if config and "dbms" in config:
+    # A null dbms is the default too, as it was when it went to generate(dbms=None).
+    if config and config.get("dbms") is not None:
         dbms = config["dbms"]
 
-    generator_instance = generator_class(buml_model, output_dir=temp_dir)
-    await asyncio.to_thread(generator_instance.generate, dbms=dbms)
+    generator_instance = await _run_generator("sqlalchemy", {"domain": buml_model}, temp_dir, {"dbms": dbms})
 
     return file_output(temp_dir, "sqlalchemy", [generator_instance])
 
 
-async def _generate_jsonschema(buml_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _generate_jsonschema(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate JSON Schema files."""
     mode = DEFAULT_JSONSCHEMA_MODE
     if config and "mode" in config:
         mode = config["mode"]
 
-    generator_instance = generator_class(buml_model, output_dir=temp_dir, mode=mode)
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator("jsonschema", {"domain": buml_model}, temp_dir, {"mode": mode})
 
     if mode == "smart_data":
         # For smart_data mode, we create a zip file with a specific name
@@ -703,7 +744,7 @@ async def _generate_jsonschema(buml_model, generator_class, config: dict, temp_d
 
 
 # Class-diagram generators that take options from the request config; every
-# other one is built with ``(model, output_dir=...)`` by ``_generate_standard``.
+# other one runs with its defaults in ``_generate_standard``.
 # A builder returns the download, packaged with its generator's traces.
 _CLASS_DIAGRAM_BUILDERS = {
     "django": _generate_django,
@@ -728,20 +769,13 @@ async def _handle_deployment_diagram_generation(
     ``_handle_deployment_project_generation`` to also bake linked agent contexts.
     """
     deployment_model = _process_deployment_payload(json_data)
-    generator_instance = generator_info.generator_class(deployment_model, output_dir=temp_dir)
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator(generator_type, {"uml_deployment": deployment_model}, temp_dir)
     return Generation(await _package(temp_dir, generator_type, generator_info, generator_instance),
                       (_read_of(json_data, deployment_model),))
 
 
-async def _generate_nn(json_data: dict, generator_type: str, generator_class, config: dict,
-                       temp_dir: str) -> Generation:
-    """Generate neural network code (PyTorch or TensorFlow)."""
-    if generator_class is None:
-        raise ConversionError(
-            f"Generator '{generator_type}' is not available. "
-            f"Please install the required dependencies."
-        )
+async def _generate_nn(json_data: dict, generator_type: str, config: dict, temp_dir: str) -> Generation:
+    """Generate neural network code (PyTorch, TensorFlow or a forecaster)."""
     try:
         nn_model = process_nn_diagram(json_data)
     except (KeyError, TypeError, AttributeError) as exc:
@@ -755,18 +789,13 @@ async def _generate_nn(json_data: dict, generator_type: str, generator_class, co
 
     read = _read_of(json_data, nn_model)
     if generator_type == "forecaster":
-        return Generation(await _generate_forecaster(nn_model, generator_class, config, temp_dir), (read,))
+        return Generation(await _generate_forecaster(nn_model, config, temp_dir), (read,))
 
     generation_type = config.get("generation_type", "subclassing") if config else "subclassing"
-    if generator_type == "tensorflow":
-        generator_instance = generator_class(nn_model, output_dir=temp_dir, generation_type=generation_type)
-    else:
-        channel_last = config.get("channel_last", False) if config else False
-        generator_instance = generator_class(
-            nn_model, output_dir=temp_dir,
-            generation_type=generation_type, channel_last=channel_last,
-        )
-    await asyncio.to_thread(generator_instance.generate)
+    options = {"generation_type": generation_type}
+    if generator_type != "tensorflow":
+        options["channel_last"] = config.get("channel_last", False) if config else False
+    generator_instance = await _run_generator(generator_type, {"nn": nn_model}, temp_dir, options)
 
     download_filename = get_nn_filename(generator_type, generation_type)
 
@@ -783,36 +812,24 @@ async def _generate_nn(json_data: dict, generator_type: str, generator_class, co
                       (read,))
 
 
-async def _generate_forecaster(nn_model, generator_class, config: dict, temp_dir: str) -> GeneratedOutput:
+async def _generate_forecaster(nn_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate a time-series forecaster from an NN model.
 
     ``config`` holds the ForecastConfig fields (window, horizon, season, log,
     difference, calendar, standardize, seed or seeds) plus ``channel_last``.
     Invalid settings, and a network the forecaster cannot take (its first layer
-    must read the window, its last return the horizon), raise ValidationError,
-    which @handle_endpoint_errors maps to a 400 with the generator's message.
+    must read the window, its last return the horizon), raise
+    GeneratorInputError, which @handle_endpoint_errors maps to a 400 with the
+    generator's message.
     """
-    # the generator class is only registered when this module imports
-    from besser.generators.nn.forecaster import ForecastConfig
-
     settings = dict(config or {})
     settings.pop("generation_type", None)  # sent with every NN generation; not a forecaster setting
-    channel_last = settings.pop("channel_last", False)
-    if not isinstance(channel_last, bool):
-        raise ValidationError(f"channel_last must be true or false, got {type(channel_last).__name__}")
-    try:
-        forecast_config = ForecastConfig.from_dict(settings)
-        generator_instance = generator_class(
-            nn_model, forecast_config, output_dir=temp_dir, channel_last=channel_last,
-        )
-    except ValueError as exc:
-        raise ValidationError(str(exc)) from exc
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator("forecaster", {"nn": nn_model}, temp_dir, settings)
     # one file, forecaster_<model name>.py, shipped under that name (keep_generated_filename)
     return file_output(temp_dir, "forecaster", [generator_instance])
 
 
-async def _generate_bpmn(json_data: dict, generator_type: str, generator_class, temp_dir: str) -> Generation:
+async def _generate_bpmn(json_data: dict, generator_type: str, temp_dir: str) -> Generation:
     """Generate vendor-neutral BPMN 2.0 XML.
 
     Processes the BPMN diagram JSON via ``process_bpmn_diagram`` (re-wrapping
@@ -824,13 +841,12 @@ async def _generate_bpmn(json_data: dict, generator_type: str, generator_class, 
     except (KeyError, TypeError, AttributeError) as exc:
         raise ConversionError(f"Malformed BPMN diagram payload: {exc}") from exc
 
-    generator_instance = generator_class(bpmn_model, output_dir=temp_dir)
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator(generator_type, {"bpmn": bpmn_model}, temp_dir)
 
     return Generation(file_output(temp_dir, generator_type, [generator_instance]), (_read_of(json_data, bpmn_model),))
 
 
-async def _generate_qiskit(json_data: dict, generator_class, config: dict, temp_dir: str) -> Generation:
+async def _generate_qiskit(json_data: dict, config: dict, temp_dir: str) -> Generation:
     """Generate Qiskit code."""
     # Validate that this is a quantum diagram (has 'cols' in model)
     model_data = json_data.get('model', {})
@@ -849,20 +865,17 @@ async def _generate_qiskit(json_data: dict, generator_class, config: dict, temp_
     backend_type = config.get('backend', DEFAULT_QISKIT_BACKEND) if config else DEFAULT_QISKIT_BACKEND
     shots = config.get('shots', DEFAULT_QISKIT_SHOTS) if config else DEFAULT_QISKIT_SHOTS
 
-    generator_instance = generator_class(
-        quantum_model,
-        output_dir=temp_dir,
-        backend_type=backend_type,
-        shots=shots
-    )
-    await asyncio.to_thread(generator_instance.generate)
+    generator_instance = await _run_generator("qiskit", {"quantum": quantum_model}, temp_dir, {
+        "backend_type": backend_type, "shots": shots,
+    })
 
     return Generation(file_output(temp_dir, "qiskit", [generator_instance]), (_read_of(json_data, quantum_model),))
 
 
 async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir: str,
                                  agent_models=None, agent_configs=None, agent_config_yamls=None,
-                                 app_name=None):
+                                 app_name=None, read_aloud_audio=True, openai_api_key=None,
+                                 read_aloud_budget=None):
     """Run the web app generator into ``out_dir`` WITHOUT zipping, and return it (its traces).
 
     Each personalization version is generated into its own subdirectory
@@ -873,16 +886,22 @@ async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir
         buml_model, gui_model, output_dir=out_dir,
         agent_models=agent_models, agent_configs=agent_configs,
         agent_config_yamls=agent_config_yamls, app_name=app_name,
+        read_aloud_audio=read_aloud_audio, openai_api_key=openai_api_key,
+        read_aloud_budget=read_aloud_budget,
     )
-    await asyncio.to_thread(generator_instance.generate)
+    try:
+        await asyncio.to_thread(generator_instance.generate)
+    except ReadAloudAudioError as error:
+        # 409: the request is fine but audio cannot be made; the editor asks whether
+        # to generate again without audio (``readAloudAudio: false``).
+        raise HTTPException(status_code=READ_ALOUD_AUDIO_STATUS, detail=str(error)) from error
     return generator_instance
 
 
-async def _generate_standard(buml_model, generator_class, generator_type: str, generator_info,
+async def _generate_standard(buml_model, generator_type: str, generator_info,
                              temp_dir: str, read: DiagramRead) -> Generation:
-    """Generate standard files (non-Django, non-SQL)."""
-    generator_instance = generator_class(buml_model, output_dir=temp_dir)
-    await asyncio.to_thread(generator_instance.generate)
+    """Generate from a class diagram with the generator's default options."""
+    generator_instance = await _run_generator(generator_type, {"domain": buml_model}, temp_dir)
     return Generation(await _package(temp_dir, generator_type, generator_info, generator_instance), (read,))
 
 

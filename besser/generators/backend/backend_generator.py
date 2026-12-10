@@ -1,5 +1,6 @@
 import configparser
 import functools
+import json
 import logging
 import os
 from besser.BUML.metamodel.structural import DomainModel
@@ -8,11 +9,17 @@ from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
+from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.backend.api_generator import generate_modular_api
+from besser.generators.backend.api_tests import generate_api_tests
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
 
 logger = logging.getLogger(__name__)
+
+#: The API's routes and shapes, machine-readable and as a reference, next to ``main_api.py``.
+API_CONTRACT_FILE = "api_contract.json"
+API_DOC_FILE = "API.md"
 
 
 class BackendGenerator(GeneratorInterface):
@@ -36,6 +43,14 @@ class BackendGenerator(GeneratorInterface):
         api_description (str, optional): Description shown in the generated API docs. Defaults to a generic
                                 description of the generated API.
         api_version (str, optional): Version of the generated API. Defaults to ``"1.0.0"``.
+        uniform_responses (bool, optional): ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
+                                ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers
+                                (``{"x": object}`` plus the ids per to-many end) for every class but an
+                                association class. Defaults to False: they answer that only when the class has a
+                                to-many end, else the bare object.
+        tests (bool, optional): Also write ``tests/conftest.py`` (a ``client`` fixture: a TestClient on an
+                                empty temporary SQLite database) and ``tests/test_generated_api.py`` (a create, read,
+                                list, update and delete test of each class). Defaults to False.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
@@ -44,9 +59,12 @@ class BackendGenerator(GeneratorInterface):
     """
 
     regenerable = True
+    # Loaded by main_api.py when present; see the extension point in main_api.py.j2.
+    extension_file = "extensions.py"
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
-                 api_title: str = None, api_description: str = None, api_version: str = None):
+                 api_title: str = None, api_description: str = None, api_version: str = None,
+                 uniform_responses: bool = False, tests: bool = False):
         super().__init__(model, output_dir)
         allowed_methods = ["GET", "POST", "PUT", "DELETE"]
         if not http_methods:
@@ -61,6 +79,8 @@ class BackendGenerator(GeneratorInterface):
         self.api_title = api_title
         self.api_description = api_description
         self.api_version = api_version
+        self.uniform_responses = uniform_responses
+        self.tests = tests
         self.config = self.load_config()
         self.has_nn_methods = False
 
@@ -100,7 +120,8 @@ class BackendGenerator(GeneratorInterface):
         If the output directory was not specified, the code generated will be stored in the <current directory>/output_backend folder.
 
         Returns:
-            None, but stores the generated code as files main_api.py, sql_alchemy.py and pydantic_classes.py
+            None, but stores the generated code as files main_api.py, sql_alchemy.py and pydantic_classes.py,
+            and the API's routes as api_contract.json and API.md
         """
         require_valid_identifiers(self.model)
         if self.output_dir is not None:
@@ -131,12 +152,19 @@ class BackendGenerator(GeneratorInterface):
             api_title=self.api_title,
             api_description=self.api_description,
             api_version=self.api_version,
+            uniform_responses=self.uniform_responses,
         )
+
+        # The routes above as data, and as a reference for people and coding agents.
+        contract = build_api_contract(self.model, self.http_methods)
+        self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
+        self._write_file(API_DOC_FILE, render_api_markdown(contract), output_dir=backend_folder_path)
 
         sql_alchemy = SQLAlchemyGenerator(model=self.model, output_dir=backend_folder_path)
         sql_alchemy.generate()
 
-        pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations)
+        pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations,
+                                           rules_checked_at_commit=True)
         pydantic_model.generate()
 
         # The files of the generators this one is built from, by path in the output folder.
@@ -145,6 +173,9 @@ class BackendGenerator(GeneratorInterface):
 
         # Methods implemented by a neural network: PyTorch modules + runtime + torch requirement.
         self.has_nn_methods = generate_nn_methods(self.model, backend_folder_path)
+
+        if self.tests:
+            generate_api_tests(self.model, self.http_methods, backend_folder_path)
 
         if self.docker_image:
             if self.config:
@@ -173,7 +204,7 @@ class BackendGenerator(GeneratorInterface):
         FROM python:3.9-slim
         WORKDIR /app
 
-        COPY main_api.py /app
+        COPY main_api.py extensions.py* /app/
         COPY database.py /app
         COPY bal_stdlib.py /app
         COPY pydantic_classes.py /app

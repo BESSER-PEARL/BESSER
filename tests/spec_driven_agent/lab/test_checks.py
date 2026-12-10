@@ -419,29 +419,27 @@ def test_other_editor_files_map_to_the_tests_next_to_them(tmp_path):
         "src/main/shared/__tests__/perspectives.test.ts")
 
 
-def test_translations_get_the_i18n_check_and_editor_package_files_are_reported(tmp_path):
+def test_translations_get_the_i18n_check_and_a_library_change_runs_the_library_checks(tmp_path):
+    # Jordi's change f3f460510377 (2026-12-10) added library tests that no lab check ran: the lab still treated
+    # the editor as the old packages/editor, which had no test runner.
     root = _frontend_tree(tmp_path)
     specs = _by_id(checks_for([_change("frontend", "packages/i18n/en/webapp.json",
-                                       "packages/editor/src/main/packages/components.ts")],
+                                       "packages/library/lib/nodes/classDiagram/Class.tsx")],
                               _repos(frontend=root)))
 
     assert specs["frontend:i18n"].argv == ("node", "scripts/i18n-check.mjs")
     assert specs["frontend:types"].argv == ("npm", "run", "typecheck")
-    assert specs["frontend:editor-tests"].title == (
-        "No tests run for packages/editor/src/main/packages/components.ts: the editor package has no test "
-        "runner and CI runs none of its tests; tests of editor code go in packages/webapp")
-    assert specs["frontend:editor-tests"].argv == ()
+    assert specs["frontend:library-lint"].argv == ("npm", "run", "lint", "--workspace=@besser/wme")
+    assert specs["frontend:library-tests"].argv == ("npm", "test", "--workspace=@besser/wme")
     assert "frontend:lint" not in specs
 
 
-def test_a_test_file_of_the_editor_package_is_reported_as_never_run(tmp_path):
-    # packages/editor/src/tests/ holds jest-era tests that no script or CI job runs.
+def test_a_library_test_file_runs_the_library_suite(tmp_path):
     root = _frontend_tree(tmp_path)
-    specs = _by_id(checks_for([_change("frontend", "packages/editor/src/tests/unit/merge-test.ts")],
+    specs = _by_id(checks_for([_change("frontend", "packages/library/tests/unit/attributeValueRange.test.tsx")],
                               _repos(frontend=root)))
 
-    assert specs["frontend:editor-tests"].title.startswith(
-        "No tests run for packages/editor/src/tests/unit/merge-test.ts: the editor package has no test runner")
+    assert specs["frontend:library-tests"].argv == ("npm", "test", "--workspace=@besser/wme")
     assert "frontend:tests" not in specs and "frontend:tests-missing" not in specs
 
 
@@ -503,8 +501,8 @@ def test_full_runs_each_touched_repository_whole_ci(tmp_path):
 
     ids = [spec.id for spec in specs]
     # Editor first: the pull requests open in that order.
-    assert ids == ["frontend:lint", "frontend:types", "frontend:tests", "frontend:server-tests", "frontend:i18n",
-                   "frontend:api-types", "besser:ruff", "besser:imports", "besser:tests", "besser:docs",
+    assert ids == ["frontend:lint", "frontend:library-lint", "frontend:types", "frontend:tests",
+                   "frontend:library-tests", "frontend:server-tests", "frontend:i18n", "frontend:api-types", "besser:ruff", "besser:imports", "besser:tests", "besser:docs",
                    "besser:openapi"]
     by_id = _by_id(specs)
     assert by_id["besser:tests"].argv[1:4] == ("-m", "pytest", "tests")

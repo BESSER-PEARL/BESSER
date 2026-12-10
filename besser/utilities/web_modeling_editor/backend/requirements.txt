@@ -28,13 +28,16 @@ bocl == 1.0.4
 # Generators and the Spec-Driven Agent the backend runs; optional extras of the
 # library (setup.cfg), always installed here.
 Django>=5.1.5
+# The admin theme every generated Django project lists in INSTALLED_APPS, at the generator's pin
+# (django/templates/requirements.txt.j2): the Spec-Driven Agent's Django startup check imports it.
+django-jazzmin==3.0.1
 docker>=7.1.0
 tiktoken>=0.7,<1
 # The Spec-Driven Agent's shell can run the pytest suites generated apps carry.
 pytest>=7.4.0
 cryptography
 openpyxl >= 3.1.0
-openai >= 1.40.0
+openai >= 1.52.0
 # Governance DSL parser for governed merging gateways (Docker Compose swarms).
 # It depends on besser itself (besser>=6.5.2) and on
 # antlr4-python3-runtime==4.13.1, which the root requirement
@@ -51,3 +54,5 @@ websockets >= 15.0
 # offers the check; for the library it is the optional ``besser[kg]`` extra
 # (setup.cfg), as only besser.BUML.notations.kg_to_buml.consistency uses it.
 pyshacl>=0.25.0
+
+httpx >= 0.27.0, < 0.28.0

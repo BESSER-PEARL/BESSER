@@ -23,10 +23,18 @@ class AgentTool:
     # Shown in the run preview's summary ("Generate <label> from ..."); not sent to the LLM.
     label: str
     description: str
-    # Models the tool needs loaded: domain, gui, quantum, object, agent, bpmn, nn.
+    # Models the tool needs loaded: domain, gui, quantum, object, agent, bpmn, nn. The
+    # generator's ``model`` is the domain model when one is needed, else the one listed.
     requires: frozenset[str]
-    # JSON Schema ``properties`` of the tool's input.
+    # The workspace folder the generator writes into.
+    output_dir: str
+    # JSON Schema ``properties`` of the tool's input; each is passed to the generator's
+    # constructor by name, its ``default`` when the call omits it.
     parameters: dict[str, Any] = field(default_factory=dict)
+    # What the generator takes from the run besides its model and the parameters, by
+    # constructor argument: ``gui_model``, ``app_name``, ``agent_model`` (with its
+    # ``agent_config``, given only when a screen of the GUI uses the agent).
+    inputs: tuple[str, ...] = ()
 
     def schema(self) -> dict[str, Any]:
         """The tool definition sent to the LLM."""
@@ -57,15 +65,65 @@ class GeneratorSpec:
     # ``/generate-output``, which carries one, cannot run it; None = one is enough.
     needs_beyond_one_diagram: str | None = None
     agent_tool: AgentTool | None = None
+    # The models the constructor takes, in argument order, before ``output_dir``:
+    # domain, gui, object, agent, quantum, nn, bpmn, deployment (the cloud
+    # infrastructure Terraform provisions) or uml_deployment (a UML deployment diagram).
+    models: tuple[str, ...] = ("domain",)
+    # JSON Schema ``properties`` of the constructor keyword arguments that are
+    # options but that the agent tool does not offer; see ``options``.
+    extra_options: dict[str, Any] = field(default_factory=dict)
+    # What the generator produces, for a generator without an agent tool; see ``summary``.
+    label: str | None = None
+
+    @property
+    def summary(self) -> str:
+        """What the generator produces, in a few words: the agent tool's label, else ``label``."""
+        return self.agent_tool.label if self.agent_tool else self.label
+
+    @property
+    def options(self) -> dict[str, Any]:
+        """JSON Schema ``properties`` of every option ``run_generator`` accepts.
+
+        Each is a keyword argument of the generator's constructor: the agent
+        tool's parameters plus ``extra_options``.
+        """
+        offered = self.agent_tool.parameters if self.agent_tool else {}
+        return copy.deepcopy({**offered, **self.extra_options})
 
     def load_class(self) -> type:
         module_name, _, class_name = self.class_path.partition(":")
         return getattr(importlib.import_module(module_name), class_name)
 
+    @property
+    def supports_regenerate(self) -> bool:
+        """Whether the generator takes part in ``regenerate()`` (its class sets ``regenerable``).
+
+        Imports the generator class. One built with certain options can still refuse
+        (``GeneratorInterface._regeneration_refusal``).
+        """
+        return bool(self.load_class().regenerable)
+
 
 _DOMAIN = frozenset({"domain"})
 _DOMAIN_GUI = frozenset({"domain", "gui"})
 _HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+# An option of the FastAPI backend, of ``backend`` and of ``web_app``'s backend. Off by default: deployed
+# apps and their clients read the historical shapes.
+_UNIFORM_RESPONSES = {
+    "type": "boolean",
+    "description": (
+        'POST /x/, PUT /x/{x_id}/ and the items of GET /x/paginated/?detailed=true answer what GET /x/{x_id}/ '
+        'answers ({"x": object} plus the ids per to-many end) for every class; off, only a class with a '
+        "to-many end answers that, others the bare object"
+    ),
+    "default": False,
+}
+# The backend's own API tests, written with it; shared by ``backend`` and ``web_app``.
+_API_TESTS = {
+    "type": "boolean",
+    "description": "Also generate the backend's tests/: a pytest 'client' fixture and a CRUD test of each class",
+    "default": False,
+}
 _DBMS = ["sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"]
 
 
@@ -87,6 +145,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: classes.py"
             ),
             requires=_DOMAIN,
+            output_dir="python",
         ),
     ),
     GeneratorSpec(
@@ -101,6 +160,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="Java classes",
             description="Generate Java classes from the domain model. Output: .java files zipped.",
             requires=_DOMAIN,
+            output_dir="java",
         ),
     ),
     GeneratorSpec(
@@ -119,6 +179,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: pydantic_classes.py"
             ),
             requires=_DOMAIN,
+            output_dir="pydantic",
             parameters={
                 "backend": {
                     "type": "boolean",
@@ -137,6 +198,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="test_case",
         class_path="besser.generators.testgen:TestCaseGenerator",
+        label="pytest + Hypothesis test suite",
         category="object_oriented",
         output_type="file",
         file_extension=".py",
@@ -146,6 +208,13 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="django",
         class_path="besser.generators.django:DjangoGenerator",
+        extra_options={
+            "containerization": {
+                "type": "boolean",
+                "description": "Configure the project to run in Docker with PostgreSQL",
+                "default": False,
+            },
+        },
         category="web_framework",
         output_type="zip",
         file_extension=".zip",
@@ -158,6 +227,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "and admin panel. Output: full Django project directory"
             ),
             requires=_DOMAIN,
+            output_dir="django",
+            inputs=("gui_model",),
             parameters={
                 "project_name": {"type": "string", "default": "myproject"},
                 "app_name": {"type": "string", "default": "myapp"},
@@ -169,6 +240,13 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="spring",
         class_path="besser.generators.spring.spring_backend_generator:SpringBackendGenerator",
+        label="Spring Boot backend (JPA entities, repositories, services, REST controllers)",
+        extra_options={
+            "app_name": {"type": "string", "description": "Name of the application and of its main class"},
+            "package_name": {"type": "string", "description": "Root Java package of the generated sources"},
+            "spring_boot_version": {"type": "string", "description": "spring-boot-starter-parent version"},
+            "java_version": {"type": "string", "description": "java.version of the generated POM"},
+        },
         category="web_framework",
         output_type="zip",
         file_extension=".zip",
@@ -177,6 +255,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="backend",
         class_path="besser.generators.backend:BackendGenerator",
+        extra_options={"uniform_responses": _UNIFORM_RESPONSES, "tests": _API_TESTS},
         category="web_framework",
         output_type="zip",
         file_extension=".zip",
@@ -191,12 +270,13 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "class) + sql_alchemy.py + pydantic_classes.py + bal_stdlib.py + requirements.txt"
             ),
             requires=_DOMAIN,
+            output_dir="backend",
             parameters={
                 "http_methods": {
                     "type": "array",
                     "items": {"type": "string", "enum": _HTTP_METHODS},
                     "description": "HTTP methods to generate endpoints for",
-                    "default": ["GET", "POST", "PUT", "DELETE"],
+                    # No default here: check_options would fill it in, and the constructor's (all five) applies.
                 },
             },
         ),
@@ -204,6 +284,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="web_app",
         class_path="besser.generators.web_app:WebAppGenerator",
+        models=("domain", "gui"),
+        extra_options={"uniform_responses": _UNIFORM_RESPONSES, "tests": _API_TESTS},
         category="web_framework",
         output_type="zip",
         file_extension=".zip",
@@ -221,6 +303,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: frontend/ + backend/ + docker-compose.yml"
             ),
             requires=_DOMAIN_GUI,
+            output_dir="web_app",
+            inputs=("gui_model", "agent_model", "app_name"),
         ),
     ),
     # Database generators (class diagram based)
@@ -240,6 +324,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: sql_alchemy.py"
             ),
             requires=_DOMAIN,
+            output_dir="sqlalchemy",
             parameters={
                 "dbms": {
                     "type": "string",
@@ -253,6 +338,14 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="sql",
         class_path="besser.generators.sql:SQLGenerator",
+        extra_options={
+            "sql_dialect": {
+                "type": "string",
+                "enum": _DBMS,
+                "description": "SQL dialect of the CREATE TABLE statements",
+                "default": "sqlite",
+            },
+        },
         category="database",
         output_type="file",
         file_extension=".sql",
@@ -262,6 +355,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="SQL CREATE TABLE statements",
             description="Generate raw SQL CREATE TABLE statements. Output: tables.sql",
             requires=_DOMAIN,
+            output_dir="sql",
         ),
     ),
     GeneratorSpec(
@@ -280,6 +374,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "policies. Output: a .sql file."
             ),
             requires=_DOMAIN,
+            output_dir="supabase",
             parameters={
                 "user_root": {
                     "type": "string",
@@ -302,6 +397,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="JSON Schema",
             description="Generate JSON Schema from the domain model. Output: json_schema.json",
             requires=_DOMAIN,
+            output_dir="jsonschema",
             parameters={
                 "mode": {
                     "type": "string",
@@ -314,6 +410,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="jsonobject",
         class_path="besser.generators.json:JSONObjectGenerator",
+        models=("object",),
         category="object_model",
         output_type="file",
         file_extension=".json",
@@ -328,12 +425,14 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "fixtures). REQUIRES an object model. Output: <model>.json"
             ),
             requires=frozenset({"object"}),
+            output_dir="json_object",
         ),
     ),
     # AI agent generator (agent diagram based)
     GeneratorSpec(
         id="agent",
         class_path="besser.generators.agents.baf_generator:BAFGenerator",
+        models=("agent",),
         category="ai_agent",
         output_type="zip",
         file_extension=".zip",
@@ -347,11 +446,13 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "agent model. REQUIRES an agent model. Output: a Python BAF agent project."
             ),
             requires=frozenset({"agent"}),
+            output_dir="baf",
         ),
     ),
     GeneratorSpec(
         id="qiskit",
         class_path="besser.generators.qiskit:QiskitGenerator",
+        models=("quantum",),
         category="quantum",
         output_type="file",
         file_extension=".py",
@@ -366,6 +467,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a quantum circuit. Output: qiskit_circuit.py"
             ),
             requires=frozenset({"quantum"}),
+            output_dir="qiskit",
             parameters={
                 "backend_type": {
                     "type": "string",
@@ -390,6 +492,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             label="RDF / OWL vocabulary",
             description="Generate RDF/OWL vocabulary (Turtle format). Output: vocabulary.ttl",
             requires=_DOMAIN,
+            output_dir="rdf",
         ),
     ),
     GeneratorSpec(
@@ -408,11 +511,12 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: rest_api.py + pydantic_classes.py"
             ),
             requires=_DOMAIN,
+            output_dir="rest_api",
             parameters={
                 "http_methods": {
                     "type": "array",
                     "items": {"type": "string", "enum": _HTTP_METHODS},
-                    "default": ["GET", "POST", "PUT", "DELETE"],
+                    # No default here: check_options would fill it in, and the constructor's (all five) applies.
                 },
             },
         ),
@@ -421,6 +525,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="react",
         class_path="besser.generators.react:ReactGenerator",
+        models=("domain", "gui"),
         category="frontend",
         output_type="zip",
         file_extension=".zip",
@@ -434,6 +539,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a GUI model — fails without one. Output: full React app directory"
             ),
             requires=_DOMAIN_GUI,
+            output_dir="react",
+            inputs=("gui_model", "app_name"),
         ),
     ),
     # Not an agent tool: dropped in #694, the agent writes a mobile target from
@@ -441,6 +548,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="flutter",
         class_path="besser.generators.flutter:FlutterGenerator",
+        label="Flutter mobile app",
+        models=("domain", "gui"),
         category="frontend",
         output_type="zip",
         file_extension=".zip",
@@ -451,6 +560,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="terraform",
         class_path="besser.generators.terraform:TerraformGenerator",
+        label="Terraform configuration for multi-cloud deployment",
+        models=("deployment",),
         category="deployment",
         output_type="zip",
         file_extension=".zip",
@@ -462,11 +573,13 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="bpmn",
         class_path="besser.generators.bpmn:BPMNGenerator",
+        models=("bpmn",),
         category="business_process",
         output_type="file",
         file_extension=".bpmn",
         requires_class_diagram=False,
-        required_diagram_type="BPMNDiagram",
+        # Project bucket key ("BPMN"); the model inside has type "BPMNDiagram".
+        required_diagram_type="BPMN",
         download_filename="bpmn_diagram.bpmn",
         agent_tool=AgentTool(
             name="generate_bpmn",
@@ -476,12 +589,15 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a BPMN model. Output: bpmn_diagram.bpmn"
             ),
             requires=frozenset({"bpmn"}),
+            output_dir="bpmn",
         ),
     ),
     # A ZIP holding docker-compose.yml plus one baked BAF build context per linked agent.
     GeneratorSpec(
         id="docker_compose",
         class_path="besser.generators.docker_compose:DockerComposeGenerator",
+        label="Docker Compose deployment",
+        models=("uml_deployment",),
         category="deployment",
         output_type="zip",
         file_extension=".zip",
@@ -498,11 +614,20 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         output_type="zip",
         file_extension=".zip",
         download_filename="alloy_specification.zip",
+        label="Alloy specification (model.als + library modules)",
     ),
     # Neural network generators
     GeneratorSpec(
         id="pytorch",
         class_path="besser.generators.nn.pytorch.pytorch_code_generator:PytorchGenerator",
+        models=("nn",),
+        extra_options={
+            "channel_last": {
+                "type": "boolean",
+                "description": "Permute the input and output of conv layers to the TensorFlow convention",
+                "default": False,
+            },
+        },
         category="neural_network",
         output_type="file",
         file_extension=".py",
@@ -517,6 +642,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "REQUIRES a neural-network model (and PyTorch installed). Output: pytorch_nn.py"
             ),
             requires=frozenset({"nn"}),
+            output_dir="pytorch",
             parameters={
                 "generation_type": {
                     "type": "string",
@@ -529,6 +655,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="tensorflow",
         class_path="besser.generators.nn.tf.tf_code_generator:TFGenerator",
+        models=("nn",),
         category="neural_network",
         output_type="file",
         file_extension=".py",
@@ -544,6 +671,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "Output: tf_nn.py"
             ),
             requires=frozenset({"nn"}),
+            output_dir="tensorflow",
             parameters={
                 "generation_type": {
                     "type": "string",
@@ -558,6 +686,30 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="forecaster",
         class_path="besser.generators.nn.forecaster:TimeSeriesForecasterGenerator",
+        label="PyTorch time-series forecaster",
+        models=("nn",),
+        # The fields of ``ForecastConfig``, which checks them, and ``channel_last``.
+        extra_options={
+            "window": {"type": "integer", "description": "Number of past values the network sees"},
+            "horizon": {"type": "integer", "description": "Number of future values it returns"},
+            "season": {"type": "integer", "description": "Period of the series (12 for monthly data)"},
+            "difference": {"type": "integer", "description": "Lag of the difference: 0, 1 or the season"},
+            "log": {"type": "boolean", "description": "Forecast the logarithm of a positive series"},
+            "calendar": {"type": "boolean", "description": "Add the position in the season as inputs"},
+            "standardize": {"type": "boolean", "description": "Centre and scale on the training data"},
+            "seed": {"type": "integer", "description": "Train one network with this seed"},
+            "seeds": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "Train one network per seed and average their forecasts",
+            },
+            "description": {"type": "string", "description": "Text for the generated module's docstring"},
+            "channel_last": {
+                "type": "boolean",
+                "description": "Permute the input and output of conv layers to the TensorFlow convention",
+                "default": False,
+            },
+        },
         category="neural_network",
         output_type="file",
         file_extension=".py",
@@ -574,6 +726,56 @@ AGENT_TOOL_ORDER: tuple[str, ...] = (
     "rest_api", "react", "web_app", "rdf", "qiskit", "supabase", "jsonobject", "agent",
     "bpmn", "pytorch", "tensorflow",
 )
+
+
+# Generators that are not BESSER's own, by id: a project's (``[generator.NAME]`` of ``besser.toml``) or a
+# package's. They are offered where ``all_generators()`` is read (the command line), not by the web
+# editor or the Spec-Driven Agent, which list ``GENERATORS``.
+_REGISTERED: dict[str, GeneratorSpec] = {}
+
+
+def register_generator(spec: GeneratorSpec) -> None:
+    """Add a generator that is not one of BESSER's; registering the same id again replaces the entry.
+
+    Its class is a :class:`~besser.generators.generator_interface.GeneratorInterface` whose
+    constructor takes the models ``spec.models`` names, in order, then ``output_dir`` and the
+    options as keyword arguments.
+
+    Raises:
+        ValueError: ``spec.id`` is the id of one of BESSER's generators, or ``class_path`` is not
+            ``package.module:ClassName``.
+    """
+    if any(spec.id == own.id for own in GENERATORS):
+        raise ValueError(f"'{spec.id}' is one of BESSER's generators: give yours another name")
+    module_name, _, class_name = spec.class_path.partition(":")
+    if not module_name or not class_name:
+        raise ValueError(f"the class of the '{spec.id}' generator must be written 'package.module:ClassName', "
+                         f"not {spec.class_path!r}")
+    _REGISTERED[spec.id] = spec
+
+
+def clear_registered_generators() -> None:
+    """Forget every registered generator: a process that serves several projects starts each from none."""
+    _REGISTERED.clear()
+
+
+def all_generators() -> tuple[GeneratorSpec, ...]:
+    """BESSER's generators, then the registered ones (``register_generator``) in the order they were added."""
+    return GENERATORS + tuple(_REGISTERED.values())
+
+
+def get_generator(generator_id: str) -> GeneratorSpec:
+    """The registry entry of ``generator_id``: one of BESSER's generators or a registered one.
+
+    Raises:
+        KeyError: No generator has that id.
+    """
+    for spec in GENERATORS:
+        if spec.id == generator_id:
+            return spec
+    if generator_id in _REGISTERED:
+        return _REGISTERED[generator_id]
+    raise KeyError(generator_id)
 
 
 def agent_tools() -> tuple[AgentTool, ...]:

@@ -248,3 +248,19 @@ def test_a_cancelled_upload_waits_for_its_writer_then_leaves_nothing(monkeypatch
     asyncio.run(scenario())
     assert written and not os.path.exists(written[0])
     assert current_runtime().registry._entries == {}
+
+
+def test_a_downloads_delivery_marker_and_commit_message_do_not_become_app_files(tmp_path):
+    """The zip now carries .besser/delivery.json and .besser/COMMIT_MSG (about that download); a run seeded
+    from the zip must not carry them on to its own push."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("main.py", "print(1)\n")
+        archive.writestr(".besser/delivery.json", "{}")
+        archive.writestr(".besser/COMMIT_MSG", "x")
+        archive.writestr(".besser/project.json", "{}")
+    with zipfile.ZipFile(io.BytesIO(buffer.getvalue())) as archive:
+        github_sync._extract_generated_zip(archive, str(tmp_path))
+
+    assert sorted(os.listdir(tmp_path / ".besser")) == ["project.json"]
+    assert (tmp_path / "main.py").is_file()

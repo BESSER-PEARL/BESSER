@@ -64,49 +64,50 @@ def test_the_session_status_reads_the_session_from_a_header(monkeypatch, tmp_pat
     assert _deprecations(caplog) == []
 
 
-def test_the_session_status_still_reads_the_old_query_parameter_with_a_warning(monkeypatch, tmp_path, caplog):
-    """A frontend one release behind still sends ``?session_id=``; it lost its session after the backend moved."""
+def test_the_session_status_ignores_a_session_sent_as_a_query_parameter(monkeypatch, tmp_path):
+    """``?session_id=`` was served for one release after the move to the header; it is gone, so a valid
+    session in the URL (and so in proxy and access logs) is treated as no session at all."""
     _store(monkeypatch, tmp_path)
-    client = TestClient(app)
 
-    with caplog.at_level(logging.WARNING, logger=github_oauth.logger.name):
-        r = client.get("/besser_api/github/auth/status?session_id=sess-1")
+    r = TestClient(app).get("/besser_api/github/auth/status?session_id=sess-1")
 
-    assert r.json()["username"] == "octocat"
-    assert len(_deprecations(caplog)) == 1
+    assert r.json() == {"success": False, "authenticated": None, "session_id": None, "user": None,
+                        "avatar": None, "username": None, "error": "Session not found or expired"}
 
 
-def test_the_star_endpoints_read_the_session_from_the_header_or_the_old_query(monkeypatch, tmp_path, caplog):
+def test_the_star_endpoints_read_the_session_from_the_header_only(monkeypatch, tmp_path):
     _store(monkeypatch, tmp_path)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(github_oauth.httpx, "AsyncClient",
                         lambda **kw: real_client(transport=httpx.MockTransport(lambda r: httpx.Response(204))))
     client = TestClient(app)
 
-    with caplog.at_level(logging.WARNING, logger=github_oauth.logger.name):
-        assert client.get("/besser_api/github/star/status", headers={"X-GitHub-Session": "sess-1"}).json() == {"starred": True}
-        assert client.put("/besser_api/github/star", headers={"X-GitHub-Session": "sess-1"}).status_code == 200
-        assert _deprecations(caplog) == []
-        assert client.get("/besser_api/github/star/status?session_id=sess-1").json() == {"starred": True}
-        assert client.put("/besser_api/github/star?session_id=sess-1").status_code == 200
-        assert client.delete("/besser_api/github/star?session_id=sess-1").status_code == 200
-    assert len(_deprecations(caplog)) == 3
+    assert client.get("/besser_api/github/star/status", headers={"X-GitHub-Session": "sess-1"}).json() == {"starred": True}
+    assert client.put("/besser_api/github/star", headers={"X-GitHub-Session": "sess-1"}).status_code == 200
+    assert client.get("/besser_api/github/star/status?session_id=sess-1").status_code == 401
+    assert client.put("/besser_api/github/star?session_id=sess-1").status_code == 401
+    assert client.delete("/besser_api/github/star?session_id=sess-1").status_code == 401
     assert client.get("/besser_api/github/star/status").status_code == 401
 
 
-def test_logout_still_reads_the_old_query_parameter_with_a_warning(monkeypatch, tmp_path, caplog):
+def test_logout_ignores_a_session_sent_as_a_query_parameter(monkeypatch, tmp_path):
+    """The editor posts the session in the JSON body; the URL form, which leaks it into logs, is gone."""
     store = _store(monkeypatch, tmp_path)
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(github_oauth.httpx, "AsyncClient",
-                        lambda **kw: real_client(transport=httpx.MockTransport(lambda r: httpx.Response(204))))
 
-    with caplog.at_level(logging.WARNING, logger=github_oauth.logger.name):
-        r = TestClient(app).post("/besser_api/github/auth/logout?session_id=sess-1")
+    r = TestClient(app).post("/besser_api/github/auth/logout?session_id=sess-1")
 
-    assert r.status_code == 200, r.text
-    assert store.get("sess-1") is None
-    assert len(_deprecations(caplog)) == 1
+    assert r.status_code == 422, r.text
+    assert store.get("sess-1") is not None
     assert TestClient(app).post("/besser_api/github/auth/logout").status_code == 422
+
+
+def test_no_route_declares_a_session_id_query_parameter():
+    """The OpenAPI contract the editor is generated from offers the GitHub session as a header only
+    (``github_session_id`` also guards spec-driven, generation and deploy routes)."""
+    for path, operations in app.openapi()["paths"].items():
+        for operation in operations.values():
+            query = [p["name"] for p in operation.get("parameters", []) if p.get("in") == "query"]
+            assert "session_id" not in query, path
 
 
 def _callback(monkeypatch, tmp_path, login: str = "octocat") -> list[httpx.Request]:

@@ -17,9 +17,13 @@ concurrency:
 
 jobs:
   test:
-    # The suite is about 20 CPU-minutes, so each Python version runs it as two
-    # halves on two runners. Together the two paths cover everything under
-    # tests/: a new directory lands in `other`.
+    # The suite is about 50 CPU-minutes on a runner, so each Python version runs
+    # it as three parts on three runners. Together the three paths cover
+    # everything under tests/: a new directory lands in `other`, and a new path
+    # under tests/spec_driven_agent is left out of at most one of its two parts,
+    # because no path matches both of their --ignore-glob patterns (the
+    # character after `test_` is in m-z or it is not). What matches neither
+    # runs in both.
     name: test (${{ matrix.python-version }}, ${{ matrix.part.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -28,8 +32,12 @@ jobs:
       matrix:
         python-version: ['3.11', '3.12']
         part:
-          - {name: spec-driven, paths: tests/spec_driven_agent}
-          - {name: other, paths: tests --ignore=tests/spec_driven_agent}
+          - name: spec-driven-a-l
+            paths: "tests/spec_driven_agent --ignore-glob='tests/spec_driven_agent/test_[m-z]*.py'"
+          - name: spec-driven-m-z
+            paths: "tests/spec_driven_agent --ignore-glob='tests/spec_driven_agent/test_[!m-z]*.py'"
+          - name: other
+            paths: tests --ignore=tests/spec_driven_agent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
@@ -45,6 +53,15 @@ jobs:
       # path production actually takes.
       - name: Install bubblewrap (shell sandbox)
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # The React generator tests run generated TypeScript with Node.js
+      # (22.6+ strips the types); without it they skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      # The generated API client's type checks run tsc, at the version the generated
+      # app's package.json resolves to; without it they skip.
+      - name: Install the TypeScript compiler
+        run: npm install --global typescript@4.9.5
       # The nn extra (torch, numpy) lets the tests that run generated PyTorch
       # code (the forecaster, the backend's NN methods) run instead of skip.
       # Torch comes first from the CPU-only index: the default wheel pulls in
@@ -54,9 +71,13 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[nn,dev]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
-      # pytest-xdist (dev extra): one worker per core.
+      # pytest-xdist (dev extra): one worker per core, and a worker takes one
+      # test file at a time (loadfile). The default hands out long runs of
+      # consecutive tests, so the slowest files queued behind each other on
+      # one worker while the others sat idle; per file, a module's shared
+      # fixtures are also built once.
       - name: Run tests
-        run: python -m pytest ${{ matrix.part.paths }} -n auto -q --tb=short
+        run: python -m pytest ${{ matrix.part.paths }} -n auto --dist loadfile -q --tb=short
 
   tests:
     # The check branch protection knows, one per Python version as before the

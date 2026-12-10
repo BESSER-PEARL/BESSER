@@ -29,7 +29,10 @@ from urllib.parse import quote, unquote, urlsplit
 _MARKER = "BESSER_API_SCENARIO_REPORT:"
 _PROBE_TIMEOUT_SECONDS = 60
 _MAX_REQUESTS = 20
-_REQUEST_KEYS = frozenset({"method", "path", "json", "headers", "expected_status", "expected_fields"})
+_REQUEST_KEYS = frozenset({"method", "path", "json", "form", "files", "headers", "expected_status",
+                           "expected_fields"})
+_MAX_FORM_FIELDS = 50
+_FILE_KEYS = frozenset({"filename", "content", "content_type"})
 _MAX_INPUT_BYTES = 64_000
 _BODY_CHARS = 2000
 _MAX_REPORTED_FAILURES = 5
@@ -193,7 +196,7 @@ def _sent_credentials(request, previous):
     """Credential-named response values ``request`` names by reference, e.g. /reset/{{1.reset_token}}."""
     sent = set()
     for match in _REFERENCE.finditer(json.dumps(
-            [request.get(key) for key in ("path", "headers", "json", "expected_fields")])):
+            [request.get(key) for key in ("path", "headers", "json", "form", "expected_fields")])):
         if _credential_reference(match) and int(match.group(1)) < len(previous):
             body = previous[int(match.group(1))]
             value = _walk(body, _reference_path(body, match.group(2) or ""))
@@ -244,6 +247,7 @@ def _validate_requests(requests):
         _local_path(request.get("path"))
         if "headers" in request:
             _validate_headers(request["headers"], index)
+        _validate_body(request, index)
         if "expected_status" in request:
             statuses = request["expected_status"]
             statuses = statuses if isinstance(statuses, list) else [statuses]
@@ -256,6 +260,24 @@ def _validate_requests(requests):
         ):
             raise ValueError(f"request {index}: expected_fields must map dotted JSON paths to literals")
     return requests
+
+
+def _validate_body(request, index):
+    """A body is ``json``, or a ``form`` (urlencoded; multipart beside ``files``), never both."""
+    if "json" in request and ("form" in request or "files" in request):
+        raise ValueError(f"request {index}: send either json or form/files, not both")
+    form = request.get("form", {})
+    if not isinstance(form, dict) or len(form) > _MAX_FORM_FIELDS or any(
+            not isinstance(name, str) or not name or isinstance(value, (dict, list)) for name, value in form.items()):
+        raise ValueError(f"request {index}: form must map at most {_MAX_FORM_FIELDS} field names to scalar values")
+    files = request.get("files", {})
+    if not isinstance(files, dict) or len(files) > _MAX_FORM_FIELDS or any(
+            not isinstance(name, str) or not name or not isinstance(upload, dict)
+            or not set(upload) <= _FILE_KEYS or not isinstance(upload.get("filename"), str)
+            or not isinstance(upload.get("content"), str)
+            or not isinstance(upload.get("content_type", ""), str) for name, upload in files.items()):
+        raise ValueError(f"request {index}: files must map field names to {{filename, content, content_type}} "
+                         "with text content")
 
 
 def _walk(body, path):
@@ -331,8 +353,12 @@ def _resolve_references(value, previous, *, in_path=False, in_header=False, reda
 
     def resolve(match):
         index = int(match.group(1))
-        if index >= len(previous) or previous[index] is _NO_JSON:
-            raise ValueError(f"response {index} has no preceding JSON value to reference")
+        if index >= len(previous):
+            what = (f"response {index} is this request's own" if index == len(previous)
+                    else f"no earlier request has index {index}")
+            raise ValueError(f"{what}; a reference reads only an earlier request's response")
+        if previous[index] is _NO_JSON:
+            raise ValueError(f"response {index} has no JSON value to reference")
         body, path = previous[index], match.group(2) or ""
         read = _reference_path(body, path)
         if read != path and notes is not None:
@@ -370,15 +396,28 @@ def _expected_shown(value, previous):
     return _scrub(copy.deepcopy(_walk(body, read)), (), _path_names(read))
 
 
-def _same_literal(actual, expected):
+def _json_scalar(text):
+    """The number, boolean or null ``text`` is exactly the JSON of (``"0"``, ``"1.5"``, ``"false"``), else ``text``."""
+    try:
+        value = json.loads(text) if text == text.strip() else text
+    except ValueError:
+        return text
+    return value if value is None or isinstance(value, (bool, int, float)) else text
+
+
+def _same_literal(actual, expected, *, text_scalars=False):
+    # Some providers send each scalar of an open-typed tool value as its JSON text ("0", "false"):
+    # with ``text_scalars``, such text matches the number, boolean or null it spells.
+    if text_scalars and isinstance(expected, str) and not isinstance(actual, str):
+        expected = _json_scalar(expected)
     if isinstance(actual, bool) or isinstance(expected, bool):
         return type(actual) is type(expected) and actual == expected
     if isinstance(expected, dict):
         return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
-            _same_literal(actual[key], item) for key, item in expected.items())
+            _same_literal(actual[key], item, text_scalars=text_scalars) for key, item in expected.items())
     if isinstance(expected, list):
         return isinstance(actual, list) and len(actual) == len(expected) and all(
-            _same_literal(a, b) for a, b in zip(actual, expected))
+            _same_literal(a, b, text_scalars=text_scalars) for a, b in zip(actual, expected))
     return actual == expected
 
 
@@ -449,6 +488,22 @@ def declares_failure(body) -> bool:
     return any(declares_failure(value) for value in body.values() if isinstance(value, (dict, list)))
 
 
+def request_validation_refusal(response: dict) -> bool:
+    """Whether a reported response is FastAPI's request-validation 422: a ``detail`` list of
+    ``loc``/``msg`` errors whose ``loc`` starts with a request part, answered before the
+    handler ran. A body cut at the report's size limit is judged on how it starts."""
+    if response.get("status") != 422:
+        return False
+    body = response.get("json")
+    if isinstance(body, str):
+        return body.startswith('{"detail": [{')
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return (isinstance(detail, list) and bool(detail)
+            and all(isinstance(error, dict) and "msg" in error and isinstance(error.get("loc"), list)
+                    and error["loc"][:1] in (["body"], ["query"], ["path"], ["header"], ["cookie"])
+                    for error in detail))
+
+
 def _records(value):
     if isinstance(value, dict):
         if type(value.get("id")) in (int, str):
@@ -480,7 +535,7 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
     use preceding response JSON only, preserving types for whole JSON values.
     """
     from besser.spec_driven_agent.validation.constructibility import _fastapi_backends, _SKIP_DIRS
-    from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
 
     try:
@@ -524,8 +579,11 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
                 )
             except SandboxUnavailable as exc:
                 return _error(str(exc), "probe_error", backend=relative)
-            except subprocess.TimeoutExpired:
-                return _error(f"API scenario timed out after {min(_PROBE_TIMEOUT_SECONDS, 60)}s", "timeout", backend=relative)
+            except subprocess.TimeoutExpired as exc:
+                own = f"timed out after {min(_PROBE_TIMEOUT_SECONDS, 60)}s"
+                cause = timeout_cause(exc, own)
+                return _error(f"API scenario {own}" if cause == own else f"API scenario stopped: {cause}",
+                              "timeout", backend=relative)
             for line in reversed((result.stdout or "").splitlines()):
                 if line.startswith(_MARKER):
                     report = json.loads(line[len(_MARKER):])
@@ -597,6 +655,14 @@ async def _run_requests(app, requests):
                     item["path"] = _resolve_references(request["path"], previous, in_path=True, redact=True)
                     kwargs = ({"json": _resolve_references(request["json"], previous, notes=notes)}
                               if "json" in request else {})
+                    if "form" in request:
+                        form = _resolve_references(request["form"], previous, notes=notes)
+                        kwargs["data"] = {name: value if isinstance(value, str) else json.dumps(value)
+                                          for name, value in form.items()}
+                    if request.get("files"):
+                        kwargs["files"] = {name: (upload["filename"], upload["content"].encode("utf-8"),
+                                                  upload.get("content_type") or "application/octet-stream")
+                                           for name, upload in request["files"].items()}
                     if request.get("headers"):
                         headers = {}
                         for name, raw in request["headers"].items():
@@ -642,16 +708,17 @@ async def _run_requests(app, requests):
                         try:
                             actual = _json_path(body, path)
                             # Braces that name no earlier value are part of the text: the
-                            # value as written is accepted too.
-                            if _same_literal(actual, written):
+                            # value as written is accepted too. Only that may be a provider's JSON
+                            # text: a referenced value is the app's own and compared strictly.
+                            if _same_literal(actual, written, text_scalars=True):
                                 continue
                             resolved_notes: list[str] = []
                             try:
                                 resolved = _resolve_references(written, previous, notes=resolved_notes)
-                                unresolved = False
-                            except ValueError:
+                                unresolved = None
+                            except ValueError as exc:
                                 # Braces that resolve to nothing: the expectation is the text as written.
-                                resolved, unresolved = written, True
+                                resolved, unresolved = written, str(exc)
                             notes.extend(resolved_notes)
                             if not _same_literal(actual, resolved):
                                 # A message is a string: redact the response values before quoting
@@ -661,7 +728,10 @@ async def _run_requests(app, requests):
                                 if expected_value != written:
                                     expected_value = _scrub(expected_value, (), names)
                                 actual = _scrub(actual, (), names)
-                                item["failures"].append(f"{path}: expected {_bounded(expected_value)!r}, got {_bounded(actual)!r}")
+                                failure = f"{path}: expected {_bounded(expected_value)!r}, got {_bounded(actual)!r}"
+                                if unresolved:
+                                    failure += f"; compared as text, since its reference did not resolve: {unresolved}"
+                                item["failures"].append(failure)
                         except ValueError as exc:
                             item["failures"].append(str(exc))
                 except Exception as exc:

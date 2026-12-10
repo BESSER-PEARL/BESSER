@@ -9,6 +9,7 @@ the deployment's catalog sets, the vendored public list prices
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -89,6 +90,11 @@ _FREE_LOCAL_MODEL_MARKERS = (
 )
 
 
+def has_free_marker(model_lower: str) -> bool:
+    """True for an id the aggregator itself marks free (``:free`` / ``-free``)."""
+    return model_lower.endswith(":free") or model_lower.endswith("-free")
+
+
 def is_free_local_model(model_lower: str) -> bool:
     """True for models that cost the platform $0 — self-hosted, or free tiers.
 
@@ -107,7 +113,7 @@ def is_free_local_model(model_lower: str) -> bool:
     4. otherwise fall back to the family list, which still covers tagless
        self-hosted ids.
     """
-    if model_lower.endswith(":free") or model_lower.endswith("-free"):
+    if has_free_marker(model_lower):
         return True
     has_namespace = "/" in model_lower
     if ":" in model_lower and not has_namespace:
@@ -128,6 +134,33 @@ def is_free_local_model(model_lower: str) -> bool:
 
 
 _VENDORED_PRICES_PATH = Path(__file__).with_name("data") / "model_prices.json"
+
+# Where a rate comes from, in :func:`price_basis` order. ``default`` is the gpt-4o rate of an unpriced model.
+PRICE_SOURCES = ("route_prices", "free_local", "catalog", "published", "builtin_table", "default")
+
+# Who pays for a call, by the route it takes. ``vendor``: a paid vendor API (no free heuristic).
+# ``server_paid_gateway``: the keyless free / sponsored tiers and catalog gateways, which bill
+# somebody for every call, so only an explicit free marker is $0. ``self_hosted``: a custom or
+# local base URL, where an Ollama tag or an open family name means a local checkout ($0).
+ROUTE_KINDS = ("vendor", "server_paid_gateway", "self_hosted")
+
+
+def resolve_route_kind(billed: bool, route_kind: "str | None" = None) -> str:
+    """``route_kind`` checked against :data:`ROUTE_KINDS`; without one, ``vendor`` when ``billed``."""
+    if route_kind is None:
+        return "vendor" if billed else "self_hosted"
+    if route_kind not in ROUTE_KINDS:
+        raise ValueError(f"Unknown route kind {route_kind!r}; expected one of {ROUTE_KINDS}")
+    return route_kind
+
+
+def _is_free_on(route_kind: str, model_lower: str) -> bool:
+    """True when a call to ``model_lower`` on a route of ``route_kind`` costs nobody anything."""
+    if route_kind == "self_hosted":
+        return is_free_local_model(model_lower)
+    if route_kind == "server_paid_gateway":
+        return has_free_marker(model_lower)
+    return False
 
 # Order is the tie-break, not a preference: one bare id can appear under
 # several vendors at wildly different rates (``mistral-large-latest`` is
@@ -155,6 +188,33 @@ def _vendored_price_index() -> dict[str, dict[str, float]]:
     coarse tier table.
     """
     return {key.lower(): value for key, value in vendored_prices().items()}
+
+
+@lru_cache(maxsize=1)
+def vendored_prices_sha256() -> str | None:
+    """``sha256:<hex>`` of the vendored price table, which names its version; None when it is missing."""
+    try:
+        return "sha256:" + hashlib.sha256(_VENDORED_PRICES_PATH.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _json_sha256(value) -> str:
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def price_table_sha256(source: str) -> str | None:
+    """``sha256:<hex>`` of the table a rate from ``source`` (:data:`PRICE_SOURCES`) was read from, which
+    names its version: the vendored table, the catalog's rates (deploy config) or :data:`MODEL_PRICING`."""
+    if source == "published":
+        return vendored_prices_sha256()
+    if source in ("route_prices", "catalog"):
+        catalog = load_model_catalog()
+        return _json_sha256({"route_prices": catalog.route_prices, "listed_prices": catalog.listed_prices})
+    if source in ("builtin_table", "default"):
+        return _json_sha256(MODEL_PRICING)
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -226,8 +286,15 @@ def _warn_unpriced(model_id: str) -> None:
     )
 
 
-def get_pricing(model_id: str, billed: bool = False, route: "str | None" = None) -> dict[str, float]:
-    """Get the per-1M-token rates for a model ID.
+def get_pricing(model_id: str, billed: bool = False, route: "str | None" = None,
+                route_kind: "str | None" = None) -> dict[str, float]:
+    """Get the per-1M-token rates for a model ID (see :func:`price_basis`)."""
+    return price_basis(model_id, billed, route, route_kind)[0]
+
+
+def price_basis(model_id: str, billed: bool = False, route: "str | None" = None,
+                route_kind: "str | None" = None) -> tuple[dict[str, float], str]:
+    """The per-1M-token rates for a model ID and where they come from: one of :data:`PRICE_SOURCES`.
 
     Published per-model rates come first, from the vendored table. The
     hand-typed ``MODEL_PRICING`` below it is a fallback for ids nobody
@@ -248,35 +315,39 @@ def get_pricing(model_id: str, billed: bool = False, route: "str | None" = None)
     ``billed`` is set when the route itself is a paid vendor API (Anthropic,
     official OpenAI, Mistral, Nebius): the id-shape free heuristic is skipped
     there, since ``codestral-2508`` on Mistral's API is not a local checkout.
+    ``route_kind`` (one of :data:`ROUTE_KINDS`) says it in full and wins over
+    ``billed``: on a ``server_paid_gateway`` only a ``:free`` / ``-free`` id is
+    $0, since a tagless ``devstral`` there is a billed call, not a checkout.
     """
+    kind = resolve_route_kind(billed, route_kind)
     routed = _route_pricing(model_id, route)
     if routed is not None:
-        return routed
+        return routed, "route_prices"
     model_lower = model_id.lower()
-    # Self-hosted / free local models — never bill, never trip the cost cap.
-    if not billed and is_free_local_model(model_lower):
-        return ZERO_PRICING
+    # Self-hosted / free models — never bill, never trip the cost cap.
+    if _is_free_on(kind, model_lower):
+        return ZERO_PRICING, "free_local"
     # A rate the deployment's catalog sets beats the vendored list price.
     listed = load_model_catalog().listed_price(model_id)
     if listed is not None:
-        return listed
+        return listed, "catalog"
     published = _published_pricing(model_id)
     if published is not None:
-        return published
+        return published, "published"
     # Exact Anthropic ids first: each is also inside a coarse tier below. A
     # version must not run on into a digit ("claude-fable-5-20260101").
     for key in ("claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5"):
         if re.search(re.escape(key) + r"(?!\d)", model_lower):
-            return MODEL_PRICING[key]
+            return MODEL_PRICING[key], "builtin_table"
     # Anthropic tiers — unambiguous identifiers so order doesn't matter.
     for tier in ("haiku", "sonnet", "opus"):
         if tier in model_lower:
-            return MODEL_PRICING[tier]
+            return MODEL_PRICING[tier], "builtin_table"
     # Mistral tiers — match before the OpenAI fallback so a Mistral
     # model never silently bills at the ``gpt-4o`` default rate.
     for key in ("mistral-large",):
         if key in model_lower:
-            return MODEL_PRICING[key]
+            return MODEL_PRICING[key], "builtin_table"
     # Nebius Token Factory tiers. These ids are vendor-namespaced
     # (``Qwen/Qwen3-30B-A3B-Instruct-2507``), so ``is_free_local_model``
     # correctly classifies them as billed rather than $0 — but without a row
@@ -284,7 +355,7 @@ def get_pricing(model_id: str, billed: bool = False, route: "str | None" = None)
     # over, tripping ``max_cost_usd`` long before the user's real budget.
     for key in ("qwen3-30b-a3b",):
         if key in model_lower:
-            return MODEL_PRICING[key]
+            return MODEL_PRICING[key], "builtin_table"
     # OpenAI: variant-specific GPT-5.6 / GPT-5.5 keys must precede the
     # generic ``gpt-5`` substring or their spend would be under-counted.
     for key in (
@@ -294,6 +365,6 @@ def get_pricing(model_id: str, billed: bool = False, route: "str | None" = None)
         "gpt-5.5", "gpt-5", "o3-mini", "o3",
     ):
         if key in model_lower:
-            return MODEL_PRICING[key]
+            return MODEL_PRICING[key], "builtin_table"
     _warn_unpriced(model_id)
-    return MODEL_PRICING["gpt-4o"]  # default
+    return MODEL_PRICING["gpt-4o"], "default"

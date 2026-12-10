@@ -44,6 +44,7 @@ from .chart_parsers import (
 )
 from .component_helpers import has_data_binding, has_menu_structure
 from .component_parsers import (
+    is_text_element,
     parse_alert,
     parse_button,
     parse_container,
@@ -53,9 +54,11 @@ from .component_parsers import (
     parse_generic_component,
     parse_image,
     parse_input_field,
+    parse_label_around_input,
     parse_link,
     parse_menu,
     parse_text,
+    wraps_input,
 )
 from .constants import (
     CONTAINER_TAGS,
@@ -171,7 +174,38 @@ def is_traced_component(component: Dict[str, Any]) -> bool:
     return not comp_type and component.get("tagName") in INPUT_COMPONENT_TYPES
 
 
-def process_gui_diagram(gui_diagram, class_model, domain_model):
+def _element_name(element):
+    """Return the display name of a class-model element.
+
+    v4 nodes keep the name on ``node.data.name``; legacy v3-style element
+    dicts keep it at the top level. Returns ``None`` when unresolvable.
+    """
+    if not isinstance(element, dict):
+        return None
+    data = element.get("data")
+    if isinstance(data, dict) and data.get("name") is not None:
+        return data.get("name")
+    return element.get("name")
+
+
+def _find_method_row(class_element, method_id):
+    """Return the method row with the given id from a class element.
+
+    v4 collapses method rows onto the class node's ``data.methods`` array,
+    so method-row ids are NOT top-level node ids. Accepts both the v4 node
+    shape (rows under ``data``) and legacy dicts (rows at the top level).
+    """
+    if not isinstance(class_element, dict) or not method_id:
+        return None
+    data = class_element.get("data")
+    container = data if isinstance(data, dict) else class_element
+    for row in container.get("methods") or []:
+        if isinstance(row, dict) and row.get("id") == method_id:
+            return row
+    return None
+
+
+def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     """
     Main entry point: Converts GrapesJS JSON and domain_model into a GUIModel instance.
     Handles style mapping, screens, and recursive component parsing.
@@ -180,6 +214,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
         gui_diagram: The GUI diagram data from GrapesJS
         class_model: The class model for object resolution
         domain_model: The domain metamodel for object resolution
+        title: The diagram's title, which names the model; else the ``title`` of
+            ``gui_diagram``, else "GUI"
 
     Returns:
         GUIModel instance with screens and components
@@ -518,6 +554,20 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
             attach_meta(input_field, meta)
             return input_field
 
+        # === LABEL (OR OTHER TEXT) AROUND AN INPUT (its input is kept, labelled with its text) ===
+        if is_text_element(comp_type, tag) and wraps_input(component):
+            name = get_unique_name(component, "Container")
+            container = parse_label_around_input(component, styling, name, meta, parse_component_list)
+            attach_meta(container, meta)
+            return container
+
+        # === LINK PARSER (before text: a text-type <a> is still a link) ===
+        if comp_type in {"link", "link-button"} or tag == "a":
+            name = get_unique_name(component, "Link")
+            link = parse_link(component, styling, name, meta)
+            attach_meta(link, meta)
+            return link
+
         # === TEXT PARSER ===
         if comp_type == "text" or tag in TEXT_TAGS:
             name = get_unique_name(component, "Text")
@@ -531,13 +581,6 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
             image = parse_image(component, styling, name, meta)
             attach_meta(image, meta)
             return image
-
-        # === LINK PARSER ===
-        if comp_type in {"link", "link-button"} or tag == "a":
-            name = get_unique_name(component, "Link")
-            link = parse_link(component, styling, name, meta)
-            attach_meta(link, meta)
-            return link
 
         # === MAP PARSER ===
         if comp_type == "map":
@@ -612,7 +655,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
         return generic
 
     # Extract GUI model name
-    raw_title = gui_diagram.get("title", "GUI")
+    raw_title = title or gui_diagram.get("title", "GUI")
     gui_name = sanitize_name(raw_title) or "GUI"
 
     # Create GUI model
@@ -715,7 +758,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
         if not domain_model or not class_ref:
             return None
         class_el = get_element_by_id(class_model, class_ref)
-        class_name = class_el.get('name') if class_el else class_ref
+        class_name = (_element_name(class_el) if class_el else None) or class_ref
         return domain_model.get_class_by_name(class_name)
 
     # Post-processing: Resolve Action and Button class references
@@ -729,13 +772,20 @@ def process_gui_diagram(gui_diagram, class_model, domain_model):
                     method_class_id = getattr(element, '_method_class_id')
                     method_id = getattr(element, '_method_id')
 
-                    # Step 1: Get the class and method elements from class_model (JSON) by ID
+                    # Step 1: Get the class node from class_model (JSON) by ID
                     method_class_el = get_element_by_id(class_model, method_class_id)
-                    method_el = get_element_by_id(class_model, method_id)
 
-                    # Step 2: Extract the names from the JSON elements
-                    method_class_name = method_class_el.get('name') if method_class_el else None
-                    method_name_raw = method_el.get('name') if method_el else None
+                    # Step 2: Extract the names. v4 stores the class name on
+                    # ``node.data.name`` and method rows inside the class
+                    # node's ``data.methods`` (row ids are not node ids).
+                    method_class_name = _element_name(method_class_el)
+                    method_row = _find_method_row(method_class_el, method_id)
+                    if method_row is not None:
+                        method_name_raw = method_row.get('name')
+                    else:
+                        # Legacy fallback: method as its own top-level element.
+                        method_el = get_element_by_id(class_model, method_id)
+                        method_name_raw = _element_name(method_el)
                     # Clean the method name to remove visibility, parameters, and type annotations
                     method_name = clean_method_name(method_name_raw) if method_name_raw else None
 

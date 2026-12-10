@@ -36,20 +36,21 @@ _WEB_EDITOR_SNAPSHOT = "tests/generators/snapshots/web_editor_generators.json"
 _AGENT_TOOLS_SNAPSHOT = "tests/generators/snapshots/agent_generator_tools.json"
 _REGENERABLE_BUILDERS = "tests/generators/regenerable_builders.py"
 _REGENERABLE_TEST = "tests/generators/test_regenerable_generators.py"
-_TOOL_EXECUTOR = "besser/spec_driven_agent/agent/tool_executor.py"
+# Records how each generator tool calls its generator; a new tool needs its entry (``_HANDLER_CALLS``).
+_GENERIC_RUNNER_TEST = "tests/spec_driven_agent/test_generic_generator_runner.py"
 _TOOLS_DOC = "docs/source/spec_driven_agent/tools.rst"
 _GENERATORS_DOC = "docs/source/generators.rst"
 _CONVERTERS = "besser/utilities/web_modeling_editor/backend/services/converters/"
 _JSON_TO_BUML = _CONVERTERS + "json_to_buml/"
 _BUML_TO_JSON = _CONVERTERS + "buml_to_json/"
-# Under the editor's root.
-_EDITOR_PACKAGES = "packages/editor/src/main/packages/"
-_EDITOR_REGISTRIES = ("components.ts", "uml-elements.ts", "popups.ts")
-# A palette entry lives in its diagram package's preview (``compose-preview.ts`` only declares the types).
-_EDITOR_PREVIEW = re.compile(r"^packages/editor/src/main/packages/[^/]+/[^/]+-preview\.ts$")
-_CREATE_PANE = "packages/editor/src/main/components/create-pane/create-pane.tsx"
+# Under the editor's root. The diagram library (React Flow) is packages/library.
+_EDITOR_SRC = "packages/library/lib/"
+_LIBRARY_NODES = _EDITOR_SRC + "nodes/"
+_LIBRARY_NODE_PROPS = _EDITOR_SRC + "types/nodes/NodeProps.ts"
+_LIBRARY_INSPECTORS = _EDITOR_SRC + "components/inspectors/"
+_LIBRARY_PREVIEWS = _EDITOR_SRC + "components/svgs/nodes/"
+_LIBRARY_DIAGRAM_TYPE = _EDITOR_SRC + "types/DiagramType.ts"
 _WEBAPP_SRC = "packages/webapp/src/"
-_EDITOR_SRC = "packages/editor/src/"
 _WEBAPP_STRINGS = "packages/i18n/en/webapp.json"
 _EDITOR_STRINGS = "packages/i18n/en/editor.json"
 # Under the modeling agent's root.
@@ -63,7 +64,7 @@ _SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 _TEST_DIRS = frozenset({"tests", "__tests__", "test"})
 # Keys of webapp ``t('a.b')`` / ``i18n.t('a.b')`` and editor ``translate('a.b')`` calls with a literal key.
 _WEBAPP_KEY = re.compile(r"(?<![\w$])(?:i18n\.)?t\(\s*(['\"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1")
-_EDITOR_KEY = re.compile(r"(?<![\w$])translate\(\s*(['\"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1")
+_EDITOR_KEY = re.compile(r"(?<![\w$.])(?:t|translate)\(\s*(['\"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1")
 # Evidence lists longer than this are cut, so one rule cannot flood the model's context.
 _MAX_LISTED = 8
 
@@ -108,12 +109,13 @@ _STEPS: dict[ChangeKind, tuple[tuple[str, str], ...]] = {
         (REPO_BESSER, "Document it in `docs/source/generators/<name>.rst`, listed in a toctree and in the "
                       "\"Choosing a Generator\" table of `docs/source/generators.rst`. Walkthrough: "
                       "`docs/source/generators/build_generator.rst`."),
-        (REPO_BESSER, "Only if the Spec-Driven Agent should call it: an `agent_tool` (with its `label`) on the "
-                      "registry entry, its id in `AGENT_TOOL_ORDER`, a handler in `ToolExecutor._handlers` "
-                      "(`besser/spec_driven_agent/agent/tool_executor.py`), a row in "
-                      "`docs/source/spec_driven_agent/tools.rst`, and the tool in `AGENT_TOOLS` of "
-                      "`tests/generators/test_generator_registry.py` and in "
-                      "`tests/generators/snapshots/agent_generator_tools.json`."),
+        (REPO_BESSER, "Only if the Spec-Driven Agent should call it: an `agent_tool` (with its `label`, "
+                      "`output_dir` and run `inputs`) on the registry entry and its id in `AGENT_TOOL_ORDER`; "
+                      "every generator tool runs through `ToolExecutor._run_generator`, so it needs no handler. "
+                      "Also a row in `docs/source/spec_driven_agent/tools.rst`, the tool in `AGENT_TOOLS` of "
+                      "`tests/generators/test_generator_registry.py`, in "
+                      "`tests/generators/snapshots/agent_generator_tools.json` and in `_HANDLER_CALLS` of "
+                      "`tests/spec_driven_agent/test_generic_generator_runner.py`."),
         (REPO_FRONTEND, "To offer it in the editor's Generate menu: an entry in "
                         "`packages/webapp/src/main/app/shell/menus/generator-menu-config.ts` and the id in the "
                         "`GeneratorType` union of `packages/webapp/src/main/shared/types/workspace-types.ts`."),
@@ -149,15 +151,13 @@ _STEPS: dict[ChangeKind, tuple[tuple[str, str], ...]] = {
                       "`besser/utilities/web_modeling_editor/backend/services/generation/dispatch.py`; a new "
                       "endpoint uses `@handle_endpoint_errors` from "
                       "`besser/utilities/web_modeling_editor/backend/routers/error_handler.py`."),
-        (REPO_FRONTEND, "Editor package: the type in `UMLDiagramType` "
-                        "(`packages/editor/src/main/packages/diagram-type.ts`), its element types in "
-                        "`packages/editor/src/main/packages/uml-element-type.ts` (relationships in "
-                        "`packages/editor/src/main/packages/uml-relationship-type.ts` and "
-                        "`packages/editor/src/main/packages/uml-relationships.ts`), a package folder under "
-                        "`packages/editor/src/main/packages/` with its palette preview (`<package>/*-preview.ts`, "
-                        "as `uml-class-diagram/class-preview.ts`), its elements in the registries "
-                        "`components.ts`, `uml-elements.ts` and `popups.ts` there, and its case in the palette "
-                        "switch of `packages/editor/src/main/components/create-pane/create-pane.tsx`."),
+        (REPO_FRONTEND, "Diagram library (`packages/library/lib/`, React Flow): the type in `UMLDiagramType` "
+                        "(`types/DiagramType.ts`); its nodes under `nodes/<diagramType>/`, registered in that "
+                        "folder's `index.ts`, with their data shapes in `types/nodes/NodeProps.ts`; its edges under "
+                        "`edges/edgeTypes/`; inspector panels under `components/inspectors/<diagramType>/`, "
+                        "registered in that folder's `index.ts`; palette previews under "
+                        "`components/svgs/nodes/<diagramType>/`; popovers routed in "
+                        "`components/popovers/PopoverManager.tsx`."),
         (REPO_FRONTEND, "Webapp: `SupportedDiagramType`, `ALL_DIAGRAM_TYPES` and `BesserProject.diagrams` in "
                         "`packages/webapp/src/main/shared/types/project.ts`, with a `PROJECT_SCHEMA_VERSION` bump "
                         "and a migration; the sidebar in "
@@ -191,20 +191,18 @@ _STEPS: dict[ChangeKind, tuple[tuple[str, str], ...]] = {
                               "`docs/source/contributing/howto_guides.rst`."),
     ),
     ChangeKind.EDITOR_ELEMENT: (
-        (REPO_FRONTEND, "Implement the element in its diagram package under `packages/editor/src/main/packages/` "
-                        "(e.g. `uml-class-diagram/<element>/`): a model class extending `UMLElement` or "
-                        "`UMLRelationship`, a React component and an update function; its type in "
-                        "`packages/editor/src/main/packages/uml-element-type.ts`."),
-        (REPO_FRONTEND, "Register it in `packages/editor/src/main/packages/`: `components.ts` (render component), "
-                        "`uml-elements.ts` (model class) and `popups.ts` (property popup); its palette entry goes "
-                        "in the diagram package's preview, e.g. `uml-class-diagram/class-preview.ts` "
-                        "(`compose-preview.ts` only declares the preview types)."),
-        (REPO_FRONTEND, "Draw with the themed wrappers of "
-                        "`packages/editor/src/main/components/theme/themedComponents.ts`; a raw `<rect>`, "
-                        "`<polygon>` or `<ellipse>` needs colour fallbacks."),
-        (REPO_FRONTEND, "Strings go in `packages/i18n/en/editor.json`. The editor package has no test script: "
-                        "cover the element through webapp tests in `__tests__/` folders under `packages/webapp/src/`."),
-        (REPO_BESSER, "If the backend must read the element: the diagram's processor in "
+        (REPO_FRONTEND, "The node component `packages/library/lib/nodes/<diagramType>/<Element>.tsx`, registered "
+                        "in that folder's `index.ts`, and its data shape in "
+                        "`packages/library/lib/types/nodes/NodeProps.ts` (`<Element>Props` extending "
+                        "`DefaultNodeProps`). A new edge goes under `packages/library/lib/edges/edgeTypes/`."),
+        (REPO_FRONTEND, "Its inspector panel `packages/library/lib/components/inspectors/<diagramType>/"
+                        "<Element>EditPanel.tsx`, registered in that folder's `index.ts`; its palette preview under "
+                        "`packages/library/lib/components/svgs/nodes/<diagramType>/`; its popover routed in "
+                        "`packages/library/lib/components/popovers/PopoverManager.tsx`."),
+        (REPO_FRONTEND, "Strings go in `packages/i18n/en/editor.json` (the library's `t(...)`). Tests go in "
+                        "`packages/library/tests/unit/` (vitest: `npm test --workspace=@besser/wme`)."),
+        (REPO_BESSER, "Document the element's `node.data` fields in `docs/source/migrations/uml-v4-shape.md`. If "
+                      "the backend must read the element: the diagram's processor in "
                       "`besser/utilities/web_modeling_editor/backend/services/converters/json_to_buml/` and its "
                       "converter in `besser/utilities/web_modeling_editor/backend/services/converters/buml_to_json/`, "
                       "both ways, with a round-trip test."),
@@ -607,10 +605,11 @@ class _GeneratorRules:
         pinned = _module_constants(self.tree.parse(REPO_BESSER, _REGISTRY_TEST)).get("AGENT_TOOLS", {})
         snapshot = self.tree.load_json(REPO_BESSER, _AGENT_TOOLS_SNAPSHOT) or {}
         snapshot_names = [t.get("name") for t in snapshot.get("generator_tools", ()) if isinstance(t, dict)]
-        handler = re.compile(rf"""["']{re.escape(entry.tool)}["']\s*:""")
+        handler_call = re.compile(rf"""["']{re.escape(entry.tool)}["']\s*:""")
         checks = (
             ("AGENT_TOOL_ORDER", entry.id in order),
-            ("ToolExecutor._handlers", bool(handler.search(self.tree.read(REPO_BESSER, _TOOL_EXECUTOR) or ""))),
+            (f"_HANDLER_CALLS of {_GENERIC_RUNNER_TEST}",
+             bool(handler_call.search(self.tree.read(REPO_BESSER, _GENERIC_RUNNER_TEST) or ""))),
             (_TOOLS_DOC, f"``{entry.tool}``" in (self.tree.read(REPO_BESSER, _TOOLS_DOC) or "")),
             (f"AGENT_TOOLS of {_REGISTRY_TEST}", pinned.get(entry.id) == entry.tool),
             (_AGENT_TOOLS_SNAPSHOT, entry.tool in snapshot_names),
@@ -618,7 +617,7 @@ class _GeneratorRules:
         missing = [where for where, ok in checks if not ok]
         if missing:
             return False, f"{entry.tool} missing from {_listing(missing)}"
-        return True, f"{entry.tool} is ordered, handled, documented and pinned"
+        return True, f"{entry.tool} is ordered, documented and pinned"
 
 
 def _toctree_entries(text: str) -> set[str]:
@@ -732,18 +731,18 @@ def _symmetric_converters(tree: _Tree) -> _Verdict:
     return True, "both directions changed" if to_buml else "no converter changed"
 
 
-def _editor_registries(tree: _Tree, extra: Sequence[str] = ()) -> _Verdict:
-    """The registries, the ``extra`` files and at least one diagram package's ``*-preview.ts`` changed."""
+def _library_registration(tree: _Tree) -> _Verdict:
+    """A node under ``nodes/``, its data shape in ``NodeProps.ts``, an inspector panel and a palette preview changed."""
     if not tree.available(REPO_FRONTEND):
         return _not_in_workspace(REPO_FRONTEND)
-    required = [_EDITOR_PACKAGES + name for name in _EDITOR_REGISTRIES] + list(extra)
-    missing = [path for path in required if tree.status(REPO_FRONTEND, path) is None]
-    previews = [path for path in tree.changed(REPO_FRONTEND, _EDITOR_PACKAGES) if _EDITOR_PREVIEW.match(path)]
-    if not previews:
-        missing.append(_EDITOR_PACKAGES + "<package>/*-preview.ts")
+    places = {_LIBRARY_NODES: tree.changed(REPO_FRONTEND, _LIBRARY_NODES),
+              _LIBRARY_NODE_PROPS: [_LIBRARY_NODE_PROPS] if tree.status(REPO_FRONTEND, _LIBRARY_NODE_PROPS) else [],
+              _LIBRARY_INSPECTORS: tree.changed(REPO_FRONTEND, _LIBRARY_INSPECTORS),
+              _LIBRARY_PREVIEWS: tree.changed(REPO_FRONTEND, _LIBRARY_PREVIEWS)}
+    missing = [place for place, changed in places.items() if not changed]
     if missing:
         return False, f"unchanged: {_listing(missing)}"
-    return True, f"changed: {_listing(required + previews)}"
+    return True, f"changed: {_listing([path for changed in places.values() for path in changed])}"
 
 
 def _diagram_type_items(tree: _Tree) -> list[ChecklistItem]:
@@ -753,12 +752,11 @@ def _diagram_type_items(tree: _Tree) -> list[ChecklistItem]:
         ChecklistItem("diagram_type.project_converters", "Both project converters include the type",
                       *_changed_rule(tree, REPO_BESSER, [_JSON_TO_BUML + "project_converter.py",
                                                          _BUML_TO_JSON + "project_converter.py"])),
-        ChecklistItem("diagram_type.editor_type", "The type in the editor's diagram-type.ts",
-                      *_changed_rule(tree, REPO_FRONTEND, [_EDITOR_PACKAGES + "diagram-type.ts"])),
+        ChecklistItem("diagram_type.editor_type", "The type in the library's types/DiagramType.ts",
+                      *_changed_rule(tree, REPO_FRONTEND, [_LIBRARY_DIAGRAM_TYPE])),
         ChecklistItem("diagram_type.editor_registries",
-                      "Its elements in components.ts, uml-elements.ts and popups.ts, its palette preview and its "
-                      "create-pane.tsx case",
-                      *_editor_registries(tree, [_CREATE_PANE])),
+                      "Its nodes, their data shapes in NodeProps.ts, inspector panels and palette previews",
+                      *_library_registration(tree)),
         ChecklistItem("diagram_type.project_types", "The type in the webapp's shared/types/project.ts",
                       *_changed_rule(tree, REPO_FRONTEND, ["packages/webapp/src/main/shared/types/project.ts"])),
         ChecklistItem("diagram_type.agent_handler", "A modeling agent handler, registered in factory.py",
@@ -775,9 +773,9 @@ def _diagram_type_items(tree: _Tree) -> list[ChecklistItem]:
 
 def _editor_element_items(tree: _Tree) -> list[ChecklistItem]:
     return [ChecklistItem("editor_element.registries",
-                          "Registered in components.ts, uml-elements.ts and popups.ts, with its palette entry in "
-                          "its diagram's *-preview.ts",
-                          *_editor_registries(tree))]
+                          "A node under nodes/, its data shape in NodeProps.ts, an inspector panel and a palette "
+                          "preview",
+                          *_library_registration(tree))]
 
 
 # -- Every kind ---------------------------------------------------------------------------------

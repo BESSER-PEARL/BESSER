@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.agent.tools import parse_tool_result
 from besser.spec_driven_agent.pipeline.orchestrator import (
     COMPACT_TOKEN_THRESHOLD,
     LLMOrchestrator,
@@ -56,10 +57,40 @@ def test_the_stubbed_read_id_still_drives_a_range_edit(executor):
     assert result["status"] == "modified", (first["read_id"], result)
 
 
-def test_a_different_range_is_read_in_full(executor):
-    _read(executor)
+def test_a_range_no_shown_read_covers_is_read_in_full(executor):
+    _read(executor, limit=5)
     assert "content" in _read(executor, offset=10, limit=5)
-    assert "content" in _read(executor, limit=5)
+    assert "content" in _read(executor, offset=3, limit=5)  # lines 4-8: only 4-5 were shown
+    assert "content" in _read(executor)
+
+
+def test_a_range_an_earlier_read_covers_gets_a_stub_naming_it(executor):
+    """Keyed by content and lines, not by the request: a window of an unchanged whole read."""
+    first = _read(executor)
+    for window in ({"offset": 10, "limit": 5}, {"limit": 5}, {"offset": 0, "limit": 500}):
+        stub = _read(executor, **window)
+        assert "content" not in stub and stub["read_id"] == first["read_id"], window
+        assert f"read_id {first['read_id']}" in stub["note"]
+
+
+def test_only_an_immediate_repeat_of_a_stubbed_read_gets_the_text(executor):
+    _read(executor)
+    _read(executor, offset=5, limit=5)          # stub
+    assert "content" not in _read(executor)     # stub: not the request the last stub answered
+    assert "content" not in _read(executor, offset=5, limit=5)
+    assert "content" in _read(executor, offset=5, limit=5)  # repeated right after its stub
+
+
+def test_a_read_after_compaction_or_eviction_dropped_the_body_is_full(tmp_path):
+    """The orchestrator forgets shown reads when a compaction or an eviction removes bodies."""
+    client = _ReadingClient()
+    orch = _orchestrator(tmp_path, client)
+    orch.executor.execute_typed("read_file", {"path": "app.py"})
+    history = [{"role": "user", "content": "lorem ipsum " * 40_000}, {"role": "assistant", "content": "ok"},
+               {"role": "user", "content": "go on"}]
+    orch._maybe_compact(history)
+
+    assert "content" in orch.executor.execute_typed("read_file", {"path": "app.py"}).payload
 
 
 def test_asking_again_after_a_stub_returns_the_text(executor):
@@ -153,11 +184,13 @@ def test_a_phase3_fix_round_starts_without_stubs(tmp_path):
     orch = _orchestrator(tmp_path, client)
     orch.executor.execute("read_file", {"path": "app.py"})  # read in an earlier conversation
 
-    orch._invoke_phase3_fix_loop([ValidationIssue("blocker", "syntax: app.py line 1")], is_first_attempt=True)
+    # A blocker that names no file: app.py is not in the round's prompt.
+    orch._invoke_phase3_fix_loop([ValidationIssue("blocker", "python contract: a route returns 500")],
+                                 is_first_attempt=True)
 
     result = next(block["content"] for message in client.sent[1] if isinstance(message["content"], list)
                   for block in message["content"] if isinstance(block, dict) and block.get("type") == "tool_result")
-    assert '"content"' in result and "unchanged" not in result
+    assert "content" in parse_tool_result(result) and "unchanged" not in result
 
 
 def test_compaction_forgets_what_was_shown(tmp_path):

@@ -47,6 +47,10 @@ The Full Web App Generator internally uses these specialized generators:
 - **Backend:** :doc:`backend` (which uses :doc:`pydantic`, :doc:`alchemy`, :doc:`rest_api`)
 - **Frontend:** :doc:`react` (React application with TableComponent, MethodButton, charts)
 
+``WebAppGenerator(..., uniform_responses=True)`` (the ``uniform_responses`` option of the
+``web_app`` generator) passes the backend generator's option of that name to the backend:
+see :ref:`backend-response-shapes`. The frontend is the same either way.
+
 
 Multi-Diagram Projects
 ----------------------
@@ -144,9 +148,20 @@ On the Python API side:
 The legacy scalar parameters ``agent_model=`` and ``agent_config=`` are still accepted as
 deprecated back-compat shims but map to a one-element list under the hood.
 
-``app_name=`` is the application's name as its users see it: the browser tab title and the
-README headings. The web editor passes the project's name; without it the README is titled
-after the domain model and the browser tab reads ``BESSER App``.
+``app_name=`` is the application's name as its users see it: the browser tab title, the
+README headings and the API title. The web editor passes the project's name. Without it, or
+when it is the editor's default (``New_Project``), the app is named after the domain model,
+and when that is an editor default too (``Class_Diagram_2``) it is ``Generated app``. The
+SQLite file keeps the model's name (``<model name>.db``), so regenerating an app never moves its data.
+
+The app shows a small "Built with BESSER" link at its foot; ``built_with_besser=False``
+leaves it out. ``frontend/index.html`` names the BESSER version in
+``<meta name="generator">``.
+
+``generate_model_output()`` writes only the output derived from the domain model alone,
+byte for byte as ``generate()`` writes it: ``backend/`` and the frontend's typed client
+``frontend/src/api/generated/``. It needs no GUI model; the Spec-Driven Agent regenerates
+that part of a web app after a model change.
 
 
 How It Works
@@ -181,10 +196,13 @@ Generated Output Structure
    │   ├── bal_stdlib.py        # B-UML Action Language helpers
    │   ├── pydantic_classes.py  # Data validation models
    │   ├── sql_alchemy.py       # Database ORM models
+   │   ├── api_contract.json    # Every route, its body keys and response shapes
+   │   ├── API.md               # The same, as a reference
    │   ├── Dockerfile           # Backend container
    │   └── requirements.txt     # Python dependencies
    ├── frontend/
    │   ├── src/
+   │   │   ├── api/generated/   # Typed API client of the backend
    │   │   ├── components/      # React components
    │   │   ├── contexts/        # React contexts
    │   │   └── pages/           # Page components

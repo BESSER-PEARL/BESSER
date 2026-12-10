@@ -96,6 +96,8 @@ without an error; it is still enforced by the application-level validators of th
 generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased and kept to
 30 characters. Column quoting and literal rendering follow the dialect (for example
 ``[inPrint] = 1`` on SQL Server). Pass ``ocl_check_constraints=False`` to leave them out.
+An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` is a ``UNIQUE`` column instead, with
+or without this option (see :doc:`alchemy`).
 
 Output
 ------
@@ -115,7 +117,9 @@ The DDL is produced by running the SQLAlchemy module that :doc:`alchemy` generat
 own. After ``generate()``, ``generator.traced_files["tables_<dialect>.sql"].regions`` still maps each statement back
 to its element: every ``CREATE TABLE`` (rule ``sql_generator.py#create_table``) of a class, association class or
 many-to-many association that has an ``id``, and every ``CREATE TYPE`` (``sql_generator.py#create_type``, PostgreSQL
-only) of an enumeration that has an ``id``. A statement is matched by the table or type name the SQLAlchemy
+only) of an enumeration that has an ``id``. An abstract class with no table of its own (no parent and no
+association) is linked to the ``CREATE TABLE`` of each direct subclass, which holds its columns
+(``sql_generator.py#inherited_columns``), so editing it marks those links out of date. A statement is matched by the table or type name the SQLAlchemy
 generator gave it (the lower-cased class, association or enumeration name); a statement matching no traced element
 is left untraced, and the columns inside a statement are not traced individually. The SQL file itself is not
 changed. ``build_generation_trace`` in ``besser.utilities.generation_trace`` turns the regions into a

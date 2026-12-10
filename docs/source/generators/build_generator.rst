@@ -65,13 +65,37 @@ A generator that needs a second model besides its diagram (the Web App, React an
 need a GUI model next to the class diagram) sets ``needs_beyond_one_diagram`` to what it needs:
 ``/generate-output``, which carries one diagram, then answers 400 with that text instead of running it.
 
+The entry also describes the generator's constructor, which is how
+``besser.generators.runner.run_generator`` (the function behind the editor's generation endpoints)
+builds it:
+
+* ``models`` (default ``("domain",)``) names the models the constructor takes, in argument order,
+  before ``output_dir``: ``("domain", "gui")`` for a generator called as
+  ``MyGenerator(model, gui_model, output_dir=...)``. The kinds are ``domain``, ``gui``, ``object``,
+  ``agent``, ``quantum``, ``nn``, ``bpmn``, ``deployment`` and ``uml_deployment``.
+* The options are keyword arguments of the constructor, each declared as a JSON Schema property
+  (``type`` ``boolean``, ``integer``, ``string`` or ``array``; optionally ``enum``, ``default``,
+  ``description``). ``GeneratorSpec.options`` is the agent tool's ``parameters`` plus
+  ``extra_options``, where the options the agent is not offered go. ``run_generator`` refuses an
+  option that is not declared, so declare every one a caller may set.
+* ``label`` says in a few words what the generator produces; an entry with an agent tool uses the
+  tool's ``label``.
+
+``tests/generators/test_runner.py`` checks each entry against the constructor's signature. A
+constructor that needs more than ``(*models, output_dir=..., **options)`` gets a builder in
+``_BUILDERS`` of ``besser/generators/runner.py``.
+
 Every entry is offered in the editor. ``agent_tool`` (default ``None``) also makes it a
 Spec-Driven Agent tool, with the tool's name, the short ``label`` the run preview shows, its
-description, input parameters and the models it needs (``requires``). An agent tool then needs:
+description, input parameters, the models it needs (``requires``), the workspace folder it writes
+into (``output_dir``) and what it takes from the run besides its model (``inputs``: ``gui_model``,
+``app_name``, ``agent_model``). Each parameter is passed to the generator's constructor by name,
+its ``default`` when the call leaves it out; the model is the domain model when ``requires`` names
+one, else the one model it names. The agent runs every generator tool through one path, so no
+handler is written. An agent tool then needs:
 
 * its generator ``id`` in ``AGENT_TOOL_ORDER`` (same file), the order the tools appear in the
   agent's prompt; ``agent_tools()`` raises on a tool missing from it;
-* a handler in ``ToolExecutor._handlers`` (``besser/spec_driven_agent/agent/tool_executor.py``);
 * a row in the generator-tools table of ``docs/source/spec_driven_agent/tools.rst``.
 
 ``tests/generators/test_generator_registry.py`` pins both lists (the tool names, and snapshots of

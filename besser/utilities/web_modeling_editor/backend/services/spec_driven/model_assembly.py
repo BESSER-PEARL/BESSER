@@ -18,6 +18,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
+from besser.utilities.secret_redaction import redact_credentials
 from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
@@ -78,12 +79,25 @@ _DIAGRAM_KINDS = {
 
 @dataclass(frozen=True)
 class AssembledDiagram:
-    """A diagram a run reads: the kind of model, the diagram's editor id and title, and the model."""
+    """A diagram a run reads: the kind of model, the diagram's editor id and title, and the model;
+    its editor type and ``sha256:<hex>`` of its JSON (see :func:`diagram_sha256`)."""
 
     kind: str
     diagram_id: Optional[str]
     title: str
     model: Any
+    diagram_type: Optional[str] = None
+    sha256: Optional[str] = None
+
+
+def diagram_sha256(diagram_json: Any) -> str:
+    """``sha256:<hex>`` of a diagram's ``model`` JSON: keys sorted, no whitespace, UTF-8.
+
+    Hashed with its credentials redacted, as the repo stores it, so a run's hash matches the repo's copy.
+    """
+    diagram_json, _ = redact_credentials(diagram_json)
+    text = json.dumps(diagram_json, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -110,6 +124,7 @@ class AssembledModels:
     nn_model: Optional[Any] = None                      # NN model or None
     assembly_issues: List[dict[str, str]] = field(default_factory=list)
     diagrams: List[AssembledDiagram] = field(default_factory=list)  # what each model was converted from
+    gui_left_out: Optional[str] = None                  # id of a GUI bound to another class diagram
 
     def summary(self) -> dict[str, Any]:
         """Shape suitable for the preview endpoint response.
@@ -205,7 +220,8 @@ def _convert_diagram(diagram, diagram_type, issues, reads, convert):
                        issue["diagram_id"], diagnostic)
     elif reads is not None:
         reads.append(AssembledDiagram(_DIAGRAM_KINDS[diagram_type], getattr(diagram, "id", None),
-                                      (getattr(diagram, "title", None) or "").strip(), result))
+                                      (getattr(diagram, "title", None) or "").strip(), result,
+                                      diagram_type, diagram_sha256(getattr(diagram, "model", None))))
     return result
 
 
@@ -259,7 +275,7 @@ def assemble_models_from_project(
         domain_model = _convert_diagram(class_diagram, "ClassDiagram", assembly_issues, reads,
                                        lambda: process_class_diagram(class_diagram.model_dump()))
 
-    gui_model, agent_model, agent_config = _assemble_gui_and_agent(
+    gui_model, agent_model, agent_config, gui_left_out = _assemble_gui_and_agent(
         project, class_diagram, domain_model, assembly_issues, reads
     )
     if agent_model is None:
@@ -310,6 +326,7 @@ def assemble_models_from_project(
         bpmn_model=bpmn_model,
         nn_model=nn_model,
         assembly_issues=assembly_issues,
+        gui_left_out=gui_left_out,
         diagrams=[read for read in reads if any(read.model is model for model in used)],
     )
 
@@ -400,11 +417,12 @@ def _assemble_gui_and_agent(
     domain_model: Any,
     issues: Optional[list[dict[str, str]]] = None,
     reads: Optional[list] = None,
-) -> tuple[Optional[Any], Optional[Any], Optional[dict]]:
+) -> tuple[Optional[Any], Optional[Any], Optional[dict], Optional[str]]:
     """Process GUI and (conditionally) agent diagrams.
 
     Agent processing is only attempted when the GUI contains at least one
-    AgentComponent, as in ``/generate-output``.
+    AgentComponent, as in ``/generate-output``. The last value is the id of a
+    GUI left out because it belongs to another class diagram.
     """
     gui_diagram = project.get_active_diagram("GUINoCodeDiagram")
     gui_model: Optional[Any] = None
@@ -412,11 +430,15 @@ def _assemble_gui_and_agent(
     agent_config: Optional[dict] = None
 
     if gui_diagram is None:
-        return gui_model, agent_model, agent_config
+        return gui_model, agent_model, agent_config, None
 
     if class_diagram is None or domain_model is None:
         if issues is not None:
             issues.append(_assembly_issue(gui_diagram, "GUINoCodeDiagram", "missing_domain_model"))
+    elif _bound_to_another_class_diagram(project, gui_diagram, class_diagram):
+        logger.warning("GUINoCodeDiagram %s left out: its screens are bound to another class diagram than %s",
+                       gui_diagram.id, class_diagram.id)
+        return None, None, None, gui_diagram.id
     else:
         gui_model = _convert_diagram(gui_diagram, "GUINoCodeDiagram", issues, reads,
                                      lambda: process_gui_diagram(gui_diagram.model, class_diagram.model, domain_model))
@@ -445,7 +467,7 @@ def _assemble_gui_and_agent(
                     or project_config
                 )
 
-    return gui_model, agent_model, agent_config
+    return gui_model, agent_model, agent_config, None
 
 
 def _assemble_object_model(
@@ -548,6 +570,44 @@ def _collect_diagrams_of_type(
 # ----------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------
+
+
+def _element_ids(diagram: DiagramInput) -> set:
+    """The ids of a class diagram's classes and their attribute and method rows."""
+    nodes = (diagram.model or {}).get("nodes") if isinstance(diagram.model, dict) else None
+    ids = set()
+    for node in nodes if isinstance(nodes, list) else ():
+        if not isinstance(node, dict):
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        rows = [*(data.get("attributes") or []), *(data.get("methods") or [])]
+        ids.update(item.get("id") for item in (node, *rows) if isinstance(item, dict) and item.get("id"))
+    return ids
+
+
+def _strings(value) -> set:
+    """Every string value in a JSON document."""
+    found, pending = set(), [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            found.add(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return found
+
+
+def _bound_to_another_class_diagram(project: ProjectInput, gui: DiagramInput, class_diagram: DiagramInput) -> bool:
+    """Whether a GUI that names no class diagram binds its screens, by element id, only to class
+    diagrams other than ``class_diagram``: the editor binds a GUI to the diagram it was drawn on."""
+    if (gui.references or {}).get("ClassDiagram"):
+        return False
+    others = set().union(*(_element_ids(d) for d in project.diagrams.get("ClassDiagram", [])
+                           if d is not class_diagram))
+    bound = _strings(gui.model)
+    return bool(bound & others) and not bound & _element_ids(class_diagram)
 
 
 def _pick_class_diagram(project: ProjectInput) -> Optional[DiagramInput]:

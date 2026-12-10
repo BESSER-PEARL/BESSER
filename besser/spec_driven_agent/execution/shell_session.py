@@ -41,6 +41,7 @@ carry over.
 
 import atexit
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -53,10 +54,13 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from besser.spec_driven_agent.execution.deadline import OUT_OF_TIME, current_deadline
 from besser.spec_driven_agent.execution.process import (
     FLOOD_NOTE,
     MAX_CAPTURE_BYTES,
+    CommandStopped,
     _safe_subprocess_env,
+    apply_child_limits,
     decode_output,
     run_bounded,
 )
@@ -65,6 +69,7 @@ from besser.spec_driven_agent.execution.sandbox import (
     NETWORK_WAIT_SOURCE,
     SandboxMounts,
     SandboxUnavailable,
+    limit_sandbox_processes,
     read_child_pid,
     sandboxed_command,
     start_pasta,
@@ -331,37 +336,51 @@ class _SessionProcess:
     def __init__(self, argv: list[str], cwd: str, private_network: bool = False):
         self._stderr = tempfile.TemporaryFile()
         self.pasta: subprocess.Popen | None = None
-        info_r = info_w = None
+        info_r, info_w = os.pipe()
         if private_network:
-            info_r, info_w = os.pipe()
             # The supervisor's argv ends the plan; its extra arg is the network wait.
-            argv = [argv[0], "--info-fd", str(info_w), *argv[1:], str(NETWORK_WAIT_SECONDS)]
+            argv = [*argv, str(NETWORK_WAIT_SECONDS)]
+        argv = [argv[0], "--info-fd", str(info_w), *argv[1:]]
         try:
+            # The OOM score and rlimits set here are inherited by the supervisor and
+            # every command it starts, so the supervisor's own spawn needs no preexec.
             self.proc = _spawn(lambda: subprocess.Popen(
                 argv, cwd=cwd, env=_safe_subprocess_env(), stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=self._stderr, start_new_session=True,
-                pass_fds=() if info_w is None else (info_w,),
+                pass_fds=(info_w,), preexec_fn=apply_child_limits,
             ))
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             self._stderr.close()
-            if info_r is not None:
-                os.close(info_r)
+            os.close(info_r)
             raise SandboxUnavailable(f"bwrap could not be executed: {exc}") from None
         finally:
-            if info_w is not None:
-                os.close(info_w)
+            os.close(info_w)
         self._serial = 0
+        # The supervisor runs no command before its first request, so the limit is
+        # in place before anything the model sends.
+        try:
+            pid = read_child_pid(info_r, _START_TIMEOUT)
+        except SandboxUnavailable as exc:
+            detail = self._startup_detail()  # bwrap's own error line, once it has exited
+            if self.proc.returncode is None:
+                detail = exc.detail
+            self.close()
+            raise SandboxUnavailable(f"the shell session did not start: {detail}") from None
+        finally:
+            os.close(info_r)
+        try:
+            limit_sandbox_processes(pid)
+        except SandboxUnavailable as exc:
+            self.close()
+            raise SandboxUnavailable(f"the shell session did not start: {exc.detail}") from None
         if private_network:
             try:
-                pid = read_child_pid(info_r, _START_TIMEOUT)
                 # Also from the spawner thread; pasta is waited on by close().
                 self.pasta = _spawn(lambda: start_pasta(pid, self._stderr))
             except SandboxUnavailable as exc:
                 self.close()
                 raise SandboxUnavailable(f"the shell session's network did not start: "
                                          f"{exc.detail}") from None
-            finally:
-                os.close(info_r)
         try:
             hello = self._exchange(None, _START_TIMEOUT)
         except _SessionDied:
@@ -544,6 +563,8 @@ class ShellResult:
     # False when background processes did not survive this command.
     persistent: bool = False
     notes: list[str] = field(default_factory=list)
+    # Why the run's cancel or cap stopped the command (or kept it from starting); "" otherwise.
+    stopped: str = ""
 
 
 class ShellSession:
@@ -614,7 +635,16 @@ class ShellSession:
         """Run one command; ``working_dir`` runs it elsewhere without moving the shell.
 
         Raises :class:`SandboxUnavailable` when the command must not run.
+        Inside a run its timeout ends at the run's cap, and a cancel stops it.
         """
+        deadline = current_deadline()
+        cut_by_run = False
+        if deadline is not None:
+            reason = deadline.command_stop_reason()
+            if reason:
+                return ShellResult(None, "", "", stopped=reason)
+            own_timeout, timeout = timeout, deadline.command_timeout(timeout)
+            cut_by_run = timeout < own_timeout
         with self._run_lock:
             notes: list[str] = []
             start = working_dir or self.cwd
@@ -629,6 +659,8 @@ class ShellSession:
                 result, cwd, env = self._run_sandboxed(plan, command, start, timeout, notes)
             else:
                 result, cwd, env = self._run_unconfined(command, start, timeout)
+            if result.timed_out and not result.stopped and cut_by_run:
+                result.stopped = OUT_OF_TIME
             if adopt_state:
                 self._adopt(cwd, env, follow_cwd=working_dir is None, notes=result.notes)
             self._last_used = time.monotonic()
@@ -677,8 +709,11 @@ class ShellSession:
                         "This command ran in a one-off sandbox (the server's shell sessions "
                         "are all in use), so processes it left running were stopped when it "
                         "returned.")
+            deadline = current_deadline()
             try:
-                reply = proc.run(command, cwd, self.env, timeout)
+                # A cancel ends the whole sandbox: every process in it, at once.
+                with deadline.on_cancel(proc.kill) if deadline is not None else contextlib.nullcontext():
+                    reply = proc.run(command, cwd, self.env, timeout)
             except _SessionDied as exc:
                 logger.warning("shell session for %s ended mid-command: %s", self.workspace, exc)
                 with self._state_lock:
@@ -686,6 +721,8 @@ class ShellSession:
                         self._detach(None)
                 if persistent:
                     proc.close()
+                if deadline is not None and deadline.cancelled:
+                    return ShellResult(None, "", "", stopped=deadline.command_stop_reason()), None, None
                 return ShellResult(None, "", (
                     "The shell session ended while this command ran (its supervisor was "
                     "stopped); every process in it was stopped. The next command starts a "
@@ -702,6 +739,8 @@ class ShellSession:
             stderr += FLOOD_NOTE
         result = ShellResult(reply.get("exit_code"), stdout, stderr,
                              timed_out=bool(reply.get("timed_out")), persistent=persistent)
+        if result.timed_out and deadline is not None:
+            result.stopped = deadline.command_stop_reason()
         if reply.get("note"):
             result.notes.append(str(reply["note"]))
         return result, reply.get("cwd"), reply.get("env")
@@ -714,8 +753,9 @@ class ShellSession:
             try:
                 completed = run_bounded(args, timeout=timeout, cwd=cwd, env=env, shell=shell)
             except subprocess.TimeoutExpired as exc:
-                return ShellResult(None, exc.output or "", exc.stderr or "", timed_out=True), \
-                    None, None
+                stopped = exc.reason if isinstance(exc, CommandStopped) else ""
+                return ShellResult(None, exc.output or "", exc.stderr or "", timed_out=True,
+                                   stopped=stopped), None, None
             new_cwd, new_env, code = reader()
             returncode = completed.returncode if code is None else code
             return ShellResult(returncode, completed.stdout or "", completed.stderr or ""), \

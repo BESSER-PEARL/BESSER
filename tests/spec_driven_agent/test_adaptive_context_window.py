@@ -1,8 +1,9 @@
 """Adaptive per-model compaction threshold.
 
-Resolution order: measured override -> provider catalog (exact id) ->
-known hosted windows (family substring) -> the flat default. The catalog
-is the keyless tier's ``GET /models``; every test injects it, none fetch.
+Resolution order: measured override -> known hosted windows (family
+substring) -> the flat default; a provider catalog window (exact id) may then
+lower the result, never raise it. The catalog is the tiers' ``GET /models``;
+every test injects it, none fetch.
 """
 
 import contextlib
@@ -16,7 +17,7 @@ import besser.spec_driven_agent.agent.compaction as c
 from besser.spec_driven_agent.agent.compaction import (
     COMPACT_RESERVE_TOKENS,
     COMPACT_TOKEN_THRESHOLD,
-    _MIN_WORKABLE_THRESHOLD,
+    _min_workable_threshold,
     effective_threshold,
     maybe_compact,
 )
@@ -28,8 +29,7 @@ COMMAND_CODE = {
     "inclusionai/ling-3.0-flash-sante:free": 262_144,
 }
 RESERVE = 32_768   # the from-scratch / modify output budget
-# One whole-file read (tool_executor.MAX_FILE_READ at the measured 4.83
-# chars/token) - the unit compaction.py sizes its own floor in.
+# Tolerance: ~20,000 characters of code at the measured 4.83 chars/token.
 ONE_FILE_READ = 4_100
 
 
@@ -92,15 +92,18 @@ def _bulk(target_tokens: int) -> str:
 
 class TestCatalogLayer:
 
-    def test_advertised_window_raises_the_threshold_above_the_flat_default(self, monkeypatch):
-        """A 256k model was getting the same 80k as a 1M one - ~30% of its window."""
+    def test_an_advertised_window_never_raises_the_threshold(self, monkeypatch):
+        """A free model's 256k catalog window lifted its threshold from 80k to ~180k: every turn's
+        prompt could more than double, and a recorded 120-turn run would have sent ~68% more
+        prompt tokens."""
         _install_catalog(monkeypatch, COMMAND_CODE)
-        threshold = effective_threshold("moonshotai/Kimi-K2.7-Code", reserve=RESERVE)
-        assert threshold > COMPACT_TOKEN_THRESHOLD
-        # Never the whole usable window: the count is tiktoken-approximate
-        # and the system prompt plus tool schemas ride outside ``messages``.
-        assert threshold < (256_000 - RESERVE) * c._USABLE_WINDOW_FRACTION + 1
-        assert threshold + RESERVE < 256_000
+        for model in ("moonshotai/Kimi-K2.7-Code", "inclusionai/ling-3.0-flash-sante:free"):
+            assert effective_threshold(model, reserve=RESERVE) == COMPACT_TOKEN_THRESHOLD, model
+
+    def test_a_small_advertised_window_still_lowers_it(self, monkeypatch):
+        _install_catalog(monkeypatch, {"vendor/small-model": 96_000})
+        assert effective_threshold("vendor/small-model", reserve=RESERVE) == _expected_adaptive(96_000, RESERVE)
+        assert _expected_adaptive(96_000, RESERVE) < COMPACT_TOKEN_THRESHOLD
 
     def test_million_token_window_is_capped_by_the_ceiling(self, monkeypatch):
         _install_catalog(monkeypatch, COMMAND_CODE)
@@ -143,10 +146,11 @@ class TestCatalogLayer:
 
     def test_advertised_path_keeps_the_workable_floor_and_warning(self, monkeypatch, caplog):
         _install_catalog(monkeypatch, {"tiny-model": 40_000})
+        monkeypatch.setattr(c, "_WARNED_FLOORS", set())
         with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
             threshold = effective_threshold("tiny-model", reserve=RESERVE)
         assert threshold == 8_000
-        assert threshold < _MIN_WORKABLE_THRESHOLD
+        assert threshold < _min_workable_threshold()
         assert "under ~4 whole-file reads" in caplog.text
 
     def test_fetch_reads_the_free_tier_env_and_parses_context_length(self, monkeypatch):
@@ -256,6 +260,29 @@ class TestCatalogLayer:
         assert c._fetch_catalog() == {"m": 256_000}
 
 
+    def test_fetch_names_besser_as_its_user_agent(self, monkeypatch):
+        """A CDN in front of a gateway refuses Python's default urllib agent with a 403."""
+        monkeypatch.setenv("BESSER_FREE_LLM_BASE_URL", "https://gateway.example/v1")
+        seen: dict = {}
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"data": []}'
+
+        def fake_urlopen(request, timeout=None):
+            seen["agent"] = request.get_header("User-agent")
+            return _Response()
+
+        monkeypatch.setattr(c.urllib.request, "urlopen", fake_urlopen)
+        c._fetch_catalog()
+        assert seen["agent"] and seen["agent"].startswith("BESSER")
+
 class TestKnownWindows:
     """Hosted models whose catalogs do not expose context_length (OpenAI,
     Anthropic, Mistral) resolve through the family table."""
@@ -347,16 +374,16 @@ class TestOperatorThreshold:
             _install_catalog(monkeypatch, COMMAND_CODE)
             assert c._OPERATOR_CAP is None
             assert c.effective_threshold("gpt-5.6-terra", reserve=RESERVE) == c.MAX_COMPACT_THRESHOLD
-            assert c.effective_threshold("moonshotai/Kimi-K2.7-Code", reserve=RESERVE) > c.COMPACT_TOKEN_THRESHOLD
+            assert c.effective_threshold("moonshotai/Kimi-K2.7-Code", reserve=RESERVE) == c.COMPACT_TOKEN_THRESHOLD
             assert c.effective_threshold("some-byok-model") == c.COMPACT_TOKEN_THRESHOLD
 
 
 class TestEndToEnd:
 
-    def test_wide_window_model_keeps_a_history_the_default_would_compact(
+    def test_a_wide_catalog_window_compacts_where_the_default_does(
         self, tmp_path, monkeypatch,
     ):
-        """~90k tokens: over the 80k default, under a 256k model's threshold."""
+        """~90k tokens: over the 80k default, under what a 256k window would allow."""
         _install_catalog(monkeypatch, COMMAND_CODE)
         chunk = _bulk(22_000)
         messages = [{"role": "user", "content": "build"}]
@@ -375,4 +402,50 @@ class TestEndToEnd:
             messages=list(messages), tool_calls_log=[], output_dir=str(tmp_path),
             model="moonshotai/Kimi-K2.7-Code",
         )
-        assert wide is False
+        assert wide is True
+
+
+def test_stable_instructions_and_tool_schemas_reduce_room_for_history(monkeypatch):
+    from besser.spec_driven_agent.agent import compaction as c
+
+    monkeypatch.setattr(c, "_TOKENIZER", None)
+    monkeypatch.setattr(c, "_TOKENIZER_LOADED", True)
+    system = "x" * 64000
+    schemas = [{"name": "inspect_model", "description": "d" * 16000}]
+    prefix = c.estimate_prefix_tokens(system, schemas)
+    assert 20_000 <= prefix < 20_100
+    # The measured server has 32k total, including the requested 8k output.
+    limit = c.effective_threshold("devstral:24b", reserve=8000, prefix_tokens=prefix)
+    assert limit == 32_000 - 8000 - prefix
+    assert limit < 8000 < c.effective_threshold("devstral:24b", reserve=8000)
+
+
+def test_the_workable_floor_is_four_whole_reads_of_a_source_file(monkeypatch):
+    """It was sized on a 20,000-character read cap (16,500 tokens) while read_file
+    returned up to 60,000; a no-range read of a source file now returns at most
+    WHOLE_READ_MAX_CHARS, and the floor follows that constant."""
+    from besser.spec_driven_agent.agent import tool_executor
+
+    assert c._min_workable_threshold() == int(4 * tool_executor.WHOLE_READ_MAX_CHARS / 4.83) == 13_250
+    monkeypatch.setattr(tool_executor, "WHOLE_READ_MAX_CHARS", 32_000)
+    assert c._min_workable_threshold() == 26_501
+
+
+def test_the_floor_warning_reads_the_history_budget_beside_the_prefix(caplog, monkeypatch):
+    """devstral (32,000): a 16,900-token prefix leaves the history 7,550 tokens, two
+    whole reads. The warning looked only at window - reserve (24,450) and stayed silent.
+    It is given once per model and budget: the check runs before every loop request."""
+    monkeypatch.setattr(c, "_WARNED_FLOORS", set())
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        reserve = c.output_reserve("devstral:24b", RESERVE, 16_900)
+        assert c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900) == 7_550
+    assert "under ~4 whole-file reads" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900)
+    assert "whole-file reads" not in caplog.text
+    # qwen4 (60,000) beside a 22,110-token prefix: 25,890 tokens, no warning.
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        reserve = c.output_reserve("qwen4:35b-a3b", RESERVE, 22_110)
+        assert c.effective_threshold("qwen4:35b-a3b", reserve=reserve, prefix_tokens=22_110) == 25_890
+    assert "whole-file reads" not in caplog.text

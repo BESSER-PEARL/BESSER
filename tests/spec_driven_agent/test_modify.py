@@ -138,9 +138,11 @@ def test_build_system_prompt_default_is_byte_identical():
     assert _MODIFY_DIRECTIVE not in default
 
 
-def test_modify_mode_prepends_directive_only():
-    """modify_mode=True prepends the directive; the rest of the prompt is
-    the same body that from-scratch would emit (directive is additive)."""
+def test_modify_mode_places_directive_after_cache_split():
+    """modify_mode=True shares the exact cached prefix before SYSTEM_CACHE_SPLIT
+    and places the directive in the dynamic tail right after the split."""
+    from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
+
     domain = _make_domain()
     common = dict(
         domain_model=domain,
@@ -153,11 +155,12 @@ def test_modify_mode_prepends_directive_only():
     base = build_system_prompt(**common)
     modified = build_system_prompt(**common, modify_mode=True)
     assert modified != base
-    assert modified.startswith(_MODIFY_DIRECTIVE)
-    assert "prefer `modify_file` over `write_file`" in modified
-    # Additive: the from-scratch body is still present verbatim after the
-    # prepended directive.
-    assert base in modified
+    base_stable, base_tail = base.split(SYSTEM_CACHE_SPLIT, 1)
+    mod_stable, mod_tail = modified.split(SYSTEM_CACHE_SPLIT, 1)
+    assert mod_stable == base_stable
+    assert _MODIFY_DIRECTIVE in mod_tail
+    assert "prefer `modify_file` over `write_file`" in mod_tail
+    assert base_tail.removeprefix(" (per run)\n") in mod_tail
 
 
 def test_run_calls_phase1_but_modify_skips_it(tmp_path, monkeypatch):
@@ -442,6 +445,41 @@ def test_save_recipe_accumulates_history(tmp_path):
     assert history[0]["files_touched"] == ["a.py"]  # read_file not counted
     assert history[1]["mode"] == "modify"
     assert history[1]["instructions"] == "add a search bar"
+
+
+def test_a_model_edit_tells_later_runs_what_it_removed_from_the_model(tmp_path, monkeypatch):
+    """A model edit removed an attribute; the next run, with no model change of its own, was never told,
+    and added the attribute back while repairing an unrelated request."""
+    from besser.spec_driven_agent.planning.model_change import compare_models
+
+    def model(fax):
+        return {"classes": {"Party": {"abstract": True, "parents": [], "attributes": {
+            "name": {"type": "str"}, **({"fax": {"type": "str"}} if fax else {})}}}}
+
+    orch = _make_orchestrator(tmp_path, _ScriptedClient([]))
+    orch._modify_mode = True
+    orch._model_change = compare_models(model(True), model(False))
+    orch._save_recipe("update the app with these model changes", elapsed=1.0)
+
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert recipe["history"][-1]["model_removed"] == ["Party.fax"]
+    recipe.update(generator_used="generate_web_app", output_files=[])
+    later = _modify_with_seed(tmp_path, monkeypatch, recipe)
+    assert "removed or renamed in the model: Party.fax" in later._inventory
+    assert "do not bring it back" in later._inventory
+
+
+def test_the_history_entry_lists_the_files_a_shell_command_changed(tmp_path, monkeypatch):
+    """A repair edited files through the shell; the run's history entry named only those the edit
+    tools wrote."""
+    orch = _make_orchestrator(tmp_path, _ScriptedClient([]))
+    orch.tool_calls_log = [{"turn": 1, "tool": "modify_file", "input": {"path": "a.py"}, "success": True}]
+    monkeypatch.setattr(orch.executor.shell_edits, "edited", lambda since=0: ["b.py"])
+
+    orch._save_recipe("restrict the routes", elapsed=1.0)
+
+    history = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))["history"]
+    assert history[-1]["files_touched"] == ["a.py", "b.py"]
 
 
 def test_only_the_same_run_replaces_its_history_entry(tmp_path):

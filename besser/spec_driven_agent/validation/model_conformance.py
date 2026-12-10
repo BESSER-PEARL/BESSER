@@ -128,6 +128,19 @@ class _Field:
             return call
         return None
 
+    @property
+    def column_name(self) -> str | None:
+        """The name a column call gives its column (``mapped_column("metadata", Text)``), else None."""
+        call = self.column_call()
+        first = call.args[0] if call is not None and call.args else None
+        return first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
+
+    def column_type_arg(self):
+        """The column call's type argument: its first positional one after an explicit column name."""
+        call = self.column_call()
+        args = call.args[1:] if self.column_name is not None else call.args if call is not None else []
+        return args[0] if args else None
+
     def _keyword(self, name: str):
         call = self.column_call()
         return next((k.value for k in (call.keywords if call is not None else ())
@@ -172,6 +185,9 @@ class _Module:
         self.bases: dict[str, list[str]] = {}
         self.outside: dict[str, set[str]] = {}  # ``Class.attr = ...`` at module level
         self.outside_fields: dict[str, dict[str, _Field]] = {}  # the same, with their values
+        # Per class, an explicit column name -> the attribute mapping it (``metadata_ =
+        # mapped_column("metadata", ...)``: the generator suffixes a name SQLAlchemy reserves).
+        self.column_names: dict[str, dict[str, str]] = {}
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 fields, methods = {}, set()
@@ -184,6 +200,9 @@ class _Module:
                     elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         methods.add(item.name)
                 self.fields[node.name] = fields
+                self.column_names[node.name] = {
+                    field.column_name: name for name, field in fields.items()
+                    if field.column_name not in (None, name) and field.column_name not in fields}
                 self.methods[node.name] = methods
                 self.bases[node.name] = [b for b in (_name(base) for base in node.bases) if b]
             targets = (node.targets if isinstance(node, ast.Assign)
@@ -191,8 +210,10 @@ class _Module:
             for target in targets:
                 if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
                     self.outside.setdefault(target.value.id, set()).add(target.attr)
-                    self.outside_fields.setdefault(target.value.id, {})[target.attr] = _Field(
-                        getattr(node, "annotation", None), node.value)
+                    field = _Field(getattr(node, "annotation", None), node.value)
+                    self.outside_fields.setdefault(target.value.id, {})[target.attr] = field
+                    if field.column_name not in (None, target.attr):
+                        self.column_names.setdefault(target.value.id, {}).setdefault(field.column_name, target.attr)
 
     def lineage(self, cls: str) -> list[str]:
         """``cls`` and its ancestors defined in this file."""
@@ -205,9 +226,21 @@ class _Module:
         return seen
 
     def defines(self, cls: str, attr: str) -> bool:
-        """``attr`` reachable on ``cls`` in any form: field, method, inherited, set outside."""
-        return any(attr in self.fields[c] or attr in self.methods[c]
-                   or attr in self.outside.get(c, ()) for c in self.lineage(cls))
+        """``attr`` reachable on ``cls`` in any form: field, method, inherited, set outside, or a
+        column of that name mapped under another attribute name."""
+        return any(attr in self.fields[c] or attr in self.methods[c] or attr in self.outside.get(c, ())
+                   or attr in self.column_names.get(c, {}) for c in self.lineage(cls))
+
+    def field(self, cls: str, attr: str) -> _Field | None:
+        """The field of ``cls`` named ``attr``, or the one mapping a column named ``attr``."""
+        fields = self.fields[cls]
+        return fields.get(attr) or fields.get(self.column_names.get(cls, {}).get(attr, ""))
+
+    def model_name(self, cls: str, attr: str) -> str:
+        """The name the model gives the field ``attr`` of ``cls``: its explicit column name, if any."""
+        field = self.fields[cls].get(attr)
+        name = field.column_name if field is not None else None
+        return name if name is not None and self.column_names.get(cls, {}).get(name) == attr else attr
 
 
 def _parse(path: str, workspace: str) -> _Module | None:
@@ -271,7 +304,7 @@ def _orm_findings(module: _Module, rel: str, checks, missing: set) -> list[str]:
         if cls not in module.fields:
             missing.add(f"{cls} in {rel}")
             continue
-        field = module.fields[cls].get(attr)
+        field = module.field(cls, attr)
         if rule == "removed":
             # The generator's own surrogate key, not the user's attribute.
             surrogate = attr.lower() == "id" and field is not None and field.is_primary_key
@@ -295,7 +328,8 @@ def _orm_findings(module: _Module, rel: str, checks, missing: set) -> list[str]:
                 inner = field.mapped_annotation()
                 inner = _unwrap_optional(inner)[0] if inner is not None else None
                 declared = _ANNOTATION_TYPES.get(_bare(_name(inner)) or "")
-                column = _column_type(call.args[0]) if call is not None and call.args else None
+                type_arg = field.column_type_arg()
+                column = _column_type(type_arg) if type_arg is not None else None
                 if was in (declared, column):
                     issues.append(
                         f"model conformance: {cls}.{attr} changed type {was} -> {now} in the "
@@ -445,16 +479,16 @@ def _optionality_drift(module: _Module, cls: str, model_cls) -> set[str]:
     own = {a.name: a for a in model_cls.attributes if not (a.is_id or a.is_derived)}
     found = set()
     for name, field in module.fields[cls].items():
-        attribute, call = own.get(name), field.column_call()
+        attribute, call = own.get(name) or own.get(module.model_name(cls, name)), field.column_call()
         if (attribute is None or field.is_relationship or _foreign_key(field) or field.is_primary_key
                 or (call is None and field.mapped_annotation() is None)
                 or (call is not None and _bare(_name(call.func)) == "column_property")):
             continue
         nullable = not field.is_not_null
         if nullable != bool(attribute.is_optional):
-            found.add(f"{cls}.{name} ({'optional' if nullable else 'required'})")
+            found.add(f"{cls}.{attribute.name} ({'optional' if nullable else 'required'})")
         elif _without_default(attribute) and call is not None and field.has_default:
-            found.add(f"{cls}.{name} (optional)")
+            found.add(f"{cls}.{attribute.name} (optional)")
     return found
 
 
@@ -509,7 +543,10 @@ def model_drift(workspace: str, domain_model) -> dict | None:
                 continue
             # A column named after an association end is a value where the model has a link: drift too.
             known = {a.name for a in model_classes[cls].all_attributes()}
-            drift["attributes"].update(f"{cls}.{name}" for name in columns - known)
+            # A column mapped under another attribute name (``metadata_ = mapped_column("metadata")``)
+            # answers to either name.
+            drift["attributes"].update(f"{cls}.{name}" for name in columns
+                                       if name not in known and module.model_name(cls, name) not in known)
             drift["associations"].update(f"{cls}.{name}" for name in _links(module, cls) - model_ends[cls])
             drift["optionality"] |= _optionality_drift(module, cls, model_classes[cls])
         for enum, literals in enumerations.items():

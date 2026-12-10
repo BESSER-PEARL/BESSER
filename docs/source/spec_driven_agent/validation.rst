@@ -1521,8 +1521,8 @@ Without that field, such a message is extracted like any other
 later message: one call, and verdicts without trace ids.
 
 The judge reads a digest of the app of at most 200,000 characters. On a model whose
-served context window is known (the self-hosted 60,000-token qwen3 and qwen4, for
-example; the smaller of the primary and planning models' windows), the digest is
+served context window is known (the self-hosted qwen3 at 60,000 tokens and qwen4 at
+100,000, for example; the smaller of the primary and planning models' windows), the digest is
 also sized to what the window leaves once the judge's instructions, the original
 request, the previous round's feedback, the requirement list and the reply (250
 tokens per requirement, at least 4,096) are counted, and the request goes through

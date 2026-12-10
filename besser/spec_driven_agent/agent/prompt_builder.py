@@ -748,7 +748,8 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 {model_rules}
 {hygiene_rule}
 8. **Read before modify** - the WHOLE function or class you intend to change, in
-   one call; a file read without offset and limit comes back whole.
+   one call; a file read without offset and limit comes back whole, except a large
+   source file: an outline with line spans, then read the span you need.
 9. **Be efficient. Batch tool calls in one turn.** Issue every
    independent tool call you can in the SAME turn — read multiple files
    in one turn, edit multiple files in one turn. Each turn is a separate

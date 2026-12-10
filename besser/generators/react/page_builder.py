@@ -62,6 +62,17 @@ class PageBuilderMixin:
         page_infos = self._write_page_components(pages, selector_style_map)
         self._write_app_tsx(page_infos, meta)
 
+    @staticmethod
+    def _with_page_extras(jsx: str, component_name: str) -> str:
+        """The page's JSX with the section ``src/extensions.tsx`` adds to it (``pageSections``) as the last
+        child of its root element, so hand-written content needs no edit of the generated page."""
+        extras = f"      <PageExtras page={json.dumps(component_name)} />\n"
+        closing = "    </div>\n"
+        if jsx.endswith(closing):
+            body = jsx[:-len(closing)]
+            return body + ("" if body.endswith("\n") else "\n") + extras + closing
+        return "    <>\n" + jsx + extras + "    </>\n"
+
     def _build_selector_style_map(self) -> Dict[str, Dict[str, Any]]:
         selector_style_map: Dict[str, Dict[str, Any]] = {}
         for entry in self._style_map.values():
@@ -95,7 +106,7 @@ class PageBuilderMixin:
             used_names.add(component_name)
 
             context = _PageRenderContext()
-            jsx = self._render_page_jsx(page, selector_style_map, context)
+            jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
             navigate_hook = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
@@ -149,7 +160,8 @@ class PageBuilderMixin:
         return page_path_map
 
     def _build_page_imports(self, context: _PageRenderContext) -> str:
-        imports: List[str] = []
+        names = "MenuExtras, PageExtras" if "MenuExtras" in context.imports else "PageExtras"
+        imports: List[str] = [f'import {{ {names} }} from "../extensions.runtime";']
         if "ReadAloud" in context.imports:
             imports.append('import { ReadAloud } from "../components/runtime/ReadAloud";')
         if "ChartBlock" in context.imports:
@@ -473,6 +485,9 @@ class PageBuilderMixin:
                     + (f" rel={json.dumps(rel)}" if rel else "")
                     + f">{label_expr}</a></li>"
                 )
+            # The entries src/extensions.tsx adds (menuLinks), styled as the generated ones.
+            context.imports.add("MenuExtras")
+            item_lines.append(f"{indent_str}    <MenuExtras {list_item_style.replace('style=', 'itemStyle=', 1)} />")
             items_jsx = "\n".join(item_lines)
             return (
                 f"{indent_str}<nav{props}>\n"
@@ -1443,6 +1458,7 @@ class PageBuilderMixin:
             "import React from \"react\";\n"
             "import { Routes, Route, Navigate } from \"react-router-dom\";\n"
             "import { TableProvider } from \"./contexts/TableContext\";\n"
+            "import { extensionRoutes } from \"./extensions.runtime\";\n"
             + imports
             + "\n\n"
             "function App() {\n"
@@ -1453,6 +1469,7 @@ class PageBuilderMixin:
             "          <Routes>\n"
             + routes
             + "\n"
+            "            {extensionRoutes()}\n"
             f"            <Route path=\"/\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
             f"            <Route path=\"*\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
             "          </Routes>\n"

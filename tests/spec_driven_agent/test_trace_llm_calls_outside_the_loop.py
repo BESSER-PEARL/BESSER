@@ -146,3 +146,23 @@ def test_the_run_start_event_shows_the_users_own_request(tmp_path, monkeypatch):
         pass
     (event,) = _events(tmp_path, "run_start")
     assert event["payload"]["instructions"] == "Show the wastewater plants on a map."
+
+
+def test_the_reasoning_a_call_returned_reaches_its_llm_call_event(tmp_path):
+    """The usage summary gives reasoning_chars and reasoning_api_calls (5c7ee16b2), but
+    the trace kept only the token counters, so no run record showed them."""
+    client = _EndsTurn()
+    orch = _orch(tmp_path, client)
+    with orch._traced_llm_call("gap_analysis"):
+        client.chat("s", [], [])
+    with orch._traced_llm_call("requirements_judge"):
+        client.chat("s", [], [])
+        client.usage.record_reasoning(1_234)
+
+    without, with_reasoning = (event["payload"] for event in _events(tmp_path, "llm_call"))
+    assert "reasoning_chars" not in without and "reasoning_api_calls" not in without
+    assert with_reasoning["reasoning_chars"] == 1_234 and with_reasoning["reasoning_api_calls"] == 1
+    # A loop turn's cumulative cost_update carries them too.
+    orch._trace_cost_update(1)
+    (update,) = (event["payload"] for event in _events(tmp_path, "cost_update"))
+    assert update["reasoning_chars"] == 1_234 and update["reasoning_api_calls"] == 1

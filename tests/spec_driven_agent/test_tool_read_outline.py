@@ -194,3 +194,16 @@ def test_a_fix_prompt_seeds_a_named_file_under_its_budget_whole(tmp_path):
     block = Phase3RepairMixin._seed_named_files(host, ["routers/items.py"])["routers/items.py"]
     assert "whole file" in block and f"{source.count(chr(10)) + 1}| " in block
     assert ex.execute_typed("write_file", {"path": "routers/items.py", "content": source + "\n"}).succeeded
+
+
+# Review 2026-12-10 (review-night-3.md, SHOULD-FIX): the model batches its reads, so
+# another read ran between an outline and its repeat and every round came back as an
+# outline again. The repeat must work whatever ran in between.
+def test_repeat_after_an_outline_works_when_other_reads_ran_in_between(tmp_path):
+    ex = _executor(tmp_path, {"a.py": _router(), "b.py": _router(41), "s.py": "x = 1\n"})
+    assert "outline" in _read(ex, path="a.py")
+    assert "outline" in _read(ex, path="b.py")
+    _read(ex, path="s.py")
+    again_a, again_b = _read(ex, path="a.py"), _read(ex, path="b.py")
+    assert "outline" not in again_a and "outline" not in again_b
+    assert again_a["end_line"] > 60 and again_b["end_line"] > 60

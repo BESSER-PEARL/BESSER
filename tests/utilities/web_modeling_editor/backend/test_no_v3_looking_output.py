@@ -22,7 +22,7 @@ def test_the_partial_diagram_of_an_unreadable_file_is_v4(monkeypatch):
     def fail(*_args, **_kwargs):
         raise RuntimeError("unsupported statement")
 
-    monkeypatch.setattr(agent_diagram_converter.uuid, "uuid4", fail)
+    monkeypatch.setattr(agent_diagram_converter, "new_id", fail)
     warnings = []
     model = agent_buml_to_json(AGENT_CODE, warnings)
 

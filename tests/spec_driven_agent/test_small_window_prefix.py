@@ -1,6 +1,6 @@
 """On a small served window customization's prompt recaps its inventory and endpoint sections.
 
-Evidence: the two check runs of 2026-12-09 on qwen4 (60,000 served) traced a Phase 2
+Evidence: the two check runs of 2026-12-09 on qwen4 (then a 60,000 row) traced a Phase 2
 prefix of 23,716 and 18,960 tokens (``prompt_prefix``): inventory 11,421 and 10,849
 characters, endpoint section 14,658 and 11,640, ``recap_model`` false. With the reply
 reserve that left an 18-24k history, and 52 campaign runs compacted 232 times. A window
@@ -31,7 +31,7 @@ def _request(tmp_path, fixture, model_id: str, tracing: bool = False, name: str 
 
 def test_a_60k_window_recaps_inventory_and_routes_and_still_names_every_entity(tmp_path):
     fixture = prompt_budget.conference_fixture()
-    system = _request(tmp_path, fixture, "qwen4:35b-a3b", tracing=True)
+    system = _request(tmp_path, fixture, "qwen3-coder:30b", tracing=True)
     sections = prompt_sections(system)
 
     # Whole: 39,614 characters, inventory 6,110 and endpoint section 17,316.
@@ -101,3 +101,22 @@ def test_the_route_recap_counts_every_route_and_is_never_longer(tmp_path):
     counted = sum(int(line.rsplit(": ", 1)[1].split()[0]) for line in recapped.splitlines()
                   if line.startswith("  ") and line.rstrip().endswith(("route", "routes")))
     assert counted == routes
+
+
+def test_an_operator_compaction_cap_does_not_recap_a_large_window(tmp_path, monkeypatch):
+    """BESSER_LLM_COMPACT_THRESHOLD lowers every known window's compaction limit (a cost
+    policy). At 30,000 it put gpt-4o under the trigger and recapped its prompt."""
+    from besser.spec_driven_agent.agent import compaction
+
+    monkeypatch.setattr(compaction, "_OPERATOR_CAP", 30_000)
+    build = prompt_budget.FIXTURES["conference"]
+    assert (_request(tmp_path, build(), "gpt-4o", name="capped")
+            == _request(tmp_path, build(), "prompt-budget-stub", name="unknown"))
+
+
+def test_qwen4_at_its_100k_row_gets_the_whole_prompt(tmp_path):
+    """At 100,000 the history beside the conference prefix is ~65k, past the 40,000 at
+    which the sections are recapped: the prompt is the one an unknown window gets."""
+    build = prompt_budget.FIXTURES["conference"]
+    assert (_request(tmp_path, build(), "qwen4:35b-a3b", name="qwen4")
+            == _request(tmp_path, build(), "prompt-budget-stub", name="unknown"))

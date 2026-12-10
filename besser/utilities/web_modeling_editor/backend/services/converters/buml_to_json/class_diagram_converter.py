@@ -9,7 +9,7 @@ intermediate; every node is built via ``make_node`` and every edge via
 
 import logging
 import re
-import uuid
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.structural import (
     Class, Property, Method, Parameter as StructuralParameter, DomainModel,
     PrimitiveDataType, Enumeration,
@@ -259,6 +259,8 @@ def _attr_row(attr: Property, take_id) -> dict:
         "isExternalId": attr.is_external_id,
         "isDerived": attr.is_derived,
     }
+    if attr.is_read_only:  # written only when set: a file without it reads as not read-only
+        row["isReadOnly"] = True
     if attr.default_value is not None:
         row["defaultValue"] = _json_safe_default(attr.default_value)
     # The optional value range is written only when a bound is set.
@@ -287,7 +289,7 @@ def _method_row(method: Method, type_obj: Class, method_diagram_refs: dict, take
     for param in method.parameters:
         param_type = param.type.name if hasattr(param.type, "name") else str(param.type)
         param_row: dict = {
-            "id": str(uuid.uuid4()),
+            "id": new_id(),
             "name": param.name,
             "parameterType": param_type,
         }
@@ -519,7 +521,7 @@ def class_buml_to_json(domain_model):
         auto_placed.append(node)
         if anchor_class is not None and anchor_class in class_id_map:
             edges.append(make_edge(
-                edge_id=str(uuid.uuid4()),
+                edge_id=new_id(),
                 source=node_id,
                 target=class_id_map[anchor_class],
                 type_="ClassOCLLink",
@@ -653,7 +655,7 @@ def class_buml_to_json(domain_model):
             assoc_edge_id = edge_by_name.get(type_obj.association.name)
             if assoc_edge_id:
                 edges.append(make_edge(
-                    edge_id=str(uuid.uuid4()),
+                    edge_id=new_id(),
                     source=assoc_edge_id,
                     target=class_id_map[type_obj],
                     type_="ClassLinkRel",
@@ -664,7 +666,7 @@ def class_buml_to_json(domain_model):
 
     if hasattr(domain_model, 'metadata') and domain_model.metadata and domain_model.metadata.description:
         node = make_node(
-            node_id=str(uuid.uuid4()),
+            node_id=new_id(),
             type_="comment",
             data={"name": domain_model.metadata.description},
             position={"x": 0, "y": 0},

@@ -6,7 +6,7 @@
  "src/main/java/com/example/library/controller/AuthorController.java": "ade76a0390f1f04d65918fcd3e96d856b8297c4cac0dcf93aeb6b0af16289f34",
  "src/main/java/com/example/library/controller/BookController.java": "cc36960e6e661d835129a9d386043bb7f1286e8729ac76f3409b744d49209234",
  "src/main/java/com/example/library/controller/LibraryController.java": "27bb04cf21024dfb5b3f76aee73d5f18e3cceb546ac722a0521f53a27b8e5fa9",
- "src/main/java/com/example/library/entity/Author.java": "be8e70ae810c4b4ccf0a55de89cbf162d92632e81db20c12d8c4dbe44b2b4f91",
+ "src/main/java/com/example/library/entity/Author.java": "c1a55875c442060e2019091f958907ea85907d2ae9bbb5c5dd0c1acb0c7ee10a",
  "src/main/java/com/example/library/entity/Book.java": "dda6d9715f5e51580d7c5bc7a919c56ecf19fd5cf445d18b8f5d062c790c0dd8",
  "src/main/java/com/example/library/entity/Genre.java": "7ffaccd599ba7ec0febf17c07ba5bbe76097f2bc1696a6001fc01434279e7f7c",
  "src/main/java/com/example/library/entity/Library.java": "a3d8f7ab38f4751d66d63acd1547d3cb80f520a94b606f5e15dd79ad5cf5393a",

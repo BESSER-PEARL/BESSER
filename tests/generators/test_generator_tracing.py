@@ -166,13 +166,13 @@ class _Writes(GeneratorInterface):
 @pytest.mark.parametrize("relative_path", ["../escaped.txt", "sub/../../escaped.txt"])
 def test_a_file_outside_the_output_folder_is_refused(tmp_path, relative_path):
     out = tmp_path / "out"
-    with pytest.raises(ValueError, match="outside the output folder"):
+    with pytest.raises(ValueError, match="leads out of the output folder"):
         _Writes(_library(), relative_path, output_dir=str(out)).generate()
     assert not (tmp_path / "escaped.txt").exists()
 
 
 def test_an_absolute_path_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="outside the output folder"):
+    with pytest.raises(ValueError, match="leads out of the output folder"):
         _Writes(_library(), str(tmp_path / "escaped.txt"), output_dir=str(tmp_path / "out")).generate()
     assert not (tmp_path / "escaped.txt").exists()
 

@@ -77,6 +77,8 @@ interface Props {
   styles?: CSSProperties;
   className?: string;
   dataBinding?: Record<string, any>;
+  // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
+  extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
 
 // Stable fallbacks: a fresh `[]` per render would invalidate the columns ->
@@ -142,6 +144,7 @@ export const TableComponent: React.FC<Props> = ({
   styles,
   className,
   dataBinding,
+  extraColumns,
 }) => {
   // Local state for table data
   const [tableData, setTableData] = useState<any[]>(data ?? []);
@@ -1734,6 +1737,11 @@ export const TableComponent: React.FC<Props> = ({
                       </div>
                     </th>
                   ))}
+                  {(extraColumns ?? []).map((column, index) => (
+                    <th key={`${id}-extra-${index}`} style={{ textAlign: "left", padding: "10px 8px", fontWeight: 600 }}>
+                      {column.label}
+                    </th>
+                  ))}
                   {resolvedOptions.rowActions.length > 0 && <th style={{ padding: "10px 4px" }}></th>}
                   {resolvedOptions.actionButtons && (
                     <th style={{ textAlign: "center", padding: "10px 4px", fontWeight: 600, width: "40px", minWidth: "40px", maxWidth: "40px", overflow: "hidden" }}></th>
@@ -1833,6 +1841,11 @@ export const TableComponent: React.FC<Props> = ({
                       </td>
                     );
                   })}
+                  {(extraColumns ?? []).map((column, index) => (
+                    <td key={`${id}-extra-${index}`} style={{ padding: "10px 8px" }}>
+                      {column.render(row)}
+                    </td>
+                  ))}
                   {resolvedOptions.rowActions.length > 0 && (
                     <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
                       {resolvedOptions.rowActions.map((action: { label: string; onClick: (row: any) => void }) => (

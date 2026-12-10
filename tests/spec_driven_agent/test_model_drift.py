@@ -83,12 +83,22 @@ def _deals() -> DomainModel:
     return DomainModel(name="Deals", types={stage, deal, line, tag}, associations={lines, parent, tags})
 
 
+def _quiz() -> DomainModel:
+    """b05-n1's ``Question.metadata`` and a ``registry``: the generator maps them as ``metadata_`` and
+    ``registry_`` (SQLAlchemy reserves the names) and keeps the column names."""
+    question = Class(name="Question")
+    question.attributes = {Property(name="text", type=StringType),
+                           Property(name="metadata", type=StringType, is_optional=True),
+                           Property(name="registry", type=IntegerType)}
+    return DomainModel(name="Quiz", types={question})
+
+
 def _generate(model, tmp_path):
     SQLAlchemyGenerator(model, output_dir=str(tmp_path)).generate()
     return tmp_path / "sql_alchemy.py"
 
 
-@pytest.mark.parametrize("model", [_recommendations, _shop, _deals])
+@pytest.mark.parametrize("model", [_recommendations, _shop, _deals, _quiz])
 def test_the_generators_own_code_has_no_drift(model, tmp_path):
     _generate(model(), tmp_path)
     assert model_drift(str(tmp_path), model()) == NOTHING
@@ -142,7 +152,7 @@ def test_an_app_without_an_orm_file_is_not_compared(tmp_path):
     assert model_elements_not_in_code(str(tmp_path), _recommendations()) is None
 
 
-@pytest.mark.parametrize("model", [_recommendations, _shop, _deals])
+@pytest.mark.parametrize("model", [_recommendations, _shop, _deals, _quiz])
 def test_the_generators_own_code_lacks_nothing_of_its_model(model, tmp_path):
     _generate(model(), tmp_path)
     assert model_elements_not_in_code(str(tmp_path), model()) == NONE_MISSING
@@ -375,3 +385,25 @@ def test_a_required_attribute_the_code_defaults_or_makes_optional_is_optionality
         expected = ["Registration.notes (required)", "Registration.ticketType (optional)"]
 
     assert model_drift(str(tmp_path), _registrations()) == {**NOTHING, "optionality": expected}
+
+
+def test_a_column_mapped_under_another_name_is_judged_by_its_column_name(tmp_path):
+    """Optionality of ``metadata_ = mapped_column("metadata", ...)`` is compared with ``metadata``."""
+    orm = _generate(_quiz(), tmp_path)
+    orm.write_text(orm.read_text(encoding="utf-8").replace(
+        'mapped_column("metadata", Text_().with_variant(String_(4000), "oracle"), nullable=True)',
+        'mapped_column("metadata", Text_().with_variant(String_(4000), "oracle"), nullable=False)'), encoding="utf-8")
+    assert model_drift(str(tmp_path), _quiz()) == {**NOTHING, "optionality": ["Question.metadata (required)"]}
+
+
+def test_a_column_named_apart_from_its_attribute_matches_either_name(tmp_path):
+    """Hand-written ``title = mapped_column("book_title", ...)``: the model's ``title`` is the attribute."""
+    book = Class(name="Book")
+    book.attributes = {Property(name="title", type=StringType)}
+    model = DomainModel(name="Shelf", types={book})
+    orm = _generate(model, tmp_path)
+    orm.write_text(orm.read_text(encoding="utf-8").replace(
+        "title: Mapped_[str] = mapped_column(", 'title: Mapped_[str] = mapped_column("book_title", '), encoding="utf-8")
+    assert 'mapped_column("book_title", ' in orm.read_text(encoding="utf-8")
+    assert model_drift(str(tmp_path), model) == NOTHING
+    assert model_elements_not_in_code(str(tmp_path), model) == NONE_MISSING

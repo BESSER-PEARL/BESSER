@@ -394,14 +394,15 @@ class TestHarnessUpgrades:
         """The self-hosted Ollama endpoint advertises 131k but cannot usefully serve it.
 
         Measured: prefill runs ~950 tok/s, so context size translates
-        directly into per-turn latency, and a >64k prompt came back truncated.
-        The clamp must keep history + max output inside 60k.
+        directly into per-turn latency, and a >64k prompt came back truncated
+        (qwen3-coder, September 2026): history + max output stay inside 60k. qwen4 on
+        Ollama 0.40.21 is served 131,072 with no front cut (checked 2026-12-10): 100k.
         """
         from besser.spec_driven_agent.agent.compaction import effective_threshold
         reserve = 32_768          # the scaffolded/from-scratch output budget
-        for tag in ("qwen3-coder:30b", "qwen3.8:27b", "qwen4:35b-a3b"):
+        for tag, window in (("qwen3-coder:30b", 60_000), ("qwen3.8:27b", 60_000), ("qwen4:35b-a3b", 100_000)):
             threshold = effective_threshold(tag, reserve=reserve)
-            assert threshold + reserve <= 60_000, tag
+            assert threshold + reserve <= window, tag
             assert threshold >= 8_000, tag
 
     def test_cloud_models_keep_the_full_threshold(self):

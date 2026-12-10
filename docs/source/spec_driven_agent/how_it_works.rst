@@ -343,14 +343,19 @@ reading a trace and wondering why a run did what it did.
        and history (measured as compaction measures them, plus 12 tokens of
        framing per message block), the reply and a margin of 5% (at least
        1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
-       is left; where the prefix leaves too little for the requested reply,
-       the reply is reserved half of what the prefix leaves, at most 12,000
-       tokens, and the history the rest. Before its first request, a customization
+       is left. On a known served window the reply is reserved half of what
+       the prefix leaves, at most 12,000 tokens plus the 5% margin of the
+       input beside it, and the history the rest; the reply grows to its
+       requested ``max_tokens`` only with the room past a history of twice that
+       request, so a larger window never leaves a smaller history (a 128k
+       window at usual prompt sizes reserves the whole request). Before its first request, a customization
        prompt whose whole domain model would leave too little room for history
        carries the model recap and ``read_model`` instead (see :doc:`tools`).
-       Where the history budget beside the whole customization prompt would be
-       under 40,000 tokens (a 60,000-token window, never a 128k one under a
-       ~55k-token prompt), the prompt also recaps its file inventory to
+       Where the served window leaves under 40,000 tokens for history beside
+       the whole customization prompt and the reply reserve (a 60,000-token
+       window; qwen4's 100,000 only past a ~44k-token prompt, a 128k window
+       past ~55k; a lower
+       ``BESSER_LLM_COMPACT_THRESHOLD`` does not count), the prompt also recaps its file inventory to
        directories and file names (files the checklist or the issues name keep
        their symbols) and its backend routes to counts per path group, and
        cuts the relationship write catalog to the request shapes, each only
@@ -488,7 +493,9 @@ reading a trace and wondering why a run did what it did.
        the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
-       with the cumulative token counters; its ``turn_end`` names the
+       with the cumulative token counters (and ``reasoning_chars`` and
+       ``reasoning_api_calls`` once a reply carried reasoning text, see
+       :doc:`runs`); its ``turn_end`` names the
        ``model`` that served the turn's call (the provider's name for it when
        it sent one), its ``stop_reason``, the provider's ``finish_reason``
        (OpenAI-compatible routes) and its ``seconds``, recovery and a fallback
@@ -498,7 +505,7 @@ reading a trace and wondering why a run did what it did.
        modify run writes it and its ``routing`` record before its
        ``run_start``, with the run's id), ``gap_analysis``, ``requirements_extraction``,
        ``requirements_judge``, ``requirements_rejudge``), ``outcome``, the
-       calls, tokens and ``cost_usd`` it added, and for a judge the verdict
+       calls, tokens, reasoning counters and ``cost_usd`` it added, and for a judge the verdict
        count per status, how many "implemented" citations the check verified
        (``citations``) and why each other failed (``failures``, by requirement
        id), and for a modify run's gap analysis the ids of the requirements handed

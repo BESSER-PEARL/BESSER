@@ -37,10 +37,11 @@ def _form_columns(generator):
 
 def test_only_an_optional_attribute_is_nullable():
     """The backend accepts null only for an ``is_optional`` attribute; a 0..1
-    attribute that is not optional is not required in the dialog but rejects null."""
+    attribute that is not optional (an external identifier) is not required in the
+    dialog but rejects null."""
     reference = Property(name="reference", type=StringType)
     note = Property(name="note", type=StringType, is_optional=True)
-    code = Property(name="code", type=StringType, multiplicity=Multiplicity(0, 1))
+    code = Property(name="code", type=StringType, multiplicity=Multiplicity(0, 1), is_external_id=True)
     order = Class(name="Order", attributes={reference, note, code})
     table = Table(name="OrderTable", title="Orders", action_buttons=True,
                   data_binding=DataBinding(name="order_binding", domain_concept=order))

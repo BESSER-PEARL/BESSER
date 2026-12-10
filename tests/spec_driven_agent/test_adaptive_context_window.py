@@ -17,7 +17,7 @@ import besser.spec_driven_agent.agent.compaction as c
 from besser.spec_driven_agent.agent.compaction import (
     COMPACT_RESERVE_TOKENS,
     COMPACT_TOKEN_THRESHOLD,
-    _MIN_WORKABLE_THRESHOLD,
+    _min_workable_threshold,
     effective_threshold,
     maybe_compact,
 )
@@ -29,8 +29,7 @@ COMMAND_CODE = {
     "inclusionai/ling-3.0-flash-sante:free": 262_144,
 }
 RESERVE = 32_768   # the from-scratch / modify output budget
-# One whole-file read (tool_executor.MAX_FILE_READ at the measured 4.83
-# chars/token) - the unit compaction.py sizes its own floor in.
+# Tolerance: ~20,000 characters of code at the measured 4.83 chars/token.
 ONE_FILE_READ = 4_100
 
 
@@ -147,10 +146,11 @@ class TestCatalogLayer:
 
     def test_advertised_path_keeps_the_workable_floor_and_warning(self, monkeypatch, caplog):
         _install_catalog(monkeypatch, {"tiny-model": 40_000})
+        monkeypatch.setattr(c, "_WARNED_FLOORS", set())
         with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
             threshold = effective_threshold("tiny-model", reserve=RESERVE)
         assert threshold == 8_000
-        assert threshold < _MIN_WORKABLE_THRESHOLD
+        assert threshold < _min_workable_threshold()
         assert "under ~4 whole-file reads" in caplog.text
 
     def test_fetch_reads_the_free_tier_env_and_parses_context_length(self, monkeypatch):
@@ -418,3 +418,37 @@ def test_stable_instructions_and_tool_schemas_reduce_room_for_history(monkeypatc
     limit = c.effective_threshold("devstral:24b", reserve=8000, prefix_tokens=prefix)
     assert limit == 32_000 - 8000 - prefix
     assert limit < 8000 < c.effective_threshold("devstral:24b", reserve=8000)
+
+
+def test_the_workable_floor_is_four_whole_reads_of_a_source_file(monkeypatch):
+    """It was sized on a 20,000-character read cap (16,500 tokens) while read_file
+    returned up to 60,000; a no-range read of a source file now returns at most
+    WHOLE_READ_MAX_CHARS, and the floor follows that constant."""
+    from besser.spec_driven_agent.agent import tool_executor
+
+    assert c._min_workable_threshold() == int(4 * tool_executor.WHOLE_READ_MAX_CHARS / 4.83) == 13_250
+    monkeypatch.setattr(tool_executor, "WHOLE_READ_MAX_CHARS", 32_000)
+    assert c._min_workable_threshold() == 26_501
+
+
+def test_the_floor_warning_reads_the_history_budget_beside_the_prefix(caplog, monkeypatch):
+    """devstral (32,000): a 16,900-token prefix leaves the history 7,550 tokens, two
+    whole reads. The warning looked only at window - reserve (24,450) and stayed silent.
+    It is given once per model and budget: the check runs before every loop request."""
+    monkeypatch.setattr(c, "_WARNED_FLOORS", set())
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        reserve = c.output_reserve("devstral:24b", RESERVE, 16_900)
+        assert c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900) == 7_550
+    assert "under ~4 whole-file reads" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900)
+    assert "whole-file reads" not in caplog.text
+    # qwen4 (100,000 since Ollama 0.40.21 serves it 131,072) beside a 22,110-token prefix:
+    # 61,490 tokens, no warning; at the qwen3 row's 60,000 it is 23,490.
+    with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
+        reserve = c.output_reserve("qwen4:35b-a3b", RESERVE, 22_110)
+        assert c.effective_threshold("qwen4:35b-a3b", reserve=reserve, prefix_tokens=22_110) == 61_490
+        reserve = c.output_reserve("qwen3-coder:30b", RESERVE, 22_110)
+        assert c.effective_threshold("qwen3-coder:30b", reserve=reserve, prefix_tokens=22_110) == 23_490
+    assert "whole-file reads" not in caplog.text

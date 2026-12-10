@@ -406,6 +406,58 @@ The web editor's backend turns the error into an HTTP 409 and offers to generate
 without audio (see :doc:`../web_editor_backend`). ``WebAppGenerator`` takes the
 same arguments and passes them on.
 
+Hand-written UI: ``src/extensions.tsx``
+---------------------------------------
+
+The generated app loads what the file ``src/extensions.tsx`` exports, so a page, a menu entry, a column
+or a link of your own needs no edit of a generated file. The file is yours: the generator does not write
+it, ``regenerate`` keeps it, and the app builds without it. It is the frontend's counterpart of the
+backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` output it is
+``frontend/src/extensions.tsx``. Every export is optional:
+
+.. code-block:: tsx
+
+   import React from "react";
+   import type { Extensions } from "./extensions.runtime";
+   import { API_BASE_URL } from "./api/generated/client";
+
+   const Stats: React.FC = () => <h1>Statistics</h1>;
+
+   // Pages of your own, and their entries in the generated menu
+   export const routes: Extensions["routes"] = [{ path: "/stats", element: <Stats /> }];
+   export const menuLinks: Extensions["menuLinks"] = [{ label: "Stats", to: "/stats" }];
+
+   // By class name: columns, links above the table and row buttons of every table of the class
+   export const columns: Extensions["columns"] = {
+     Book: [{ label: "Long read", render: (row) => (row.pages > 300 ? "yes" : "no") }],
+   };
+   export const tableLinks: Extensions["tableLinks"] = {
+     Book: [{ label: "Export CSV", href: `${API_BASE_URL}/book/export/` }],
+   };
+   export const rowActions: Extensions["rowActions"] = {
+     Book: [{ label: "Archive", onClick: (row) => archive(row.id) }],
+   };
+
+   // By page name (its file in src/pages): content added at the end of the page
+   export const pageSections: Extensions["pageSections"] = { Books: <p>Updated daily</p> };
+
+``src/extensions.runtime.tsx`` (generated) declares the ``Extensions`` type and reads the file with
+``import.meta.glob``, which matches it when it is there and nothing when it is not. Type each export
+with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check its shape.
+
+A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
+the GUI model, after its own items (``to`` is a route of the app or a full URL); the key of
+``pageSections`` is the name of the page's file in ``src/pages``. A page of yours is shown without the
+generated menu. Hand-written code that fails does not take the generated pages down: a page or a section
+that throws shows a message in its place, a column whose ``render`` throws shows ``!`` in that cell, and
+an export of the wrong shape is ignored. Each is reported in the browser's console.
+
+.. note::
+
+   Projects generated before this file existed had their custom UI in edited pages. Their next
+   ``regenerate`` rewrites the first line of every frontend file (it now names this file) and the last
+   line of every page: an edit on one of those two lines is reported as a conflict to resolve once.
+
 Trace Links
 -----------
 

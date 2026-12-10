@@ -398,11 +398,13 @@ _MIN_RESULT_CHARS = 4_000
 # whole model (``_phase2_system_prompt``). Scripted on a 32,000-token window: a prefix
 # that left room for ~3.3 of them stopped Phase 2 after 10 calls, ~4.3 ran 18 of 18.
 _PHASE2_MIN_RESULTS_IN_HISTORY = 4
-# Under this history budget beside the whole customization prefix (the compaction limit
-# of a known served window), the prompt recaps its inventory and endpoint sections
-# (``_phase2_system_prompt``). 52 free qwen4 runs on a 60,000-token window had limits of
-# 18-24k and compacted 232 times, about every 6 turns. A 128k window keeps ~71k beside a
-# 24k prefix and reaches this only past a ~55k-token prefix.
+# Under this many tokens left for history by a known served window beside the whole
+# customization prefix and the reply reserve, the prompt recaps its inventory and endpoint
+# sections (``_phase2_system_prompt``). The window, not the compaction threshold: an
+# operator's lower threshold is a cost policy and must not change the prompt. 52 free qwen4
+# runs at a 60,000-token row (December 2026) had limits of 18-24k and compacted 232 times,
+# about every 6 turns. A 60k or 32k window is under it at any prefix; qwen4's 100k row
+# keeps ~60-65k beside a 9-28k prefix and a 128k window ~71k beside 24k, so neither recaps.
 _PHASE2_ROOMY_HISTORY_TOKENS = 40_000
 
 
@@ -6470,8 +6472,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                               gap_tasks: list[str] | None, opening: list[dict]) -> tuple[str, int]:
         """Customization's system prompt and its prefix tokens (with the tool schemas).
 
-        On a known served window whose history budget beside the whole prefix is under
-        ``_PHASE2_ROOMY_HISTORY_TOKENS``, the inventory and endpoint sections are recapped
+        On a known served window that leaves the history under ``_PHASE2_ROOMY_HISTORY_TOKENS``
+        beside the whole prefix and the reply reserve, the inventory and endpoint sections are recapped
         (``recap_sections``). The whole domain model goes in, unless the window cannot hold
         the prefix beside a minimal reply, the ``opening`` message and
         ``_PHASE2_MIN_RESULTS_IN_HISTORY`` tool results (such a run stops within its
@@ -6503,7 +6505,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         window = served_window(model)
         if window is None:
             return self._traced_prefix(system, prefix_tokens, recap_model=False)
-        _, history_limit = _history_budget(model, self._compaction_reserve(), prefix_tokens)
+        history_limit = window - output_reserve(model, self._compaction_reserve(), prefix_tokens) - prefix_tokens
         recap_sections = history_limit < _PHASE2_ROOMY_HISTORY_TOKENS
         if recap_sections:
             whole_tokens = prefix_tokens
@@ -7059,12 +7061,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         }]
 
     def _usage_counters(self) -> dict:
-        """The client's cumulative call, token and cost counters (empty without a tracker)."""
+        """The client's cumulative call, token, reasoning and cost counters (empty without a tracker).
+
+        ``reasoning_chars`` and ``reasoning_api_calls`` only once a reply carried reasoning text.
+        """
         usage = getattr(self.client, "usage", None)
         if usage is None or not hasattr(usage, "summary"):
             return {}
         counters = {key: value for key, value in usage.summary().items()
-                    if key == "api_calls" or key.endswith("_tokens")}
+                    if key in ("api_calls", "reasoning_chars", "reasoning_api_calls") or key.endswith("_tokens")}
         return {**counters, "cost_usd": float(usage.estimated_cost)}
 
     def _trace_cost_update(self, turn: int, **extra) -> None:
@@ -7074,7 +7079,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if cost is None and getattr(getattr(self.client, "usage", None), "estimated_cost", None) is not None:
             cost = float(self.client.usage.estimated_cost)
         self._trace.write(EVENT_COST_UPDATE, turn=turn, estimated_cost_usd=cost, **extra,
-                          **{key: value for key, value in counters.items() if key.endswith("_tokens")})
+                          **{key: value for key, value in counters.items()
+                             if key.endswith("_tokens") or key.startswith("reasoning_")})
 
     @contextlib.contextmanager
     def _traced_llm_call(self, purpose: str, step: str | None = None):

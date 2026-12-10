@@ -587,3 +587,148 @@ def test_a_recorded_file_a_tool_wrote_still_counts_in_the_revision(simple_librar
     _write(tmp_path, "backend/auth.py", "SECRET = 2\n")
     _note(tmp_path, "backend/auth.py")
     assert orchestrator._workspace_revision() != before
+
+
+# --- a signing key the running app wrote under a plain name -----------------
+#
+# Live evidence, run 9828e6ec (m20-a4, edit run 195984fd, 2026-12-10): the agent
+# booted the app with ``.besser_probe.py up`` and then registered users through its
+# own ``python - <<'EOF'`` requests script (turn 44). The app's ``auth_utils._secret()``
+# created ``backend/.token_secret`` (64 hex digits) on its first token; no probe call
+# was running, and the name holds no generated id, so the download shipped the key
+# every deployment without LOOP_TOKEN_SECRET signs its tokens with.
+
+TOKEN_SECRET = "backend/.token_secret"
+M20_TURN_44 = ("python - <<'EOF'\nimport requests, uuid\nb='http://127.0.0.1:45067'\ndef reg():\n"
+               "    u=\"u\"+uuid.uuid4().hex[:8]\n"
+               "    r=requests.post(b+'/user/register/',json={\"username\":u,\"passwordHash\":\"pw123\"})\n"
+               "    tok=r.json().get(\"token\")\n    return tok\nreg()\nEOF")
+M20_AUTH_UTILS = ("def _secret() -> bytes:\n"
+                  "    env = os.environ.get(\"LOOP_TOKEN_SECRET\")\n    if env:\n        return env.encode()\n"
+                  "    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), \".token_secret\")\n"
+                  "    if not os.path.exists(path):\n        with open(path, \"w\") as fh:\n"
+                  "            fh.write(secrets.token_hex(32))\n")
+KEY_TEXTS = {
+    "hex (secrets.token_hex)": "56d8097d" + "4be1c0a9" * 7,
+    "hex with a newline": "56d8097d" + "4be1c0a9" * 7 + "\n",
+    "base64url (secrets.token_urlsafe)": "Zq3vX9_kP2mT8wLr-4YbN6cJ1sHdA0eUgFiOyRtQx7E",
+    "base64 (Fernet.generate_key)": "q3vX9kP2mT8wLr4YbN6cJ1sHdA0eUgFiOyRtQx7E1a8=",
+    "PEM private key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n",
+}
+
+
+def _m20_backend(tmp_path):
+    _backend(tmp_path)
+    _write(tmp_path, "backend/auth_utils.py", M20_AUTH_UTILS)
+    _write(tmp_path, "backend/data/Class_Diagram.db", "")
+    return runbook.backend_files(str(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["backend/.token_secret", "backend/data/signing.key", "backend/secret.txt",
+                                  "backend/keys/jwt.pem"])
+@pytest.mark.parametrize("kind", KEY_TEXTS)
+def test_a_key_the_app_generated_during_a_command_is_recorded_whatever_its_name(tmp_path, name, kind):
+    before = _m20_backend(tmp_path)
+    _write(tmp_path, name, KEY_TEXTS[kind])
+    _write(tmp_path, "backend/data/Class_Diagram.db", "x" * 100)  # the app's database changed too
+
+    recorded = runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), M20_TURN_44,
+                                           str(tmp_path))
+
+    assert list(recorded) == [name]
+
+
+def test_run_9828e6ec_the_token_secret_is_not_in_the_delivered_output(simple_library_book_model, tmp_path):
+    orchestrator = _orchestrator(simple_library_book_model, tmp_path)
+    _m20_backend(tmp_path)
+    orchestrator.tool_calls_log = [{"tool": "write_file", "input": {"path": "backend/auth_utils.py"},
+                                    "success": True}]
+    writes = {M20_TURN_44: {TOKEN_SECRET: KEY_TEXTS["hex (secrets.token_hex)"]}}
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+
+    executor = ToolExecutor(str(tmp_path), allow_shell=True)
+    executor._shell = _Shell(tmp_path, writes)
+    assert executor._run_command({"command": M20_TURN_44}).get("error") is None
+    orchestrator.executor.command_app_files = executor.command_app_files
+
+    recipe = _recipe(orchestrator, tmp_path)
+
+    assert recipe["runtime_files_removed"] == [TOKEN_SECRET]
+    assert not (tmp_path / TOKEN_SECRET).exists()
+    assert TOKEN_SECRET not in [entry["path"] for entry in recipe["output_files"]]
+    assert (tmp_path / "backend/auth_utils.py").exists()
+
+
+_NOT_KEYS = {
+    # Data and code the agent or the app write that are no generated key.
+    "backend/data/fixtures.json": '[{"id": 1}]',
+    "backend/data/version.txt": "1.4.2\n",
+    "backend/data/notes.txt": "deadbeef is a test value, not a key\n",
+    "backend/data/slug.txt": "my_listing_title_for_the_front_page_2",
+    "backend/data/word.txt": "abcdefghijklmnopqrstuvwxyzabcdefghij",
+    "backend/data/digits.txt": "12345678901234567890123456789012345",
+    "backend/data/.token_cache": "",
+    "backend/config.py": "SECRET = '" + "4be1c0a9" * 8 + "'\n",
+}
+
+
+@pytest.mark.parametrize("rel", _NOT_KEYS)
+def test_a_file_whose_content_is_no_generated_key_keeps_the_plain_name_rule(tmp_path, rel):
+    before = _m20_backend(tmp_path)
+    _write(tmp_path, rel, _NOT_KEYS[rel])
+
+    assert runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), "python seed.py",
+                                       str(tmp_path)) == {}
+
+
+def test_a_key_the_command_names_or_that_is_too_large_is_kept(tmp_path):
+    """The agent wrote it on purpose; or it is far past any key's size."""
+    before = _m20_backend(tmp_path)
+    _write(tmp_path, TOKEN_SECRET, KEY_TEXTS["hex (secrets.token_hex)"])
+    _write(tmp_path, "backend/data/blob.txt", "4be1c0a9" * 2000)
+    after = runbook.backend_files(str(tmp_path))
+
+    recorded = runbook.files_the_app_wrote(
+        before, after, "python -c 'import secrets; print(secrets.token_hex(32))' > backend/.token_secret",
+        str(tmp_path))
+
+    assert recorded == {}
+
+
+def test_a_key_a_write_tool_wrote_or_that_was_there_at_start_is_kept(simple_library_book_model, tmp_path):
+    _m20_backend(tmp_path)
+    _write(tmp_path, "backend/keys/partner.pem", KEY_TEXTS["PEM private key"])
+    orchestrator = _orchestrator(simple_library_book_model, tmp_path)  # partner.pem is there at the start
+    _write(tmp_path, TOKEN_SECRET, KEY_TEXTS["hex (secrets.token_hex)"])
+    orchestrator.tool_calls_log = [{"tool": "write_file", "input": {"path": TOKEN_SECRET}, "success": True}]
+    orchestrator.executor.command_app_files = {
+        rel: _stat(tmp_path, rel) for rel in (TOKEN_SECRET, "backend/keys/partner.pem")}
+
+    assert _recipe(orchestrator, tmp_path)["runtime_files_removed"] == []
+    assert (tmp_path / TOKEN_SECRET).exists() and (tmp_path / "backend/keys/partner.pem").exists()
+
+
+@pytest.mark.parametrize("script, command", [
+    ("backend/make_key.py", "python backend/make_key.py"),
+    ("backend/make_key.py", "cd backend && python make_key.py"),
+    ("scripts/setup_app.sh", "bash scripts/setup_app.sh"),
+])
+def test_a_key_a_script_the_command_runs_names_is_the_agents_and_kept(tmp_path, script, command):
+    """The agent's own script made the key the app only reads: removed, the download would not boot."""
+    _backend(tmp_path)
+    _write(tmp_path, script, "open('backend/.secret_key', 'w').write(secrets.token_hex(32))\n")
+    before = runbook.backend_files(str(tmp_path))
+    _write(tmp_path, "backend/.secret_key", KEY_TEXTS["hex (secrets.token_hex)"])
+
+    assert runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), command, str(tmp_path)) == {}
+
+
+def test_a_script_that_only_drives_the_app_does_not_keep_the_key_it_made_the_app_write(tmp_path):
+    """m20's turn 44 as a saved script: it logs in, the running app writes the key."""
+    _m20_backend(tmp_path)
+    _write(tmp_path, "check_login.py", "import requests\nrequests.post('http://127.0.0.1:8000/user/login/')\n")
+    before = runbook.backend_files(str(tmp_path))
+    _write(tmp_path, TOKEN_SECRET, KEY_TEXTS["hex (secrets.token_hex)"])
+
+    assert list(runbook.files_the_app_wrote(before, runbook.backend_files(str(tmp_path)), "python check_login.py",
+                                            str(tmp_path))) == [TOKEN_SECRET]

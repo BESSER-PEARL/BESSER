@@ -710,12 +710,17 @@ The worker also lists the backend's files before and after every
 ``run_command`` call, and records a file the call
 left as written by the running app (a request sent with ``curl``, a test
 client, a script importing the app) only when all of these hold: it is new
-under the backend folder, outside dot-folders; it is a data file (``.json``,
-``.pdf``, an image), not code, configuration or docs (``.py``, ``.ts``,
-``.toml``, ``.txt``, ``.yaml``, ``.sql``, ``.html`` ...); its name holds a
-generated id, 32 hex digits or a UUID, as an app names a stored upload; and the
-command names neither its path nor its name, nor does another file the same
-command created or changed (a script writing an image under a generated name
+under the backend folder, outside dot-folders; it is either a data file
+(``.json``, ``.pdf``, an image), not code, configuration or docs (``.py``,
+``.ts``, ``.toml``, ``.txt``, ``.yaml``, ``.sql``, ``.html`` ...), whose name
+holds a generated id, 32 hex digits or a UUID, as an app names a stored upload,
+or a file of any name up to 8 KB whose whole content is a generated key: one
+token of at least 32 hex digits (a digit and a letter among them) or base64
+characters (a digit and both cases), or a PEM private key, as an app writes the
+signing key it creates on its first login (``backend/.token_secret``); and the
+command names neither its path nor its name, nor does a file the command names
+(a script it runs, as ``python make_key.py``, also after a ``cd``) or another
+file the same command created or changed (a script writing an image under a generated name
 and the manifest naming it; UTF-8 text files up to 1 MB, at most 50, never a
 database, log or other file the output leaves out by name, so the app's database
 storing an upload's path does not keep the upload). Those
@@ -733,8 +738,9 @@ Only the name-based exclusions (databases, logs, caches) apply, and a generated
 key or upload is delivered with the app, when the file is:
 
 - written while the app was started some other way than the probe and not
-  matching the rule above: a key under a plain name (``signing.key``), an
-  upload kept under the name it was sent with;
+  matching the rule above: a key in another form (binary bytes, a JSON key
+  set, a line such as ``SECRET=...``), an upload kept under the name it was
+  sent with;
 - written by the running server between two shell commands, for example by a
   background task;
 - written anywhere when the backend is the workspace root: the probe then

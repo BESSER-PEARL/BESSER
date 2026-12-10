@@ -176,6 +176,11 @@ _NOT_DATA_SUFFIXES = frozenset({
 _GENERATED_NAME_RE = re.compile(
     r"(?<![0-9a-f])(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f])",
     re.I)
+# Content a program generated as a key: one random token, hex or base64(url), or a PEM
+# private key, in a file no larger than a key (run 9828e6ec: ``backend/.token_secret``).
+_HEX_KEY_RE = re.compile(r"[0-9a-f]{32,}|[0-9A-F]{32,}")
+_BASE64_KEY_RE = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
+_MAX_KEY_FILE_BYTES = 8192
 
 
 # Bounds on the listing around a shell command: past the first, nothing is recorded for that command.
@@ -238,25 +243,62 @@ def _named_by(root: str, name: str, referrers: list[str]) -> bool:
     return any(name in (_text_file(root, rel) or "") for rel in referrers)
 
 
+def _holds_generated_key(root: str, rel: str, size: int) -> bool:
+    """Whether a file's whole content is a generated key: a PEM private key, or one token of
+    hex holding a digit and a letter, or of base64 holding a digit and both cases (a word or
+    a slug is no key)."""
+    if size > _MAX_KEY_FILE_BYTES:
+        return False
+    text = (_text_file(root, rel) or "").strip()
+    if text.startswith("-----BEGIN") and "PRIVATE KEY-----" in text.split("\n", 1)[0]:
+        return True
+    kinds = (str.isdigit, str.isalpha) if _HEX_KEY_RE.fullmatch(text) else (
+        str.isdigit, str.isupper, str.islower) if _BASE64_KEY_RE.fullmatch(text) else ()
+    return bool(kinds) and all(any(kind(c) for c in text) for kind in kinds)
+
+
+def _files_named_in(command: str, root: str, cwd: str) -> list[str]:
+    """The workspace files a command names as a word (``python scripts/make_key.py``),
+    resolved from its start folder ``cwd`` (workspace-relative) and from each folder it
+    ``cd``s into."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    cwd = cwd.replace("\\", "/")
+    folders = [cwd] + [posixpath.join(cwd, nxt) for word, nxt in zip(words, words[1:]) if word == "cd"]
+    found = []
+    for folder in dict.fromkeys(folders):
+        for word in dict.fromkeys(words):
+            rel = posixpath.normpath(posixpath.join(folder, word))
+            if is_plain_relpath(rel) and os.path.isfile(os.path.join(root, *rel.split("/"))):
+                found.append(rel)
+    return list(dict.fromkeys(found))[:_MAX_REFERRERS]
+
+
 def files_the_app_wrote(before: dict[str, list[int]] | None, after: dict[str, list[int]] | None,
-                        command: str, root: str) -> dict[str, list[int]]:
+                        command: str, root: str, cwd: str = ".") -> dict[str, list[int]]:
     """The files a shell command left under the backend that the running app wrote there:
-    new since ``before``, of a data kind (not code, configuration or docs), named by a
-    generated id (``_GENERATED_NAME_RE``), named nowhere in ``command`` and in no other file
-    the command created or changed (a script writing an image and the manifest naming it).
-    A file the command itself creates (``> seed.json``, ``cp``, a migration) is not one of them."""
+    new since ``before``, named nowhere in ``command``, in no other file the command
+    created or changed (a script writing an image and the manifest naming it) and in no
+    file it names (a script it runs), and either of a data kind (not code, configuration or
+    docs) named by a generated id (``_GENERATED_NAME_RE``), or holding a generated key under
+    any name (``_holds_generated_key``). A file the command itself creates (``> seed.json``,
+    ``cp``, a migration, ``python make_key.py``) is not one of them."""
     if before is None or after is None:
         return {}
     text = command or ""
     candidates = {rel: seen for rel, seen in after.items()
                   if rel not in before
-                  and os.path.splitext(rel)[1].lower() not in _NOT_DATA_SUFFIXES
-                  and _GENERATED_NAME_RE.search(rel.rsplit("/", 1)[-1])
-                  and rel not in text and rel.rsplit("/", 1)[-1] not in text}
+                  and rel not in text and rel.rsplit("/", 1)[-1] not in text
+                  and ((os.path.splitext(rel)[1].lower() not in _NOT_DATA_SUFFIXES
+                        and _GENERATED_NAME_RE.search(rel.rsplit("/", 1)[-1]))
+                       or _holds_generated_key(root, rel, seen[0]))}
     if not candidates:
         return {}
     referrers = sorted(rel for rel, seen in after.items()
                        if rel not in candidates and before.get(rel) != seen)[:_MAX_REFERRERS]
+    referrers += [rel for rel in _files_named_in(text, root, cwd) if rel not in candidates]
     return {rel: seen for rel, seen in candidates.items()
             if not _named_by(root, rel.rsplit("/", 1)[-1], referrers)}
 

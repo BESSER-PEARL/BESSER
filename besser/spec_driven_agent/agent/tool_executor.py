@@ -4364,7 +4364,8 @@ class ToolExecutor:
 
         extra: dict = {}
         self.command_app_files.update(
-            files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
+            files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace,
+                                os.path.relpath(start_dir, self.workspace)))
         self.probe_inputs |= probe_input_files(command, os.path.relpath(start_dir, self.workspace))
         self.shell_edits.after_command(sources)
         self.drop_stale_check_credits()  # a command can edit the source as write_file does

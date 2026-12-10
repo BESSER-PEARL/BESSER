@@ -726,6 +726,52 @@ def _guarded(items, stream):
         raise
 
 
+# The idle watchdog waits in real time (``Event.wait``), so it reads the real clock as well.
+_monotonic = time.monotonic
+
+
+class _StreamIdle(TimeoutError):
+    """A stream that sent no data for the call's timeout. Retried, or moves the
+    fallback chain on, like any timeout."""
+
+
+def _idle_limited(items, stream, seconds: float):
+    """Iterate ``items`` (the data events read from ``stream``), stopping the stream
+    when none arrives for ``seconds``.
+
+    The SDK's read timeout restarts on every byte and its SSE reader drops comment
+    lines, so a server or proxy that sends only keep-alive lines would hold the call
+    until the run's deadline. The stop shuts the socket down as :class:`_StreamGuard`
+    does and is raised as :class:`_StreamIdle`."""
+    guard = _StreamGuard(stream, None)
+    last = _monotonic()
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(max(0.0, last + seconds - _monotonic())):
+            if _monotonic() - last >= seconds:
+                guard.stop("idle")
+                return
+
+    threading.Thread(target=watch, name="llm-stream-idle", daemon=True).start()
+    idle = f"the stream sent no data for {seconds:.0f}s"
+    try:
+        for item in items:
+            last = _monotonic()
+            yield item
+    except DeadlineReached:
+        raise
+    except Exception:
+        if guard.reason:
+            raise _StreamIdle(idle) from None
+        raise
+    finally:
+        done.set()
+        guard.finish()
+    if guard.reason:  # the stop ended the body cleanly
+        raise _StreamIdle(idle)
+
+
 # The guard of the request this thread is making inside ``_guarded_request``.
 _requests = threading.local()
 
@@ -2288,7 +2334,8 @@ class OpenAIProvider(LLMProvider):
         with _guarded_request():  # returns once the response headers are in
             stream = self._client.chat.completions.create(**kwargs)
         try:
-            yield from _guarded(stream, stream)
+            # No data for as long as the SDK would wait on a silent socket: keep-alive lines do not count.
+            yield from _idle_limited(_guarded(stream, stream), stream, kwargs.get("timeout") or self._timeout)
         finally:
             # Release the HTTP connection even when reading raised.
             close = getattr(stream, "close", None)

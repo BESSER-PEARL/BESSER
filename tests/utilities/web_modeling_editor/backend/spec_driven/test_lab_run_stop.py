@@ -72,3 +72,19 @@ def test_without_the_lab_the_cancel_route_is_unchanged(client, route_settings, s
 
     assert response.status_code == 200 and response.json()["status"] == "cancelled"
     assert event.is_set()
+
+
+def test_on_a_lab_every_run_route_needs_a_lab_sign_in(client, lab_run):
+    # The run-principal check stands down on a lab (lab runs have none); a route that takes a run id is then
+    # guarded by the lab's sign-in alone. Development's finish and model download came without it.
+    run_id, event = lab_run
+    routes = [(method.upper(), path) for path, operations in app.openapi()["paths"].items()
+              if path.startswith("/besser_api/spec-driven/") and "{run_id}" in path for method in operations]
+    assert len(routes) >= 8
+
+    for method, path in routes:
+        response = client.request(method, path.replace("{run_id}", run_id))
+        # Resume starts a Spec-Driven run, which a lab refuses outright (404; 422 first without a body).
+        expected = (404, 422) if "/resume/" in path else (401,)
+        assert response.status_code in expected, (method, path, response.status_code)
+    assert not event.is_set()

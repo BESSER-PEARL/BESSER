@@ -416,8 +416,8 @@ def _require_run_access(
     """Refuse with the 404 of an unknown run unless ``principal`` owns ``run_id``.
 
     In ``log`` mode (``BESSER_RUN_ACCESS_MODE``) a mismatch is only logged and counted. A BESSER Lab instance
-    checks none: its runs have no run principal, and every run route there needs an allowed lab user
-    (``_LAB_RUN_ACCESS``), while Spec-Driven runs are refused (``_refuse_on_lab``).
+    checks none: its runs have no run principal, and every route that takes a run id needs an allowed lab
+    user there (``_LAB_RUN_ACCESS``), while Spec-Driven runs are refused (``_refuse_on_lab``).
     """
     if settings.lab_enabled:
         return
@@ -1159,7 +1159,7 @@ async def cancel_smart_gen(
 # ---------------------------------------------------------------------
 
 
-@router.post("/spec-driven/finish/{run_id}")
+@router.post("/spec-driven/finish/{run_id}", dependencies=_LAB_RUN_ACCESS)
 @handle_endpoint_errors("finish_smart_gen")
 async def finish_smart_gen(
     runtime: SpecDrivenRuntimeDep,
@@ -1190,7 +1190,7 @@ async def finish_smart_gen(
 # ---------------------------------------------------------------------
 
 
-@router.get("/spec-driven/download/{run_id}", response_class=StreamingResponse)
+@router.get("/spec-driven/download/{run_id}", response_class=StreamingResponse, dependencies=_LAB_RUN_ACCESS)
 @handle_endpoint_errors("download_smart")
 async def download_smart(
     runtime: SpecDrivenRuntimeDep,
@@ -1262,7 +1262,7 @@ async def download_smart(
     )
 
 
-@router.get("/spec-driven/download/{run_id}/model", response_model=RunModelResponse)
+@router.get("/spec-driven/download/{run_id}/model", response_model=RunModelResponse, dependencies=_LAB_RUN_ACCESS)
 @handle_endpoint_errors("download_smart_model")
 async def download_smart_model(
     runtime: SpecDrivenRuntimeDep,
@@ -1322,7 +1322,7 @@ async def mint_run_principal(
 # ---------------------------------------------------------------------
 
 
-@router.post("/spec-driven/push-to-github", response_model=PushSmartToGitHubResponse)
+@router.post("/spec-driven/push-to-github", response_model=PushSmartToGitHubResponse, dependencies=_LAB_RUN_ACCESS)
 async def push_spec_driven_to_github(
     github_sessions: GitHubSessionsDep,
     req: PushSmartToGitHubRequest,

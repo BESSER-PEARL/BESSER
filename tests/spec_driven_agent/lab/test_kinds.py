@@ -557,3 +557,14 @@ def test_format_checklist_marks_done_missing_and_not_judged():
         "[?] Table row"
     )
     assert format_checklist([]) == "Checklist: nothing to check."
+
+
+def test_a_library_file_with_its_own_prefixed_t_is_read_for_translate_keys_only(tmp_path):
+    # PersonalizationEditor.tsx defines `const t = (key) => translate(`personalizationEditor.${key}`)`: its
+    # t('fields.output') keys are not editor.json keys, and reading them would report 26 strings "missing".
+    _frontend_with_strings(tmp_path)
+    _write(tmp_path, "packages/library/lib/services/Editor.tsx",
+           "const t = (key: string) => translate(`popup.${key}`);\nt('fields.output'); translate('popup.name')\n")
+    change = _change(REPO_FRONTEND, {"packages/library/lib/services/Editor.tsx": "added"})
+    item = _by_id(evaluate_checklist(ChangeKind.OTHER, [change], _repos(frontend=tmp_path)))["common.i18n"]
+    assert item.done is True and item.evidence == "1 keys used in changed files, all present"

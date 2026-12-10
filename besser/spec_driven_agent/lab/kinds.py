@@ -65,6 +65,9 @@ _TEST_DIRS = frozenset({"tests", "__tests__", "test"})
 # Keys of webapp ``t('a.b')`` / ``i18n.t('a.b')`` and editor ``translate('a.b')`` calls with a literal key.
 _WEBAPP_KEY = re.compile(r"(?<![\w$])(?:i18n\.)?t\(\s*(['\"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1")
 _EDITOR_KEY = re.compile(r"(?<![\w$.])(?:t|translate)\(\s*(['\"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1")
+# A file with its own ``t`` (a wrapper that adds a key prefix) is read for ``translate(...)`` keys only.
+_EDITOR_TRANSLATE_KEY = re.compile(r"(?<![\w$.])translate\(\s*(['\"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1")
+_LOCAL_T = re.compile(r"\b(?:const|let|function)\s+t\b\s*[=(]")
 # Evidence lists longer than this are cut, so one rule cannot flood the model's context.
 _MAX_LISTED = 8
 
@@ -832,7 +835,9 @@ def _strings_present(tree: _Tree) -> _Verdict:
         keys = set()
         for path in tree.changed(REPO_FRONTEND, prefix):
             if path.endswith((".ts", ".tsx")) and not _is_test_path(path):
-                keys.update(match.group(2) for match in pattern.finditer(tree.read(REPO_FRONTEND, path) or ""))
+                text = tree.read(REPO_FRONTEND, path) or ""
+                read = _EDITOR_TRANSLATE_KEY if pattern is _EDITOR_KEY and _LOCAL_T.search(text) else pattern
+                keys.update(match.group(2) for match in read.finditer(text))
         if not keys:
             continue
         strings = tree.load_json(REPO_FRONTEND, strings_file)

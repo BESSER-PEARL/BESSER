@@ -201,3 +201,27 @@ def test_the_memory_can_be_turned_off(chain_env, monkeypatch):
     requested.clear()
     _run()
     assert _models(requested) == [PRIMARY, FLINT, LOCAL]
+
+
+def test_a_busy_model_worded_not_available_is_no_unknown_model(chain_env, monkeypatch):
+    """A 503 "is not available right now" is an outage that passes, not an unknown id: two such
+    runs must not keep every server-key run off a healthy primary for half an hour (night
+    review of 9 December 2026, S2)."""
+    busy = _status_error(openai.InternalServerError, 503, "The model is not available right now")
+    requested = _endpoints(monkeypatch, {PRIMARY: busy})
+    _run()
+    _run()
+    requested = _endpoints(monkeypatch, {})
+    client = _run()
+    assert requested == [PRIMARY] and client.model == PRIMARY
+
+
+@pytest.mark.parametrize("status, cls", [(404, openai.NotFoundError), (400, openai.BadRequestError)])
+def test_a_model_unknown_twice_is_still_skipped(chain_env, monkeypatch, status, cls):
+    _endpoints(monkeypatch, {PRIMARY: _status_error(cls, status, f"The model `{PRIMARY}` does not exist")})
+    _run()
+    _run()
+    requested = _endpoints(monkeypatch, {})
+    client = _run()
+    assert requested == [BILLED_ALT]
+    assert client.usage.summary()["model_hops"][0]["reason"] == "skipped_known_unavailable"

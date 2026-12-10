@@ -172,7 +172,8 @@ its message names ("Your limit resets at 2026-12-10T17:10:31Z"), at most a
 week, or for ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (30 minutes) when it names
 none; a spent plan of the account skips its billed models the same way. A
 model whose call failed twice within that time with a gateway timeout status
-(408, 504, 522, 524) or as an unknown model is skipped for that long. Only a
+(408, 504, 522, 524) or as an unknown model (a 400, 403 or 404 that says so;
+a 503 worded "not available" is an outage that passes) is skipped for that long. Only a
 real failure of a call marks a model; a skip does not renew a mark, and an
 answer from the model clears it. A route is the model on one endpoint with
 one token, so a user's own key is never skipped for the server's. The last

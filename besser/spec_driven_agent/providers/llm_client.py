@@ -2210,7 +2210,9 @@ class OpenAIProvider(LLMProvider):
                 # An account only inferred from a repeated answer gets the default time, not a reset.
                 route_health.mark_spent(self._base_url, self._bearer, None,
                                         until if _is_account_quota_exhausted(error) else min(until, seconds))
-        elif _status_code(error) in _TIMEOUT_STATUSES or _is_model_unavailable(error):
+        elif _status_code(error) in _TIMEOUT_STATUSES or (
+                # "is not available" also words a passing 503.
+                _status_code(error) in (400, 403, 404) and _is_model_unavailable(error)):
             route_health.strike_unavailable(self._base_url, self._bearer, self._model, seconds)
 
     def _remember_success(self) -> None:

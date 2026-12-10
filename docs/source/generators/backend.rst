@@ -242,7 +242,8 @@ How the model shapes these endpoints:
   (``passwordHash``, ``hashed_password``, ``password_digest``,
   ``newPassword``). ``passwordChangedAt``, ``password_reset_sent_at``,
   ``passwordHint``, ``hasPassword``, ``pass``, ``passport`` and token names
-  are returned.
+  are returned. ``api_contract.json`` and ``API.md`` leave such an attribute
+  out of the record.
 * ``POST`` requires a password attribute like any other, but ``PUT`` never
   changes it: it takes ``<Class>Update``, where the password may be left out
   and whatever it holds is ignored, so a form that reads a record and sends it

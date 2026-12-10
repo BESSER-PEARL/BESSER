@@ -14,6 +14,7 @@ import os
 import pytest
 
 from besser.generators.backend import BackendGenerator
+from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.structural_utils import is_password_name
 
 _STORED = "$2b$12$storedstoredstoredstoredstoredstoredstoredstoredstored"
@@ -128,6 +129,17 @@ def test_put_never_changes_a_stored_password(run_generated_backend, marketplace_
     assert results["create_with_empty_password"] == 422
 
 
+def test_contract_does_not_list_the_password_as_returned(marketplace_user_model):
+    contract = build_api_contract(marketplace_user_model)
+    user = next(entity for entity in contract["entities"] if entity["name"] == "User")
+
+    assert "passwordHash" not in [field["name"] for field in user["read"]]
+    assert {"username", "email"} <= {field["name"] for field in user["read"]}
+    assert {field["name"]: field["required"] for field in user["write"]}["passwordHash"] is True
+    assert ("- `UserCreate` (POST and PUT body; PUT replaces every field but `passwordHash`, "
+            "which it may leave out and never changes)") in render_api_markdown(contract)
+
+
 def test_an_app_without_passwords_only_gains_the_response_class(tmp_path, library_book_author_model):
     BackendGenerator(model=library_book_author_model, output_dir=str(tmp_path)).generate()
     routers = os.path.join(str(tmp_path), "routers")
@@ -135,3 +147,5 @@ def test_an_app_without_passwords_only_gains_the_response_class(tmp_path, librar
         with open(os.path.join(routers, name), encoding="utf-8") as handle:
             source = handle.read()
         assert "Update(" not in source and "from typing import Any" not in source, name
+    with open(os.path.join(str(tmp_path), "API.md"), encoding="utf-8") as handle:
+        assert "PUT replaces every field):" in handle.read()

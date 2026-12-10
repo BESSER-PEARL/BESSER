@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from tests.cli.conftest import class_model, class_node
+
 
 def _choice_notes(output: dict) -> list[str]:
     """The notes about which model was used; generate also notes the record it writes."""
@@ -15,22 +17,11 @@ def _class_diagram(diagram_id: str, title: str, class_name: str) -> dict:
     return {
         "id": diagram_id,
         "title": title,
-        "model": {
-            "type": "ClassDiagram",
-            "elements": {
-                f"class-{diagram_id}": {
-                    "type": "Class", "name": class_name, "attributes": [f"attr-{diagram_id}"], "methods": [],
-                },
-                f"attr-{diagram_id}": {"type": "Attribute", "name": "+ name: str"},
-            },
-            "relationships": {},
-        },
+        "model": class_model(class_node(f"class-{diagram_id}", class_name, (("name", "str"),))),
     }
 
 
-EMPTY_CLASS_DIAGRAM = {
-    "id": "empty", "title": "Empty", "model": {"type": "ClassDiagram", "elements": {}, "relationships": {}},
-}
+EMPTY_CLASS_DIAGRAM = {"id": "empty", "title": "Empty", "model": class_model()}
 
 # Two class diagrams; the editor had the second one (Shop) open.
 TWO_CLASS_DIAGRAMS = {
@@ -259,9 +250,9 @@ shelf = ObjectModel(name="Shelf", objects={novel})
 '''
 
 USER_DIAGRAM = {"id": "user-1", "title": "Alice", "model": {
-    "version": "3.0.0", "type": "UserDiagram", "relationships": {},
-    "elements": {"u": {"id": "u", "name": "user_1", "type": "UserModelName", "owner": None, "attributes": [],
-                       "methods": [], "className": "User", "bounds": {"x": 0, "y": 0, "width": 1, "height": 1}}},
+    "version": "4.0.0", "type": "UserDiagram", "edges": [],
+    "nodes": [{"id": "u", "type": "UserModelName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+               "data": {"name": "user_1", "classId": None, "className": "User", "attributes": [], "methods": []}}],
 }}
 
 

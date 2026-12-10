@@ -309,7 +309,7 @@ def test_a_file_found_that_does_not_load_is_listed_in_its_place(besser, write):
 
 def test_an_editor_project_found_with_only_empty_diagrams_is_skipped(besser, write):
     write("models/library.json", CLASS_DIAGRAM)
-    empty = {"title": "New", "model": {"type": "ClassDiagram", "elements": {}, "relationships": {}}}
+    empty = {"title": "New", "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": []}}
     write("models/new.json", empty)
 
     run = besser("validate", "models", "--json")

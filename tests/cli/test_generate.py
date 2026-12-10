@@ -173,7 +173,7 @@ def test_use_picks_a_diagram_of_an_editor_project_by_its_title(besser, write, tm
     project = copy.deepcopy(PROJECT_EXPORT)
     notes = copy.deepcopy(CLASS_DIAGRAM)
     notes["title"] = "Notes"
-    notes["model"]["elements"]["class-1"]["name"] = "Note"
+    notes["model"]["nodes"][0]["data"]["name"] = "Note"
     project["project"]["diagrams"]["ClassDiagram"].append({"id": "diagram-2", **notes})
     write("project.json", project)
 
@@ -484,11 +484,10 @@ def _project_with_a_dangling_reference() -> dict:
     project = copy.deepcopy(PROJECT_EXPORT)
     project["project"]["diagrams"]["ComponentDiagram"] = [{
         "id": "diagram-2", "title": "Components",
-        "model": {"type": "ComponentDiagram", "relationships": {}, "elements": {
-            "component-1": {"id": "component-1", "name": "Catalog", "type": "Component", "owner": None,
-                            "bounds": {"x": 0, "y": 0, "width": 160, "height": 100},
-                            "realizes": ["missing-class"]},
-        }},
+        "model": {"version": "4.0.0", "type": "ComponentDiagram", "edges": [], "nodes": [
+            {"id": "component-1", "type": "component", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+             "data": {"name": "Catalog", "realizes": ["missing-class"]}},
+        ]},
     }]
     return project
 

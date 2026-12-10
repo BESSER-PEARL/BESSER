@@ -49,18 +49,25 @@ WARNING_MODEL = LIBRARY_MODEL + '''
 library_model.add_type(Class(name="Shelf"))
 '''
 
+def class_node(node_id: str, name: str, attributes=(("title", "str"),)) -> dict:
+    """A class of a v4 class diagram (nodes and edges): its attributes are rows of the node."""
+    return {
+        "id": node_id, "type": "class", "position": {"x": 0, "y": 0}, "width": 220, "height": 120,
+        "data": {"name": name, "stereotype": None, "methods": [], "attributes": [
+            {"id": f"{node_id}-{attribute}", "name": attribute, "visibility": "public", "attributeType": type_name,
+             "isOptional": False, "isDerived": False, "isId": False}
+            for attribute, type_name in attributes
+        ]},
+    }
+
+
+def class_model(*nodes: dict, edges=()) -> dict:
+    """The ``model`` of a class diagram as the editor exports it (v4)."""
+    return {"version": "4.0.0", "type": "ClassDiagram", "nodes": list(nodes), "edges": list(edges)}
+
+
 # One class diagram as the editor exports it.
-CLASS_DIAGRAM = {
-    "title": "Library",
-    "model": {
-        "type": "ClassDiagram",
-        "elements": {
-            "class-1": {"type": "Class", "name": "Book", "attributes": ["attr-1"], "methods": []},
-            "attr-1": {"type": "Attribute", "name": "+ title: str"},
-        },
-        "relationships": {},
-    },
-}
+CLASS_DIAGRAM = {"title": "Library", "model": class_model(class_node("class-1", "Book"))}
 
 PROJECT_EXPORT = {
     "project": {

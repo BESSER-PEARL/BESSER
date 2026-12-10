@@ -21,9 +21,9 @@ def test_a_buml_file_becomes_an_editor_project(besser, model, tmp_path):
     export = json.loads((tmp_path / "project.json").read_text())
     assert set(export) == {"project", "exportedAt", "version"}
     [diagram] = export["project"]["diagrams"]["ClassDiagram"]
-    names = {element["name"] for element in diagram["model"]["elements"].values() if element["type"] == "Class"}
+    names = {node["data"]["name"] for node in diagram["model"]["nodes"] if node["type"] == "class"}
     assert names == {"Library", "Book"}
-    assert len(diagram["model"]["relationships"]) == 1
+    assert len(diagram["model"]["edges"]) == 1
 
 
 def test_an_editor_project_becomes_a_buml_file(besser, write, tmp_path):
@@ -78,7 +78,7 @@ def test_a_project_of_several_kinds_keeps_its_model_names_both_ways(besser, tmp_
     def titles(path):
         diagrams = json.loads((tmp_path / path).read_text())["project"]["diagrams"]
         return sorted(diagram["title"] for entries in diagrams.values() for diagram in entries
-                      if diagram["model"].get("elements"))
+                      if diagram["model"].get("nodes"))
 
     assert names("back.py") == names("project.py") == [
         ("domain", "Library"), ("object", "LibraryObjects"), ("state_machine", "BookLoan"),

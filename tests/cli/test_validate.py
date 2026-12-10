@@ -2,7 +2,9 @@
 
 import json
 
-from tests.cli.conftest import CLASS_DIAGRAM, INVALID_MODEL, LIBRARY_MODEL, PROJECT_EXPORT, WARNING_MODEL
+from tests.cli.conftest import (
+    CLASS_DIAGRAM, INVALID_MODEL, LIBRARY_MODEL, PROJECT_EXPORT, WARNING_MODEL, class_model, class_node,
+)
 
 
 def test_a_valid_model_exits_0_and_names_its_models(besser, model):
@@ -177,9 +179,7 @@ def test_json_that_is_not_an_editor_export_is_a_load_error(besser, write):
 
 
 def test_an_editor_diagram_the_converter_refuses_is_a_load_error(besser, write):
-    diagram = {"title": "Bad", "model": {"type": "ClassDiagram", "relationships": {}, "elements": {
-        "class-1": {"type": "Class", "name": "", "attributes": [], "methods": []},
-    }}}
+    diagram = {"title": "Bad", "model": class_model(class_node("class-1", "", ()))}
     run = besser("validate", write("bad.json", diagram), "--json")
 
     assert run.returncode == 2

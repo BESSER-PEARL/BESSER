@@ -230,9 +230,10 @@ def build_system_prompt(
                 "incomplete. Treat it as a LOOSE HINT for which screens and "
                 "fields matter, NOT a spec to reproduce literally. Screens the "
                 "request names come first; then the domain "
-                "model and good UX take priority: freely restructure, merge, "
-                "add, drop, or relayout screens and components to produce a "
-                "clean app. Do NOT degrade the result just to mirror this "
+                "model and good UX take priority: restructure, merge, drop or "
+                "relayout its screens and components to produce a clean app; "
+                "add a screen only for what the request or the domain model "
+                "needs. Do NOT degrade the result just to mirror this "
                 "sketch, and don't treat its omissions as restrictions."
             )
         model_sections.extend([

@@ -398,8 +398,10 @@ last run has expired, the editor imports the branch head before the run
 ``.besser_recipe.json`` once for everyone who continues the app:
 
 - the next run's inventory gets the earlier requests, where the last run ended
-  (repairs rolled back, requirements missing from the code or not checked, tasks
-  left out), the commits made since, and the repository's ``AGENTS.md``;
+  (repairs rolled back, requirements missing from the code, what the screen and
+  authorization checks saw when the app ran, checks not done, tasks left out),
+  the commits made since, and the repository's ``AGENTS.md``. The same failure
+  on several screens is one item;
 - every push of a run with a recipe keeps a section in ``AGENTS.md``, for people
   and for other coding tools. It sits between ``<!-- besser:begin -->`` and ``<!-- besser:end -->``,
   and anything outside those markers stays as it is, also when the run never held

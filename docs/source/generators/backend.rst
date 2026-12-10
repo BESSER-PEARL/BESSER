@@ -271,6 +271,12 @@ How the model shapes these endpoints:
 * When an attribute and an **association end share a name**, the association
   end is generated and the attribute is left out (model validation warns about
   the clash).
+* An attribute named like a name SQLAlchemy reserves (``metadata``,
+  ``registry``) is mapped as ``metadata_`` in ``sql_alchemy.py`` (see
+  :doc:`alchemy`); the schemas, the search parameter, the link bodies and
+  every answer keep the model's name, which ``PasswordFreeJSONResponse``
+  restores in each answer. A model method or a route of your own that reads
+  the record uses the mapped name.
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
   ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before

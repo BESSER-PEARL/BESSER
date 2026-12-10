@@ -60,6 +60,14 @@ are translated is described in :ref:`sql-ocl-check-constraints`.
 Both can also be given to the generator when you create it, which is how
 :doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
 
+An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
+mapped attribute takes a trailing underscore (``metadata_``, another one while the model already
+uses that name): SQLAlchemy's declarative base keeps these names for itself (2.0 refuses
+``metadata``, 2.1 warns on ``metadata`` and ``registry``). Code that reads the record writes
+``question.metadata_``; ``Question.metadata`` is the ``MetaData`` of every table, not the column.
+The :doc:`backend` generator reads and writes the attribute under its mapped name and answers with
+the model's.
+
 Generated Output
 ----------------
 

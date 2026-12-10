@@ -6238,9 +6238,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         retry_note = ""
         if already_tried:
             retry_note = (
-                "\n\nA previous fix for this same error did not resolve it, which points to "
-                "an environment issue. Leave the code as is and explain what the user needs to do "
-                "in their environment (restart, rebuild, clear cache, reset database, etc.).\n"
+                "\n\nYour previous fix did not change this error. Read the file and line the error "
+                "names. If the code there is correct, it is an environment issue: leave the code and "
+                "tell the user what to do (restart, rebuild, clear cache, reset database). Otherwise "
+                "fix the code there.\n"
             )
 
         fix_prompt = (

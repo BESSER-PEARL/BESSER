@@ -319,11 +319,16 @@ def test_an_authors_own_server_is_read_from_its_dockerfile(tmp_path):
     (frontend / "deploy").mkdir()
     (frontend / "deploy" / "site.conf").write_text(
         "server {\n  listen 80;\n  location /v1/ { proxy_pass http://api:9000/; }\n"
-        "  location ~ ^/regex { proxy_pass http://api:9000; }\n  location / { try_files $uri /index.html; }\n}\n",
+        "  location / { try_files $uri /index.html; }\n}\n",
         encoding="utf-8")
     delivered = delivered_api_routes(str(tmp_path), str(frontend))
     assert delivered.known and not delivered.besser and delivered.source == "frontend/deploy/site.conf"
     assert delivered.locations == [{"path": "/v1/", "exact": False, "uri": "/"}]
+    # A regex location that forwards is not read, so the whole config is unknown (review S4).
+    site = frontend / "deploy" / "site.conf"
+    site.write_text(site.read_text(encoding="utf-8").replace(
+        "  location / ", "  location ~ ^/regex { proxy_pass http://api:9000; }\n  location / "), encoding="utf-8")
+    assert not delivered_api_routes(str(tmp_path), str(frontend)).known
     # A server it cannot read: the check keeps answering from the backend, as before.
     (frontend / "Dockerfile").write_text('FROM node:22\nCMD ["node", "server.js"]\n', encoding="utf-8")
     assert not delivered_api_routes(str(tmp_path), str(frontend)).known
@@ -416,3 +421,160 @@ def test_an_absolute_api_app_like_generate_web_app_gets_no_new_finding(tmp_path,
     _app(tmp_path, vite_config=None, base=f"'http://localhost:{port}'",
          dockerfile='FROM node:20-alpine\nRUN npm install -g serve\nCMD ["serve", "-s", "build", "-l", "3000"]\n')
     assert _delivery_issues(_check(tmp_path, monkeypatch, port)) == []
+
+
+# ------------------------------------------- review of 2026-12-10: no false blocker (S4, S5)
+#
+# The independent review of 8fe2c8f78 (reports/night-2026-12-09/review-night.md S4, repro-f6/b and
+# c) found ``delivered_api_routes`` answering ``known=True, locations=[]`` for author nginx configs
+# that do forward the API: a regex location, ``proxy_pass $var``, an ``if`` in the location, an
+# envsubst template, a copied conf folder, and ``COPY frontend/nginx.conf`` from a compose build at
+# the repository root (read as ``frontend/frontend/nginx.conf``). The screen check then served every
+# data call index.html and raised the ``screen api route:`` blocker on apps whose image works. A
+# config the check cannot fully read is now an unknown delivery (one ``not checked:`` warning).
+
+_AUTHOR_NGINX_IMAGE = ("FROM node:22-alpine AS build\nWORKDIR /app\nCOPY {ctx}package*.json ./\nRUN npm ci\n"
+                       "COPY {ctx}. .\nRUN npm run build\nFROM nginx:alpine\n"
+                       "COPY --from=build /app/dist /usr/share/nginx/html\n{copy}\n")
+_PLAIN_CONF = ("server {\n  listen 80;\n  location /api/ {\n    proxy_pass http://backend:8000/;\n  }\n"
+               "  location / { try_files $uri /index.html; }\n}\n")
+_ROOT_CONTEXT_COMPOSE = ("services:\n  frontend:\n    build:\n      context: .\n"
+                         "      dockerfile: frontend/Dockerfile\n")
+
+_UNREADABLE_AUTHOR_CONFIGS = {
+    "regex location": ("COPY nginx.conf /etc/nginx/conf.d/default.conf", {"nginx.conf": (
+        "server { listen 80;\n location ~ ^/api/ { rewrite ^/api/(.*)$ /$1 break; proxy_pass http://backend:8000; }\n"
+        " location / { try_files $uri /index.html; } }\n")}),
+    "if inside the location": ("COPY nginx.conf /etc/nginx/conf.d/default.conf", {"nginx.conf": (
+        "server { listen 80;\n location /api/ {\n  if ($request_method = OPTIONS) { return 204; }\n"
+        "  proxy_pass http://backend:8000/;\n }\n}\n")}),
+    "proxy_pass to a variable": ("COPY nginx.conf /etc/nginx/conf.d/default.conf", {"nginx.conf": (
+        "server { listen 80;\n set $api http://backend:8000;\n location /api/ { proxy_pass $api; }\n}\n")}),
+    "named location": ("COPY nginx.conf /etc/nginx/conf.d/default.conf", {"nginx.conf": (
+        "server { listen 80;\n location / { try_files $uri $uri/ @api; }\n"
+        " location @api { proxy_pass http://backend:8000; }\n}\n")}),
+    "envsubst template": ("COPY default.conf.template /etc/nginx/templates/default.conf.template", {
+        "default.conf.template": "server { listen 80;\n location /api/ { proxy_pass ${API_URL}/; }\n}\n"}),
+    "conf folder": ("COPY nginx/ /etc/nginx/conf.d/", {"nginx/default.conf": _PLAIN_CONF}),
+    "source outside the context": ("COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf",
+                                   {"nginx.conf": _PLAIN_CONF}),
+    "conf from a build stage": ("COPY nginx.conf /etc/nginx/conf.d/default.conf\n"
+                                "COPY --from=build /app/api.conf /etc/nginx/conf.d/api.conf",
+                                {"nginx.conf": _PLAIN_CONF.replace("/api/", "/v1/")}),
+    "rewrite before the proxy": ("COPY nginx.conf /etc/nginx/conf.d/default.conf", {"nginx.conf": (
+        "server { listen 80;\n location /api/ { rewrite ^/api/(.*)$ /$1 break; proxy_pass http://backend:8000; }\n}\n")}),
+}
+
+
+def _author_nginx_app(root, copy: str, files: dict, ctx: str = ""):
+    frontend = _app(root, vite_config=None, base='"/api"', dockerfile=_AUTHOR_NGINX_IMAGE.format(ctx=ctx, copy=copy))
+    for rel, text in files.items():
+        (frontend / rel).parent.mkdir(parents=True, exist_ok=True)
+        (frontend / rel).write_text(text, encoding="utf-8")
+    return frontend
+
+
+@pytest.mark.parametrize("shape", sorted(_UNREADABLE_AUTHOR_CONFIGS))
+def test_an_author_nginx_config_the_check_cannot_fully_read_is_an_unknown_delivery(tmp_path, shape):
+    copy, files = _UNREADABLE_AUTHOR_CONFIGS[shape]
+    frontend = _author_nginx_app(tmp_path, copy, files)
+    delivered = delivered_api_routes(str(tmp_path), str(frontend))
+    assert not delivered.known, delivered
+    assert delivered.why  # the not-checked warning says why
+
+
+def test_a_marker_free_nginx_conf_in_besser_image_is_read_the_same_way(tmp_path):
+    """The user took over BESSER's nginx.conf and wrote a regex location: unknown, not 'nothing forwarded'."""
+    frontend = _app(tmp_path, vite_config=None, base='"/api"')
+    ensure_frontend_scaffold(str(tmp_path))
+    (frontend / "nginx.conf").write_text(_UNREADABLE_AUTHOR_CONFIGS["regex location"][1]["nginx.conf"],
+                                         encoding="utf-8")
+    assert not delivered_api_routes(str(tmp_path), str(frontend)).known
+
+
+def test_copy_sources_are_read_from_the_compose_build_context(tmp_path):
+    """compose builds frontend/Dockerfile from the repository root: COPY frontend/nginx.conf is that file."""
+    frontend = _author_nginx_app(tmp_path, "COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf",
+                                 {"nginx.conf": _PLAIN_CONF}, ctx="frontend/")
+    (tmp_path / "docker-compose.yml").write_text(_ROOT_CONTEXT_COMPOSE, encoding="utf-8")
+    delivered = delivered_api_routes(str(tmp_path), str(frontend))
+    assert delivered.known and delivered.source == "frontend/nginx.conf"
+    assert delivered.locations == [{"path": "/api/", "exact": False, "uri": "/"}]
+
+
+def test_a_fully_read_author_nginx_config_stays_known(tmp_path):
+    """Calibration: the plain config the check does read, with comments and a harmless include."""
+    conf = "# the API\n" + _PLAIN_CONF.replace("listen 80;", "listen 80;\n  include /etc/nginx/mime.types;")
+    frontend = _author_nginx_app(tmp_path, "COPY nginx.conf /etc/nginx/conf.d/default.conf", {"nginx.conf": conf})
+    delivered = delivered_api_routes(str(tmp_path), str(frontend))
+    assert delivered.known and delivered.why == ""
+    assert delivered.locations == [{"path": "/api/", "exact": False, "uri": "/"}]
+
+
+# repro-f6/d: the app reads VITE_API_URL with an empty fallback and has no server.proxy. The check's
+# build had no VITE_API_URL, so it calls its own address; BESSER's compose passes
+# VITE_API_URL=http://localhost:8000 to the image build, so the delivered app calls the API directly.
+_API_URL_EMPTY_FALLBACK = "export const API = import.meta.env.VITE_API_URL || '';\n"
+
+
+def test_an_app_whose_image_build_gets_vite_api_url_is_not_judged_on_a_build_without_it(tmp_path):
+    frontend = _app(tmp_path, vite_config=None)
+    (frontend / "src" / "api.js").write_text(_API_URL_EMPTY_FALLBACK, encoding="utf-8")
+    delivered = delivered_api_routes(str(tmp_path), str(frontend))  # BESSER's deployment, still to be written
+    assert not delivered.known and "VITE_API_URL" in delivered.why
+    ensure_frontend_scaffold(str(tmp_path))
+    delivered = delivered_api_routes(str(tmp_path), str(frontend))
+    assert not delivered.known and "the compose file passes" in delivered.why
+
+
+def test_vite_api_url_counts_only_when_the_image_build_gets_it(tmp_path):
+    """b03-legacy (an author-owned serve -s image whose source never reads VITE_API_URL) stays a known
+    static server; so does an app that reads it when only the container's runtime environment sets it."""
+    legacy = _legacy_dockerfile().replace("FROM node", "# my own\nFROM node", 1)
+    frontend = _app(tmp_path, dockerfile=legacy)
+    (tmp_path / "docker-compose.yml").write_text(
+        scaffold_repair._COMPOSE_TEMPLATE.format(backend="backend", frontend="frontend"), encoding="utf-8")
+    assert delivered_api_routes(str(tmp_path), str(frontend)).known
+
+    other = tmp_path / "other"
+    frontend = _app(other, dockerfile='FROM node:22-alpine\nRUN npm i -g serve\nCMD ["serve", "-s", "dist"]\n')
+    (frontend / "src" / "api.js").write_text(_API_URL_EMPTY_FALLBACK, encoding="utf-8")
+    (other / "docker-compose.yml").write_text(
+        "services:\n  frontend:\n    build: ./frontend\n    environment:\n      VITE_API_URL: http://localhost:8000\n",
+        encoding="utf-8")
+    assert delivered_api_routes(str(other), str(frontend)).known
+
+
+def test_the_readme_states_the_fallback_the_code_has(tmp_path):
+    frontend = _app(tmp_path, vite_config=None)
+    (frontend / "src" / "api.js").write_text(_API_URL_EMPTY_FALLBACK, encoding="utf-8")
+    ensure_frontend_scaffold(str(tmp_path))
+    readme = (tmp_path / "README.md").read_text(encoding="utf-8")
+    assert "falls back to\n`http://localhost:8000`" not in readme
+    assert "The web app reads the API address from `VITE_API_URL`" in readme
+
+
+@needs_browser
+@pytest.mark.parametrize("shape", ["regex location", "root build context"])
+def test_an_author_nginx_that_forwards_the_api_gets_no_blocker(tmp_path, monkeypatch, shape):
+    """repro-f6/c: before the fix both raised ``screen api route:`` on a working image."""
+    if shape == "regex location":
+        _author_nginx_app(tmp_path, *_UNREADABLE_AUTHOR_CONFIGS["regex location"])
+    else:
+        _author_nginx_app(tmp_path, "COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf",
+                          {"nginx.conf": _PLAIN_CONF}, ctx="frontend/")
+        (tmp_path / "docker-compose.yml").write_text(_ROOT_CONTEXT_COMPOSE, encoding="utf-8")
+    issues = _check(tmp_path, monkeypatch)
+    assert not [issue for issue in issues if issue.startswith(ui_probe.API_ROUTE_PREFIX)], issues
+    assert not [issue for issue in issues if "index.html" in issue], issues
+
+
+@needs_browser
+def test_an_app_reading_vite_api_url_with_an_empty_fallback_gets_no_blocker(tmp_path, monkeypatch):
+    """repro-f6/d: the delivered image calls http://localhost:8000; the check's build called its own address."""
+    frontend = _app(tmp_path, vite_config=None)
+    (frontend / "src" / "api.js").write_text(_API_URL_EMPTY_FALLBACK, encoding="utf-8")
+    issues = _check(tmp_path, monkeypatch)
+    assert not [issue for issue in issues if issue.startswith(ui_probe.API_ROUTE_PREFIX)], issues
+    assert any("not checked:" in issue and "VITE_API_URL" in issue for issue in issues), issues
+

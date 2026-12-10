@@ -356,15 +356,27 @@ The delivered server is read from the output
   it copies (prefix and exact ``proxy_pass`` locations), or nothing forwarded
   when it serves plain files (``serve``, ``http-server``; the web app
   generator's image is one, and its bundle calls the API by ``VITE_API_URL``).
+  A ``COPY`` source is read from the build context (the compose
+  ``build.context`` when a compose file builds the image), and a ``COPY
+  --from=<stage>`` copies from a build stage, which the check does not read.
+- The delivery is unknown when the check cannot fully read the nginx config
+  (BESSER's ``nginx.conf`` without its marker included): a ``proxy_pass`` (or
+  another ``*_pass``) outside a plain prefix or exact location (a regex or
+  named location, a variable, a block such as ``if`` inside the location), a
+  ``rewrite``, an environment-variable template (``${...}``), or a source that
+  is a folder or not in the build context. It is unknown too when the app
+  reads ``VITE_API_URL`` and the image build gets a value for it (BESSER's
+  compose file passes ``http://localhost:8000``): the check's own build had
+  none, so its calls are not the delivered app's.
 - Any other path the build does not hold gets ``index.html`` (``GET``) or 405
   (another method), as nginx's ``try_files $uri /index.html`` does. When the
-  output says nothing about how the build is served (no image, and none the
-  scaffold repair writes), the check answers page loads with ``index.html`` and
-  other paths from the backend, as before, and says so in one ``not checked:``
-  warning naming the data requests it sent that way. An unchanged ``serve -s``
-  image of an earlier run counts as BESSER's (the sweep replaces it) only while
-  the compose file is BESSER's too: nginx needs its ``backend`` service to
-  start.
+  delivery is unknown (no image and none the scaffold repair writes, or one of
+  the cases above), the check answers page loads with ``index.html`` and other
+  paths from the backend, as before, and says so in one ``not checked:``
+  warning naming the data requests it sent that way and why. An unchanged
+  ``serve -s`` image of an earlier run counts as BESSER's (the sweep replaces
+  it) only while the compose file is BESSER's too: nginx needs its ``backend``
+  service to start.
 
 Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
 fallback give them) reach the backend directly, as the compose file publishes it.

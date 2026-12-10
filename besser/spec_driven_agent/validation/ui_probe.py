@@ -467,9 +467,9 @@ def _delivery_findings(label: str, delivered, screens: list[dict]) -> list[str]:
                    for screen in screens for call in screen.get("dev_proxied") or []]
     if dev_proxied and not delivered.known:
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} whether the deployed app's server forwards the API paths "
-                      f"its screens call on its own address ({_listed(dev_proxied, 5)}) to the backend: nothing in "
-                      "the output says how the build is served, so the check sent them to the backend as "
-                      "`npm run dev` does")
+                      f"its screens call on its own address ({_listed(dev_proxied, 5)}) to the backend: "
+                      f"{delivered.why or 'nothing in the output says how the build is served'}, so the check sent "
+                      "them to the backend as `npm run dev` does")
     if delivered.skipped:
         issues.append(f"{WARNING_PREFIX} {label} the delivered server cannot forward these server.proxy entries of "
                       f"the Vite config to the backend: {_listed(delivered.skipped, 5)}")

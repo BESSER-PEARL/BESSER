@@ -18,6 +18,7 @@ import ast
 import json
 import os
 import re as _re
+import shlex
 from typing import NamedTuple
 
 import yaml
@@ -26,6 +27,7 @@ from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name, readable_name
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 from besser.spec_driven_agent.repair.dependency_pins import pin_known_incompatible
+from besser.spec_driven_agent.validation.docker_context import compose_build_args, compose_build_contexts
 from besser.spec_driven_agent.validation.frontend_resolution import import_specifiers
 
 
@@ -436,8 +438,7 @@ npm run dev
 _README_API_URL_SECTION = """
 ## Using another API port
 
-The web app reads the API address from `VITE_API_URL` and falls back to
-`http://localhost:8000`. If port 8000 is taken, start the API with
+The web app reads the API address from `VITE_API_URL`{fallback}. If port 8000 is taken, start the API with
 `python -m uvicorn {module}:app --port 8080` instead, and create
 `{frontend}/.env.local` holding:
 
@@ -709,7 +710,10 @@ _STRIP_REWRITE_RE = _re.compile(r"""\.replace\(\s*/\^((?:[^/\\\n]|\\.)+)/[a-z]*\
 _KEY_RE = _re.compile(r"[\w$]+")
 _NGINX_LOCATION_RE = _re.compile(r"\blocation\s+(=\s*|\^~\s*)?(/[^\s{]*)\s*\{([^{}]*)\}")
 _NGINX_PROXY_PASS_RE = _re.compile(r"\bproxy_pass\s+https?://[^/\s;]+(/[^\s;]*)?\s*;")
-_NGINX_CONF_COPY_RE = _re.compile(r"(?im)^\s*(?:COPY|ADD)\s+(?!.*--from)(?:--\S+\s+)*(\S+)\s+/etc/nginx/")
+# A directive that hands a request to another server: each must sit in a location the check reads.
+_NGINX_PASS_RE = _re.compile(r"\b(?:proxy|fastcgi|uwsgi|scgi|grpc)_pass\b")
+# ``import.meta.env.VITE_API_URL || 'http://localhost:8000'``: the address used when it is unset.
+_API_URL_FALLBACK_RE = _re.compile(r"""VITE_API_URL\s*(?:\|\||\?\?)\s*(['"`])(https?://[^'"`\s]+)\1""")
 # A Dockerfile that serves the build as plain files (``serve -s``, ``http-server``).
 _STATIC_SERVER_RE = _re.compile(r"""(?im)^\s*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
 
@@ -876,6 +880,45 @@ def _nginx_locations(text: str) -> list:
     return locations
 
 
+def _nginx_unread(text: str) -> str:
+    """Why the check cannot fully read how an nginx config forwards requests, or "" when it can."""
+    text = _re.sub(r"#[^\n]*", "", text)
+    if "${" in text:
+        return "it is filled in from environment variables when the container starts"
+    if _re.search(r"\brewrite\b", text):
+        return "it rewrites request paths"
+    if len(_NGINX_PASS_RE.findall(text)) > len(_nginx_locations(text)):
+        return ("it forwards requests in a way the check does not read (a regex or named location, "
+                "a variable, or a block inside the location)")
+    return ""
+
+
+def _nginx_conf_copies(dockerfile: str) -> list:
+    """``(from a build stage, sources, destination)`` of each COPY/ADD into ``/etc/nginx``."""
+    copies = []
+    for line in dockerfile.replace("\\\n", " ").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or parts[0].upper() not in ("COPY", "ADD"):
+            continue
+        flags, rest = [], parts[1].strip()
+        while rest.startswith("--"):
+            flag, _, rest = rest.partition(" ")
+            flags.append(flag)
+            rest = rest.strip()
+        try:
+            args = [str(arg) for arg in json.loads(rest)] if rest.startswith("[") else shlex.split(rest)
+        except ValueError:
+            continue
+        if len(args) >= 2 and args[-1].startswith("/etc/nginx"):
+            copies.append((any(flag.startswith("--from") for flag in flags), args[:-1], args[-1]))
+    return copies
+
+
+def _norm_path(path: str) -> str:
+    """A path as ``compose_build_contexts`` keys it."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
 class ApiRoutes(NamedTuple):
     """How the delivered frontend's server reaches the API for a path the build does not hold."""
 
@@ -884,6 +927,7 @@ class ApiRoutes(NamedTuple):
     skipped: list      # server.proxy entries the delivered server cannot forward, with why
     source: str        # what serves the build, for a finding
     besser: bool = False  # BESSER's nginx.conf, written from the Vite config
+    why: str = ""         # when not known although something serves the build: why the check cannot say
 
 
 def _besser_compose(output_dir: str, frontend_dir: str) -> bool:
@@ -909,7 +953,36 @@ def delivered_api_routes(output_dir: str, frontend_dir: str) -> ApiRoutes:
     written by its next run) forwards the ``server.proxy`` paths of the Vite config,
     unless the user took over its ``nginx.conf``. An image of the author's own forwards
     what the nginx config it copies says, or nothing when it serves plain files.
+    Unknown when the check cannot fully read that config, and when the image build gets
+    a ``VITE_API_URL`` the app reads: the check's own build had none, so its calls are not
+    the delivered app's.
     """
+    delivered = _served_by(output_dir, frontend_dir)
+    if delivered.known and _reads_api_url(frontend_dir):
+        given = _image_api_url(output_dir, frontend_dir)
+        if given:
+            return delivered._replace(known=False, locations=[], why=(
+                f"the app reads the API address from VITE_API_URL, which {given} passes to the image build "
+                "and the check's build did not have"))
+    return delivered
+
+
+def _image_api_url(output_dir: str, frontend_dir: str) -> str:
+    """What gives the frontend image build a non-empty ``VITE_API_URL``, or ""."""
+    path = os.path.join(frontend_dir, "Dockerfile")
+    dockerfile = _read_text(path)
+    if not dockerfile:
+        return "docker-compose.yml" if _deployment_plan(output_dir, frontend_dir) is not None else ""
+    if _re.search(r"""(?m)^\s*(?:ARG|ENV)\s+VITE_API_URL\s*=\s*["']?[^\s"'$]""", dockerfile):
+        return "its Dockerfile"
+    if _re.search(r"(?m)^\s*ARG\s+VITE_API_URL\b", dockerfile) and \
+            compose_build_args(output_dir).get(_norm_path(path), {}).get("VITE_API_URL"):
+        return "the compose file"
+    return ""
+
+
+def _served_by(output_dir: str, frontend_dir: str) -> ApiRoutes:
+    """:func:`delivered_api_routes` from the server alone."""
     rel = os.path.relpath(frontend_dir, output_dir).replace("\\", "/")
     prefix = "" if rel == "." else rel + "/"
     dockerfile = _read_text(os.path.join(frontend_dir, "Dockerfile"))
@@ -918,21 +991,52 @@ def delivered_api_routes(output_dir: str, frontend_dir: str) -> ApiRoutes:
             and _deployment_plan(output_dir, frontend_dir) is not None):
         conf = _read_text(os.path.join(frontend_dir, _NGINX_CONF))
         if conf and NGINX_MARKER not in conf:
-            return ApiRoutes(True, _nginx_locations(conf), [], f"{prefix}{_NGINX_CONF}")
+            return _read_nginx_conf(conf, f"{prefix}{_NGINX_CONF}")
         rules, skipped = _vite_proxy_rules(frontend_dir)
         config = os.path.basename(_existing_vite_config(frontend_dir) or "vite.config.js")
         return ApiRoutes(True, _proxy_locations(rules), skipped,
                          f"{prefix}{_NGINX_CONF} (written from server.proxy in {prefix}{config})", besser=True)
     if not dockerfile:
         return ApiRoutes(False, [], [], "")
-    confs = _NGINX_CONF_COPY_RE.findall(dockerfile)
-    if confs:
-        locations = [location for conf in confs
-                     for location in _nginx_locations(_read_text(os.path.join(frontend_dir, conf)))]
-        return ApiRoutes(True, locations, [], ", ".join(prefix + conf.lstrip("./") for conf in confs))
+    copies = _nginx_conf_copies(dockerfile)
+    if copies:
+        return _author_nginx(output_dir, frontend_dir, copies, f"{prefix}Dockerfile")
     if _STATIC_SERVER_RE.search(dockerfile):
         return ApiRoutes(True, [], [], f"{prefix}Dockerfile")
     return ApiRoutes(False, [], [], "")
+
+
+def _read_nginx_conf(text: str, source: str) -> ApiRoutes:
+    why = _nginx_unread(text)
+    if why:
+        return ApiRoutes(False, [], [], source, why=f"the check cannot fully read {source}: {why}")
+    return ApiRoutes(True, _nginx_locations(text), [], source)
+
+
+def _author_nginx(output_dir: str, frontend_dir: str, copies: list, dockerfile: str) -> ApiRoutes:
+    """The locations of the nginx configs an author's Dockerfile copies, read from its build context
+    (the compose ``build.context`` when a compose file builds it, else its own folder)."""
+    path = os.path.join(frontend_dir, "Dockerfile")
+    context = compose_build_contexts(output_dir).get(_norm_path(path), frontend_dir)
+    locations, sources = [], []
+    for from_stage, names, _ in copies:
+        if from_stage:
+            return ApiRoutes(False, [], [], dockerfile, why=(
+                f"{dockerfile} copies an nginx config from a build stage, which the check does not read"))
+        for name in names:
+            source = os.path.normpath(os.path.join(context, name))
+            shown = os.path.relpath(source, output_dir).replace("\\", "/")
+            if not os.path.isfile(source):
+                what = ("a folder, which the check does not read" if os.path.isdir(source)
+                        else "not a file of its build context")
+                return ApiRoutes(False, [], [], dockerfile, why=(
+                    f"{dockerfile} copies {name} into nginx's configuration, and that is {what}"))
+            read = _read_nginx_conf(_read_text(source), shown)
+            if not read.known:
+                return read
+            locations.extend(read.locations)
+            sources.append(shown)
+    return ApiRoutes(True, locations, [], ", ".join(sources))
 
 
 def _ensure_frontend_server(output_dir: str, frontend_dir: str, label: str) -> list:
@@ -1176,10 +1280,23 @@ def _reads_api_url(frontend_dir: str) -> bool:
     return False
 
 
+def _api_url_fallback(frontend_dir: str) -> str:
+    """The absolute address the code falls back to when ``VITE_API_URL`` is unset, or ""."""
+    for folder, files in _iter_project_dirs(frontend_dir):
+        for fname in files:
+            if fname.endswith(_FRONTEND_SOURCE_EXT):
+                found = _API_URL_FALLBACK_RE.search(_read_text(os.path.join(folder, fname)))
+                if found:
+                    return found.group(2)
+    return ""
+
+
 def _readme_api_section(frontend_dir: str, frontend_name: str, module: str) -> str:
     """How the web app finds the API: ``VITE_API_URL``, the dev proxy and nginx, or "" when neither."""
     if _reads_api_url(frontend_dir):
-        return _README_API_URL_SECTION.format(module=module, frontend=frontend_name)
+        fallback = _api_url_fallback(frontend_dir)
+        return _README_API_URL_SECTION.format(
+            module=module, frontend=frontend_name, fallback=f" and falls back to\n`{fallback}`" if fallback else "")
     rules, _ = _vite_proxy_rules(frontend_dir)
     if not rules:
         return ""

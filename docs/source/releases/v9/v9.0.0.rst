@@ -160,7 +160,8 @@ More in this release
      Vite config's ``server.proxy`` to the backend (an earlier run's ``serve``
      image is replaced), and the screen check serves the build the same way: a
      data request answered with the web page is reported, and is a blocker when
-     no screen's request reaches the backend.
+     no screen's request reaches the backend. A server configuration the check
+     cannot fully read is reported as not checked, never as a blocker.
    * **Finish now.** The running run card stops the run without a repair turn
      and keeps what it has; a stopped run that wrote files keeps its result as
      the base of the next edit.

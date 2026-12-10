@@ -41,6 +41,22 @@ The assistant service creates and edits diagrams. The :doc:`Spec-Driven Agent
 <spec_driven_agent/index>` handles application files. Agent chat simulation
 uses a separate :doc:`simulator service <utilities/agent_simulator>`.
 
+Attribute value ranges
+----------------------
+
+An ``int`` or ``float`` attribute of a class can have an optional value range
+(``age`` in ``0..130``). In the class inspector, open the attribute's options and
+fill in **Min**, **Max** or both; the fields are shown only for ``int`` and
+``float`` attributes, an empty field means no bound, and on an ``int`` attribute
+only whole numbers are accepted. Changing the type to a non-numeric one clears the
+range. The canvas shows the range on the attribute row, next to the id markers:
+``age: int {0..130}``, ``{>= 0}`` or ``{<= 130}`` with one bound, ``{id, 1..9}``
+for an identifier. The range travels in the class diagram JSON as the optional
+``minValue`` and ``maxValue`` of the attribute, becomes ``Property.min_value`` and
+``Property.max_value`` in B-UML (:doc:`buml_language/model_types/structural`) and is
+enforced by the generators. The assistant reads and sets ranges too, and the
+traceability recording lists a range change as an update of the attribute.
+
 Knowledge-graph diagrams
 ------------------------
 

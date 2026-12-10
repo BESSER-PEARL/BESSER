@@ -225,6 +225,11 @@ type ClassifierMember = {
   isId?: boolean;
   isExternalId?: boolean;
   defaultValue?: unknown;
+  // Attribute rows only: optional inclusive value range, allowed on 'int' and 'float' attributes
+  // only (whole numbers on 'int'). Absent when there is no bound; min <= max. The backend reads and
+  // writes them as B-UML Property.min_value / max_value (see `uml-v4` and the structural docs).
+  minValue?: number;
+  maxValue?: number;
   // Method rows only — structured signature (the inspector mirrors
   // returnType onto attributeType; 'any' means "no explicit return type":
   // the backend reads it as an untyped method (Method.type = None), and

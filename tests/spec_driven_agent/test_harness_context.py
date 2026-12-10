@@ -728,8 +728,9 @@ def test_the_truncation_retry_names_the_output_limit_the_request_was_cut_at(tmp_
     ("claude-sonnet-4-6", 32_768, 195_000, 3, False),
     # 128k served, mid-history: the window holds three whole reads beside 50k of history.
     ("gpt-4o", 16_384, 50_000, 3, False),
-    # 60k served (the case clipping is for): the window does not hold one whole read.
-    ("qwen3-coder:30b", 32_768, 20_000, 1, True),
+    # 60k served (the case clipping is for): late in the history the window does not hold
+    # one whole read beside the 12,000-token reply reserve (OUTPUT_RESERVE_CEILING).
+    ("qwen3-coder:30b", 32_768, 35_000, 1, True),
 ])
 def test_tool_results_are_clipped_only_where_the_served_window_demands(tmp_path, model_id, max_tokens,
                                                                          history_tokens, calls, clipped):

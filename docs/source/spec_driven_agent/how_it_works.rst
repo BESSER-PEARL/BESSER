@@ -343,8 +343,9 @@ reading a trace and wondering why a run did what it did.
        and history (measured as compaction measures them, plus 12 tokens of
        framing per message block), the reply and a margin of 5% (at least
        1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
-       is left; where the prefix leaves too little, history and reply share
-       it, the reply getting half. Before its first request, a customization
+       is left; where the prefix leaves too little for the requested reply,
+       the reply is reserved half of what the prefix leaves, at most 12,000
+       tokens, and the history the rest. Before its first request, a customization
        prompt whose whole domain model would leave too little room for history
        carries the model recap and ``read_model`` instead (see :doc:`tools`).
        When less than 4,096 tokens would remain

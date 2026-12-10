@@ -5451,11 +5451,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             previous = [item for item in self._previous_verdicts if item["id"] in self._previous_ids]
             # A requirement the judge skipped is not a new warning while the files it cited are unchanged
             # (unless a new message changed it).
+            never_judged = {item["id"] for item in previous if item.get(_requirements_ledger.NEVER_JUDGED)}
+            # Without the seed's hashes (a resume that lost them) no change can be tied to this run.
+            touched = _requirements_ledger.rests_on_changed_files(
+                [item for item in self._requirement_verdicts if item["id"] in never_judged],
+                self.output_dir, self._seed_source_hashes) if never_judged and self._seed_source_hashes else frozenset()
             self._requirement_verdicts = _requirements_ledger.mark_inherited(
                 _requirements_ledger.keep_unanswered_implemented(
                     self._requirement_verdicts, [item for item in previous if item["id"] not in self._replaced_ids],
                     self.output_dir),
-                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
+                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids),
+                touched=touched)
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)
@@ -7103,12 +7109,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """The verdicts the recipe and the report show. When the judge did not run on the
         delivered tree (``verification_gaps``' requirements class) the last verdicts answer an
         earlier version: none of them shows anything about this one, so each is unverified.
-        When no judgment was ever made, the requirements themselves are recorded unverified."""
+        When no judgment of this run completed (the verdicts are at most the previous run's,
+        seeded), the requirements are recorded as ``_unjudged_requirements`` says."""
         verdicts = self._requirement_verdicts
         messages = [issue.message for issue in self._validation_issues]
         if not any(m.startswith(_REQUIREMENTS_NO_VERDICT) for m in messages):
             return verdicts
-        if not verdicts:
+        if not verdicts or not self._requirement_verdicts_key:
             return self._unjudged_requirements()
         try:
             if self._requirement_cache_key(self._requirements_to_judge()) == self._requirement_verdicts_key:
@@ -7123,14 +7130,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _unjudged_requirements(self) -> list[dict]:
         """What the judge would have answered, each unverified with why no judge did: recorded
-        (never a finding), so the report and the next edit keep the list."""
+        (never a finding), so the report and the next edit keep the list. A requirement a modify
+        run carried keeps the previous run's verdict: this run has nothing to replace it with."""
         if self._requirements is None:
             return []
         try:
             reason = next((why for kind, why, _ in self.verification_gaps() if kind == "requirements"), "")
             note = f"not judged: {reason}" if reason else "not judged"
-            return [{**_requirements_ledger._verdict_identity(item["id"], item),
-                     "status": "unverified", "evidence": "", "note": note}
+            carried = {item["id"]: item for item in self._previous_verdicts or []
+                       if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids}
+            return [carried[item["id"]] if carried.get(item["id"], {}).get("text") == item["text"]
+                    else {**_requirements_ledger._verdict_identity(item["id"], item), "status": "unverified",
+                          "evidence": "", "note": note, _requirements_ledger.NEVER_JUDGED: True}
                     for item in self._requirements_to_judge()]
         except Exception:
             logger.warning("Could not record the requirements no judge answered", exc_info=True)

@@ -444,6 +444,7 @@ _WARNING_PREFIXES = (
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.
     "requirement changed by an earlier message:", "requirement changed by your newest message:",
     "requirement still open from the previous run:",
+    "requirement the previous run did not judge, unmet in files this edit left unchanged:",
     # validate_app's label on a finding it shows the model but does not refuse (orchestrator.py).
     "advisory, not a blocker:",
 )

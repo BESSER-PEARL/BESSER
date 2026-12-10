@@ -1310,3 +1310,107 @@ def test_requirements_the_previous_run_never_judged_are_carried_and_judged_again
     assert [item["text"] for item in orch._requirements] == [item["text"] for item in PREVIOUS] + [NEW["text"]]
     assert calls == [[1, 2, 3, 4]]
     assert [issue for issue in _blockers(issues)] == _about(issues, 4)
+
+
+# Review of 863d17c6a (repro a_unjudged_carry_hides_regressions.py): requirements a judge-less run
+# recorded "unverified / not judged" came back as unmet then, so a requirement this edit broke was
+# "still open from the previous run" (a warning) where a judged run makes it a regression blocker.
+_JUDGE_RETURNED_NOTHING = (
+    "validation unverified: the requirements judge did not run completely (it returned no verdicts; coverage "
+    "of the original specification has not been verified) - required verification was SKIPPED")
+_NAMED = {1: "backend/routers/orders.py", 2: "backend/routers/customers.py", 3: "backend/services/reports.py",
+          4: "backend/routers/orders.py"}
+
+
+def _judgeless_first_run(root):
+    """Run 1 extracted R1..R3 and its judge never answered; its own recipe writer records them."""
+    _seed(root, previous=[])
+    first = _orchestrator(root, _Client(), instructions=ORIGINAL)
+    first._modify_mode = False
+    first._requirements = [{"id": item["id"], "text": item["text"], "kind": item["kind"]} for item in PREVIOUS]
+    first._validation_issues = [_classify_issue(_JUDGE_RETURNED_NOTHING)]
+    first._save_recipe(ORIGINAL, 1.0)
+
+
+def _edit_breaking_customers(root, monkeypatch, verdict):
+    orch = _orchestrator(root, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}))
+    _write(root, "backend/routers/customers.py", CUSTOMERS_PY.replace("def list_customers():", "def _gone():"))
+
+    def judge(requirements, digest, client, **kwargs):
+        return [{**item, "note": "", "evidence": "", **verdict(item["id"])} for item in requirements]
+
+    monkeypatch.setattr(ledger, "judge_coverage", judge)
+    orch._extract_requirements(orch._instructions)
+    return orch, orch._collect_requirement_issues()
+
+
+def test_a_requirement_the_previous_run_never_judged_blocks_when_this_edit_changed_its_files(tmp_path,
+                                                                                             monkeypatch):
+    _judgeless_first_run(tmp_path)
+    orch, issues = _edit_breaking_customers(
+        tmp_path, monkeypatch, lambda rid: {"status": "missing", "inspection_paths": [_NAMED[rid]]})
+
+    assert [item["text"] for item in orch._requirements] == [item["text"] for item in PREVIOUS] + [NEW["text"]]
+    assert _blockers(issues) == _about(issues, 2) + _about(issues, 4)
+    assert "this run changed the files it names" in _about(issues, 2)[0]
+    for rid in (1, 3):
+        assert _about(issues, rid)[0].startswith(ledger.NOT_JUDGED_BEFORE_PREFIX)
+    assert not [issue for issue in issues if issue.startswith("requirement still open from the previous run:")]
+
+
+def test_a_requirement_the_previous_run_never_judged_is_a_warning_when_no_changed_file_is_named(tmp_path,
+                                                                                               monkeypatch):
+    """A missing verdict usually names no file: nothing ties it to this edit, so it does not
+    make the edit answer for the whole earlier request again (the 2026-11-19 scoping)."""
+    _judgeless_first_run(tmp_path)
+    _orch, issues = _edit_breaking_customers(tmp_path, monkeypatch, lambda rid: {"status": "missing"})
+
+    assert _blockers(issues) == _about(issues, 4)
+    assert all(_about(issues, rid)[0].startswith(ledger.NOT_JUDGED_BEFORE_PREFIX) for rid in (1, 2, 3))
+
+
+def test_a_judge_that_answers_nothing_again_does_not_block_on_requirements_never_judged(tmp_path, monkeypatch):
+    _judgeless_first_run(tmp_path)
+    _orch, issues = _edit_breaking_customers(tmp_path, monkeypatch, lambda rid: {
+        "status": "unverified", "note": ledger.NO_VERDICT_NOTE, ledger.NO_VERDICT: True,
+        "inspection_paths": [_NAMED[rid]]})
+
+    assert not [issue for rid in (1, 2, 3) for issue in _blockers(_about(issues, rid))]
+
+
+def test_an_edit_stopped_before_its_judge_records_the_previous_verdicts_unchanged(tmp_path):
+    """Repro b_stopped_edit_overwrites_previous_verdicts.py: the stopped edit recorded run 1's
+    implemented verdicts, citations included, as "unverified / not judged"."""
+    _seed(tmp_path)
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}))
+    orch._extract_requirements(orch._instructions)
+    orch._validation_issues = [_classify_issue(_JUDGE_RETURNED_NOTHING)]
+
+    orch._save_recipe(INSTRUCTIONS, 1.0)
+    recorded = {item["id"]: item for item in
+                json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))["requirements"]}
+
+    for previous in PREVIOUS:
+        assert {key: recorded[previous["id"]][key] for key in ("text", "status", "evidence")} == {
+            key: previous[key] for key in ("text", "status", "evidence")}
+        assert not recorded[previous["id"]].get(ledger.NEVER_JUDGED)
+    assert recorded[4]["status"] == "unverified" and recorded[4][ledger.NEVER_JUDGED] is True
+    assert ledger.LAST_JUDGED_IN_RUN not in recorded[4]
+
+
+def test_an_edit_whose_judge_returns_nothing_keeps_the_previous_verdicts_and_every_requirement(tmp_path,
+                                                                                            monkeypatch):
+    """Phase 3 seeds run 1's implemented verdicts, then the judge returns nothing: the recipe held
+    only R1 and R2, downgraded to unverified, and dropped R3 (still missing) and R4 (new)."""
+    _seed(tmp_path)
+    orch = _orchestrator(tmp_path, _Client({"requirements": [NEW], "replaces": [], "continues_earlier_work": False}))
+    monkeypatch.setattr(ledger, "judge_coverage", lambda requirements, digest, client, **kwargs: None)
+    orch._extract_requirements(orch._instructions)
+    orch._validation_issues = [_classify_issue(issue) for issue in orch._collect_requirement_issues()]
+
+    orch._save_recipe(INSTRUCTIONS, 1.0)
+    recorded = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))["requirements"]
+
+    assert [(item["id"], item["status"]) for item in recorded] == [
+        (1, "implemented"), (2, "implemented"), (3, "missing"), (4, "unverified")]
+    assert recorded[3][ledger.NEVER_JUDGED] is True

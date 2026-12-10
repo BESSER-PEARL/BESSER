@@ -3484,6 +3484,13 @@ INHERITED = "open_since_previous_run"
 # Set on a modify run's unmet verdict of a previous requirement a newer message changes or removes:
 # reported as such, neither a regression nor work for the fix loop.
 CHANGED_LATER = "changed_by_newer_message"
+# Set on a recorded verdict no judge gave: the run listed the requirement unverified because its
+# judge never answered (a deadline, a failed call). Says nothing about whether it was met.
+NEVER_JUDGED = "never_judged"
+# Set on a modify run's unmet verdict of a requirement the previous run never judged, unmet in files
+# this run left unchanged: reported as such, a warning. One unmet in files this run changed blocks.
+NOT_JUDGED_BEFORE = "not_judged_by_previous_run"
+NOT_JUDGED_BEFORE_PREFIX = "requirement the previous run did not judge, unmet in files this edit left unchanged:"
 UNMET_STATUSES = ("partial", "missing", "unverified")
 # A verdict's life cycle, by run id: the run that first recorded the requirement in this ledger,
 # the run whose judge produced the verdict, and the run whose messages changed, restated or removed it.
@@ -3523,6 +3530,8 @@ def _recorded_verdict(item) -> dict | None:
     counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
     if counterexample:
         verdict[COUNTEREXAMPLE] = counterexample
+    if item.get(NEVER_JUDGED) is True and item["status"] == "unverified":
+        verdict[NEVER_JUDGED] = True
     verdict.update({key: item[key] for key in _LIFE_CYCLE_KEYS
                     if isinstance(item.get(key), str) and len(item[key]) <= _MAX_RUN_ID_CHARS})
     return verdict
@@ -3533,13 +3542,16 @@ def with_life_cycle(verdicts: list[dict], previous: list[dict] | None, run_id: s
     """``verdicts`` with their life cycle (:data:`INTRODUCED_IN_RUN`, :data:`LAST_JUDGED_IN_RUN`,
     :data:`RETIRED_IN_RUN`). ``previous`` are the previous run's verdicts under this run's ids
     (None when the ledger was not carried over); ``retired_now`` the ids this run's messages replace.
-    A verdict the judge gave in this run carries no life cycle yet; a kept one carries its own."""
+    A verdict the judge gave in this run carries no life cycle yet; a kept one carries its own.
+    One no judge ever gave (:data:`NEVER_JUDGED`) has no :data:`LAST_JUDGED_IN_RUN`."""
     before = {item["id"]: item for item in previous or []}
     recorded = []
     for verdict in verdicts:
         earlier = before.get(verdict["id"], {})
         life = {INTRODUCED_IN_RUN: earlier.get(INTRODUCED_IN_RUN) if earlier else run_id,
                 LAST_JUDGED_IN_RUN: verdict.get(LAST_JUDGED_IN_RUN) or run_id}
+        if verdict.get(NEVER_JUDGED):
+            del life[LAST_JUDGED_IN_RUN]
         retired = earlier.get(RETIRED_IN_RUN) or (run_id if verdict["id"] in retired_now else None)
         if retired:
             life[RETIRED_IN_RUN] = retired
@@ -3574,20 +3586,33 @@ def previous_run_verdicts(recorded: list, output_dir: str) -> list[dict]:
 
 
 def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool = True,
-                   changed: frozenset[int] = frozenset()) -> list[dict]:
+                   changed: frozenset[int] = frozenset(), touched: frozenset[int] = frozenset()) -> list[dict]:
     """``verdicts`` with each unmet one in ``changed`` (a newer message changes or removes it)
     marked :data:`CHANGED_LATER`, each other unmet one whose ``previous`` verdict (by id) was
     unmet too marked :data:`INHERITED` (unless ``inherit`` is off), and each unmet one whose
     previous verdict was implemented noted so, a regression unless it is in ``changed``.
     An unmet one a message of an earlier run retired (:data:`RETIRED_IN_RUN` on its previous
-    verdict) is marked :data:`CHANGED_EARLIER` too. Only the ids in ``previous`` are compared."""
+    verdict) is marked :data:`CHANGED_EARLIER` too. Only the ids in ``previous`` are compared.
+    An unmet one the previous run never judged (:data:`NEVER_JUDGED`) was not known to be unmet
+    then: marked :data:`NOT_JUDGED_BEFORE` (unless ``inherit`` is off), except a missing or
+    partial answer that names files this run changed (``touched``), which may be a regression."""
     before = {item["id"]: item.get("status") for item in previous}
     retired = {item["id"] for item in previous if item.get(RETIRED_IN_RUN)}
+    never_judged = {item["id"] for item in previous if item.get(NEVER_JUDGED)}
     marked = []
     for verdict in verdicts:
         status, earlier = verdict.get("status"), before.get(verdict["id"])
         if status in UNMET_STATUSES and verdict["id"] in retired:
             marked.append({**verdict, CHANGED_LATER: True, CHANGED_EARLIER: True})
+            continue
+        if status in UNMET_STATUSES and verdict["id"] in never_judged and verdict["id"] not in changed:
+            if verdict["id"] in touched and status in ("missing", "partial") and not _unanswered(verdict):
+                verdict = {**verdict, "note": " ".join(
+                    f"{verdict.get('note') or ''} The previous run did not judge it; this run changed "
+                    "the files it names.".split())}
+            elif inherit:
+                verdict = {**verdict, NOT_JUDGED_BEFORE: True}
+            marked.append(verdict)
             continue
         if status in UNMET_STATUSES and earlier == "implemented":
             verdict = {**verdict, "note": " ".join(
@@ -3598,6 +3623,23 @@ def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool 
             verdict = {**verdict, INHERITED: True}
         marked.append(verdict)
     return marked
+
+
+def rests_on_changed_files(verdicts: list[dict], output_dir: str, baseline: dict[str, str]) -> frozenset[int]:
+    """Ids of ``verdicts`` that name a file (inspection path or citation), or rest on one, that
+    differs from ``baseline`` (:func:`source_hashes` of the previous version): changed, new or gone."""
+    files = _source_files(output_dir)
+    imports = ImportIndex(output_dir, files)
+    ids = set()
+    for verdict in verdicts:
+        paths = [path.strip().removeprefix("./") for path in
+                 [*verdict.get("inspection_paths", []), *cited_paths(verdict.get("evidence"))] if path.strip()]
+        named = resolved_focus_paths(files, paths)
+        resting = imports.dependencies(set(named)) if named else set()
+        if any(path in baseline and path not in files for path in paths) or any(
+                baseline.get(rel) != cited_file_hash(files[rel]) for rel in [*named, *resting]):
+            ids.add(verdict["id"])
+    return frozenset(ids)
 
 
 def _unanswered(verdict: dict) -> bool:
@@ -3687,6 +3729,10 @@ def ledger_issues(verdicts: list[dict]) -> list[str]:
         if v.get(INHERITED):
             # Unclassified prefix: a warning, never a blocker.
             issues.append(f"requirement still open from the previous run: {label} ({status}){note}")
+            continue
+        if v.get(NOT_JUDGED_BEFORE):
+            # Unclassified prefix: a warning, never a blocker.
+            issues.append(f"{NOT_JUDGED_BEFORE_PREFIX} {label} ({status}){note}")
             continue
         if v.get(CHANGED_EARLIER):
             # Unclassified prefix: a warning, never a blocker.

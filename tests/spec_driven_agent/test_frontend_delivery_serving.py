@@ -602,3 +602,46 @@ def test_proxy_keys_that_are_not_plain_paths_are_skipped_not_written_into_nginx(
     conf = (frontend / "nginx.conf").read_text(encoding="utf-8")
     assert "pwn" not in conf and "$host" not in conf and "my api" not in conf
     assert "location /note/ {" in conf
+
+
+# Follow-up from the same review (repro-f6/a): the proxy reader took the first ``proxy: {`` of the
+# file, a commented-out one or ``preview.proxy`` included; WebSocket entries got no Upgrade headers;
+# nginx's default 1 MB body limit answered larger uploads 413, which ``npm run dev`` never does.
+def test_only_server_proxy_is_read_and_comments_are_not(tmp_path):
+    frontend = _app(tmp_path, vite_config="""export default defineConfig({
+  // proxy: { '/old': 'http://localhost:8000' },
+  /* server: { proxy: { '/older': 'http://localhost:8000' } }, */
+  preview: { proxy: { '/preview': 'http://localhost:8000' } },
+  server: { port: 5173, proxy: { '/api': 'http://localhost:8000' } },
+})
+""")
+    rules, skipped = scaffold_repair._vite_proxy_rules(str(frontend))
+    assert [rule[0] for rule in rules] == ["/api"] and skipped == []
+
+
+def test_a_server_proxy_the_check_cannot_read_is_named_not_ignored(tmp_path):
+    frontend = _app(tmp_path, vite_config="""const proxy = { '/api': 'http://localhost:8000' };
+export default defineConfig({ server: { proxy } })
+""")
+    rules, skipped = scaffold_repair._vite_proxy_rules(str(frontend))
+    assert rules == [] and skipped == ["server.proxy (not an object literal)"]
+
+
+def test_websocket_entries_get_upgrade_headers_and_uploads_are_not_capped_at_1mb(tmp_path):
+    frontend = _app(tmp_path, vite_config="""export default defineConfig({ server: { proxy: {
+  '/note': 'http://localhost:8000',
+  '/events': { target: 'http://localhost:8000', ws: true },
+} } })
+""")
+    ensure_frontend_scaffold(str(tmp_path))
+    conf = (frontend / "nginx.conf").read_text(encoding="utf-8")
+    events = conf[conf.index("location /events/ {"):]
+    events = events[:events.index("}")]
+    assert "proxy_http_version 1.1;" in events and "proxy_set_header Upgrade $http_upgrade;" in events
+    assert 'proxy_set_header Connection "upgrade";' in events
+    note = conf[conf.index("location /note/ {"):]
+    assert "Upgrade" not in note[:note.index("}")]
+    assert "client_max_body_size 25m;" in conf
+    # The check reads the written file back the same way.
+    assert scaffold_repair._nginx_unread(conf) == ""
+    assert scaffold_repair._nginx_locations(conf) == delivered_api_routes(str(tmp_path), str(frontend)).locations

@@ -300,6 +300,8 @@ _NGINX_TEMPLATE = """\
 server {{
     listen 3000;
     root /usr/share/nginx/html;
+    # nginx's default (1 MB) would answer larger uploads 413, which `npm run dev` never does.
+    client_max_body_size 25m;
 {locations}
     # Every other path is a file of the build or a screen of the app.
     location / {{
@@ -314,7 +316,13 @@ _NGINX_LOCATION_TEMPLATE = """\
     location {match}{path} {{
         proxy_pass {upstream};
         proxy_set_header Host $http_host;
-    }}
+{websocket}    }}
+"""
+# A ``ws: true`` entry of server.proxy: the WebSocket upgrade passes through.
+_NGINX_WEBSOCKET_LINES = """\
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
 """
 
 _BACKEND_DOCKERFILE_TEMPLATE = """\
@@ -797,19 +805,57 @@ def _object_entries(text: str, brace: int):
         yield key, text[start:index].strip()
 
 
+def _without_comments(text: str) -> str:
+    """``text`` with its JavaScript comments blanked (same length, newlines kept), strings untouched."""
+    out, index = [], 0
+    while index < len(text):
+        char = text[index]
+        if char in "'\"`":
+            end = _string_end(text, index)
+            end = len(text) if end < 0 else end
+        elif text.startswith(("//", "/*"), index):
+            end = _skip_blank(text, index)
+            out.append(_re.sub(r"[^\n]", " ", text[index:end]))
+            index = end
+            continue
+        else:
+            end = index + (2 if char == "\\" else 1)
+        out.append(text[index:end])
+        index = end
+    return "".join(out)
+
+
+def _server_proxy(text: str):
+    """The object literal of ``server.proxy`` in a Vite config: its text, "" when it is
+    something else (a variable, a condition), None when there is none."""
+    text = _without_comments(text)
+    for found in _re.finditer(r"\bserver\s*:\s*\{", text):
+        brace = found.end() - 1
+        for key, value in _object_entries(text, brace):
+            if key == "proxy":
+                return value if value.startswith("{") else ""
+            if key is None:
+                break
+        if _re.search(r"\bproxy\b", text[brace:_value_end(text, brace)]):
+            return ""
+    return None
+
+
 def _vite_proxy_rules(frontend_dir: str) -> tuple[list, list]:
-    """``([(path, strip), ...], [skipped entry, ...])`` from ``server.proxy`` in the Vite config.
+    """``([(path, strip, ws), ...], [skipped entry, ...])`` from ``server.proxy`` in the Vite config.
 
     ``path`` is a key without its trailing slash; ``strip`` says a rewrite removes it from
-    the forwarded path. An entry nginx cannot forward the same way is skipped, with why.
+    the forwarded path; ``ws`` that it forwards WebSockets too. An entry nginx cannot
+    forward the same way is skipped, with why.
     """
     config = _existing_vite_config(frontend_dir)
-    text = _read_text(config) if config else ""
-    found = _re.search(r"\bproxy\s*:\s*\{", text)
-    if not found:
+    proxy = _server_proxy(_read_text(config) if config else "")
+    if proxy is None:
         return [], []
+    if not proxy:
+        return [], ["server.proxy (not an object literal)"]
     rules, skipped = [], []
-    for key, value in _object_entries(text, found.end() - 1):
+    for key, value in _object_entries(proxy, 0):
         if key is None:
             skipped.append("an entry that is not a plain key (a spread or computed key)")
             break
@@ -840,7 +886,7 @@ def _vite_proxy_rules(frontend_dir: str) -> tuple[list, list]:
         if why:
             skipped.append(f"'{key}' ({why})")
         elif path not in (rule[0] for rule in rules):
-            rules.append((path, strip))
+            rules.append((path, strip, bool(value.startswith("{") and _re.search(r"\bws\s*:\s*true\b", value))))
     return rules, skipped
 
 
@@ -852,7 +898,7 @@ def _proxy_locations(rules: list) -> list:
     with a URI), None to forward the path unchanged.
     """
     locations = []
-    for path, strip in rules:
+    for path, strip, *_ in rules:
         uri = "/" if strip else None
         locations.append({"path": path, "exact": True, "uri": uri})
         locations.append({"path": path + "/", "exact": False, "uri": uri})
@@ -862,7 +908,8 @@ def _proxy_locations(rules: list) -> list:
 def _nginx_conf(rules: list) -> str:
     blocks = "".join(_NGINX_LOCATION_TEMPLATE.format(
         match="= " if location["exact"] else "", path=location["path"],
-        upstream=_BACKEND_UPSTREAM + (location["uri"] or "")) for location in _proxy_locations(rules))
+        upstream=_BACKEND_UPSTREAM + (location["uri"] or ""), websocket=_NGINX_WEBSOCKET_LINES if rule[2] else "")
+        for rule in rules for location in _proxy_locations([rule]))
     if blocks:
         blocks = ("\n    # The API paths the app calls on its own address, forwarded to the backend\n"
                   "    # service as `npm run dev` forwards them (server.proxy in the Vite config).\n" + blocks)
@@ -1066,7 +1113,7 @@ def _ensure_frontend_server(output_dir: str, frontend_dir: str, label: str) -> l
     rules, _ = _vite_proxy_rules(frontend_dir)
     text = _nginx_conf(rules)
     if existing != text and _write_text(conf_path, text):
-        paths = ", ".join(path for path, _ in rules)
+        paths = ", ".join(rule[0] for rule in rules)
         repairs.append(f"{label}{_NGINX_CONF}" + (f" (forwards {paths} to the backend)" if paths else ""))
     return repairs
 
@@ -1305,7 +1352,7 @@ def _readme_api_section(frontend_dir: str, frontend_name: str, module: str) -> s
     if not rules:
         return ""
     return _README_PROXY_SECTION.format(
-        module=module, frontend=frontend_name, paths=", ".join(f"`{path}`" for path, _ in rules),
+        module=module, frontend=frontend_name, paths=", ".join(f"`{rule[0]}`" for rule in rules),
         vite_config=os.path.basename(_existing_vite_config(frontend_dir) or "vite.config.js"))
 
 

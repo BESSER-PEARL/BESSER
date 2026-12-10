@@ -41,8 +41,13 @@
         unique_attributes: the columns an OCL isUnique invariant makes unique on their own. #}
     {%- set in_key = attribute.name in external_id_key and not is_pk %}
     {%- set unique_needed = (in_key and external_id_key | length == 1)
-        or (attribute.name in unique_attributes and not is_pk) %}{% trace attribute, "attribute" %}
-    {{ attribute.name }}: Mapped_[{% if nullable %}Optional_[{{ mapped_type(attribute.type.name) }}]{% else %}{{ mapped_type(attribute.type.name) }}{% endif %}] = mapped_column({% if attribute.type.name in enumerations|map(attribute='name') %}Enum({{ attribute.type.name }}){% elif attribute.type.name == 'str' and (is_pk or in_key or unique_needed) %}{{ key_string_type }}{% else %}{{types[attribute.type.name]}}{% endif %}
+        or (attribute.name in unique_attributes and not is_pk) %}
+    {#- A name the declarative base reserves: the mapped attribute takes a suffix, the column keeps the name #}
+    {%- set mapped_name = orm_names.get(attribute.name) %}{% trace attribute, "attribute" %}
+    {%- if mapped_name %}
+    # Column "{{ attribute.name }}": SQLAlchemy's declarative base reserves the name, so {{ class.name }}.{{ attribute.name }} is not this column.
+    {%- endif %}
+    {{ mapped_name or attribute.name }}: Mapped_[{% if nullable %}Optional_[{{ mapped_type(attribute.type.name) }}]{% else %}{{ mapped_type(attribute.type.name) }}{% endif %}] = mapped_column({% if mapped_name %}"{{ attribute.name }}", {% endif %}{% if attribute.type.name in enumerations|map(attribute='name') %}Enum({{ attribute.type.name }}){% elif attribute.type.name == 'str' and (is_pk or in_key or unique_needed) %}{{ key_string_type }}{% else %}{{types[attribute.type.name]}}{% endif %}
     {%- if is_pk %}, primary_key=True{% endif %}
     {%- if is_pk and attribute.name == 'id' and attribute.type.name in ('str', 'string') and attribute.default_value is none %}, default=_new_str_id{% endif %}
     {%- if unique_needed %}, unique=True{% endif %}
@@ -106,7 +111,7 @@ _UniqueConstraint({% for column in columns %}"{{ column }}", {% endfor %}name="{
     {#- N:M from a class to itself: both columns of the secondary table point at
         this class, so each end names the column on its side. The column called
         after an end holds the members of that end's collection. #}
-    {%- set self_joins %}{% if secondary and end.type.name == other_end.type.name %}, primaryjoin={{ class.name }}.{{ ids.get(class.name, 'id') }} == {{ secondary }}.c["{{ other_end.name }}"], secondaryjoin={{ class.name }}.{{ ids.get(class.name, 'id') }} == {{ secondary }}.c["{{ end.name }}"]{% endif %}{% endset %}
+    {%- set self_joins %}{% if secondary and end.type.name == other_end.type.name %}, primaryjoin={{ class.name }}.{{ ids.get(class.name, 'id') | orm }} == {{ secondary }}.c["{{ other_end.name }}"], secondaryjoin={{ class.name }}.{{ ids.get(class.name, 'id') | orm }} == {{ secondary }}.c["{{ end.name }}"]{% endif %}{% endset %}
     {#- The other class has no relationship to pair with when an attribute keeps its name #}
     {%- set back %}{% if not end_hidden_by_attribute(other_end, end.type) %}, back_populates="{{other_end.name}}"{% endif %}{% endset %}
     {%- if is_many -%}
@@ -123,6 +128,6 @@ _UniqueConstraint({% for column in columns %}"{{ column }}", {% endfor %}name="{
     it: it is the reverse, one-to-one side of the same FK. #}
     {%- set owns_fk = fk_needed and fkeys[end.owner.name][1] == end.name %}
     {%- set is_self = end.type.name == other_end.type.name and owns_fk %}
-{{class.name}}.{{end.name}}: Mapped_["{{end.type.name}}"] = relationship("{{end.type.name}}"{{ back }}, uselist=False{% if fk_needed %}, foreign_keys=[{{ fk_expr }}]{% endif %}{% if is_self %}, remote_side=[{{ end.type.name }}.{{ ids.get(end.type.name, 'id') }}]{% endif %}{% if is_deferred %}, post_update=True{% endif %}{{ cascade }})
+{{class.name}}.{{end.name}}: Mapped_["{{end.type.name}}"] = relationship("{{end.type.name}}"{{ back }}, uselist=False{% if fk_needed %}, foreign_keys=[{{ fk_expr }}]{% endif %}{% if is_self %}, remote_side=[{{ end.type.name }}.{{ ids.get(end.type.name, 'id') | orm }}]{% endif %}{% if is_deferred %}, post_update=True{% endif %}{{ cascade }})
     {%- endif -%}
 {%- endmacro %}

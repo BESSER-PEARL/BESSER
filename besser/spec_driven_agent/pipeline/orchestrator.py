@@ -398,6 +398,13 @@ _MIN_RESULT_CHARS = 4_000
 # whole model (``_phase2_system_prompt``). Scripted on a 32,000-token window: a prefix
 # that left room for ~3.3 of them stopped Phase 2 after 10 calls, ~4.3 ran 18 of 18.
 _PHASE2_MIN_RESULTS_IN_HISTORY = 4
+# Under this many tokens left for history by a known served window beside the whole
+# customization prefix and the reply reserve, the prompt recaps its inventory and endpoint
+# sections (``_phase2_system_prompt``). The window, not the compaction threshold: an
+# operator's lower threshold is a cost policy and must not change the prompt. 52 free qwen4 runs on a 60,000-token window had limits of
+# 18-24k and compacted 232 times, about every 6 turns. A 128k window keeps ~71k beside a
+# 24k prefix and reaches this only past a ~55k-token prefix.
+_PHASE2_ROOMY_HISTORY_TOKENS = 40_000
 
 
 def _history_budget(model: str | None, reserve: int, prefix_tokens: int) -> tuple[int, int]:
@@ -6238,9 +6245,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         retry_note = ""
         if already_tried:
             retry_note = (
-                "\n\nA previous fix for this same error did not resolve it, which points to "
-                "an environment issue. Leave the code as is and explain what the user needs to do "
-                "in their environment (restart, rebuild, clear cache, reset database, etc.).\n"
+                "\n\nYour previous fix did not change this error. Read the file and line the error "
+                "names. If the code there is correct, it is an environment issue: leave the code and "
+                "tell the user what to do (restart, rebuild, clear cache, reset database). Otherwise "
+                "fix the code there.\n"
             )
 
         fix_prompt = (
@@ -6366,6 +6374,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         scoped_issues: list[str] | None = None,
         gap_tasks: list[str] | None = None,
         recap_model: bool = False,
+        recap_sections: bool = False,
     ) -> str:
         """Delegate to prompt_builder module.
 
@@ -6412,6 +6421,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                 else None),
                 mutation_coverage=mutation_coverage_applies(self.domain_model, known_requirements),
                 use_client=True,
+                recap=recap_sections,
             )
         except Exception:
             logger.debug("Endpoint manifest build failed", exc_info=True)
@@ -6454,19 +6464,23 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             output_dir=self.output_dir,
             runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
             recap_model=recap_model,
+            recap_sections=recap_sections,
         )
 
     def _phase2_system_prompt(self, instructions: str, scoped_issues: list[str] | None,
                               gap_tasks: list[str] | None, opening: list[dict]) -> tuple[str, int]:
         """Customization's system prompt and its prefix tokens (with the tool schemas).
 
-        The whole domain model goes in, unless a known served window cannot hold the
-        prefix beside a minimal reply, the ``opening`` message and
+        On a known served window that leaves the history under ``_PHASE2_ROOMY_HISTORY_TOKENS``
+        beside the whole prefix and the reply reserve, the inventory and endpoint sections are recapped
+        (``recap_sections``). The whole domain model goes in, unless the window cannot hold
+        the prefix beside a minimal reply, the ``opening`` message and
         ``_PHASE2_MIN_RESULTS_IN_HISTORY`` tool results (such a run stops within its
         first calls) and the model is past the repair prompt's share of the window
         (``_model_section_fits``): then the prompt carries the model recap and
         ``read_model`` answers the rest. When even that prefix does not fit, the
-        pre-send check stops Phase 2 with ``context_window`` as before.
+        pre-send check stops Phase 2 with ``context_window`` as before. Unknown windows,
+        and windows with the room, get the prompt unchanged.
         """
         rules = (
             "\nAfter each coherent backend change call validate_app. It returns actual "
@@ -6479,37 +6493,52 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                "and request schemas first. " if self._test_api_offered else "")
             + "Never announce the app is functional before verification."
         )
-        system = self._build_system_prompt(
-            instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks) + rules
-        prefix_tokens = estimate_prefix_tokens(system, self.tools)
+
+        def build(**recap: bool) -> tuple[str, int]:
+            system = self._build_system_prompt(
+                instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks, **recap) + rules
+            return system, estimate_prefix_tokens(system, self.tools)
+
+        system, prefix_tokens = build()
         model = getattr(self.client, "model", None)
         window = served_window(model)
-        if window is None or self.domain_model is None:
+        if window is None:
             return self._traced_prefix(system, prefix_tokens, recap_model=False)
+        history_limit = window - output_reserve(model, self._compaction_reserve(), prefix_tokens) - prefix_tokens
+        recap_sections = history_limit < _PHASE2_ROOMY_HISTORY_TOKENS
+        if recap_sections:
+            whole_tokens = prefix_tokens
+            system, prefix_tokens = build(recap_sections=True)
+            logger.info(
+                "Customization prompt recaps its inventory and endpoint sections: beside the whole "
+                "~%d-token prefix %s's %d-token window leaves a %d-token history budget (under %d); "
+                "recapped ~%d", whole_tokens, model, window, history_limit, _PHASE2_ROOMY_HISTORY_TOKENS,
+                prefix_tokens)
+        if self.domain_model is None:
+            return self._traced_prefix(system, prefix_tokens, recap_model=False, recap_sections=recap_sections)
         history_room = window - prefix_tokens - _fit_margin(prefix_tokens) - MIN_OUTPUT_TOKENS
         history_needed = (_estimate_tokens(opening)
                           + _PHASE2_MIN_RESULTS_IN_HISTORY * _MIN_RESULT_CHARS // _CHARS_PER_TOKEN)
         if (history_room >= history_needed
                 or self._model_section_fits(to_prompt_json(serialize_domain_model(self.domain_model)))):
-            return self._traced_prefix(system, prefix_tokens, recap_model=False)
-        system = self._build_system_prompt(
-            instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks, recap_model=True) + rules
-        recapped_tokens = estimate_prefix_tokens(system, self.tools)
+            return self._traced_prefix(system, prefix_tokens, recap_model=False, recap_sections=recap_sections)
+        system, recapped_tokens = build(recap_model=True, recap_sections=recap_sections)
         logger.warning(
             "Customization prompt carries the model recap and read_model: with the whole model its "
             "~%d-token prefix leaves %d tokens of %s's %d-token window for history (needs %d); "
             "with the recap ~%d", prefix_tokens, history_room, model, window, history_needed,
             recapped_tokens)
-        return self._traced_prefix(system, recapped_tokens, recap_model=True)
+        return self._traced_prefix(system, recapped_tokens, recap_model=True, recap_sections=recap_sections)
 
-    def _traced_prefix(self, system: str, prefix_tokens: int, *, recap_model: bool) -> tuple[str, int]:
+    def _traced_prefix(self, system: str, prefix_tokens: int, *, recap_model: bool,
+                       recap_sections: bool = False) -> tuple[str, int]:
         """``(system, prefix_tokens)``, after tracing their make-up (``EVENT_PROMPT_PREFIX``)."""
         tools = {t["name"]: tool_chars(t) for t in self.tools if isinstance(t, dict)}
         self._trace.write(
             EVENT_PROMPT_PREFIX, phase="phase2", system_chars=len(system),
             sections={name: len(text) for name, text in prompt_sections(system).items()},
             tools_chars=sum(tools.values()), tools=tools, recap_model=recap_model,
-            prefix_tokens=prefix_tokens)
+            recap_sections=recap_sections, prefix_tokens=prefix_tokens)
         return system, prefix_tokens
 
     def _infer_with_recovery(self, messages: list[dict], infer: Callable[[list[dict]], dict],
@@ -7031,12 +7060,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         }]
 
     def _usage_counters(self) -> dict:
-        """The client's cumulative call, token and cost counters (empty without a tracker)."""
+        """The client's cumulative call, token, reasoning and cost counters (empty without a tracker).
+
+        ``reasoning_chars`` and ``reasoning_api_calls`` only once a reply carried reasoning text.
+        """
         usage = getattr(self.client, "usage", None)
         if usage is None or not hasattr(usage, "summary"):
             return {}
         counters = {key: value for key, value in usage.summary().items()
-                    if key == "api_calls" or key.endswith("_tokens")}
+                    if key in ("api_calls", "reasoning_chars", "reasoning_api_calls") or key.endswith("_tokens")}
         return {**counters, "cost_usd": float(usage.estimated_cost)}
 
     def _trace_cost_update(self, turn: int, **extra) -> None:
@@ -7046,7 +7078,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if cost is None and getattr(getattr(self.client, "usage", None), "estimated_cost", None) is not None:
             cost = float(self.client.usage.estimated_cost)
         self._trace.write(EVENT_COST_UPDATE, turn=turn, estimated_cost_usd=cost, **extra,
-                          **{key: value for key, value in counters.items() if key.endswith("_tokens")})
+                          **{key: value for key, value in counters.items()
+                             if key.endswith("_tokens") or key.startswith("reasoning_")})
 
     @contextlib.contextmanager
     def _traced_llm_call(self, purpose: str, step: str | None = None):

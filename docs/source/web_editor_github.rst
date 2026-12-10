@@ -398,8 +398,10 @@ last run has expired, the editor imports the branch head before the run
 ``.besser_recipe.json`` once for everyone who continues the app:
 
 - the next run's inventory gets the earlier requests, where the last run ended
-  (repairs rolled back, requirements missing from the code, what the screen and
-  authorization checks saw when the app ran, checks not done, tasks left out),
+  (repairs rolled back, requirements missing from the code, every check that
+  failed, whatever its kind, including a defect the previous version already
+  had, what the screen and authorization checks saw when the app ran, checks
+  not done, tasks left out),
   the commits made since, and the repository's ``AGENTS.md``. The same failure
   on several screens is one item, and so are the findings of one cause (the same
   404 behind each screen, the records of each entity missing from the screens),

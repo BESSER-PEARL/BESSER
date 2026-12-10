@@ -45,13 +45,28 @@ def _without_passwords(value):
     if isinstance(value, list):
         return [_without_passwords(item) for item in value]
     return value
+{% if model_names %}
+
+
+# sql_alchemy.py maps these columns under another name (SQLAlchemy's declarative base reserves
+# the model's); every answer carries the model's name, as the schemas and the client do.
+_MODEL_NAMES = {{ model_names }}
+
+
+def _with_model_names(value):
+    if isinstance(value, dict):
+        return {_MODEL_NAMES.get(key, key): _with_model_names(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_with_model_names(item) for item in value]
+    return value
+{% endif %}
 
 
 class PasswordFreeJSONResponse(JSONResponse):
     """The default answer of every route. A route that returns a Response itself bypasses it."""
 
     def render(self, content) -> bytes:
-        return super().render(_without_passwords(content))
+        return super().render(_without_passwords({% if model_names %}_with_model_names(content){% else %}content{% endif %}))
 
 
 app = FastAPI(

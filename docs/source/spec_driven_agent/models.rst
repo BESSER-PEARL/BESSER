@@ -356,6 +356,16 @@ tier has a fallback chain the run switches to the next model at once, and
 without one it is retried twice before the run fails. A connection that fails
 within seconds gets the normal retries.
 
+A request the provider refuses as longer than the model's context window (an
+HTTP 400, 413 or 422, or an error sent inside a stream) is a context overflow,
+which the run recovers from once by shrinking its history (see
+:doc:`how_it_works`). It is recognised by its words wherever they sit: in a
+JSON error, in a text body, or in an upstream error that a gateway wrapped in
+its own, for example ``context_length_exceeded``, "prompt is too long",
+"maximum context length" or "exceeds the available context size". Any other
+refusal is not retried, and an outage or rate limit that uses the same words
+is not an overflow.
+
 On an OpenAI-compatible route other than a vendor's own API (the ``free``
 tier, the ``sponsored`` tier unless it points at ``api.openai.com``, a catalog
 gateway such as ``pia``, a self-hosted server) every call is
@@ -366,7 +376,10 @@ as Cloudflare answers 524 when no byte reaches it for about 125 s, so a reply
 that a slow or self-hosted model needs minutes to write could not arrive as
 one plain response; a stream sends bytes from the first token. A queued
 request on a self-hosted server that serves one request at a time still sends
-no byte until its turn comes. An error the endpoint sends inside the stream
+no byte until its turn comes. A stream that sends no data for the call's
+timeout (``BESSER_LLM_CALL_TIMEOUT_SECONDS``, 300 s by default) is stopped and
+handled as a timeout, as above, also when the server or a proxy keeps it open
+with keep-alive lines: those do not count as data. An error the endpoint sends inside the stream
 (``{"error": {"code": 502, ...}}``) is handled as the same error sent as an
 HTTP status: its numeric code is the status, so it is retried or moves the
 chain on, and a context-length error is a context overflow. OpenAI's own API,

@@ -378,3 +378,29 @@ console.log(JSON.stringify(out));
         "crashed": [True, 500, "Internal Server Error", {}, "Could not save. Please check your input."],
         "network": "Network error. Please try again.",
     }
+
+
+def test_the_update_comments_say_what_put_changes(tmp_path):
+    """The 2026-12-09 night review: types.ts and client.ts said "PUT replaces every field", while PUT keeps a
+    to-many relation it is not sent and never changes a password field."""
+    account = Class(name="Account", attributes={
+        Property(name="email", type=StringType), Property(name="passwordHash", type=StringType)})
+    note = Class(name="Note", attributes={Property(name="text", type=StringType)})
+    owns = BinaryAssociation(name="owns", ends={
+        Property(name="owner", type=account, multiplicity=Multiplicity(1, 1)),
+        Property(name="notes", type=note, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel(name="Notes", types={account, note}, associations={owns})
+    ReactGenerator(model, None, output_dir=str(tmp_path)).generate_api_client()
+    types = (tmp_path / "src" / "api" / "generated" / "types.ts").read_text(encoding="utf-8")
+    client = (tmp_path / "src" / "api" / "generated" / "client.ts").read_text(encoding="utf-8")
+
+    assert "replaces every field" not in types + client
+    assert ("/** The body that creates or updates Account. PUT replaces every attribute and each to-one relation "
+            "whose\n    key the record holds, and keeps any other relation it leaves out; it never changes "
+            "`passwordHash`, whatever is sent. */") in types
+    assert ("/** The body that creates or updates Note. PUT replaces every attribute and each to-one relation whose\n"
+            "    key the record holds, and keeps any other relation it leaves out. */") in types
+    assert ("/** PUT /account/{account_id}/: replaces every attribute and each to-one relation whose key the record "
+            "holds,\n      keeps any other relation left out,\n      never changes `passwordHash`. */") in client
+    assert ("/** PUT /note/{note_id}/: replaces every attribute and each to-one relation whose key the record holds,\n"
+            "      keeps any other relation left out. */") in client

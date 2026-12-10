@@ -383,7 +383,11 @@ class _ContractBuilder:
         if cls.is_read_only:
             return routes
         if "PUT" in self.http_methods:
-            add("update", "PUT", record_path, write_response, path_params=key_params, request=body)
+            # With a password, PUT takes <Class>Update: the Create keys, the password ignored (see router.py.j2).
+            unchanged = [field["name"] for field in self.write_fields(cls)
+                         if is_password_field(field["name"], field["type"])]
+            update_body = {"kind": "update", "entity": name, "unchanged": unchanged} if unchanged else body
+            add("update", "PUT", record_path, write_response, path_params=key_params, request=update_body)
         if "DELETE" in self.http_methods:
             add("delete", "DELETE", record_path, flat, path_params=key_params)
         own_id = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
@@ -608,6 +612,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
     kind = body["kind"]
     if kind == "create":
         return f"body `{body['entity']}Create`"
+    if kind == "update":
+        return f"body `{body['entity']}Update`"
     if kind == "create_list":
         return f"body `{body['entity']}Create[]` (a JSON array)"
     if kind == "id_list":
@@ -665,9 +671,10 @@ def render_api_markdown(contract: dict) -> str:
                      + (f" {'; '.join(notes).capitalize()}." if notes else ""))
         lines.append(f"- Record (what reads return): {_record_keys(entity['read'], enums)}")
         kept = ", ".join(f"`{field['name']}`" for field in entity["write"] if is_password_field(field["name"], field["type"]))
-        replaces = f"every field but {kept}, which it may leave out and never changes" if kept else "every field"
-        lines.append(f"- `{name}Create` (POST and PUT body; PUT replaces {replaces}): "
-                     f"{_body_keys(entity['write'], enums)}")
+        put = (f"POST body; PUT takes `{name}Update`, the same keys but {kept}, which it may leave out and never "
+               f"changes; PUT replaces every other attribute" if kept else "POST and PUT body; PUT replaces every attribute")
+        lines.append(f"- `{name}Create` ({put} and each to-one relation whose key the record holds, and keeps any other "
+                     f"relation it leaves out): {_body_keys(entity['write'], enums)}")
         if entity["detailed"]:
             lines.append(f"- `?detailed=true` adds: {_record_keys(entity['detailed'], enums)}")
         lines.append("")

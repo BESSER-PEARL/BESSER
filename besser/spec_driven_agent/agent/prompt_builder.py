@@ -72,6 +72,21 @@ MODEL_RECAP_NOTE = (
     "generalization. read_model with a class name returns its attributes and types, methods, "
     "association ends and constraints: call it before you write code for that class."
 )
+# Closes the route counts of a recapped endpoint section (``build_endpoint_manifest(recap=True)``).
+ENDPOINT_RECAP_NOTE = (
+    "  Routes are counted per path group to fit this model's context window. Search the backend "
+    "for a group's path (search_in_files, e.g. \"/<group>/\") for its exact routes and handlers "
+    "before you call or test them."
+)
+# Heads the file list of a recapped inventory (``recap_inventory``).
+INVENTORY_RECAP_NOTE = (
+    "File list recapped to directories to fit this model's context window; files the checklist or the "
+    "issues name keep their top-level symbols with line numbers. list_files and search_in_files show "
+    "the rest."
+)
+_INVENTORY_FILE_LINE = re.compile(r"^  - (?P<path>\S.*?) \([\d,]+ bytes\)(?::.*)?$")
+# File names listed per directory in a recapped inventory.
+_RECAP_NAMES_PER_DIRECTORY = 30
 # In place of the runtime runbook in a modify run whose tasks are all frontend work.
 RUNBOOK_POINTER = (
     "\n\nvalidate_app checks the app: call it after your edits. Boot the app yourself "
@@ -106,6 +121,7 @@ def build_system_prompt(
     scaffold_family: str | None = None,
     runbook_in_scope: bool = True,
     recap_model: bool = False,
+    recap_sections: bool = False,
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -170,6 +186,11 @@ def build_system_prompt(
             The orchestrator sets it only when, on a known served window, the
             prompt with the whole model leaves too little room for history and
             the model is past the repair prompt's share of the window.
+        recap_sections: Recap the inventory to directories (``recap_inventory``);
+            the files the checklist or the issues name keep their whole line.
+            The orchestrator also builds ``endpoint_manifest`` with
+            ``recap=True``. Set only on a known served window whose history
+            budget beside the whole prefix is small.
 
     Returns:
         The full system prompt string.
@@ -230,9 +251,10 @@ def build_system_prompt(
                 "incomplete. Treat it as a LOOSE HINT for which screens and "
                 "fields matter, NOT a spec to reproduce literally. Screens the "
                 "request names come first; then the domain "
-                "model and good UX take priority: freely restructure, merge, "
-                "add, drop, or relayout screens and components to produce a "
-                "clean app. Do NOT degrade the result just to mirror this "
+                "model and good UX take priority: restructure, merge, drop or "
+                "relayout its screens and components to produce a clean app; "
+                "add a screen only for what the request or the domain model "
+                "needs. Do NOT degrade the result just to mirror this "
                 "sketch, and don't treat its omissions as restrictions."
             )
         model_sections.extend([
@@ -356,6 +378,10 @@ def build_system_prompt(
 
     # Build inventory section
     inventory_section = ""
+    if inventory and recap_sections:
+        inventory = recap_inventory(inventory, "\n".join(
+            [task.get("text", "") if isinstance(task, dict) else str(task) for task in gap_tasks or []]
+            + [str(issue) for issue in scoped_issues or []]))
     if inventory:
         inventory_section = f"\n## What was already generated\n\n{inventory}\n"
 
@@ -722,7 +748,8 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 {model_rules}
 {hygiene_rule}
 8. **Read before modify** - the WHOLE function or class you intend to change, in
-   one call; a file read without offset and limit comes back whole.
+   one call; a file read without offset and limit comes back whole, except a large
+   source file: an outline with line spans, then read the span you need.
 9. **Be efficient. Batch tool calls in one turn.** Issue every
    independent tool call you can in the SAME turn — read multiple files
    in one turn, edit multiple files in one turn. Each turn is a separate
@@ -1070,7 +1097,7 @@ def _norm_path(*parts: str) -> str:
 
 def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                             response_model=None, mutation_coverage: bool = True,
-                            use_client: bool = False) -> str:
+                            use_client: bool = False, recap: bool = False) -> str:
     """List the EXACT HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
@@ -1089,6 +1116,9 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     ``use_client``: with a generated typed client in the workspace, the section
     leads with its functions (``api_client_section``) and lists only the
     routes they do not cover; the checks that parse the routes leave it off.
+    ``recap``: for a small context window, routes counted per path group
+    (``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
+    shapes, each only where that is shorter.
     """
     port = None
     app_prefix_by_module: dict[str, str] = {}
@@ -1193,8 +1223,17 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     body = "\n".join(lines)
     if truncated:
         body += f"\n\n  ... and {truncated} more routes (same conventions)."
+    if recap:
+        counts: dict[str, int] = {}
+        for path, methods in methods_by_path.items():
+            counts[_group_key(path)] = counts.get(_group_key(path), 0) + len(methods)
+        counted = "\n".join([f"  {group}: {count} route{'s' if count != 1 else ''}"
+                             for group, count in sorted(counts.items())] + ["", ENDPOINT_RECAP_NOTE])
+        body = min(body, counted, key=len)
     shapes = _response_shape_note(response_model) if response_model is not None else ""
     mutations = build_mutation_manifest(output_dir, coverage=mutation_coverage)
+    if recap and mutation_coverage and mutations:
+        mutations = min(mutations, build_mutation_manifest(output_dir, coverage=False), key=len)
     return "\n\n".join(part for part in (header, body, shapes, mutations) if part)
 
 
@@ -1547,6 +1586,37 @@ def _props_cards(text: str) -> list[str]:
         names = [name + optional for spaces, name, optional in fields if len(spaces) == indent]
         cards.append(f"{match.group(1)}{{{', '.join(names)}}}")
     return cards
+
+
+def recap_inventory(inventory: str, named: str) -> str:
+    """``inventory`` (``build_inventory``'s text and the notes appended to it) with its
+    file lines grouped per directory, names only. A file whose path or name ``named``
+    mentions keeps its line (size and symbols). Every other line is kept as it is."""
+    out: list[str] = []
+    directories: dict[str, list[str]] = {}
+    kept: list[str] = []
+    anchor = None
+    for line in inventory.split("\n"):
+        match = _INVENTORY_FILE_LINE.match(line)
+        if not match:
+            out.append(line)
+            continue
+        if anchor is None:
+            anchor = len(out)
+        path = match.group("path")
+        directory, _, name = path.rpartition("/")
+        if path in named or re.search(rf"(?<![\w./-]){re.escape(name)}(?!\w)", named):
+            kept.append(line)
+        else:
+            directories.setdefault(directory, []).append(name)
+    if anchor is None:
+        return inventory
+    grouped = []
+    for directory, names in directories.items():
+        shown = ", ".join(names[:_RECAP_NAMES_PER_DIRECTORY])
+        more = f" (+{len(names) - _RECAP_NAMES_PER_DIRECTORY} more)" if len(names) > _RECAP_NAMES_PER_DIRECTORY else ""
+        grouped.append(f"  - {directory or '.'}/ ({len(names)} file{'s' if len(names) != 1 else ''}): {shown}{more}")
+    return "\n".join(out[:anchor] + [INVENTORY_RECAP_NOTE] + grouped + kept + out[anchor:])
 
 
 def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:

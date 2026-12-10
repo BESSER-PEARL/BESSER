@@ -80,3 +80,42 @@ def test_a_forced_tool_call_turns_thinking_off_and_a_free_call_does_not():
     client.chat(system="s", messages=[{"role": "user", "content": "x"}], tools=[tool])
     assert "thinking" not in client._client.messages.create.call_args.kwargs
 
+
+
+def test_a_repeated_error_sends_the_model_to_the_line_before_blaming_the_environment(tmp_path):
+    """Prompt audit F10: an incomplete first fix gives the same error line, and the
+    fix prompt then told the model to stop editing ("an environment issue. Leave the
+    code as is"). It now reads the named file and line first."""
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+    from besser.spec_driven_agent.providers.llm_client import UsageTracker
+
+    class _Client:
+        model = "mock-model"
+        usage = UsageTracker("mock-model")
+
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        def chat(self, system, messages, tools):
+            self.prompts.append(messages[0]["content"])
+            return {"stop_reason": "end_turn", "content": [SimpleNamespace(type="text", text="Done.")]}
+
+    client = _Client()
+    orch = LLMOrchestrator(llm_client=client, domain_model=_model(), output_dir=str(tmp_path))
+    error = "Traceback (most recent call last):\n  File \"backend/main_api.py\", line 3\nNameError: name 'x' is not defined"
+    orch.fix_error(error)
+    orch.fix_error(error)
+    first, retry = client.prompts
+    assert "previous fix" not in first
+    assert "Leave the code as is" not in retry
+    assert "Read the file and line the error names" in retry and "Otherwise fix the code there" in retry
+
+
+def test_rule_8_matches_what_a_read_without_a_range_returns():
+    """read_file now returns an outline and the first lines of a large source file read
+    without offset and limit; rule 8 said such a read "comes back whole"."""
+    from besser.spec_driven_agent.agent.tool_executor import WHOLE_READ_MAX_CHARS
+
+    rule = " ".join(_prompt(_model()).split("8. **Read before modify**", 1)[1].split("9.", 1)[0].split())
+    assert WHOLE_READ_MAX_CHARS < 60_000
+    assert "except a large source file: an outline with line spans" in rule

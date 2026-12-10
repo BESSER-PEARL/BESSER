@@ -106,8 +106,9 @@ does not declare (``old_text`` on a range edit, a ``path`` scope on
 
 A refused edit carries one next step (``edit_recovery``), the same in
 customization and validation repair. When a ``modify_file`` miss brackets one
-region, or a range edit's ``read_id`` is stale, the result holds that span as a
-``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
+region, or a range edit on an existing file is refused for its ``read_id`` (stale,
+unknown, or not showing the selected lines), the result holds that span as it reads
+now as a ``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
 second refused edit on a file (with no landed edit between), the step is to read
 the whole file and ``write_file`` it back. The orchestrator's reminders repeat
 that step, and the customization and repair prompts state both steps in this
@@ -165,6 +166,24 @@ import of a deleted module inside a package that still exists (``from services
 import billing``) is not listed; the build and startup checks catch it, and any
 import the model leaves.
 
+A ``read_file`` without ``offset`` and ``limit`` of a Python or TS/JS file over
+16,000 characters (``WHOLE_READ_MAX_CHARS``) returns the file's first 60 lines
+(``READ_WINDOW_LINES``) and an outline: one ``start-end | first line`` row per
+declaration, from the same parsers the rewrite rule uses (``ast`` for Python, the
+top-level declaration pattern for TS/JS plus indented functions, shown by their
+first line only). A decorated Python function shows its decorators and its ``def``
+line, a class its members. The result is marked truncated, its ``read_id`` covers
+only the lines shown, and its hint says how to read a span (``offset`` = start - 1).
+Repeating the same call right after, any ``limit``, or the edit-recovery ladder's
+whole-file read returns the whole file, which ``write_file`` of an existing file
+still needs. Other file types, files that do not parse, and outlines with fewer than
+three declarations or longer than 40% of the file are read whole as before. The bound
+is the same for every model; on a known served window the read is still clipped to
+its share of the window, and an outline longer than half that share is dropped for
+the clipped read. In the 2026-12-09 campaign, whole-file reads were 46% of all
+tool-result characters; replayed on the end-of-run files, 99 of the 887 reads get an
+outline and the characters returned fall by 24%.
+
 ``read_file`` returns a ``read_id`` tied to the resolved path, whole-file content
 hash, and actually displayed lines. ``replace_file_lines`` accepts that ID,
 1-based inclusive ``start_line``/``end_line``, and complete ``new_text``. It does
@@ -202,7 +221,8 @@ saying how much it shows and how to get the rest.
 Every tool result reaches the model as JSON with non-ASCII text kept literal
 (``é``, not ``\u00e9``), except a ``read_file`` result that shows lines: it is
 plain text, a header line such as ``[app.py lines 51-80 of 200, read_id 3:7]``
-(``, truncated`` when the read stops early) followed by the numbered lines and
+(``, truncated`` when the read stops early) followed by the numbered lines, the
+outline under an ``[outline of all N lines]`` line when there is one, and
 a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
 backslash and line break of the file was escaped, about 12% more tokens on
 generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
@@ -216,7 +236,9 @@ match and how to narrow the search when the cap is hit; it skips lock files
 ``Cargo.lock``), minified bundles, source maps and binaries unless
 ``file_glob`` names the file exactly, and says so under ``not_searched``.
 ``file_glob`` matches file names only; one containing a path separator is
-refused with an error rather than returning no matches.
+refused with an error rather than returning no matches. A ``context_lines``
+above 5 is clamped to 5 and the result's ``note`` says so; a negative or
+non-integer value is refused.
 
 ``task_list`` takes one shape with four optional fields, any combination in
 one call: ``done`` (item ids), ``add`` (item texts), ``drop`` and ``blocked``
@@ -357,6 +379,14 @@ scenario's last run (same method and route no longer present) is refused: such
 checks stay in the corrected scenario or go under their own ``scenario_id``.
 Model-authored scenarios are supplemental checks, not an
 independent proof of specification coverage.
+
+A ``run`` that passed returns counts and ids, not the response bodies: the
+report's status fields, ``requests_passed``, one ``answers`` line per request
+(``1 POST /book/ -> 201 id=1``: index, method, path, HTTP status and the ``id`` of
+a JSON body that has one) and any reference ``notes``. The retained report keeps
+every response, and ``action="get"`` shows it. A run with a failure is returned in
+full. On the 87 passing reports the campaign recipes retain, the result is 79%
+shorter.
 
 Use ``test_api(action="list")`` to discover retained workflows and
 ``test_api(action="get", scenario_id="...")`` to inspect their exact inputs,

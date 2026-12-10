@@ -998,9 +998,14 @@ account's plan was spent, and a ``skipped_known_quota`` or
 passed over because an earlier run of the same process found it spent or
 down (see :ref:`memory across runs <spec-driven-route-memory>`); and ``provider_reported_cost_usd`` with
 ``provider_reported_api_calls``, the sum of the costs the provider's responses
-carried (an aggregator's ``usage.cost``); and ``estimated_token_api_calls``,
+carried (an aggregator's ``usage.cost``); ``estimated_token_api_calls``,
 the calls the endpoint reported no usage for, whose tokens were guessed from
-the characters sent and received. Model names in ``usage`` follow the
+the characters sent and received; and ``reasoning_chars`` with
+``reasoning_api_calls``, the characters of reasoning text the replies carried
+(an OpenAI-compatible ``reasoning_content`` or ``reasoning`` field, an
+Anthropic ``thinking`` block) and the calls whose reply carried any. They say
+whether a route returns its reasoning at all; its tokens are already in
+``output_tokens``. Model names in ``usage`` follow the
 ``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows

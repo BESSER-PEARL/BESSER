@@ -46,6 +46,7 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -303,9 +304,13 @@ def generate_modular_api(
         info["association"]: assoc_class_name
         for assoc_class_name, info in assoc_classes.items()
     }
-    pk_names = get_pk_names(model)
+    # Attributes named like a name SQLAlchemy's declarative base reserves are mapped under
+    # another name; `orm` gives the name routers read and write a record's attribute by.
+    orm_names = orm_attribute_names(model)
+    pk_names = {name: orm_names.get(pk, pk) for name, pk in get_pk_names(model).items()}
 
     env = _make_env()
+    env.filters['orm'] = lambda name: orm_names.get(name, name)
     env.globals['cross_router_calls'] = (
         lambda method_code, current_class_name: cross_router_calls(method_code, current_class_name, class_names)
     )
@@ -333,7 +338,7 @@ def generate_modular_api(
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    write("bal_stdlib.py", bal_stdlib_template.render())
+    write("bal_stdlib.py", bal_stdlib_template.render(link_routes=bool(assoc_classes)))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")
@@ -393,6 +398,8 @@ def generate_modular_api(
         api_title=repr(api_title or f"{NEUTRAL_APP_NAME if is_default_name(model.name) else model.name} API"),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
+        # Answers carry the model's names: {mapped name: model name}.
+        model_names={mapped: name for name, mapped in orm_names.items()},
     )
     write("main_api.py", main_api_code)
 

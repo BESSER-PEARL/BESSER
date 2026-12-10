@@ -9,7 +9,9 @@ response class that drops password-named keys at any depth, and PUT takes ``<Cla
 where a password field may be left out and is ignored.
 """
 
+import json
 import os
+import re
 
 import pytest
 
@@ -136,8 +138,44 @@ def test_contract_does_not_list_the_password_as_returned(marketplace_user_model)
     assert "passwordHash" not in [field["name"] for field in user["read"]]
     assert {"username", "email"} <= {field["name"] for field in user["read"]}
     assert {field["name"]: field["required"] for field in user["write"]}["passwordHash"] is True
-    assert ("- `UserCreate` (POST and PUT body; PUT replaces every field but `passwordHash`, "
-            "which it may leave out and never changes)") in render_api_markdown(contract)
+    assert ("- `UserCreate` (POST body; PUT takes `UserUpdate`, the same keys but `passwordHash`, which it may "
+            "leave out and never changes; PUT replaces every other attribute and each to-one relation whose key "
+            "the record holds, and keeps any other relation it leaves out)") in render_api_markdown(contract)
+
+
+def test_the_contract_names_the_put_body_the_route_takes(marketplace_user_model):
+    """The 2026-12-09 night review: API.md and api_contract.json said PUT /user/{id}/ takes `UserCreate`, where
+    the route takes `UserUpdate` (`passwordHash` may be left out). A class without a password keeps `Create`."""
+    contract = build_api_contract(marketplace_user_model)
+    bodies = {route["entity"]: route["body"] for route in contract["routes"] if route["op"] == "update"}
+    markdown = render_api_markdown(contract)
+
+    assert bodies["User"] == {"kind": "update", "entity": "User", "unchanged": ["passwordHash"]}
+    assert bodies["Admin"] == {"kind": "update", "entity": "Admin", "unchanged": ["passwordHash"]}  # inherited
+    assert bodies["Listing"] == {"kind": "create", "entity": "Listing"}
+    assert "- `PUT /user/{user_id}/`; body `UserUpdate` -> " in markdown
+    assert "- `PUT /listing/{listing_id}/`; body `ListingCreate` -> " in markdown
+    assert "body `UserCreate`" not in markdown.split("- `PUT /user/")[1].split("\n")[0]
+
+
+def test_the_contract_names_the_body_each_put_route_takes(tmp_path, marketplace_user_model, office_model):
+    """Checked against the routers themselves, not the contract's own rule."""
+    checked = {}
+    for number, model in enumerate((marketplace_user_model, office_model)):
+        folder = tmp_path / str(number)
+        BackendGenerator(model=model, output_dir=str(folder)).generate()
+        contract = json.loads((folder / "api_contract.json").read_text(encoding="utf-8"))
+        for route in contract["routes"]:
+            if route["op"] != "update":
+                continue
+            entity = route["entity"]
+            source = (folder / "routers" / f"{entity.lower()}.py").read_text(encoding="utf-8")
+            taken = re.search(rf"async def update_{entity.lower()}\(.*?_data: (\w+)", source).group(1)
+            named = entity + ("Update" if route["body"]["kind"] == "update" else "Create")
+            checked[entity] = (taken, named)
+    assert set(checked) == {"User", "Admin", "Listing", "Member", "WifiNetwork"}
+    assert all(taken == named for taken, named in checked.values()), checked
+    assert checked["User"][0] == "UserUpdate" and checked["Listing"][0] == "ListingCreate"
 
 
 def test_an_app_without_passwords_only_gains_the_response_class(tmp_path, library_book_author_model):
@@ -148,7 +186,8 @@ def test_an_app_without_passwords_only_gains_the_response_class(tmp_path, librar
             source = handle.read()
         assert "Update(" not in source and "from typing import Any" not in source, name
     with open(os.path.join(str(tmp_path), "API.md"), encoding="utf-8") as handle:
-        assert "PUT replaces every field):" in handle.read()
+        assert ("PUT replaces every attribute and each to-one relation whose key the record holds, and keeps any "
+                "other relation it leaves out):") in handle.read()
 
 
 _LINK_PUT = """
@@ -247,5 +286,5 @@ def test_the_contract_lists_a_flag_named_for_a_password_as_returned(office_model
     assert {"mustChangePassword", "passcode"} <= set(reads["Member"])
     assert "wifiPassword" not in reads["WifiNetwork"]
     markdown = render_api_markdown(contract)
-    assert "`MemberCreate` (POST and PUT body; PUT replaces every field)" in markdown
-    assert "PUT replaces every field but `wifiPassword`" in markdown
+    assert "`MemberCreate` (POST and PUT body; PUT replaces every attribute" in markdown
+    assert "PUT takes `WifiNetworkUpdate`, the same keys but `wifiPassword`, which it may leave out" in markdown

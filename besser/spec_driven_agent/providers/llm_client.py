@@ -175,6 +175,10 @@ class UsageTracker:
         self.provider_reported_calls = 0
         # Calls the endpoint sent no usage for: their tokens are guessed from a character count.
         self.estimated_token_calls = 0
+        # Characters of reasoning text the replies carried, and the calls whose reply carried any:
+        # whether a route returns its reasoning at all. Its tokens are already in output_tokens.
+        self.reasoning_chars = 0
+        self.reasoning_api_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.cache_creation_tokens = 0
@@ -272,6 +276,12 @@ class UsageTracker:
         logger.debug("API call #%d: in=%d out=%d cache_w=%d cache_r=%d",
                      self.api_calls, inp, out, cw, cr)
 
+    def record_reasoning(self, chars: int) -> None:
+        """Count a reply's reasoning text (``chars`` characters; none when 0)."""
+        if chars > 0:
+            self.reasoning_chars += chars
+            self.reasoning_api_calls += 1
+
     def seed_cost(self, usd: float) -> None:
         """Add already-spent cost (e.g. from a checkpoint on resume).
 
@@ -336,8 +346,9 @@ class UsageTracker:
 
         ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
         ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
-        ``provider_reported_cost_usd`` (responses that carried a cost) and ``estimated_token_api_calls``
-        (calls whose tokens were guessed: the endpoint reported none).
+        ``provider_reported_cost_usd`` (responses that carried a cost), ``estimated_token_api_calls``
+        (calls whose tokens were guessed: the endpoint reported none) and ``reasoning_chars`` with
+        ``reasoning_api_calls`` (replies that carried reasoning text).
         """
         summary = {
             "api_calls": self.api_calls,
@@ -368,6 +379,9 @@ class UsageTracker:
             summary["provider_reported_api_calls"] = self.provider_reported_calls
         if self.estimated_token_calls:
             summary["estimated_token_api_calls"] = self.estimated_token_calls
+        if self.reasoning_api_calls:
+            summary["reasoning_chars"] = self.reasoning_chars
+            summary["reasoning_api_calls"] = self.reasoning_api_calls
         return summary
 
     def __str__(self) -> str:
@@ -712,6 +726,52 @@ def _guarded(items, stream):
         raise
 
 
+# The idle watchdog waits in real time (``Event.wait``), so it reads the real clock as well.
+_monotonic = time.monotonic
+
+
+class _StreamIdle(TimeoutError):
+    """A stream that sent no data for the call's timeout. Retried, or moves the
+    fallback chain on, like any timeout."""
+
+
+def _idle_limited(items, stream, seconds: float):
+    """Iterate ``items`` (the data events read from ``stream``), stopping the stream
+    when none arrives for ``seconds``.
+
+    The SDK's read timeout restarts on every byte and its SSE reader drops comment
+    lines, so a server or proxy that sends only keep-alive lines would hold the call
+    until the run's deadline. The stop shuts the socket down as :class:`_StreamGuard`
+    does and is raised as :class:`_StreamIdle`."""
+    guard = _StreamGuard(stream, None)
+    last = _monotonic()
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(max(0.0, last + seconds - _monotonic())):
+            if _monotonic() - last >= seconds:
+                guard.stop("idle")
+                return
+
+    threading.Thread(target=watch, name="llm-stream-idle", daemon=True).start()
+    idle = f"the stream sent no data for {seconds:.0f}s"
+    try:
+        for item in items:
+            last = _monotonic()
+            yield item
+    except DeadlineReached:
+        raise
+    except Exception:
+        if guard.reason:
+            raise _StreamIdle(idle) from None
+        raise
+    finally:
+        done.set()
+        guard.finish()
+    if guard.reason:  # the stop ended the body cleanly
+        raise _StreamIdle(idle)
+
+
 # The guard of the request this thread is making inside ``_guarded_request``.
 _requests = threading.local()
 
@@ -912,20 +972,25 @@ def _is_retryable(error: Exception) -> bool:
     ))
 
 
+# Lower-case words of a refusal of an over-long request, matched anywhere in the error
+# and its body: a text body or a gateway's wrapped upstream error counts too. The
+# provider-neutral list of OpenHands (sdk/llm/exceptions/classifier.py) plus our two codes.
+_CONTEXT_OVERFLOW_PHRASES = (
+    "context_length_exceeded", "context_window_exceeded", "contextwindowexceedederror",
+    "prompt is too long", "maximum context length",
+    "input length and `max_tokens` exceed context limit", "please reduce the length of",
+    "exceeds the available context size", "context length exceeded",
+    "input exceeds the context window", "context window exceeds limit",
+)
+
+
 def _context_overflow(error: Exception) -> bool:
     # No status: an error sent inside a stream, whose code is a word ("context_length_exceeded").
     if _status_code(error) not in (None, 400, 413, 422):
         return False
     body = getattr(error, "body", None)
-    if not isinstance(body, dict):
-        return False
-    detail = body.get("error", body)
-    if not isinstance(detail, dict):
-        return False
-    return (detail.get("code") in ("context_length_exceeded", "context_window_exceeded")
-            or str(detail.get("message", "")).lower().startswith(("prompt is too long", "maximum context length",
-                                                                 "this model's maximum context length",
-                                                                 "input length and `max_tokens` exceed context limit")))
+    text = f"{error} {'' if body is None else body}".lower()
+    return any(phrase in text for phrase in _CONTEXT_OVERFLOW_PHRASES)
 
 
 def _call_failed(message: str, error: Exception) -> UpstreamLLMError:
@@ -1101,6 +1166,8 @@ class ClaudeLLMClient(LLMProvider):
                 output_tokens=len(str(content)) // _CHARS_PER_TOKEN,
             )
         self.usage.record(usage, model=model)
+        self.usage.record_reasoning(sum(len(getattr(block, "thinking", None) or "") for block in content or ()
+                                        if getattr(block, "type", None) == "thinking"))
 
     @property
     def model(self) -> str:
@@ -1916,6 +1983,20 @@ def _openai_response_to_common(response, tools: list[dict] | None = None) -> dic
             "provider_finish_reason": finish_reason}
 
 
+# Fields an OpenAI-compatible message or stream delta carries reasoning text in (``reasoning_content``:
+# DeepSeek, vLLM; ``reasoning``: Ollama, OpenRouter). Gateways may mirror one in another: the first counts.
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
+
+
+def _reasoning_chars(message) -> int:
+    """The length of the reasoning text an OpenAI-compatible message or delta carries (0 for none)."""
+    for field in _REASONING_FIELDS:
+        value = getattr(message, field, None)
+        if isinstance(value, str) and value:
+            return len(value)
+    return 0
+
+
 class _StreamedReply:
     """A streamed chat completion, gathered chunk by chunk: its text, tool calls, finish reason and usage."""
 
@@ -1929,6 +2010,7 @@ class _StreamedReply:
         self._slot_by_index: dict[Any, dict] = {}
         self.finish_reason: str | None = None
         self.usage = None
+        self.reasoning_chars = 0
 
     @property
     def arguments(self) -> str:
@@ -1960,6 +2042,8 @@ class _StreamedReply:
                     slot["name"] = tc_delta.function.name
                 if tc_delta.function.arguments:
                     slot["arguments"] += tc_delta.function.arguments
+        if delta:
+            self.reasoning_chars += _reasoning_chars(delta)
         text = (delta.content if delta else None) or ""
         self.text += text
         return text
@@ -2250,7 +2334,8 @@ class OpenAIProvider(LLMProvider):
         with _guarded_request():  # returns once the response headers are in
             stream = self._client.chat.completions.create(**kwargs)
         try:
-            yield from _guarded(stream, stream)
+            # No data for as long as the SDK would wait on a silent socket: keep-alive lines do not count.
+            yield from _idle_limited(_guarded(stream, stream), stream, kwargs.get("timeout") or self._timeout)
         finally:
             # Release the HTTP connection even when reading raised.
             close = getattr(stream, "close", None)
@@ -2466,6 +2551,7 @@ class OpenAIProvider(LLMProvider):
                         reply.add(chunk)
                     self._record_usage(reply.usage, api_messages, reply.text, reply.arguments,
                                        model=model_override)
+                    self._usage.record_reasoning(reply.reasoning_chars)
                     self._check_whole(reply, attempt, started)
                     if not model_override:
                         self._remember_success()
@@ -2489,6 +2575,7 @@ class OpenAIProvider(LLMProvider):
                             for call in getattr(reply, "tool_calls", None) or []),
                     model=model_override,
                 )
+                self._usage.record_reasoning(_reasoning_chars(reply))
                 if not model_override:
                     self._usage.set_served_model(getattr(response, "model", None))
                 if not response.choices:
@@ -2640,6 +2727,7 @@ class OpenAIProvider(LLMProvider):
                             yield {"type": "text_delta", "text": visible}
 
                 self._record_usage(reply.usage, api_messages, reply.text, reply.arguments)
+                self._usage.record_reasoning(reply.reasoning_chars)
                 self._check_whole(reply, attempt, started)
                 self._remember_success()
                 yield {"type": "message_done", **reply.result(tools)}

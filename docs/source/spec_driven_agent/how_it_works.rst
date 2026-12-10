@@ -348,6 +348,14 @@ reading a trace and wondering why a run did what it did.
        tokens, and the history the rest. Before its first request, a customization
        prompt whose whole domain model would leave too little room for history
        carries the model recap and ``read_model`` instead (see :doc:`tools`).
+       Where the history budget beside the whole customization prompt would be
+       under 40,000 tokens (a 60,000-token window, never a 128k one under a
+       ~55k-token prompt), the prompt also recaps its file inventory to
+       directories and file names (files the checklist or the issues name keep
+       their symbols) and its backend routes to counts per path group, and
+       cuts the relationship write catalog to the request shapes, each only
+       where that is shorter; ``search_in_files`` and ``list_files`` show the
+       rest. Other windows get the prompt byte for byte unchanged.
        When less than 4,096 tokens would remain
        for the reply, the request is not sent. Customization then stops with
        the ``context_window`` stop reason, naming the window, the size of the
@@ -476,7 +484,8 @@ reading a trace and wondering why a run did what it did.
        Phase 2 call resends is made of: characters per system prompt section
        (``sections``: rules, models, inventory, endpoint manifest,
        requirements, ...) and per tool schema (``tools``), their totals,
-       ``recap_model`` and the estimated ``prefix_tokens``. Every Phase 2
+       ``recap_model``, ``recap_sections`` (inventory and routes recapped) and
+       the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
        with the cumulative token counters; its ``turn_end`` names the

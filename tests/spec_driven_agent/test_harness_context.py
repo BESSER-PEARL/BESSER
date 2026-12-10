@@ -77,8 +77,14 @@ def _served_input_tokens(kwargs: dict) -> int:
     return (len(tools) + text(plain(kwargs.get("system") or "")) + text(messages)) // 4 + 4 * len(messages)
 
 
+# A pasted specification: since the customization prompt recaps its inventory and routes on a
+# small window (``recap_sections``), a 60-class model alone leaves devstral's history its room.
+_AUDIT_NOTE = "Every record keeps an audit note of who changed it, when, and why it changed. "
+
+
 def _served_window_run(workspace, monkeypatch, *, model_id: str, window: int, domain_model,
-                       phase2_calls: list, blockers=(ENTITY_500,)):
+                       phase2_calls: list, blockers=(ENTITY_500,),
+                       request: str = "Build a REST API with a stats endpoint."):
     """One whole run on an OpenAI-protocol endpoint that serves ``window`` tokens.
 
     Returns (orchestrator, agent, log); each log row is
@@ -111,7 +117,7 @@ def _served_window_run(workspace, monkeypatch, *, model_id: str, window: int, do
                            enable_requirements_ledger=False, use_streaming=False, auto_fix_issues=True)
     agent.orchestrator = orch
     with offline_context():
-        orch.run("Build a REST API with a stats endpoint.")
+        orch.run(request)
     return orch, agent, log
 
 
@@ -140,6 +146,9 @@ def devstral_120_run(tmp_path_factory, monkeypatch, _network_guard):
         return send_fitted(self, system, *args, **kwargs)
 
     monkeypatch.setattr(LLMOrchestrator, "_send_fitted", spy)
+    # With its inventory and routes recapped the 120-class prompt fits (~16.9k tokens): kept
+    # whole here, so the run still reaches the stop these tests are about.
+    monkeypatch.setattr(orchestrator_module, "_PHASE2_ROOMY_HISTORY_TOKENS", 0)
     orch, _, log = _served_window_run(
         tmp_path_factory.mktemp("devstral_120"), monkeypatch, model_id="devstral:24b", window=32_000,
         domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
@@ -169,7 +178,8 @@ def test_no_request_is_sent_that_the_known_served_window_cannot_hold(tmp_path, m
 
 
 def test_a_prefix_larger_than_the_known_window_stops_typed_without_sending_it(devstral_120_run):
-    """120 classes: the customization prompt alone (~42k estimated tokens) exceeds devstral's 32k.
+    """120 classes, inventory and routes whole: the customization prompt alone (~42k estimated
+    tokens) exceeds devstral's 32k.
 
     No reservation can make that fit. The run must say so as a context-window outcome
     instead of sending the request, reporting a generic provider error and then
@@ -443,8 +453,11 @@ def test_a_model_too_large_for_the_prefix_is_recapped_and_customization_goes_on(
     does the prompt carry the model recap, and read_model answers the rest."""
     calls = [("read_model", {"name": "Entity07"}), ("read_file", {"path": "backend/api_contract.json"}),
              ("list_files", {}), ("read_file", {"path": "backend/main_api.py"}), ("list_files", {})]
+    # With inventory and routes recapped, the whole 60-class model leaves ~8k tokens of history;
+    # a ~4.5k-token specification takes that room again.
     orch, agent, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
-                                          domain_model=big_model(60), phase2_calls=calls)
+                                          domain_model=big_model(60), phase2_calls=calls,
+                                          request="Build a REST API with a stats endpoint. " + _AUDIT_NOTE * 300)
     assert orch._phase2_stop_reason != "context_window", orch._phase2_stop_detail
     assert not [r for r in log if r.rejected], [(r.kind, r.input, r.output) for r in log if r.rejected]
     assert [c for batch in agent.sent["phase2"] for c in batch] == calls
@@ -454,7 +467,7 @@ def test_a_model_too_large_for_the_prefix_is_recapped_and_customization_goes_on(
 
 
 def test_the_stop_still_fires_where_the_recapped_prefix_does_not_fit(devstral_120_run):
-    """120 classes on devstral: the recap is tried, the prefix still leaves no reply, so
+    """120 classes on devstral, inventory and routes whole: the recap is tried, the prefix still leaves no reply, so
     Phase 2 stops with 'context_window' as before and sends nothing the window cannot hold."""
     orch, log, systems = devstral_120_run.orch, devstral_120_run.log, devstral_120_run.systems
     assert orch._phase2_stop_reason == "context_window"
@@ -476,7 +489,7 @@ def test_a_prefix_that_fits_keeps_the_whole_model_in_customization(tmp_path, mon
                                         domain_model=model, phase2_calls=[("list_files", {})])
     system = _phase2_system(agent)
     assert to_prompt_json(serialize_domain_model(model)) in system
-    assert "recapped" not in system
+    assert "recapped below" not in system   # MODEL_RECAP_NOTE; devstral's inventory and routes are recapped
 
 
 @pytest.mark.parametrize("classes, recapped", [(15, False), (60, True)])

@@ -106,8 +106,9 @@ does not declare (``old_text`` on a range edit, a ``path`` scope on
 
 A refused edit carries one next step (``edit_recovery``), the same in
 customization and validation repair. When a ``modify_file`` miss brackets one
-region, or a range edit's ``read_id`` is stale, the result holds that span as a
-``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
+region, or a range edit on an existing file is refused for its ``read_id`` (stale,
+unknown, or not showing the selected lines), the result holds that span as it reads
+now as a ``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
 second refused edit on a file (with no landed edit between), the step is to read
 the whole file and ``write_file`` it back. The orchestrator's reminders repeat
 that step, and the customization and repair prompts state both steps in this

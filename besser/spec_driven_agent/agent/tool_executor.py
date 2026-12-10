@@ -3037,14 +3037,16 @@ class ToolExecutor:
         if frozen:
             return frozen
         view = self._read_views.get(args.get("read_id", ""))
+        start, end = args.get("start_line"), args.get("end_line")
         if view is None or view[0] != os.path.normcase(path):
-            return {"error": "Unknown read_id for this file. Call read_file on the target region first.",
-                    "rejection_kind": "unread_range"}
+            refusal = {"error": "Unknown read_id for this file. No edit applied.",
+                       "rejection_kind": "unread_range"}
+            return self._with_current_lines(refusal, args["path"], path, start, end,
+                                            " Call read_file on the target region first.")
         if not os.path.isfile(path):
             return self._missing_file_result(args["path"])
         with open_plain(path, "r", root=self.workspace, encoding="utf-8") as source:
             before = source.read()
-        start, end = args.get("start_line"), args.get("end_line")
         if self._content_digest(before) != view[1]:
             refusal = {"error": "Stale read_id: the file changed after this read. No edit applied. "
                                 "Do not reuse old line numbers or mark the task done.",
@@ -3075,10 +3077,12 @@ class ToolExecutor:
                         "read_file's offset is a 0-based skip, while the numbers shown "
                         "beside each line are the 1-based ones to use here. Use the "
                         "start_line/end_line that read_file returned.")
-            return {"error": f"Select 1-based inclusive lines within the displayed range {view[2]}-{view[3]}."
-                             f"{hint} Unseen or truncated lines cannot be replaced; read the complete target block first.",
-                    "rejection_kind": "unread_range",
-                    "displayed_start_line": view[2], "displayed_end_line": view[3]}
+            refusal = {"error": f"Select 1-based inclusive lines within the displayed range {view[2]}-{view[3]}."
+                                f"{hint} Unseen or truncated lines cannot be replaced.",
+                       "rejection_kind": "unread_range",
+                       "displayed_start_line": view[2], "displayed_end_line": view[3]}
+            return self._with_current_lines(refusal, args["path"], path, start, end,
+                                            " Read the complete target block first.")
         replacement = args.get("new_text")
         if not isinstance(replacement, str):
             return {"error": "new_text must be a string containing the complete replacement."}
@@ -3146,6 +3150,29 @@ class ToolExecutor:
             result["auto_imports"] = auto_imports
         self._append_write_feedback(result, args["path"], after)
         return result
+
+    def _with_current_lines(self, refusal: dict, rel: str, path: str, start, end, otherwise: str) -> dict:
+        """``refusal`` plus the requested lines of the existing file as they read now, with a
+        fresh read_id (``located_range``), so the next call can be the edit; else ``otherwise``
+        appended to its error. 9 of 30 recorded range edits were refused this way and each
+        cost a read_file turn."""
+        located = None
+        if (type(start) is int and type(end) is int and 1 <= start <= end
+                and os.path.isfile(path)):
+            try:
+                with open_plain(path, "r", root=self.workspace, encoding="utf-8") as source:
+                    content = source.read()
+            except (OSError, UnicodeDecodeError):
+                content = None
+            if content is not None and start <= content.count("\n") + 1:
+                located = self._located_range(
+                    rel, path, content, start, min(end, content.count("\n") + 1),
+                    "These are the CURRENT lines of the span you selected; check them first.")
+        if located:
+            refusal["located_range"] = located
+        else:
+            refusal["error"] += otherwise
+        return refusal
 
     def _missing_file_result(self, requested: str) -> dict:
         """Suggest real workspace paths, without guessing or remapping the read."""

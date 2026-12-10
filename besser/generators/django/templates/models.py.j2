@@ -38,6 +38,10 @@ class {{ enum.name }}(models.TextChoices):
         {%- set _ = generals.names.append(parent.name) %}
     {%- endfor %}
     {%- set inheritance = generals.names | join(', ') %}
+    {#- The class's external ids are one key: a one-field key is unique=True, a longer one a UniqueConstraint.
+        An OCL isUnique invariant makes a field unique=True on its own. #}
+    {%- set ext_key, ext_key_name = (external_id_keys or {}).get(class_obj.name, ([], none)) %}
+    {%- set own_unique = (unique_fields or {}).get(class_obj.name, []) %}
 {% trace class_obj, "class" %}
 class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
@@ -45,7 +49,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
 {% trace attr, "attribute" %}
-    {{ attr.name }} = {{ django_fields.get_field(attr.type, model.get_enumerations(), attr.is_id, attr.is_external_id) }}
+    {{ attr.name }} = {{ django_fields.get_field(attr.type, model.get_enumerations(), attr.is_id, ext_key == [attr.name] or attr.name in own_unique) }}
 {% endtrace %}
 {% endfor %}
     {%- for end in class_obj.association_ends()|sort(attribute='name') -%}
@@ -83,6 +87,12 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     class Meta:
         verbose_name = "{{ class_obj.name[0].upper() + class_obj.name[1:] }}"
         verbose_name_plural = "{{ class_obj.name[0].upper() + class_obj.name[1:] }}s"
+    {%- if ext_key | length > 1 %}
+
+        constraints = [
+            models.UniqueConstraint(fields=[{% for name in ext_key %}"{{ name }}"{{ ", " if not loop.last }}{% endfor %}], name="{{ ext_key_name }}"),
+        ]
+    {%- endif %}
 
     {%- set attr_primitive_data_type = [] %}
         {%- for attr in sort_by_timestamp(class_obj.attributes) %}

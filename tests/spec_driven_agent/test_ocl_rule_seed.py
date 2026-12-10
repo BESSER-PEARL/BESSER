@@ -207,3 +207,25 @@ def test_a_minimum_the_create_can_meet_is_checked_at_commit_not_seeded(tmp_path)
     model = _library("context Library inv books_at_least_1: self.books->size() >= 1",
                      book_needs_library=False)
     assert _seeds(model, tmp_path) == []
+
+
+def _customers(rule: str):
+    customer = Class(name="Customer")
+    customer.attributes = {Property(name="login", type=PrimitiveDataType("str"))}
+    model = DomainModel(name="Shop", types={customer})
+    model.constraints = {Constraint(name="uniqueLogin", context=customer, language="OCL",
+                                    expression=f"context Customer inv uniqueLogin: {rule}")}
+    return model
+
+
+@pytest.mark.parametrize("generator_used", ["generate_fastapi_backend", "generate_web_app"])
+def test_a_rule_the_database_enforces_as_a_unique_column_is_not_seeded(tmp_path, generator_used):
+    model = _customers("Customer.allInstances()->isUnique(login)")
+    assert _seeds(model, tmp_path, generator_used=generator_used) == []
+
+
+def test_a_unique_rule_is_seeded_where_no_database_enforces_it(tmp_path):
+    """The REST API scaffold keeps its records in memory: nothing refuses a duplicate there."""
+    seeds = _seeds(_customers("Customer.allInstances()->isUnique(login)"), tmp_path,
+                   generator_used="generate_rest_api")
+    assert len(seeds) == 1 and seeds[0].startswith("Enforce the modeled rule 'uniqueLogin'")

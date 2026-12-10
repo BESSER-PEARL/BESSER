@@ -19,6 +19,7 @@ pytest.importorskip("httpx")
 
 def _shop_app():
     from fastapi import FastAPI
+    from fastapi.responses import PlainTextResponse
 
     app = FastAPI()
     customers: list[dict] = []
@@ -28,6 +29,10 @@ def _shop_app():
         customer = {"id": 100 + len(customers), "name": body["name"], "api_token": "tok-5f4e3d2c1b0a9f8e"}
         customers.append(customer)
         return {"customer": customer, "session": {"access_token": "sess-9d8c7b6a5f4e3d2c", "expires_in": 3600}}
+
+    @app.get("/ping/", response_class=PlainTextResponse)
+    def ping():
+        return "pong"
 
     @app.get("/template/")
     def template():
@@ -39,6 +44,9 @@ def _shop_app():
                 "customer_ids": [body["customer"]], "owner": {"id": body["customer"]}}
 
     return app
+
+
+_UNRESOLVED = "; compared as text, since its reference did not resolve: "
 
 
 def _run(requests):
@@ -72,7 +80,21 @@ def test_a_referenced_expectation_still_fails_on_a_different_value():
 
 def test_an_unresolvable_expected_reference_fails_that_assertion_only():
     report = _run([_CUSTOMER, _order({"customer_ids.0": "{{0.customer.missing}}", "order.id": 1})])
-    assert report["responses"][1]["failures"] == ["customer_ids.0: expected '{{0.customer.missing}}', got 100"]
+    assert report["responses"][1]["failures"] == [
+        "customer_ids.0: expected '{{0.customer.missing}}', got 100" + _UNRESOLVED
+        + "JSON path 'customer.missing' was not present; the top-level keys are 'customer', 'session'"]
+
+
+@pytest.mark.parametrize("scenario, reason", [
+    ([dict(_CUSTOMER, expected_fields={"customer.id": "{{0.customer.id}}"})],
+     "response 0 is this request's own; a reference reads only an earlier request's response"),
+    ([{"method": "GET", "path": "/ping/"}, {"method": "GET", "path": "/template/", "expected_fields": {"body": "{{0.id}}"}}],
+     "response 0 has no JSON value to reference"),
+])
+def test_an_unresolved_expected_reference_says_why(scenario, reason):
+    """A failure that quotes the braces as written also says why they were not a reference."""
+    failures = _run(scenario)["responses"][-1]["failures"]
+    assert len(failures) == 1 and failures[0].endswith(_UNRESOLVED + reason)
 
 
 def test_a_credential_referenced_as_an_expected_value_is_not_quoted():
@@ -100,17 +122,21 @@ def test_text_that_only_looks_like_a_reference_is_compared_as_written():
     assert _run([_CUSTOMER, dict(template, expected_fields={"body": written})])["status"] == "passed"
 
 
-@pytest.mark.parametrize("written", [
-    "Dear {{9.name}}",                     # names no earlier response
-    "Dear {{0.customer}}, shipped",        # an object inside text
-    "{{1.order.id}}",                      # the response it checks
+@pytest.mark.parametrize("written, reason", [
+    ("Dear {{9.name}}",                    # names no earlier response
+     "no earlier request has index 9; a reference reads only an earlier request's response"),
+    ("Dear {{0.customer}}, shipped",       # an object inside text
+     "embedded references must resolve to scalar values"),
+    ("{{1.order.id}}",                     # the response it checks
+     "response 1 is this request's own; a reference reads only an earlier request's response"),
 ])
-def test_text_with_braces_that_does_not_match_fails_as_a_mismatch(written):
+def test_text_with_braces_that_does_not_match_fails_as_a_mismatch(written, reason):
     """Braces that resolve to nothing are text: a wrong expectation is reported
-    as the mismatch it is, not as a reference error."""
+    as the mismatch it is, with why the braces were not a reference."""
     report = _run([_CUSTOMER, {"method": "GET", "path": "/template/", "expected_fields": {"body": written}}])
     assert report["responses"][1]["failures"] == [
-        f"body: expected {written!r}, got 'Dear {{{{9.name}}}}, your order {{{{0}}}} has shipped'"]
+        f"body: expected {written!r}, got 'Dear {{{{9.name}}}}, your order {{{{0}}}} has shipped'"
+        + _UNRESOLVED + reason]
 
 
 def test_a_rejected_request_names_its_unsupported_keys():

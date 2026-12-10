@@ -26,6 +26,7 @@ from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly
     CLASS_DIAGRAM_MODEL,
 )
 from tests.utilities.web_modeling_editor.backend._runtime import current_runtime
+from tests.utilities.web_modeling_editor.backend.spec_driven._fake_outcome import fake_run_outcome
 
 
 # ---------------------------------------------------------------------
@@ -94,6 +95,7 @@ class _FakeOrchestrator:
         self.client = llm_client
         self.domain_model = domain_model
         self.output_dir = output_dir
+        self.on_tool_activity = kwargs.get("on_tool_activity")
         self.on_progress = on_progress
         self.on_text = on_text
         self.total_turns = 0
@@ -101,6 +103,9 @@ class _FakeOrchestrator:
         # The runner constructs the orchestrator directly, so expose
         # a run(instructions) method like the real class.
         _LAST_ORCHESTRATORS.append(self)
+
+    def check_resumable(self, instructions: str) -> None:
+        """Accept every checkpoint; a subclass refuses by raising, as the real class does."""
 
     def run(self, instructions: str) -> str:
         # Simulate the ordered callback sequence the real orchestrator
@@ -112,7 +117,9 @@ class _FakeOrchestrator:
         if self.on_text:
             self.on_text("Analyzing the domain model...")
         if self.on_progress:
-            self.on_progress(1, "write_file", "executing")
+            self.on_progress(1, "__customize_step__", "Summarized earlier work.")
+            self.on_tool_activity(1, "write_file", "call-a", "executing", "path=main.py")
+            self.on_tool_activity(1, "write_file", "call-a", "done", None)
         if self.on_text:
             self.on_text(" done.")
         if self.on_progress:
@@ -134,6 +141,8 @@ class _FakeOrchestrator:
             json.dump({"instructions": instructions, "usage": {"input_tokens": 10}}, fh)
 
         return self.output_dir
+
+    run_outcome = fake_run_outcome
 
 
 class _FailingOrchestrator(_FakeOrchestrator):
@@ -230,7 +239,7 @@ async def _collect_frames(runner: SmartGenerationRunner) -> list[bytes]:
 
 def _parse_frame(frame: bytes) -> dict:
     text = frame.decode("utf-8")
-    data_line = [l for l in text.splitlines() if l.startswith("data: ")][0]
+    data_line = next(line for line in text.splitlines() if line.startswith("data: "))
     return json.loads(data_line[len("data: "):])
 
 
@@ -284,7 +293,14 @@ class TestHappyPath:
         assert event_names[-1] == "done"
         # A text delta and a tool_call must appear
         assert "text" in event_names
-        assert "tool_call" in event_names
+        started = next(e for e in parsed if e["event"] == "tool_call")
+        finished = next(e for e in parsed if e["event"] == "tool_finished")
+        assert started["callId"] == finished["callId"] == "call-a"
+        assert finished["status"] == "done"
+        step = next(e for e in parsed if e["event"] == "step")
+        assert step["phase"] == "customize" and step["message"] == "Summarized earlier work."
+        row = next(i for i, e in enumerate(parsed) if e["event"] == "phase" and e["phase"] == "customize")
+        assert row < event_names.index("step") < event_names.index("tool_call")
 
     def test_start_event_never_contains_api_key(self, stub_orchestrator):
         request = _build_request()
@@ -566,8 +582,8 @@ class TestMultiFileZip:
         assert model["project"]["diagrams"]["ClassDiagram"][0]["id"] == "cd1"
         assert "buml/domain_model.py" in names
         assert link["diagrams"][0]["buml_source"] == "buml/domain_model.py"
-        assert delivery["run_id"] == runner.run_id and delivery["delivered_as"] == "zip"
-        assert f"BESSER-Run: {runner.run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
+        assert delivery["run_id"] == runner.public_run_id and delivery["delivered_as"] == "zip"
+        assert f"BESSER-Run: {runner.public_run_id}" in message and message.rstrip().endswith("BESSER-Origin: spec-driven-agent")
 
     def test_the_recipe_names_files_relative_to_the_workspace_not_by_the_servers_path(self, tmp_path):
         """The quiz recipe (quizapplication@b72825e) carried absolute server paths; a recipe names the run's
@@ -691,7 +707,10 @@ class TestInstalledDependencies:
             json.dumps({"schema_version": 1, "instructions": "x", "phase": "phase2"}), encoding="utf-8")
         runner.temp_dir = str(workspace)
         if resume:
+            # A resume that was accepted, ran and failed; one refused before that
+            # changes nothing (test_harness_lifecycle.py, refused resume byte-identical).
             runner._resume_run_id = "an-interrupted-run"
+            runner.resume_accepted = True
 
         runner._cleanup_temp_dir()
 

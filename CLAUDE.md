@@ -129,7 +129,7 @@ optionally followed by the Spec-Driven Agent's LLM customization + validation.
 | `besser/cli/` | The `besser` command: `main.py` (argparse, exit status), `commands.py` (new, init, guide, schema, validate, info, model, generators, generate, regenerate, build, apply, convert), `agent_files.py` (the guide `init`/`new` write to `AGENTS.md`, `CLAUDE.md`, `.ignore`), `discovery.py` (the files `validate` finds in a directory), `ocl_check.py` (`validate --ocl`), `completion.py` (`besser completion`), `mcp_server.py` (`besser mcp`, `besser[mcp]`), `model_edit.py` (the `besser model` operations: `ast`-located splices into the model file), `loading.py` (model file or standard input -> B-UML models), `importing.py` (the other notations `convert` reads), `schema.py` (what `schema` prints, read from the metamodel; `COMMAND_KEYS` is the documented `--json` shape), `config.py` (`besser.toml`), `summary.py` (what `info` shows of a model), `starters/` (the model `new` writes, one per kind; a new model kind needs one), `output.py` (`Result`, the `--json` shape, `--quiet`/`--verbose`) |
 | `besser/spec_driven_agent/` | Spec-Driven Agent engine (see below) |
 | `…/web_modeling_editor/backend/` | FastAPI app (`backend.py`: middleware, routers, lifespan tasks; per-app state on `app.state` — spec-driven runs, GitHub sign-in stores, agent-simulator limits, KG/SDMX slots — handed to routes by `dependencies.py`) |
-| `…/backend/routers/` | One thin router per concern (generation, conversion, validation, deployment, kg, spec_driven, telemetry, agent_simulator, github_oauth, github_deploy_api, traceability): parse the request, call a service, map the result/exception to HTTP; `error_handler.py` has `@handle_endpoint_errors` |
+| `…/backend/routers/` | One thin router per concern (generation, conversion, validation, deployment, kg, spec_driven, telemetry, agent_simulator, github_oauth, github_deploy_api, traceability, app_host): parse the request, call a service, map the result/exception to HTTP; `error_handler.py` has `@handle_endpoint_errors` |
 | `…/backend/config/generators.py` | `SUPPORTED_GENERATORS` (`GeneratorInfo`, derived from `besser/generators/registry.py`) + `get_filename_for_generator` |
 | `…/backend/constants/constants.py` | API version, temp prefixes, CORS origins. Deploy-time configuration (the `BESSER_LLM_*` caps and flags, SDMX, agent simulation) is `BackendSettings` in `…/backend/settings.py` |
 | `…/backend/models/` | Pydantic request/response models (`diagram.py`, `project.py`, `responses.py`, `spec_driven.py`, `kg.py`, `traceability.py`) |
@@ -148,8 +148,13 @@ variables are documented in `docs/source/web_editor_backend.rst`. Backend facts 
   declared on the app itself: `GET /health` (no prefix) and `GET /besser_api/`. OpenAPI UI is at `/docs`,
   not `/besser_api/docs`.
 - Unhandled exceptions are deliberately flattened to a generic HTTP 500; the traceback is in the server log.
-- No per-client rate limiting; the only throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on
-  spec-driven runs (429 when full, 409 when that run id is already active).
+- UML diagrams travel in the v4 React Flow shape (`{version: "4.x", nodes, edges}`); the converters read only
+  that. A v3 model (`elements` / `relationships`) is refused with HTTP 400 (`services/validators/legacy_format.py`),
+  never converted to an empty model. GUI and quantum models keep their own formats. The per-type wire contract
+  is `docs/source/migrations/uml-v4-shape.md`; update it with any converter field change.
+- Per-client rate limits only on the agent simulator and test-link deploys (`app_host_router`); otherwise
+  the throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on spec-driven runs (429 when full, 409 when
+  that run id is already active).
 
 ### Multi-diagram projects
 Some generators need several diagrams (e.g. `WebAppGenerator` = `ClassDiagram` + `GUINoCodeDiagram` + optional
@@ -202,8 +207,10 @@ Invariants and rules:
 - **A new agent tool needs three edits**: `agent/tools.py`, `_TOOL_MODEL_REQUIREMENTS` in the same file, and a
   handler in `ToolExecutor._handlers` (`agent/tool_executor.py`); without the requirements entry it is
   offered on projects that cannot satisfy it. A generator tool is instead the `agent_tool` of its entry in
-  `besser/generators/registry.py` (schema + requirements), its id in `AGENT_TOOL_ORDER`, plus the handler.
-  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has both.
+  `besser/generators/registry.py` (schema, requirements, `output_dir`, run `inputs`) and its id in
+  `AGENT_TOOL_ORDER`; every generator tool runs through `ToolExecutor._run_generator`, so it needs no handler.
+  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has a requirements entry
+  and a handler.
 - **New validator findings need a stable message prefix** classified in `_classify_issue` — the classifier
   keys on prefixes, not on which validator produced them. Severities: `blocker` (drives the auto-fix loop),
   `warning` (recorded), `style` (truncation-count notes, recorded; the lint selects no cosmetic rule).
@@ -231,7 +238,8 @@ Invariants and rules:
 Each run workspace holds `.besser_trace.jsonl` (phases, turns, tool calls, costs, checkpoints, snapshots,
 rollbacks, regeneration, findings; compactions are counted in the recipe), `.besser_tool_inputs.jsonl` (untruncated
 write-tool inputs), `.besser_checkpoint.json` (kept unless Phase 2 exited cleanly and Phase 3 finished with no
-blocker or `validation unverified:` finding — that is what makes a run resumable) and `.besser_recipe.json`
+blocker or `validation unverified:` finding, uncompiled sources aside (`issues.keeps_checkpoint`) — that is what
+makes a run resumable) and `.besser_recipe.json`
 (final summary, validation issues, authorship split). The download sits beside it in `<run dir>.download/`. The
 durable event store is SQLite at `BESSER_LLM_RUN_STORE_PATH` or the system temp directory.
 
@@ -288,9 +296,10 @@ in one response. (Spec-Driven code validation is a separate, fourth layer; see a
 4. `docs/source/generators/<name>.rst`, added to a toctree **and** the "Choosing a Generator" table in
    `docs/source/generators.rst`
 5. If the LLM agent should call it: an `agent_tool` (with its preview `label`) on its registry entry, its id in
-   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), a handler in
-   `ToolExecutor._handlers`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the pinned lists and
-   snapshots of `test_generator_registry.py`
+   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), the tool's `output_dir`
+   and run `inputs` on the `agent_tool`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the
+   pinned lists and snapshots of `test_generator_registry.py` and in `_HANDLER_CALLS` of
+   `tests/spec_driven_agent/test_generic_generator_runner.py`
 
 Walkthrough: `docs/source/generators/build_generator.rst` and `docs/source/contributing/create_generator.rst`.
 

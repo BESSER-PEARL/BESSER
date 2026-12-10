@@ -34,9 +34,6 @@ from .deployment import (
 from .utils import (
     calculate_center_point,
     determine_connection_direction,
-    calculate_connection_points,
-    calculate_path_points,
-    calculate_relationship_bounds,
 )
 
 __all__ = [
@@ -62,7 +59,4 @@ __all__ = [
     # Utils
     "calculate_center_point",
     "determine_connection_direction",
-    "calculate_connection_points",
-    "calculate_path_points",
-    "calculate_relationship_bounds",
 ]

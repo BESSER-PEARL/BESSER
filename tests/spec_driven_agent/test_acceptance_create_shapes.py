@@ -141,3 +141,36 @@ def test_a_post_to_a_computed_path_still_names_no_entity(tmp_path, call):
     page = ("import axios from 'axios';\n"
             "export default function BookingPage({ entity }) {\n  const save = (b) => " + call + ";\n}\n")
     assert _creates(tmp_path, {"src/pages/BookingPage.jsx": page}, "Booking") == {"Booking": True}
+
+
+# Run f062bbcb (b03-a7), NoteList.jsx: one form creates and edits, the method picked by a ternary.
+# All five entities read "no frontend create path found" on an app that creates each of them.
+_CREATE_OR_EDIT = """export default function NoteList() {
+  const submit = async (e) => {
+    const res = await fetch(
+      editingId !== null ? `/note/${editingId}/` : '/note/',
+      { method: %s, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+    )
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("method", [
+    "editingId !== null ? 'PUT' : 'POST'",
+    "isNew ? 'POST' : 'PUT'",
+    "mode === 'edit' ? \"PATCH\" : \"POST\"",
+])
+def test_a_create_or_edit_form_that_picks_the_method_with_a_ternary_is_a_create(tmp_path, method):
+    page = _CREATE_OR_EDIT % method
+    assert _creates(tmp_path, {"src/pages/NoteList.jsx": page}, "Note") == {"Note": True}
+
+
+@pytest.mark.parametrize("method", [
+    "editingId !== null ? 'PUT' : 'PATCH'",
+    "m === 'POST' ? 'PUT' : 'PATCH'",
+    "'PUT', note: { kind: 'POST' }",
+])
+def test_a_method_expression_that_never_posts_is_no_create(tmp_path, method):
+    page = _CREATE_OR_EDIT % method
+    assert _creates(tmp_path, {"src/pages/NoteList.jsx": page}, "Note") == {"Note": False}

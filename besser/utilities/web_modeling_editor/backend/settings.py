@@ -89,6 +89,17 @@ def _abspath(value) -> Optional[str]:
     return os.path.abspath(os.path.expanduser(raw)) if raw else None
 
 
+_RUN_ACCESS_MODES = ("log", "enforce")
+
+
+def _run_access_mode(value) -> str:
+    """``log`` or ``enforce``, any case; anything else gives the default."""
+    raw = str(value).strip().lower()
+    if raw not in _RUN_ACCESS_MODES:
+        raise PydanticUseDefault()
+    return raw
+
+
 def _one_or_true(value) -> bool:
     return str(value).strip().lower() in ("1", "true")
 
@@ -110,6 +121,7 @@ _FlagOrUnset = Annotated[Optional[bool], BeforeValidator(_flag_or_default)]
 _IntOrDefault = Annotated[Optional[int], BeforeValidator(_number_or_default(int))]
 _FloatOrDefault = Annotated[Optional[float], BeforeValidator(_number_or_default(float))]
 _AbsPath = Annotated[Optional[str], BeforeValidator(_abspath)]
+_RunAccessMode = Annotated[str, BeforeValidator(_run_access_mode)]
 
 
 class BackendSettings(BaseSettings):
@@ -140,6 +152,17 @@ class BackendSettings(BaseSettings):
         False, validation_alias="BESSER_ENABLE_OCL_EVALUATION",
         description="/validate-diagram evaluates OCL invariants against object and user diagrams; "
                     "off, it checks their syntax only.")
+
+    # -- Test links on the app host -----------------------------------------
+    app_host_url: str = Field(
+        "", validation_alias="BESSER_APP_HOST_URL",
+        description="Deploy service of the app host; unset (or no token) turns test links off.")
+    app_host_token: SecretStr = Field(
+        SecretStr(""), validation_alias="BESSER_APP_HOST_TOKEN",
+        description="Bearer token of the app host's deploy service; also the key of each app's HMAC.")
+    app_host_lifetime_hours: _PositiveInt = Field(
+        168, validation_alias="BESSER_APP_HOST_LIFETIME_HOURS",
+        description="Hours a test app lives before the app host removes it (the app host accepts 1 to 720).")
 
     # -- Spec-Driven Agent: per-run caps -----------------------------------
     # The UI reads the hard caps from /spec-driven/config, so they are what a
@@ -189,6 +212,17 @@ class BackendSettings(BaseSettings):
     llm_max_concurrent_runs: _PositiveInt = Field(
         10, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS",
         description="Runs (and other LLM jobs) allowed at once.")
+    # Off without a trusted proxy: behind an unknown proxy every user shares
+    # its address, so a cap on that address would turn the whole site away.
+    llm_max_concurrent_runs_per_client: _PositiveInt = Field(
+        2, validation_alias="BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT",
+        description="Runs (and resumes) one client IP address, or one IPv6 /64, may have at once, on every "
+                    "tier; applied only when BESSER_TRUSTED_PROXIES is set.")
+    trusted_proxies: str = Field(
+        "", validation_alias="BESSER_TRUSTED_PROXIES",
+        description="Comma-separated addresses or CIDR networks of the reverse proxies in front of the backend; "
+                    "only their X-Forwarded-For names the client. Unset, or any entry that is not an address: "
+                    "no proxy is trusted and the per-client run cap is off.")
     llm_run_evidence_retention_days: _Days = Field(
         30, validation_alias="BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS",
         description="Days a run's full record is kept in the runs/ folder of BESSER_INCIDENT_LOG_DIR, "
@@ -196,6 +230,11 @@ class BackendSettings(BaseSettings):
     llm_run_store_path: _AbsPath = Field(
         None, validation_alias="BESSER_LLM_RUN_STORE_PATH",
         description="SQLite file of the durable run store (unset: the system temp dir). Read per call.")
+    # Only ever disables: no content of the file turns a tier or the shell on.
+    llm_tier_switch_file: _AbsPath = Field(
+        None, validation_alias="BESSER_LLM_TIER_SWITCH_FILE",
+        description="Kill-switch file naming the tiers to switch off (free, sponsored, shell); its content "
+                    "is read at each run start and resume (unset: besser_tiers_off next to the run store).")
 
     # -- Spec-Driven Agent: feature flags ----------------------------------
     llm_enable_tracing: _Flag = Field(
@@ -233,6 +272,16 @@ class BackendSettings(BaseSettings):
     demo_token: SecretStr = Field(
         SecretStr(""), validation_alias="BESSER_DEMO_TOKEN",
         description="Secret that unlocks the sponsored tier; unset refuses it. Read per call.")
+    public_run_id_secret: SecretStr = Field(
+        SecretStr(""), validation_alias="BESSER_PUBLIC_RUN_ID_SECRET",
+        description="Key of the public run id that a run's download and GitHub push carry instead of "
+                    "its run id; the backend and the worker must share it. Unset: a fixed key.")
+    # log until every client sends a principal; then enforce, and log goes.
+    run_access_mode: _RunAccessMode = Field(
+        "log", validation_alias="BESSER_RUN_ACCESS_MODE",
+        description="What a request whose X-BESSER-Principal is not the run's does on a run-scoped route: "
+                    "log (logged and counted, then served) or enforce (404, as for an unknown run); "
+                    "the backend and the worker must agree.")
 
     # -- Telemetry and incidents -------------------------------------------
     telemetry_enabled: Annotated[bool, BeforeValidator(_one_or_true)] = Field(

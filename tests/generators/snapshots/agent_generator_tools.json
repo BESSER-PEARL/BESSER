@@ -285,9 +285,6 @@
     "generate_rest_api": [
       "domain"
     ],
-    "generate_rdf": [
-      "domain"
-    ],
     "generate_react": [
       "domain",
       "gui"
@@ -296,11 +293,14 @@
       "domain",
       "gui"
     ],
-    "generate_supabase": [
+    "generate_rdf": [
       "domain"
     ],
     "generate_qiskit": [
       "quantum"
+    ],
+    "generate_supabase": [
+      "domain"
     ],
     "generate_json_object": [
       "object"
@@ -316,6 +316,9 @@
     ],
     "generate_tensorflow": [
       "nn"
+    ],
+    "read_model": [
+      "domain"
     ]
   },
   "all_tool_names": [
@@ -345,6 +348,7 @@
     "replace_file_lines",
     "search_in_files",
     "delete_file",
+    "read_model",
     "run_command",
     "test_api",
     "validate_app",

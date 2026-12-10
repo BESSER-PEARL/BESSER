@@ -1,5 +1,6 @@
 """Writes the JPA entity and enumeration classes of a generated Spring Boot project."""
 
+import re
 from collections import defaultdict
 from typing import Any, List, Tuple
 
@@ -10,6 +11,8 @@ from besser.BUML.metamodel.structural import (
     DateType,
     DomainModel,
     Enumeration,
+    Method,
+    MethodImplementationType,
     Property,
     StringType,
     TimeDeltaType,
@@ -17,6 +20,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
+from besser.generators.spring.state_machine_method import prepare_state_machine
 from besser.generators.spring.java_types import (
     java_type_for,
     java_type_import,
@@ -36,6 +40,10 @@ AssociationView = Tuple[BinaryAssociation, Property, Property]
 #: Java types Hibernate can auto-generate an identity value for.
 GENERATED_ID_TYPES = ("Integer", "Long")
 
+
+
+# The editor stores a method's Python code with its header: "def name(self, ...):".
+_PYTHON_DEF = re.compile(r"\s*(async\s+)?def\s+\w+\s*\(")
 
 class SpringEntityGenerator(SpringSubGenerator):
     """Generates the ``entity`` package of a Spring Boot project (internal helper)."""
@@ -203,6 +211,14 @@ class SpringEntityGenerator(SpringSubGenerator):
             self._get_specific_imports_for_class(cls, relations)
         )
         parents = sorted(cls.parents(), key=lambda parent: parent.name)
+        methods: List[dict] = self._prepare_methods(cls)
+        machines: List[dict] = [method["machine"] for method in methods if method["machine"]]
+        if machines:
+            imports |= {"jakarta.persistence.Column", "jakarta.persistence.EnumType", "jakarta.persistence.Enumerated"}
+        # Jackson serializes every getter-shaped method of an entity the controllers return: a method that
+        # throws or fires a transition must not run on each GET.
+        if any(method["unsupported"] or method["machine"] for method in methods):
+            imports.add("com.fasterxml.jackson.annotation.JsonIgnore")
 
         context = {
             "class_name": class_name,
@@ -212,7 +228,8 @@ class SpringEntityGenerator(SpringSubGenerator):
             "table_name": pluralize(to_snake_case(cls.name)),
             "parent": to_java_class_name(parents[0].name) if parents else None,
             "attributes": attributes,
-            "methods": self._prepare_methods(cls),
+            "methods": methods,
+            "machines": machines,
             "relations": relations,
         }
 
@@ -289,16 +306,45 @@ class SpringEntityGenerator(SpringSubGenerator):
                 for parameter in method.parameters
             ]
 
+            machine, unsupported = None, self._untranslated_body(method)
+            if unsupported is None and method.implementation_type == MethodImplementationType.STATE_MACHINE:
+                machine = prepare_state_machine(method, cls.name, self.warn)
+            if unsupported:
+                self.warn(f"{cls.name}.{method.name}(): {unsupported}; "
+                          "the generated method throws UnsupportedOperationException")
+
             methods.append({
                 "element": method,
                 "name": to_java_field_name(method.name),
                 "visibility": java_visibility(method.visibility) or "public",
                 "return_type": java_type_for(method.type, self.model_type_names) if method.type else "void",
-                "code": method.code,
+                "unsupported": unsupported,
+                "machine": machine,
+                "code": None if unsupported or machine else (method.code or "").strip() or None,
                 "parameters": parameters,
             })
 
         return methods
+
+    def _untranslated_body(self, method: Method) -> str | None:
+        """str | None: Why the method's body in the model cannot become Java, or None when it can.
+
+        A body written in Python (the editor's method code, a ``def`` header) or BAL has no translation to Java,
+        so it is never copied into the Java source. Any other body is taken as Java and copied as before.
+        """
+        if method.implementation_type == MethodImplementationType.STATE_MACHINE:
+            if method.state_machine is None:
+                return "its state machine is not part of the model the project was generated from"
+            if not method.state_machine.states:
+                return "its state machine has no states"
+            return None
+        if not (method.code or "").strip():
+            return None
+        if method.implementation_type == MethodImplementationType.BAL:
+            return "its body in the model is BESSER Action Language (BAL) code, which is not translated to Java"
+        if _PYTHON_DEF.match(method.code):
+            return "its body in the model is Python code, which is not translated to Java"
+        return None
 
     # ------------------------------------------------------------------
     # Enumerations

@@ -74,7 +74,7 @@ def test_done_carries_the_trace_of_the_run(monkeypatch):
         model = process_trace(trace)
         model.validate()
         [operation] = [op for op in trace["operations"] if op["type"] == "CodeGeneration"]
-        assert operation["id"] == f"spec-driven:{runner.run_id}"
+        assert operation["id"] == f"spec-driven:{runner.public_run_id}"
         tools = {tool["id"]: tool for tool in trace["tools"]}
         called = [tools[call["toolId"]] for call in operation["toolCalls"]]
         assert ("CodeGenerator", "sqlalchemy") in [(t["type"], t["name"]) for t in called]

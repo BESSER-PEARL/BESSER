@@ -266,11 +266,32 @@ How the model shapes these endpoints:
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.
+* No response carries a **password**: ``main_api.py`` answers through
+  ``PasswordFreeJSONResponse``, which drops every key whose name says password,
+  at any depth, from every route, including routes you add that return a
+  record (``{"access_token": ..., "user": user}``). A route that builds and
+  returns a ``Response`` itself bypasses it. A name says password when its last
+  word, or the word before one trailing ``hash``, ``hashed``, ``digest``,
+  ``confirm``, ``confirmation``, ``new`` or ``old``, is ``password``,
+  ``passwd``, ``pwd``, ``passphrase`` or ``passcode``, alone or glued to
+  ``hashed`` / ``encrypted`` before or ``hash`` / ``digest`` after
+  (``passwordHash``, ``hashed_password``, ``password_digest``,
+  ``newPassword``). ``passwordChangedAt``, ``password_reset_sent_at``,
+  ``passwordHint``, ``hasPassword``, ``pass``, ``passport`` and token names
+  are returned, and so is a flag or a number under a password name
+  (``mustChangePassword: true``): the rule is about text. A credential for
+  another system (``wifiPassword``, ``db_password``) is a password too.
+  ``api_contract.json`` and ``API.md`` leave a password attribute (one whose
+  type is not ``bool``, ``int`` or ``float``) out of the record.
+* ``POST`` requires a password attribute like any other, but ``PUT`` never
+  changes it: it takes ``<Class>Update``, where the password may be left out
+  and whatever it holds is ignored, so a form that reads a record and sends it
+  back keeps the stored hash. Change a password through a route of your own
+  that hashes it.
 * The search endpoint does not filter by an attribute whose name marks a
   stored secret, since a partial match would reveal its value one character at
-  a time, but every other endpoint stores and returns it like any other
-  attribute: an application that stores credentials must leave them out of its
-  own responses. The name of a text attribute is read as camelCase or
+  a time, but every other endpoint stores it like any other attribute and
+  returns it unless its name says password (above). The name of a text attribute is read as camelCase or
   snake_case words, and marks a stored secret when its last word, or the word
   before a last ``hash``, is ``password``, ``passwd``, ``pwd``,
   ``passphrase``, ``passcode``, ``secret`` or ``salt`` (``passwordHash``,
@@ -288,7 +309,7 @@ How the model shapes these endpoints:
   the clash).
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
-  ``PUT`` takes the same schema as ``POST``, so a record stored blank before
+  ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before
   this rule (by an app generated before 8.11.0) is updated only with the
   field filled. An optional one accepts any value. A ``str`` attribute is stored as
   long text: unbounded on PostgreSQL and SQLite, up to 64 KB on MySQL, 4000
@@ -432,7 +453,9 @@ value as ``null``. Any other rule
 (``forAll``, ``select``, ``collect``, ``sum``, the length of a string, enumeration literals, dates, …)
 keeps a ``TODO`` comment in ``pydantic_classes.py``. So does a minimum on an end whose records each need
 a record of the rule's class (``self.items->notEmpty()`` when every item needs an order): checked at
-commit, it would refuse creating the first record.
+commit, it would refuse creating the first record. A rule
+``<Class>.allInstances()->isUnique(<attribute>)`` is a unique column of ``sql_alchemy.py`` (see
+:doc:`alchemy`): a duplicate value is refused with HTTP 409, and the comment says so.
 
 Class Methods Endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^

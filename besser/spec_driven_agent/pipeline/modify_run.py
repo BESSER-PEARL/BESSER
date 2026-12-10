@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import keyword
 import logging
 import os
+import posixpath
 import re
 import time
 from collections import Counter
@@ -27,13 +27,18 @@ from besser.spec_driven_agent.agent.runbook import _find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
+from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
-from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, regenerate
+from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, generate_new_screens, regenerate
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
+    UNRELATED,
+    association_class_links,
     compare_with_base,
+    gone_elements,
     model_change_from_dict,
+    newly_required,
 )
 from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
@@ -45,6 +50,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
     ledger_issues,
     original_request,
     previous_run_verdicts,
+    SCOPE_AUTHORITY,
     source_hashes,
 )
 from besser.spec_driven_agent.planning.user_request import user_request
@@ -59,6 +65,7 @@ from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
 from besser.spec_driven_agent.run_recap import (
     CARRIED_REQUIREMENTS,
+    COMMITS_SINCE_RUN,
     NO_REQUEST,
     load_recipe,
     MAX_RUNS,
@@ -82,7 +89,7 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.issues import (
     OPEN_SINCE_PREVIOUS,
-    REGRESSION_TO_CONFIRM,
+    SEED_REGRESSION,
     ValidationIssue,
     _check_did_not_run,
     _classify_issue,
@@ -94,7 +101,8 @@ from besser.spec_driven_agent.validation.issues import (
 )
 from besser.spec_driven_agent.validation.model_conformance import model_conformance_issues
 from besser.spec_driven_agent.validation.user_wording import user_sentence
-from besser.utilities.workspace_fs import open_plain
+from besser.utilities.utils import sort_by_timestamp
+from besser.utilities.workspace_fs import is_plain_relpath, open_plain
 
 logger = logging.getLogger(__name__)
 
@@ -115,25 +123,224 @@ MODEL_SYNC_ERRORS = {
 _CREATE_NOT_TRIED = re.compile(r"(?:runtime unverified: )?create unverified: (.+?): POST (\S+) -")
 
 
-# What model sync never changes: it only adds the classes, the attributes of existing classes
-# and the literals of existing enumerations the request implies.
-MODEL_SYNC_NOT_COVERED = ("associations", "new_enumerations", "changes_to_existing_elements", "gui",
-                          "other_diagrams")
-# The model-sync answer's lists, by the recipe key of the names each adds.
-_MODEL_SYNC_DELTAS = {"new_classes": "added_classes", "new_attributes": "added_attributes",
-                      "new_literals": "added_literals"}
+# What model sync never changes: it adds enumerations, classes, attributes (optional or derived ones
+# too), literals and binary associations, and changes an existing attribute's optionality, nothing else.
+MODEL_SYNC_NOT_COVERED = ("removals", "renames", "type_changes", "changes_to_existing_associations",
+                          "generalizations", "methods", "constraints", "derived_values", "gui", "other_diagrams")
+# The model-sync answer's lists, by the recipe key of the names each adds or changes. Applied in this
+# order: an attribute may be typed by a new enumeration, an association may join new classes.
+_MODEL_SYNC_DELTAS = {"new_enumerations": "added_enumerations", "new_classes": "added_classes",
+                      "new_attributes": "added_attributes", "new_literals": "added_literals",
+                      "new_associations": "added_associations", "optionality_changes": "changed_optionality"}
+# What ``model_sync.left_out`` keeps of an element's name (the LLM's text, unbounded) and of its type.
+_LEFT_OUT_CHARS = 120
+_LEFT_OUT_TYPE_CHARS = 80
+_METAMODEL_REFUSED = "the metamodel refused it"
+_NAME_TAKEN = "the generated id, the class, a parent or a child already holds that name"
+# An association end's multiplicity as the answer writes it: ``1``, ``0..1``, ``0..*``, ``*``, ``2..5``.
+_MULTIPLICITY = re.compile(r"(\d+)(?:\.\.(\d+|\*))?|\*")
+
+
+def _type_not_held(type_name) -> str:
+    """Why model sync leaves out an attribute typed ``type_name`` (``_sync_attribute_type`` gave None)."""
+    return f"its type {str(type_name)[:_LEFT_OUT_TYPE_CHARS]!r} is no primitive or enumeration"
+
+
+def _multiplicity(text):
+    """The ``Multiplicity`` an association end's ``multiplicity`` text names, or None: not a string of
+    ``_MULTIPLICITY``, a maximum of 0 or below the minimum (``2..1``)."""
+    from besser.BUML.metamodel.structural import Multiplicity
+
+    match = _MULTIPLICITY.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    low, high = (0, "*") if text == "*" else (int(match[1]), match[2] or int(match[1]))
+    try:
+        return Multiplicity(low, high if high == "*" else int(high))
+    except ValueError:
+        return None
+
+
+def _multiplicity_label(multiplicity) -> str:
+    """``1``, ``0..1``, ``0..*``: how the prompt and the agent's note write an end's multiplicity."""
+    from besser.BUML.metamodel.structural.structural import UNLIMITED_MAX_MULTIPLICITY
+
+    high = "*" if multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else multiplicity.max
+    return str(high) if multiplicity.min == high else f"{multiplicity.min}..{high}"
+
+
+def _association_ends(association) -> list[tuple[str, object]]:
+    """``(holder, end)`` of each end of a binary association in declaration order: ``holder`` is the
+    class name that reaches the end (the other end's class), as the answer's ``class`` names it."""
+    ends = sort_by_timestamp(association.ends)
+    return [(other.type.name, end) for end, other in zip(ends, ends[::-1])]
+
+
+def _association_spec(association, renames: dict) -> dict:
+    """A binary association as a ``new_associations`` entry, its name kept."""
+    return {"name": association.name, "ends": [
+        {"class": renames.get(holder, holder), "name": end.name,
+         "multiplicity": _multiplicity_label(end.multiplicity), "navigable": end.is_navigable}
+        for holder, end in _association_ends(association)]}
 
 
 def model_sync_record(status: str, reason: str | None, added: dict[str, list[str]] | None = None,
                       **extra) -> dict:
     """The recipe's ``model_sync``. ``status``: ``synced``, ``skipped``, ``empty``, ``failed`` or
     ``not_applicable``; ``reason``: ``from_scratch``, ``no_class_diagram``, ``client_unsupported``,
-    ``no_new_elements``, ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced).
-    ``added`` holds the names added, by recipe key (``added_classes``: ``Class``,
-    ``added_attributes``: ``Class.attribute``, ``added_literals``: ``Enumeration.LITERAL``)."""
+    ``no_new_elements`` (the answer proposed nothing), ``all_left_out`` (it proposed only elements the
+    run left out), ``no_answer``, ``llm_error`` or ``serialise_failed`` (None when synced).
+    ``added`` holds the names added or changed, by recipe key (``added_enumerations``: ``Enumeration``,
+    ``added_classes``: ``Class``, ``added_attributes``: ``Class.attribute``, ``added_literals``:
+    ``Enumeration.LITERAL``, ``added_associations``: the association's name, ``changed_optionality``:
+    ``Class.attribute: optional`` or ``Class.attribute: required``).
+    Only when not empty, ``extra`` adds ``left_out`` (``{"element", "reason"}`` of each proposed
+    element the run did not add) and ``kept_from_earlier_runs`` (the names of the stored model the
+    request's model lacked and the run kept, see ``earlier_sync_elements``)."""
     return {"status": status, "reason": reason,
             **{key: list((added or {}).get(key) or []) for key in _MODEL_SYNC_DELTAS.values()},
             "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
+
+
+def earlier_sync_elements(stored, model, user_model: dict, renames=()) -> dict:
+    """What ``stored`` has, ``model`` lacks and ``user_model`` lacks too, as a model-sync answer
+    (the keys of ``_MODEL_SYNC_DELTAS``) that adds it to ``model``.
+
+    ``stored`` is the model the stored generator output came from (the user's model plus what earlier
+    runs' model sync added); ``user_model`` is the seed recipe's ``model_summary`` of the model the user
+    sent, against which ``compare_with_base`` reads the user's change. An element of ``user_model`` that
+    ``model`` lacks was removed or renamed by the user, so it is never brought back. A class the user
+    renamed (``renames``: the change's ``(old, new)`` class renames) is matched by its new name.
+    Attributes and literals come in ``stored``'s order (by timestamp, the generators' order), so the
+    regenerated files keep them where the stored ones have them; an attribute keeps its optional and
+    derived flags, an association its name, ends and multiplicities. An attribute of both models whose
+    optionality ``stored`` has changed (the user's model and ``model`` agree on it) gets ``stored``'s.
+    No enumeration or literal is kept when ``user_model`` (an older recipe) lists no enumerations, and no
+    association when it lists none. Nothing is kept when ``model`` carries the editor id of an element
+    only an earlier sync added: the user loaded the synced model, so what of it ``model`` lacks the user
+    removed or renamed.
+    """
+    renames = dict(renames)
+    user_classes = {name.lower(): entry for name, entry in (user_model.get("classes") or {}).items()}
+    classes = {cls.name.lower(): cls for cls in model.get_classes()}
+    kept: dict[str, list] = {key: [] for key in _MODEL_SYNC_DELTAS}
+    if _earlier_sync_ids(stored, user_model) & _element_ids(model):
+        logger.info("modify: the request's model holds elements of an earlier run's synced model; "
+                    "what of that model it lacks is the user's change, nothing is kept")
+        return kept
+
+    def spec(attribute) -> dict:
+        return {"name": attribute.name, "type": attribute.type.name, "optional": bool(attribute.is_optional),
+                "derived": bool(attribute.is_derived)}
+
+    for cls in sorted(stored.get_classes(), key=lambda c: c.name):
+        user = user_classes.get(cls.name.lower())
+        target = classes.get(renames.get(cls.name, cls.name).lower())
+        if target is None:
+            if user is None:
+                kept["new_classes"].append({"name": cls.name, "attributes": [
+                    spec(a) for a in sort_by_timestamp(cls.attributes)]})
+            continue
+        user_attributes = {name.lower(): entry for name, entry in ((user or {}).get("attributes") or {}).items()}
+        has = {a.name.lower(): a for a in target.attributes}
+        for attribute in sort_by_timestamp(cls.attributes):
+            entry, current = user_attributes.get(attribute.name.lower()), has.get(attribute.name.lower())
+            if current is None and entry is None:
+                kept["new_attributes"].append({"class": target.name, **spec(attribute)})
+            elif (current is not None and isinstance(entry, dict)
+                  and bool(entry.get("optional")) == current.is_optional != attribute.is_optional):
+                kept["optionality_changes"].append(
+                    {"class": target.name, "name": current.name, "optional": attribute.is_optional})
+    if isinstance(user_model.get("enumerations"), dict):
+        user_enumerations = {name.lower(): entry for name, entry in user_model["enumerations"].items()}
+        enumerations = {e.name.lower(): e for e in model.get_enumerations()}
+        for enumeration in sorted(stored.get_enumerations(), key=lambda e: e.name):
+            target = enumerations.get(enumeration.name.lower())
+            if target is None:
+                if enumeration.name.lower() not in user_enumerations:
+                    kept["new_enumerations"].append({"name": enumeration.name, "literals": [
+                        lit.name for lit in sort_by_timestamp(enumeration.literals)]})
+                continue
+            had = {str(name).lower() for name in
+                   (user_enumerations.get(enumeration.name.lower()) or {}).get("literals") or ()}
+            has = {lit.name.lower() for lit in target.literals}
+            literals = [lit.name for lit in sort_by_timestamp(enumeration.literals)
+                        if lit.name.lower() not in has | had]
+            if literals:
+                kept["new_literals"].append({"enumeration": target.name, "literals": literals})
+    if isinstance(user_model.get("associations"), dict):
+        user_associations = {name.lower() for name in user_model["associations"]}
+        present = {a.name.lower() for a in model.associations}
+        for association in sorted(stored.associations, key=lambda a: a.name):
+            if len(association.ends) == 2 and association.name.lower() not in user_associations | present:
+                kept["new_associations"].append(_association_spec(association, renames))
+    return kept
+
+
+def _element_ids(model) -> set[str]:
+    """The editor ids of ``model``'s classes, attributes, enumerations, literals and associations."""
+    elements = [*model.get_classes(), *model.get_enumerations(), *model.associations]
+    elements += [a for cls in model.get_classes() for a in cls.attributes]
+    elements += [lit for enumeration in model.get_enumerations() for lit in enumeration.literals]
+    return {element.id for element in elements if getattr(element, "id", None)}
+
+
+def _earlier_sync_ids(stored, user_model: dict) -> set[str]:
+    """The editor ids of the classes, attributes, enumerations, literals and associations of ``stored``
+    that ``user_model`` lacks (what earlier runs' model sync added, see ``earlier_sync_elements``)."""
+    user_classes = {name.lower(): entry for name, entry in (user_model.get("classes") or {}).items()}
+    enumerations = user_model.get("enumerations")
+    user_enumerations = {name.lower(): entry for name, entry in
+                         (enumerations if isinstance(enumerations, dict) else {}).items()}
+    added = []
+    for cls in stored.get_classes():
+        user = user_classes.get(cls.name.lower())
+        if user is None:
+            added.append(cls)
+        had = {name.lower() for name in ((user or {}).get("attributes") or {})}
+        added += [a for a in cls.attributes if a.name.lower() not in had]
+    for enumeration in stored.get_enumerations():
+        user = user_enumerations.get(enumeration.name.lower())
+        if user is not None:
+            had = {str(name).lower() for name in user.get("literals") or ()}
+            added += [lit for lit in enumeration.literals if lit.name.lower() not in had]
+        elif isinstance(enumerations, dict):
+            added.append(enumeration)
+    if isinstance(user_model.get("associations"), dict):
+        user_associations = {name.lower() for name in user_model["associations"]}
+        added += [a for a in stored.associations if a.name.lower() not in user_associations]
+    return {element.id for element in added if getattr(element, "id", None)}
+
+
+def _tool_deleted_paths(tool_calls) -> set[str]:
+    """The workspace paths successful ``delete_file`` calls removed."""
+    paths = {posixpath.normpath(call["input"]["path"].strip().replace("\\", "/")) for call in tool_calls or ()
+             if isinstance(call, dict) and call.get("tool") == "delete_file" and call.get("success") is not False
+             and isinstance(call.get("input"), dict) and isinstance(call["input"].get("path"), str)}
+    return {rel for rel in paths if is_plain_relpath(rel)}
+
+
+def _first_failing(requests: list[dict], report: dict) -> int | None:
+    """The index of the first of ``requests`` that failed in a probe ``report``, or None."""
+    failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
+    failing += [item.get("index") for item in report.get("responses") or []
+                if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
+    return min((index for index in failing if type(index) is int and 0 <= index < len(requests)), default=None)
+
+
+def _failures_at(report: dict, index: int) -> list[str]:
+    """The failure messages of request ``index`` in a probe ``report``, sorted."""
+    return sorted(str(item.get("message")) for item in report.get("assertion_failures") or []
+                  if isinstance(item, dict) and item.get("index") == index)
+
+
+def _json_parts(value, keys: bool) -> list[str]:
+    """The keys (``keys``) or the string values of a JSON value, at any depth."""
+    if isinstance(value, dict):
+        return [*(str(key) for key in value if keys), *(part for item in value.values() for part in _json_parts(item, keys))]
+    if isinstance(value, list):
+        return [part for item in value for part in _json_parts(item, keys)]
+    return [] if keys or not isinstance(value, str) else [value]
 
 
 def _rejects_forced_tool(error: Exception) -> bool:
@@ -177,12 +384,16 @@ _NEVER_PROMOTED = (
 
 # How a seed run's forwarded blocker opens this run's issues.
 _SEED_FORWARD_PREFIX = "Unresolved from the previous run: "
-# A blocker of these kinds that the previous version did not have is a regression to confirm:
-# the app no longer starts, creates a record, or builds.
+# A blocker of these kinds that the previous version did not have is a regression: the app no
+# longer starts, creates a record or builds, or a workflow that passed on it fails now.
 _REGRESSION_PREFIXES = (
     "application startup:", "mapper config:", "missing module:",
-    "create contract:", "read contract:", "action call:", "tsc [", "frontend build [",
+    "create contract:", "read contract:", "action call:", "tsc [", "frontend build [", SEED_REGRESSION.strip(),
 )
+# What a seed workflow's regression quotes of its failure and of its requests, so the fix prompt
+# (``_FIX_PROMPT_BLOCKER_CHARS``) keeps both.
+_SEED_REGRESSION_DETAIL_CHARS = 450
+_SEED_REGRESSION_REQUESTS_CHARS = 400
 
 
 class ModifyRunMixin:
@@ -244,6 +455,8 @@ class ModifyRunMixin:
         # generator name for its framing line).
         self._seed_generator_files_from_recipe()
         self._seed_workflows = load_workflows(self.output_dir)
+        # Before the model sync and regeneration change the tree.
+        self._seed_control_failures = self._replay_on_previous_version()
         # One routing call: does the request change the target, does it report a failure.
         self._route_modify_request()
         # Frame the run as editing an existing project. When the seed came
@@ -262,6 +475,8 @@ class ModifyRunMixin:
                 "The base run's recipe records only class names (it predates "
                 "user_model): verdict %s, no model change list for this run",
                 self._model_change.verdict)
+        # Before the model sync, which may extend a class an earlier sync added.
+        self._keep_elements_of_earlier_runs()
 
         # -- Model-sync: derive + apply class-diagram deltas implied by the
         # instruction BEFORE building the inventory, so a genuinely new
@@ -272,9 +487,12 @@ class ModifyRunMixin:
         # change, no crash. Scoped to modify() only; run()/_run_phase1
         # never invoke it, so from-scratch output is byte-identical.
         self._derive_and_apply_model_deltas(instructions)
+        if self._kept_from_earlier_runs:
+            self._model_sync["kept_from_earlier_runs"] = self._kept_from_earlier_runs
         self._mark_rules_broken_by_model_change()
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
+        self._generate_new_screens()
         self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
@@ -294,7 +512,7 @@ class ModifyRunMixin:
         if notes:
             self._inventory = f"{self._inventory}\n\n{notes}"
         model_note = self._render_model_change()
-        regeneration_note = self._regeneration.note() if self._regeneration else ""
+        regeneration_note = self._regeneration_note()
         if model_note:
             self._inventory = (
                 f"{self._inventory}\n\n## Model change since the last run\n{model_note}")
@@ -411,7 +629,7 @@ class ModifyRunMixin:
         # The model change leads the issues, after the reported failure's
         # headline in a fix run. A resume has no regeneration note: the
         # restored inventory carries it.
-        regeneration_note = self._regeneration.note() if self._regeneration else ""
+        regeneration_note = self._regeneration_note()
         leading = [note for note in (self._render_model_change(), regeneration_note) if note]
         if leading and fix_seed_issues:
             leading = fix_seed_issues[:1] + leading
@@ -479,9 +697,9 @@ class ModifyRunMixin:
         return labelled
 
     def _note_seed_regressions(self) -> None:
-        """The hard blockers (no start, no create, no build) the run ends with that the
-        previous version did not have, where that check could run on it: regressions to
-        confirm (``_seed_regressions``)."""
+        """The hard blockers (no start, no create, no build, a workflow that passed before) the run
+        ends with that the previous version did not have, where that check could run on it:
+        regressions (``_seed_regressions``), named first in the incomplete reason."""
         if self._seed_baseline is None:
             return
         old = {self._seed_identity(message) for message in self._seed_defects()}
@@ -491,66 +709,175 @@ class ModifyRunMixin:
             if is_completion_issue(issue) and issue.message.lower().startswith(_REGRESSION_PREFIXES)
             and self._seed_identity(issue.message) not in old and not could_not_run(issue.message, hidden)]
         for message in self._seed_regressions:
-            logger.warning("Modify run: new since the previous version, a regression to confirm: %s",
-                           message[:300])
+            logger.warning("Modify run: new since the previous version, a regression: %s", message[:300])
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_regression", message=message[:1000])
 
-    def _replay_seed_workflows(self) -> None:
-        """Run each workflow that passed on the previous version once on the delivered tree,
-        unless this run kept one under its id. One that passes is evidence for the requirements its
-        calls check, like this run's own (``_checks_that_ran``). One that fails now is a regression to confirm,
-        never a blocker: the change may have meant it. Those that pass, and those no check
-        could run, are kept for the next run (``_carried_seed_workflows``): none runs when the
-        delivered tree's backend does not start, which is reported on its own. One whose
-        backend folder the delivered tree no longer has is dropped."""
+    def _seed_workflow_replays(self, issues: list) -> list[tuple[str, dict, dict | None, str | None]]:
+        """Each workflow that passed on the previous version, run once on the current tree unless this
+        run kept one under its id: ``(outcome, workflow, report, why)``. ``dropped``: the tree no
+        longer has its backend folder. ``carried``: no check could run it (none runs when ``issues``
+        show the backend does not start, which is reported on its own, and none after a cancel or once
+        the checks are out of time), or it was saved without a status and claims nothing to compare
+        with. ``passed``. ``retired``: it first fails on what this run's request removed or renamed, or
+        made required (``why``, ``_retired_by_request``). ``failed``: a regression, unless it fails
+        no earlier on the previous version's own tree run now (``_fails_on_previous_version``): then it
+        is ``carried``, with that ``why``. A replay is kept per tree, so a re-check of the same tree, or
+        of a restored one, does not boot it again."""
         if not self._seed_workflows:
-            return
+            return []
         from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
 
-        own = {record.get("scenario_id") for record in self._api_scenarios.values()}
-        runnable = (self.enable_import_smoke_check and self._checks_allowed()
-                    and ("runtime", "") not in hidden_families(self._validation_issues))
+        # Those this run ran or retired under their id: a retired one no longer runs.
+        own = {record.get("scenario_id") for record in [*self._api_scenarios.values(), *self._retired_api_scenarios]}
+        runnable = self.enable_import_smoke_check and ("runtime", "") not in hidden_families(issues)
+        revision = self._workspace_revision() if runnable else None
+        replays = []
         for workflow in self._seed_workflows:
             if workflow["scenario_id"] in own or workflow["status"] not in ("passed", None):
                 continue
-            backend = workflow["scenario"].get("backend")
-            if backend is not None and not os.path.isdir(os.path.join(self.output_dir, backend)):
-                logger.info("Modify run: API workflow %r dropped: its backend %s is no longer in the app",
-                            workflow["scenario_id"], backend)
-                continue
-            # One saved without a status claims nothing to compare with: carried, not replayed.
-            if not runnable or workflow["status"] is None:
-                self._carried_seed_workflows.append(workflow)
-                continue
             scenario = workflow["scenario"]
-            report = probe_api_scenario(self.output_dir, scenario["requests"], backend=scenario.get("backend"))
-            # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
-            if report.get("status") == "passed" or report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
-                self._carried_seed_workflows.append(workflow)
-                if report.get("status") == "passed":
-                    # It ran on the delivered tree: what it checked holds for this version.
-                    self._replayed_seed_workflows.append({"scenario": scenario, "report": report,
-                                                          "revision": self._workspace_revision()})
+            backend = scenario.get("backend")
+            if backend is not None and not os.path.isdir(os.path.join(self.output_dir, backend)):
+                replays.append(("dropped", workflow, None, None))
                 continue
-            removed = self._removed_by_request(scenario["requests"], report)
-            if removed:
-                # Not a regression: the request removed or renamed what the workflow tests.
-                logger.info("Modify run: API workflow %r retired: this run's request removed or renamed %s",
-                            workflow["scenario_id"], removed)
+            if not runnable or workflow["status"] is None:
+                replays.append(("carried", workflow, None, None))
+                continue
+            key = (revision, workflow["scenario_id"])
+            report = self._seed_replay_reports.get(key)
+            # Asked before each boot, not once per check: a cancel must not wait for every replay.
+            if report is None and not self._checks_allowed():
+                replays.append(("carried", workflow, None, None))
+                continue
+            report = report or probe_api_scenario(self.output_dir, scenario["requests"], backend=backend)
+            if report.get("status") == "passed":
+                outcome, why = "passed", None
+            # ``not_started``: the probe found nothing to boot or failed itself, so the workflow did not run.
+            elif report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
+                replays.append(("carried", workflow, report, None))
+                continue
+            else:
+                why = self._retired_by_request(scenario["requests"], report)
+                outcome = "retired" if why else "failed"
+                if outcome == "failed" and self._fails_on_previous_version(workflow, report):
+                    outcome, why = "carried", "it fails on the previous version too when run now"
+            self._seed_replay_reports[key] = report
+            replays.append((outcome, workflow, report, why))
+        return replays
+
+    def _replay_on_previous_version(self) -> dict[str, dict]:
+        """Each workflow that passed on the previous version, run on that version's tree as this run
+        finds it, before its model sync and regeneration change it: the first failing request of each
+        one that fails there now, and its failures. Such a workflow depends on more than the code (a
+        date it holds that is no longer today, say). One the probe could not run is left out, so its
+        failure stays a regression."""
+        if not self.enable_import_smoke_check:
+            return {}
+        from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
+
+        failures = {}
+        for workflow in self._seed_workflows:
+            if workflow["status"] != "passed":
+                continue
+            if not self._checks_allowed():
+                break
+            requests = workflow["scenario"]["requests"]
+            report = probe_api_scenario(self.output_dir, requests, backend=workflow["scenario"].get("backend"))
+            first = _first_failing(requests, report)
+            if report.get("boot") != "ok":
+                logger.info("Modify run: API workflow %r could not run on the previous version (%s): "
+                            "a failure on the changed tree stays a regression",
+                            workflow["scenario_id"], report.get("boot"))
+            elif report.get("status") != "passed" and first is not None:
+                failures[workflow["scenario_id"]] = {"index": first, "failures": _failures_at(report, first)}
+                logger.warning("Modify run: API workflow %r fails on the previous version too when run now "
+                               "(request %d first)", workflow["scenario_id"], first)
+        return failures
+
+    def _fails_on_previous_version(self, workflow: dict, report: dict) -> bool:
+        """Whether a workflow that fails on the current tree (``report``) failed on the previous version's
+        tree run now earlier, or at the same request the same way: no regression of this run."""
+        before = self._seed_control_failures.get(workflow["scenario_id"])
+        now = _first_failing(workflow["scenario"]["requests"], report)
+        if before is None or now is None:
+            return False
+        return before["index"] < now or (before["index"] == now and before["failures"] == _failures_at(report, now))
+
+    @staticmethod
+    def _seed_regression(workflow: dict, report: dict) -> str:
+        """The blocker for a workflow that passed on the previous version and fails now, with what the
+        fix attempt needs: the failure, the requests (header values hidden: one may be a credential), and how
+        to replace a workflow the request changed."""
+        from besser.spec_driven_agent.validation.api_probe import redact_scenario_headers
+
+        detail = report.get("error") or json.dumps({
+            "assertion_failures": report.get("assertion_failures", []),
+            "request_errors": [{"path": response.get("path"), "error": response["error"]}
+                               for response in report.get("responses", []) if response.get("error")],
+        })
+        scenario_id = workflow["scenario_id"]
+        requests = json.dumps(redact_scenario_headers(workflow["scenario"]["requests"]))
+        return (f"{SEED_REGRESSION}api scenario {scenario_id} passed on the previous version and fails now: "
+                f"{detail[:_SEED_REGRESSION_DETAIL_CHARS]}. Its requests: "
+                f"{requests[:_SEED_REGRESSION_REQUESTS_CHARS]}. Restore that behaviour; if this run's request "
+                f"changed it, run the corrected workflow with test_api under scenario_id {scenario_id!r} and a "
+                "correction_reason, which replaces this one (action='get' with that scenario_id shows it).")
+
+    def _previous_version_workflow(self, scenario_id: str) -> dict | None:
+        """The previous version's workflow ``scenario_id`` as a ``test_api`` record, so the agent can read,
+        replay, correct (with ``correction_reason``) or retire it like its own; None once this run ran or
+        retired one under that id (a replay as it is does not count). Its report is its replay on the tree
+        as it is, else its latest, else its status on the previous version."""
+        if ("named:" + scenario_id in self._api_scenarios
+                or any(entry["scenario_id"] == scenario_id for entry in self._retired_api_scenarios)):
+            return None
+        workflow = next((item for item in self._seed_workflows if item["scenario_id"] == scenario_id), None)
+        if workflow is None:
+            return None
+        replays = [(revision, report) for (revision, replayed), report in self._seed_replay_reports.items()
+                   if replayed == scenario_id]
+        current = self._workspace_revision()
+        revision, report = next((replay for replay in replays if replay[0] == current),
+                                replays[-1] if replays else (None, {"status": workflow["status"]}))
+        return {"scenario": workflow["scenario"], "scenario_id": scenario_id, "report": report,
+                "revision": revision, "correction_history": [], "previous_version": True}
+
+    def _seed_regression_issues(self, issues: list) -> list[str]:
+        """The Phase 3 sweep's replay of the previous version's workflows on the tree ``issues``
+        describe: a regression, a blocker the fix attempts work on, for each one that fails."""
+        return [self._seed_regression(workflow, report)
+                for outcome, workflow, report, _ in self._seed_workflow_replays(issues) if outcome == "failed"]
+
+    def _replay_seed_workflows(self) -> None:
+        """After Phase 3, the previous version's workflows on the delivered tree
+        (``_seed_workflow_replays``). One that passes is evidence for the requirements its calls
+        check, like this run's own (``_checks_that_ran``). One that fails is a regression the
+        sweep reported, added here if no sweep checked this tree (Phase 3 skipped). Those that
+        pass, and those no check could run, are kept for the next run (``_carried_seed_workflows``)."""
+        reported = {issue.message for issue in self._validation_issues}
+        for outcome, workflow, report, why in self._seed_workflow_replays(self._validation_issues):
+            if outcome == "dropped":
+                logger.info("Modify run: API workflow %r dropped: its backend %s is no longer in the app",
+                            workflow["scenario_id"], workflow["scenario"].get("backend"))
+            elif outcome in ("carried", "passed"):
+                if why:
+                    logger.warning("Modify run: API workflow %r is no regression: %s", workflow["scenario_id"], why)
+                self._carried_seed_workflows.append(workflow)
+                if outcome == "passed":
+                    # It ran on the delivered tree: what it checked holds for this version.
+                    self._replayed_seed_workflows.append({"scenario": workflow["scenario"], "report": report,
+                                                          "revision": self._workspace_revision()})
+            elif outcome == "retired":
+                # Not a regression: the request changed what the workflow tests.
+                logger.info("Modify run: API workflow %r retired: this run's request %s",
+                            workflow["scenario_id"], why)
                 self._retired_api_scenarios.append({
                     "scenario_id": workflow["scenario_id"], "last_status": "failed", "retired_by": "request",
-                    "reason": f"this run's request removed or renamed {removed}, where it first fails"})
-                continue
-            detail = report.get("error") or json.dumps({
-                "assertion_failures": report.get("assertion_failures", []),
-                "request_errors": [{"path": response.get("path"), "error": response["error"]}
-                                   for response in report.get("responses", []) if response.get("error")],
-            })
-            message = (f"{REGRESSION_TO_CONFIRM}api scenario {workflow['scenario_id']} passed on the previous "
-                       f"version and fails now: {detail[:1500]}")
-            logger.warning("Modify run: %s", message[:300])
-            self._validation_issues.append(ValidationIssue("warning", message))
-            self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+                    "reason": f"this run's request {why}, where it first fails"})
+            elif (message := self._seed_regression(workflow, report)) not in reported:
+                logger.warning("Modify run: %s", message[:300])
+                self._validation_issues.append(_classify_issue(message))
+                self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
         self._settle_creates_replayed()
 
     def _settle_creates_replayed(self) -> None:
@@ -571,29 +898,77 @@ class ModifyRunMixin:
 
         self._validation_issues = [issue for issue in self._validation_issues if not settled(issue)]
 
+    def _retired_by_request(self, requests: list[dict], report: dict) -> str | None:
+        """Why this run's request retires a replayed workflow that fails, or None: a regression."""
+        if removed := self._removed_by_request(requests, report):
+            return f"removed or renamed {removed}"
+        if required := self._required_by_request(requests, report):
+            return f"made {required} required, which it leaves out"
+        return None
+
+    def _required_by_request(self, requests: list[dict], report: dict) -> str | None:
+        """What this run's model change made required (``newly_required``) that the first failing request
+        of a replayed workflow leaves out: a write expected to succeed, on a route of a class that holds
+        the attribute, without it in the body, that the app refused (400 or 422) naming it."""
+        first = _first_failing(requests, report)
+        change = getattr(self, "_model_change", None)
+        if first is None or change is None:
+            return None
+        request = requests[first]
+        expected = request.get("expected_status")
+        response = next((item for item in report.get("responses") or []
+                         if isinstance(item, dict) and item.get("index") == first), None)
+        if (str(request.get("method") or "").upper() not in ("POST", "PUT", "PATCH")
+                or not (expected is None or (type(expected) is int and 200 <= expected < 300))
+                or response is None or response.get("status") not in (400, 422)):
+            return None
+        segments = {part.lower() for part in str(request.get("path") or "").split("?", 1)[0].split("/")
+                    if part and "{" not in part}
+        keys = {key.lower() for key in _json_parts(request.get("json"), keys=True)}
+        # The values only: an error body's own keys (``detail``, ``type``) name no attribute.
+        answer = " ".join([*_json_parts(response.get("json"), keys=False), str(response.get("text") or "")])
+        for label, member, routes in newly_required(change, self.domain_model):
+            if (segments & routes and member.lower() not in keys
+                    and re.search(rf"\b{re.escape(member)}\b", answer, re.IGNORECASE)):
+                return label
+        return None
+
     def _removed_by_request(self, requests: list[dict], report: dict) -> str | None:
         """What this run's request removed or renamed that the first failing request of a replayed
         workflow is about, or None: a class the model change removed or renamed named by a segment
-        of its path, an attribute by a key of its body on its class's path, or a file the run removed, cited by a
+        of its path; an attribute or association end by a body key or expected field, and a literal by a
+        value, on the path of a class that holds it (``gone_elements``), an association class's attribute
+        also by a body key at any depth on a link route (``association_class_links``); or a file the run
+        removed, cited by a
         requirement the request replaces or deleted by a checklist item it closed, named by a segment of its
         path."""
-        failing = [item.get("index") for item in report.get("assertion_failures") or [] if isinstance(item, dict)]
-        failing += [item.get("index") for item in report.get("responses") or []
-                    if isinstance(item, dict) and (item.get("error") or item.get("failures"))]
-        first = min((index for index in failing if type(index) is int and 0 <= index < len(requests)), default=None)
+        first = _first_failing(requests, report)
         if first is None:
             return None
         request = requests[first]
         segments = {part.lower() for part in str(request.get("path") or "").split("?", 1)[0].split("/")
                     if part and "{" not in part}
-        keys = {key.lower() for key in request.get("json") or {}} if isinstance(request.get("json"), dict) else set()
+        body = request.get("json") if isinstance(request.get("json"), dict) else {}
+        expected = request.get("expected_fields") if isinstance(request.get("expected_fields"), dict) else {}
+        # A field is a body key or a part of an expected field's path; ``x_id`` / ``x_ids`` also name the end ``x``.
+        parts = {part.lower() for key in [*body, *expected] for part in str(key).split(".")}
+        fields = parts | {re.sub(r"_ids?$", "", part) for part in parts}
+        values = {value.lower() for value in [*body.values(), *expected.values()] if isinstance(value, str)}
         change = getattr(self, "_model_change", None)
-        gone = [*change.removed, *(old for old, _ in change.renamed)] if change is not None else []
-        for name in gone:
-            owner, _, attribute = name.partition(".")
-            # An attribute counts only on its own class's path: another class may have one of that name.
-            if owner.lower() in segments and (not attribute or attribute.lower() in keys):
-                return name
+        links = association_class_links(change, self.domain_model) if change is not None else {}
+        nested = fields | {key.lower() for key in _json_parts(body, keys=True)}
+        for element in gone_elements(change) if change is not None else ():
+            # A member counts only on the path of a class that holds it: another class may have one of that name.
+            named = {"class": segments, "field": fields, "literal": values}[element.kind]
+            holders = {holder.lower() for holder in element.holders}
+            if segments & holders and element.member.lower() in named:
+                return element.label
+            # An association class's attribute also on a link route (its ends' and their classes'), in the
+            # body at any depth, unless a class the path names has an attribute of that name.
+            routes = {route for holder in holders for route in links.get(holder, ())}
+            if (element.kind == "field" and segments & routes and element.member.lower() in nested
+                    and not self._attribute_on_path(segments, element.member)):
+                return element.label
         cited = {path for verdict in self._previous_verdicts or [] if verdict.get("id") in self._replaced_ids
                  for path in (*cited_paths(verdict.get("evidence")), *verdict.get("inspection_paths", ()))}
         cited |= {path for task in self.executor.task_snapshot() if task["done"] and not task.get("dropped")
@@ -603,6 +978,29 @@ class ModifyRunMixin:
             if stem in segments and not os.path.exists(os.path.join(self.output_dir, rel)):
                 return rel
         return None
+
+    def _attribute_on_path(self, segments: set[str], member: str) -> bool:
+        """Whether a class of the run's model named by a path segment has an attribute ``member``."""
+        return any(cls.name.lower() in segments and any(attribute.name.lower() == member.lower()
+                                                        for attribute in cls.all_attributes())
+                   for cls in (self.domain_model.get_classes() if self.domain_model is not None else ()))
+
+    def _superseded_by_model_change(self) -> set[int]:
+        """The previous requirements whose text names what this run's model change removed or renamed
+        (``GoneElement.named_in``): changed by the request, like those a new message replaces, so an
+        unmet one is no regression and no work, and later runs know it was retired."""
+        change = getattr(self, "_model_change", None)
+        elements = gone_elements(change) if change is not None else []
+        superseded = {}
+        for item in self._previous_verdicts or []:
+            if item["id"] in self._previous_ids:
+                names = [element.label for element in elements if element.named_in(item["text"])]
+                if names:
+                    superseded[item["id"]] = names
+        for rid, names in sorted(superseded.items()):
+            logger.info("Requirements ledger: R%d names %s, which the model change removed or renamed",
+                        rid, ", ".join(names))
+        return set(superseded)
 
     def _api_workflows_to_keep(self) -> list[dict]:
         """This run's retained workflows, then the previous version's it carried."""
@@ -668,6 +1066,63 @@ class ModifyRunMixin:
             "change. The new model wins: do not bring back removed or renamed elements."
         )
 
+    def _regeneration_note(self) -> str:
+        """The agent's view of this run's regeneration (none on a resume, whose restored inventory
+        carries it): what model sync put in the class model, whose code regeneration wrote, then the
+        regeneration's own note of the files, then the pages it generated for new screens."""
+        notes = [self._model_sync_note(), self._regeneration.note()] if self._regeneration else []
+        if self._screens:
+            notes.append(self._screens.note())
+        return "\n".join(note for note in notes if note)
+
+    def _model_sync_note(self) -> str:
+        """Each element model sync added or changed (``model_sync``), with its flags, literals or ends,
+        and that its generated code is written: on the live CRM chains the agent rewrote by hand the
+        foreign keys, Create fields and router lines regeneration had just written for them."""
+        sync = self._model_sync if self._model_sync.get("status") == "synced" else {}
+        model, items, derived = self.domain_model, [], False
+
+        def attribute(name: str):
+            cls_name, _, attr_name = name.partition(".")
+            cls = model.get_class_by_name(cls_name)
+            return next((a for a in cls.attributes if a.name == attr_name), None) if cls else None
+
+        for name in sync.get("added_enumerations") or []:
+            enumeration = model.get_type_by_name(name)
+            literals = ", ".join(lit.name for lit in sort_by_timestamp(getattr(enumeration, "literals", set())))
+            items.append(f"enumeration {name} ({literals})")
+        for name in sync.get("added_classes") or []:
+            items.append(f"class {name}")
+            cls = model.get_class_by_name(name)
+            derived |= any(a.is_derived for a in (cls.attributes if cls else ()))
+        for name in sync.get("added_attributes") or []:
+            found = attribute(name)
+            flags = [flag for flag, on in (("optional", found and found.is_optional),
+                                           ("derived", found and found.is_derived)) if on]
+            derived |= "derived" in flags
+            items.append(name + (f" ({', '.join(flags)})" if flags else ""))
+        items += sync.get("added_literals") or []
+        associations = {a.name: a for a in model.associations}
+        for name in sync.get("added_associations") or []:
+            ends = ", ".join(f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
+                             for holder, end in _association_ends(associations[name])) if name in associations else ""
+            items.append(f"association {name} ({ends})")
+        items += ["{} made {}".format(*change.rsplit(": ", 1)) for change in sync.get("changed_optionality") or []]
+        if not items:
+            return ""
+        # Where regeneration kept an edited file as it was (``to_update``), the change is the agent's.
+        regeneration, kept_as_is = self._regeneration, " where you apply the change yourself."
+        if regeneration.written or regeneration.merged or regeneration.moved:
+            written = ("BESSER regenerated their code from the model (database model, API schemas and routes, in "
+                       "the files below): do not write it again"
+                       + (", except in the edited files below that were kept as they are," + kept_as_is
+                          if regeneration.to_update else "."))
+        else:
+            written = "BESSER wrote none of their code: the files below say" + kept_as_is
+        return ("Model sync added to the class model from this request: " + "; ".join(items) + ". " + written
+                + (" A derived attribute is left out of the Create schema and stored with a default; the code "
+                   "that computes its value is yours." if derived else ""))
+
     def _collect_model_conformance_issues(self) -> list[str]:
         """Phase 3: the FastAPI backend's ORM and schemas against the model change."""
         change = getattr(self, "_model_change", None)
@@ -715,6 +1170,7 @@ class ModifyRunMixin:
             self._trace.write(EVENT_REGENERATION, generator=generator, skipped=reason)
             return
         self._regeneration = regeneration
+        self._left_to_agent = regeneration.left_to_agent()
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -731,6 +1187,8 @@ class ModifyRunMixin:
             replaced=regeneration.replaced, added=regeneration.added, merged=regeneration.merged,
             moved=[list(pair) for pair in regeneration.moved], removed=regeneration.removed,
             kept_in_use=regeneration.kept_in_use, to_update=[u.path for u in regeneration.to_update],
+            left_to_agent=self._left_to_agent, caught_up=regeneration.caught_up,
+            overwritten=[u.path for u in regeneration.overwritten],
             not_restored=regeneration.not_restored, not_checked=regeneration.not_checked,
             upgraded_from=regeneration.upgraded_from, base_rebuilt=regeneration.base_rebuilt,
             merge_warning=regeneration.merge_warning or None)
@@ -740,6 +1198,42 @@ class ModifyRunMixin:
         if regenerated:
             self._record_generator_output(generator_output_record(
                 self.output_dir, self.output_dir, regenerated, {}, generator, started))
+
+    def _generate_new_screens(self) -> None:
+        """Generate the pages of the screens the GUI model gained since the previous run (web app only)."""
+        if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
+            return
+        started = time.time()
+        try:
+            delivered = (None if self._seed_output_files is None
+                         else self._seed_output_files | self._seed_deleted_files)
+            screens, reason = generate_new_screens(self.output_dir, self.domain_model, self.gui_model,
+                                                   delivered, self.executor.app_name)
+        except Exception as exc:
+            logger.warning("Generating the pages of new screens failed", exc_info=True)
+            screens, reason = None, f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
+        if screens is None:
+            logger.info("No new screen pages generated: %s", reason)
+            self._trace.write(EVENT_REGENERATION, generator="generate_web_app", screens=[], skipped=reason)
+            return
+        self._screens = screens
+        routed = ["web_app/frontend/src/App.tsx"] if screens.routed else []
+        self._regenerated_files = sorted({*self._regenerated_files, *screens.written, *routed})
+        self._left_to_agent = self._left_to_agent + screens.left_to_agent()
+        self.executor.update_generator_files(screens.written, [])
+        self._trace.write(EVENT_REGENERATION, generator="generate_web_app", screens=screens.pages,
+                          components=screens.components, routed=screens.routed,
+                          left_to_agent=screens.left_to_agent())
+        self._record_generator_output(generator_output_record(
+            self.output_dir, self.output_dir, screens.written + routed, {}, "generate_web_app", started))
+
+    def _deleted_files(self) -> list[str]:
+        """The recipe's ``deleted_files``: what this run and earlier ones deleted and the app does not
+        have again. A later run then does not take a deleted page for a new screen's."""
+        removed = {rel for rel in self.executor.shell_edits.added_or_removed()
+                   if not os.path.lexists(os.path.join(self.output_dir, rel))}
+        deleted = self._seed_deleted_files | _tool_deleted_paths(self.tool_calls_log) | removed
+        return sorted(rel for rel in deleted if not os.path.lexists(os.path.join(self.output_dir, rel)))
 
     def _render_seed_history(self) -> str:
         """Format the seed recipe's session history for the inventory."""
@@ -753,6 +1247,7 @@ class ModifyRunMixin:
             lines.append(f"({len(history) - MAX_RUNS} earlier runs are not shown.)")
             history = history[-MAX_RUNS:]
         requests = recorded_requests(history, recipe)
+        any_removed = False
         for i, (entry, request) in enumerate(zip(history, requests), 1):
             request = request or NO_REQUEST
             # The recipe can come from any repository: nothing of it reaches the prompt as it is.
@@ -764,9 +1259,16 @@ class ModifyRunMixin:
                 shown = ", ".join(files[:8])
                 more = f" (+{len(files) - 8} more)" if len(files) > 8 else ""
                 file_note = f" — touched: {shown}{more}"
+            removed = entry.get("model_removed")
+            removed = [one_line(name) for name in removed if isinstance(name, str)] if isinstance(removed, list) else []
+            if removed:
+                any_removed = True
+                file_note += f" — removed or renamed in the model: {', '.join(removed[:8])}"
             lines.append(f"  {i}. [{mode}] \"{request}\"{file_note}")
         lines.append(
             "Those changes are in the code: keep them working unless the new request says otherwise."
+            + (" What a run removed or renamed in the model is gone on purpose: do not bring it back."
+               if any_removed else "")
         )
         notes = next_run_notes(recipe)
         if notes:
@@ -791,6 +1293,9 @@ class ModifyRunMixin:
         Best-effort: the recipe can come from a repository anyone edited."""
         recipe = load_recipe(self.output_dir)
         carried = recipe.get(CARRIED_REQUIREMENTS) if isinstance(recipe, dict) else None
+        # Judged on the tree seeded here: not a cancelled edit's ledger, nor a repository's with commits since.
+        self._previous_verdicts_on_seed = isinstance(recipe, dict) and not isinstance(carried, dict) and not (
+            recipe.get(COMMITS_SINCE_RUN))
         recipe = carried if isinstance(carried, dict) else recipe  # a cancelled seed: the ledger before it
         recorded = recipe.get("requirements") if isinstance(recipe, dict) else None
         if not self.enable_requirements_ledger or not isinstance(recorded, list) or not recorded:
@@ -802,6 +1307,10 @@ class ModifyRunMixin:
             return None
         instructions = recipe.get("instructions")
         self._previous_instructions = instructions if isinstance(instructions, str) else None
+        # A recipe written before the authority was recorded: its request is the authority.
+        authority = recipe.get(SCOPE_AUTHORITY)
+        self._previous_scope_authority = (authority if isinstance(authority, str) and authority.strip()
+                                          else self._previous_instructions)
         return verdicts or None
 
     def _seed_generator_files_from_recipe(self) -> None:
@@ -878,6 +1387,10 @@ class ModifyRunMixin:
             self._seed_output_files = {
                 entry["path"] for entry in recipe.get("output_files", [])
                 if isinstance(entry, dict) and isinstance(entry.get("path"), str)}
+            # A recipe written before ``deleted_files``: the seed run's own deletes.
+            recorded = recipe.get("deleted_files")
+            self._seed_deleted_files = _tool_deleted_paths(recipe.get("tool_calls")) | {
+                path for path in (recorded if isinstance(recorded, list) else ()) if is_plain_relpath(path)}
             for entry in recipe.get("output_files", []):
                 if (
                     isinstance(entry, dict)
@@ -902,7 +1415,7 @@ class ModifyRunMixin:
         seed = self._seed_target
         routing = None
         if self._can_route():
-            with self._traced_llm_call("routing") as call:
+            with self._traced_llm_call("routing", step="Routing the request") as call:
                 routing = self._select_generator_structured(self._modify_routing_prompt(seed), [], modify=True)
                 call["outcome"] = "failed" if routing is None or routing.target is None else "ok"
         if routing is None or routing.target is None:
@@ -996,13 +1509,19 @@ class ModifyRunMixin:
                 {**change.to_dict(), "base": change.base, "new": change.new} if change else None),
             # Model sync is an LLM call: its result is replayed, not asked again.
             "model_sync_deltas": self._model_sync_deltas,
+            # A resume has no stored model to read them from: regeneration replaced the store.
+            "kept_deltas": getattr(self, "_kept_deltas", None),
             "updated_project_export": self._updated_project_export,
             "model_sync_error": self._model_sync_error,
             "model_sync": self._model_sync,
             "seed_source_hashes": self._seed_source_hashes,
+            "seed_control_failures": self._seed_control_failures,
             "regenerated_files": self._regenerated_files,
+            "left_to_agent": self._left_to_agent,
             "previous_verdicts": self._previous_verdicts,
+            "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
+            "previous_scope_authority": self._previous_scope_authority,
             "previous_ids": sorted(self._previous_ids),
             "follow_up_continues": self._follow_up_continues,
             "replaced_ids": sorted(self._replaced_ids),
@@ -1035,6 +1554,10 @@ class ModifyRunMixin:
         self._seed_dropped_rules = [
             i for i in state.get("seed_dropped_rules") or [] if isinstance(i, dict)]
         self._mark_rules_broken_by_model_change()
+        kept = state.get("kept_deltas")
+        if isinstance(kept, dict) and any(kept.values()) and self.domain_model is not None:
+            self._kept_deltas = kept  # before the sync's, which may extend a kept class
+            self._apply_model_deltas(kept)
         deltas = state.get("model_sync_deltas")
         if isinstance(state.get("model_sync_classes"), list):  # an older checkpoint: classes only
             deltas = {"new_classes": state["model_sync_classes"]}
@@ -1049,12 +1572,23 @@ class ModifyRunMixin:
             self._model_sync = sync
         hashes = state.get("seed_source_hashes")
         self._seed_source_hashes = hashes if isinstance(hashes, dict) else None
+        control = state.get("seed_control_failures")
+        self._seed_control_failures = {
+            key: value for key, value in control.items()
+            if isinstance(key, str) and isinstance(value, dict) and type(value.get("index")) is int
+            and isinstance(value.get("failures"), list)} if isinstance(control, dict) else {}
         self._regenerated_files = [
             p for p in state.get("regenerated_files") or [] if isinstance(p, str)]
+        self._left_to_agent = [
+            e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
+            and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
+        self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True
         previous = state.get("previous_instructions")
         self._previous_instructions = previous if isinstance(previous, str) else None
+        authority = state.get("previous_scope_authority")  # absent from an older checkpoint
+        self._previous_scope_authority = authority if isinstance(authority, str) else self._previous_instructions
         self._previous_ids = {rid for rid in state.get("previous_ids") or [] if type(rid) is int}
         self._follow_up_continues = state.get("follow_up_continues") is True
         self._replaced_ids = {rid for rid in state.get("replaced_ids") or [] if type(rid) is int}
@@ -1241,40 +1775,96 @@ class ModifyRunMixin:
                                 "on the delivered tree")
         return None
 
-    @staticmethod
-    def _is_valid_model_name(name) -> bool:
-        """Cheap pre-check mirroring the metamodel ``NamedElement`` rules.
+    def _leave_out(self, element, reason: str) -> None:
+        """Leave a proposed element out of model sync: a warning in the server log and an entry of
+        ``model_sync.left_out`` (``_apply_model_deltas`` starts the list)."""
+        element = str(element)[:_LEFT_OUT_CHARS]
+        logger.warning("modify: model sync left out %s: %s", element, reason)
+        left_out = getattr(self, "_model_sync_left_out", None)
+        if left_out is not None:
+            left_out.append({"element": element, "reason": reason})
 
-        The name setter rejects None / empty / whitespace / spaces /
-        hyphens; we filter those here so a bad LLM name is skipped
-        silently instead of forcing a ValueError through the try/except.
+    def _refuses_model_name(self, name, owner: str = "") -> bool:
+        """Whether model sync leaves out ``name``, the LLM's name for a new class (no ``owner``) or a new
+        attribute or literal of ``owner`` (see ``model_names``)."""
+        reason = model_name_refusal(name)
+        if reason:
+            self._leave_out(f"{owner}.{name}" if owner else name, reason)
+        return reason is not None
+
+    def _sync_attribute_type(self, type_name):
+        """The type of an attribute model sync adds, typed ``type_name``: a primitive or an enumeration of
+        the model. None for any other type (a class, ``list[str]``, ``Optional[str]``), never a ``str``."""
+        from besser.BUML.metamodel.structural import Enumeration, PrimitiveDataType
+
+        type_name = type_name if isinstance(type_name, str) else ""
+        named = self.domain_model.get_type_by_name(type_name)
+        if isinstance(named, Enumeration):
+            return named
+        primitive = self._PRIMITIVE_TYPE_ALIASES.get(type_name.strip().lower())
+        return PrimitiveDataType(primitive) if primitive else None
+
+    def _keep_elements_of_earlier_runs(self) -> None:
+        """Keep in this run's model what earlier runs' model sync added and the request's model lacks.
+
+        An editor user who did not load a run's synced model sends their own diagram again, while the
+        stored generator output came from the synced one: regeneration read the synced classes,
+        attributes and literals as deleted, stripped their routers from main_api.py, API.md and
+        api_contract.json and reported the files edited for them as conflicts (CRM chain s34, i03). An
+        element of the seed recipe's ``user_model`` that the request lacks is the user's deletion and
+        stays deleted (``earlier_sync_elements``). Needs the stored model and a full ``user_model``: an
+        older recipe does not tell the user's elements from model sync's. A model unrelated to the
+        stored one (another app) keeps nothing. The kept elements reach the
+        regeneration, the drift check, the push export and the model stored with the new output.
         """
-        return (
-            isinstance(name, str)
-            and name.strip() != ""
-            and " " not in name
-            and "-" not in name
-        )
+        self._kept_from_earlier_runs: list[str] = []
+        change = getattr(self, "_model_change", None)
+        stored = self._previous_domain_model
+        if (stored is None or self.domain_model is None or change is None or change.basis != FULL_MODEL
+                or change.verdict == UNRELATED):  # another app's model starts over
+            return
+        kept = earlier_sync_elements(stored, self.domain_model, change.base, change.class_renames)
+        if not any(kept.values()):
+            return
+        added = self._apply_model_deltas(kept)
+        self._kept_from_earlier_runs = [name for names in added.values() for name in names]
+        if not self._kept_from_earlier_runs:
+            return
+        self._kept_deltas = kept
+        logger.info("modify: kept what earlier runs' model sync added and the request's model lacks: %s",
+                    ", ".join(self._kept_from_earlier_runs))
+        self._export_updated_model()
 
-    @staticmethod
-    def _is_code_identifier(name) -> bool:
-        """Whether the generators can emit ``name`` as written: an identifier and no Python keyword."""
-        return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+    def _export_updated_model(self) -> bool:
+        """Re-serialise the (mutated) model into ``_updated_project_export``, from which the push writes
+        ``buml/`` and the runner stores the model of the generator output; False when that fails (both
+        fall back to the request's export)."""
+        try:
+            from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
+                class_buml_to_json,
+            )
 
-    def _resolve_primitive_type(self, type_str):
-        """Map an LLM-supplied type string to a ``PrimitiveDataType``."""
-        from besser.BUML.metamodel.structural import PrimitiveDataType
-
-        key = type_str.strip().lower() if isinstance(type_str, str) else ""
-        return PrimitiveDataType(self._PRIMITIVE_TYPE_ALIASES.get(key, "str"))
+            updated_class_json = class_buml_to_json(self.domain_model)
+            self._updated_project_export = self._build_updated_project_export(
+                updated_class_json
+            )
+        except Exception:
+            logger.warning(
+                "modify: failed to serialise updated model; the push will "
+                "fall back to the request's projectExport", exc_info=True,
+            )
+            self._updated_project_export = None
+            return False
+        return True
 
     def _derive_and_apply_model_deltas(self, instructions: str) -> None:
         """MODIFY-only: sync the domain model with the modification intent.
 
         Asks the orchestrator's LLM for genuinely-new domain entities
         implied by ``instructions`` (e.g. "add authentication" → a ``User``
-        class), new attributes of existing classes and new literals of
-        existing enumerations, applies them to ``self.domain_model`` IN PLACE, and
+        class), new enumerations, new attributes (optional or derived ones too), new literals, new
+        binary associations and optionality changes of existing attributes (``_MODEL_SYNC_DELTAS``),
+        applies them to ``self.domain_model`` IN PLACE, and
         re-serialises an updated project export onto
         ``self._updated_project_export`` so the GitHub push writes
         ``buml/diagrams.json`` + ``buml/*.py`` from the UPDATED model.
@@ -1307,7 +1897,7 @@ class ModifyRunMixin:
             return
 
         try:
-            with self._traced_llm_call("model_deltas"):
+            with self._traced_llm_call("model_deltas", step="Syncing the model"):
                 deltas = self._request_model_deltas(instructions)
         except Exception as exc:
             logger.warning(
@@ -1323,11 +1913,13 @@ class ModifyRunMixin:
             self._model_sync = model_sync_record("failed", "no_answer")
             return
         added_names = self._apply_model_deltas(deltas)
+        left_out = {"left_out": self._model_sync_left_out} if self._model_sync_left_out else {}
         if not any(added_names.values()):
-            self._model_sync = model_sync_record("empty", "no_new_elements")
+            self._model_sync = model_sync_record(
+                "empty", "all_left_out" if left_out else "no_new_elements", **left_out)
             return
         self._model_sync_deltas = deltas
-        self._model_sync = model_sync_record("synced", None, added_names)
+        self._model_sync = model_sync_record("synced", None, added_names, **left_out)
 
         logger.info("modify: model-sync added %s", "; ".join(
             f"{key}: {', '.join(names)}" for key, names in added_names.items() if names))
@@ -1336,52 +1928,51 @@ class ModifyRunMixin:
         # original project export for the push path. A failure here still
         # leaves the domain-model mutation in place (it already improved
         # Phase 2's inventory) — only the push export falls back.
-        try:
-            from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
-                class_buml_to_json,
-            )
-
-            updated_class_json = class_buml_to_json(self.domain_model)
-            self._updated_project_export = self._build_updated_project_export(
-                updated_class_json
-            )
-        except Exception:
-            logger.warning(
-                "modify: failed to serialise updated model; the push will "
-                "fall back to the request's projectExport", exc_info=True,
-            )
-            self._updated_project_export = None
-            self._model_sync = model_sync_record("failed", "serialise_failed", added_names)
+        if not self._export_updated_model():
+            self._model_sync = model_sync_record("failed", "serialise_failed", added_names, **left_out)
 
     def _request_model_deltas(self, instructions: str) -> dict | None:
-        """Structured LLM call returning the model elements the edit adds.
+        """Structured LLM call returning the model elements the edit adds or changes.
 
         Uses the same forced-tool structured-prediction infra as
-        ``_select_generator_structured``. Returns ``{"new_classes": [{"name",
-        "attributes": [{"name", "type"}]}], "new_attributes": [{"class", "name",
-        "type"}], "new_literals": [{"enumeration", "literals": [str]}]}`` (each list
-        possibly empty), or None when the answer called no tool.
+        ``_select_generator_structured``. Returns each list of ``_MODEL_SYNC_DELTAS`` (possibly empty):
+        ``new_enumerations`` ``[{"name", "literals": [str]}]``, ``new_classes`` ``[{"name", "attributes":
+        [attribute]}]``, ``new_attributes`` ``[{"class", **attribute}]`` (an attribute: ``{"name", "type",
+        "optional"?, "derived"?}``), ``new_literals`` ``[{"enumeration", "literals": [str]}]``,
+        ``new_associations`` ``[{"ends": [{"class", "name", "multiplicity", "navigable"?}] * 2}]`` and
+        ``optionality_changes`` ``[{"class", "name", "optional"}]``; or None when the answer called no tool.
         """
+        string, boolean = {"type": "string"}, {"type": "boolean"}
+        names = {"type": "array", "items": string}
         attribute = {
             "type": "object",
-            "properties": {"name": {"type": "string"}, "type": {"type": "string"}},
+            "properties": {"name": string, "type": string, "optional": boolean, "derived": boolean},
             "required": ["name", "type"],
         }
+        end = {"type": "object",
+               "properties": {"class": string, "name": string, "multiplicity": string, "navigable": boolean},
+               "required": ["class", "name", "multiplicity"]}
         delta_tool = {
             "name": "derive_model_deltas",
             "description": (
-                "Report the elements the underlying data MODEL should gain "
-                "because of a modification request."
+                "Report the elements the underlying data MODEL should gain, and the existing attributes "
+                "whose optionality changes, because of a modification request."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
+                    "new_enumerations": {
+                        "type": "array",
+                        "description": "NEW enumerations, each with all its literals.",
+                        "items": {"type": "object", "properties": {"name": string, "literals": names},
+                                  "required": ["name", "literals"]},
+                    },
                     "new_classes": {
                         "type": "array",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "name": {"type": "string"},
+                                "name": string,
                                 "attributes": {"type": "array", "items": attribute},
                             },
                             "required": ["name"],
@@ -1390,7 +1981,7 @@ class ModifyRunMixin:
                     "new_attributes": {
                         "type": "array",
                         "description": "New attributes of EXISTING classes.",
-                        "items": {**attribute, "properties": {"class": {"type": "string"}, **attribute["properties"]},
+                        "items": {**attribute, "properties": {"class": string, **attribute["properties"]},
                                   "required": ["class", "name", "type"]},
                     },
                     "new_literals": {
@@ -1398,13 +1989,25 @@ class ModifyRunMixin:
                         "description": "New values of EXISTING enumerations.",
                         "items": {
                             "type": "object",
-                            "properties": {"enumeration": {"type": "string"},
-                                           "literals": {"type": "array", "items": {"type": "string"}}},
+                            "properties": {"enumeration": string, "literals": names},
                             "required": ["enumeration", "literals"],
                         },
                     },
+                    "new_associations": {
+                        "type": "array",
+                        "description": "New links between two classes, each with exactly two ends.",
+                        "items": {"type": "object", "properties": {"ends": {"type": "array", "items": end}},
+                                  "required": ["ends"]},
+                    },
+                    "optionality_changes": {
+                        "type": "array",
+                        "description": "EXISTING attributes that become optional (true) or required (false).",
+                        "items": {"type": "object",
+                                  "properties": {"class": string, "name": string, "optional": boolean},
+                                  "required": ["class", "name", "optional"]},
+                    },
                 },
-                "required": ["new_classes", "new_attributes", "new_literals"],
+                "required": list(_MODEL_SYNC_DELTAS),
             },
         }
         prompt = (
@@ -1412,21 +2015,41 @@ class ModifyRunMixin:
             f"'{latest_user_message(instructions)}'\n\n"
             f"The conversation so far (context only):\n\n{user_request(instructions)}\n\n"
             f"The app's current domain model:\n{self._model_sync_outline()}\n\n"
-            "Report ONLY what the MODEL must gain because of this change. The model above is what "
+            "Report ONLY what the MODEL must gain or change because of this change. The model above is what "
             "the app already holds: a concept it holds as a class, an attribute or an enumeration is "
             "NOT new, whatever name the request gives it; extend it below or leave it out.\n"
+            "- new_enumerations: NEW fixed sets of named values, each with every literal the conversation "
+            "names (a priority that is LOW, MEDIUM or HIGH). An enumeration the model holds gets "
+            "new_literals instead.\n"
             "- new_classes: genuinely NEW domain entities, e.g. adding authentication "
             "implies a User/Account entity with username/password/role. Do NOT repeat "
             "classes that already exist, and a fixed set of named values is an enumeration's "
-            "literals, never a class (a new enumeration is not yours to add: leave it out).\n"
+            "literals, never a class. Their attributes are written as in new_attributes.\n"
             "- new_attributes: new attributes of EXISTING classes. type is one of str, int, "
-            "float, bool, date, datetime, time, or the name of an existing enumeration; leave "
-            "out a field of any other type (a link to a class is an association, not an attribute).\n"
+            "float, bool, date, datetime, time, or the name of an enumeration of the model or of "
+            "new_enumerations; leave out a field of any other type (a link to a class is an association). "
+            "Set optional true when the conversation says a record may lack the value; set derived true "
+            "when the server computes it and clients never send it.\n"
             "- new_literals: new values of EXISTING enumerations, only values the conversation "
             "names; never invent one to reach a count.\n"
+            "- new_associations: new links between two classes of the model or of new_classes, each with "
+            "exactly two ends. An end {class, name, multiplicity} says that each object of class reaches "
+            "the class of the other end through name, and how many of them: 1, 0..1, 0..* or 1..*. "
+            "\"a deal line belongs to exactly one deal (lineDeal); a deal has many lines\" is the ends "
+            "{DealLine, lineDeal, 1} and {Deal, lines, 0..*}. Set navigable false on an end only when "
+            "the conversation says that class must not reach the other.\n"
+            "- optionality_changes: EXISTING attributes that become optional (optional true) or required "
+            "(optional false). Only optionality: a type change, a rename or a removal is not yours, leave "
+            "it out.\n"
+            "Every name must be one the conversation uses (a class, an attribute, an enumeration, a "
+            "literal, an association end); never invent one. Only where it gives none: name a new "
+            "enumeration after its class and attribute (DealPriority for Deal.priority), and an end after "
+            "the word the conversation uses for it (\"a deal has many lines\": lines). Model sync only adds "
+            "and changes "
+            "optionality: never remove or rename an element, and never repeat one the model holds.\n"
             "Leave every list EMPTY if the change is purely code-level (styling, "
-            "responsiveness, routing, copy, config, performance) or asks for what the model "
-            "already holds. Empty lists are the common, expected answer."
+            "responsiveness, routing, copy, config, performance, a rule or a computation) or asks for "
+            "what the model already holds. Empty lists are the common, expected answer."
         )
         planning_model = getattr(self.client, "planning_model", None)
         # The user's key may not reach the planning model: retry on the
@@ -1459,14 +2082,23 @@ class ModifyRunMixin:
 
     def _model_sync_outline(self) -> str:
         """The class model as the model-sync prompt lists it: each class with its typed attributes
-        (so an attribute holding an enumeration is visible), each enumeration with its literals."""
+        (so an attribute holding an enumeration is visible) and their optional and derived flags, each
+        enumeration with its literals, each association with its ends (``Holder.end [multiplicity]``)."""
+        def attribute(a) -> str:
+            flags = [flag for flag, on in (("optional", a.is_optional), ("derived", a.is_derived)) if on]
+            return f"{a.name}: {a.type.name}" + (f" ({', '.join(flags)})" if flags else "")
+
         classes = sorted(self.domain_model.get_classes(), key=lambda c: c.name)
         enumerations = sorted(self.domain_model.get_enumerations(), key=lambda e: e.name)
         lines = [f"- class {c.name}: "
-                 + (', '.join(sorted(f"{a.name}: {a.type.name}" for a in c.attributes)) or '(no attributes)')
+                 + (', '.join(sorted(attribute(a) for a in c.attributes)) or '(no attributes)')
                  for c in classes]
         lines += [f"- enumeration {e.name}: {', '.join(sorted(lit.name for lit in e.literals))}"
                   for e in enumerations]
+        lines += [f"- association {a.name}: " + ", ".join(
+                      f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
+                      for holder, end in _association_ends(a))
+                  for a in sorted(self.domain_model.associations, key=lambda a: a.name) if len(a.ends) == 2]
         return "\n".join(lines) or "(no classes)"
 
     def _model_deltas_call(self, prompt: str, tool: dict, model_override: str | None) -> dict:
@@ -1488,16 +2120,91 @@ class ModifyRunMixin:
                            "tool_choice auto")
             return self.client.chat(**call)
 
+    def _attribute_flags(self, spec: dict, element: str) -> dict | None:
+        """``is_optional`` and ``is_derived`` of an attribute model sync adds, from the answer's
+        ``optional`` and ``derived`` (False when absent); None, and ``element`` left out, when either is
+        not a boolean."""
+        flags = {}
+        for key, flag in (("optional", "is_optional"), ("derived", "is_derived")):
+            value = spec.get(key, False)
+            if not isinstance(value, bool):
+                self._leave_out(element, f"its {key} flag is not true or false")
+                return None
+            flags[flag] = value
+        return flags
+
+    def _new_property(self, owner: str, spec: dict):
+        """The ``Property`` of an attribute model sync adds to ``owner`` (``{"name", "type", "optional"?,
+        "derived"?}``), or None when it leaves it out: a name ``model_names`` refuses, a type
+        ``_sync_attribute_type`` cannot hold or a flag that is no boolean."""
+        from besser.BUML.metamodel.structural import Property
+
+        name = spec.get("name")
+        if self._refuses_model_name(name, owner):
+            return None
+        prop_type = self._sync_attribute_type(spec.get("type"))
+        if prop_type is None:
+            self._leave_out(f"{owner}.{name}", _type_not_held(spec.get("type")))
+            return None
+        flags = self._attribute_flags(spec, f"{owner}.{name}")
+        return None if flags is None else Property(name=name, type=prop_type, **flags)
+
+    def _apply_new_enumerations(self, specs: list) -> list[str]:
+        """Add each ``{"name", "literals"}`` as a new enumeration, its literals in the answer's order;
+        the name of each added. One whose name ``model_names`` refuses or a type of the model already has
+        (ignoring case), or with no literals, is left out (``_leave_out``), and so is the whole
+        enumeration when one literal is refused or repeats another ignoring case (part of a set of
+        values is a wrong set). The literal order is kept as the editor keeps it (``_ordered_literals``),
+        so the export lists the literals as the generators do (by creation)."""
+        from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
+
+        added = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            name, literals = spec.get("name"), spec.get("literals")
+            if self._refuses_model_name(name):
+                continue
+            if name.lower() in {t.name.lower() for t in self.domain_model.types}:
+                self._leave_out(name, "the model already has a type of that name")
+                continue
+            if not isinstance(literals, list) or not literals:
+                self._leave_out(name, "it has no literals")
+                continue
+            reasons = [(literal, model_name_refusal(literal)) for literal in literals]
+            refused = next(((literal, reason) for literal, reason in reasons if reason), None)
+            if refused is not None:
+                self._leave_out(name, f"its literal {str(refused[0])[:_LEFT_OUT_TYPE_CHARS]!r} is {refused[1]}")
+                continue
+            repeated = next((b for i, b in enumerate(literals) if b.lower() in {a.lower() for a in literals[:i]}),
+                            None)
+            if repeated is not None:
+                self._leave_out(name, f"its literal {repeated!r} repeats another")
+                continue
+            try:
+                enumeration = Enumeration(name=name)
+                ordered = [EnumerationLiteral(name=literal) for literal in literals]
+                for literal in ordered:
+                    enumeration.add_literal(literal)
+                enumeration._ordered_literals = ordered
+                self.domain_model.add_type(enumeration)
+            except Exception:
+                logger.debug("modify: skipped invalid enumeration %r", name, exc_info=True)
+                self._leave_out(name, _METAMODEL_REFUSED)
+                continue
+            added.append(name)
+        return added
+
     def _apply_new_classes(self, new_classes: list[dict]) -> int:
         """Apply ``new_classes`` to ``self.domain_model`` in place.
 
         Returns the number of classes actually added. Duplicates (name
         collides with an existing type, ignoring case: the generated app
-        names tables, routes and files by the lower-cased name) are skipped
-        with a warning, invalid names silently; the model set setter also raises on
-        duplicates, which the per-class try/except absorbs.
+        names tables, routes and files by the lower-cased name) and names
+        ``model_names`` refuses are left out (``_leave_out``), as is an attribute ``_new_property``
+        refuses; the model set setter also raises on duplicates, which the per-class try/except absorbs.
         """
-        from besser.BUML.metamodel.structural import Class, Property
+        from besser.BUML.metamodel.structural import Class
 
         # Existing type names (classes + enums + primitives), lower-cased.
         existing_type_names = {t.name.lower() for t in self.domain_model.types}
@@ -1506,91 +2213,103 @@ class ModifyRunMixin:
             if not isinstance(spec, dict):
                 continue
             name = spec.get("name")
-            if not self._is_valid_model_name(name):
+            if self._refuses_model_name(name):
                 continue
             if name.lower() in existing_type_names:
-                logger.warning("modify: model sync left out the class %s: the model already has a type of "
-                               "that name", name)
+                self._leave_out(name, "the model already has a type of that name")
                 continue
             try:
                 new_cls = Class(name=name)
                 for attr in spec.get("attributes") or []:
                     if not isinstance(attr, dict):
                         continue
-                    attr_name = attr.get("name")
-                    if not self._is_valid_model_name(attr_name):
+                    prop = self._new_property(name, attr)
+                    if prop is None:
                         continue
-                    prop_type = self._resolve_primitive_type(attr.get("type"))
                     try:
-                        new_cls.add_attribute(
-                            Property(name=attr_name, type=prop_type)
-                        )
+                        new_cls.add_attribute(prop)
                     except Exception:
                         # Duplicate attribute name, etc. — skip that attr.
+                        self._leave_out(f"{name}.{attr.get('name')}", _METAMODEL_REFUSED)
                         continue
                 self.domain_model.add_type(new_cls)
             except Exception:
                 logger.debug(
                     "modify: skipped invalid model delta %r", name, exc_info=True,
                 )
+                self._leave_out(name, _METAMODEL_REFUSED)
                 continue
             existing_type_names.add(name.lower())
             added += 1
         return added
 
     def _apply_model_deltas(self, deltas: dict) -> dict[str, list[str]]:
-        """Apply a model-sync answer to ``self.domain_model`` in place; the names added, by the
-        recipe key of ``model_sync``. Classes go first, so an attribute may name a new class."""
+        """Apply a model-sync answer to ``self.domain_model`` in place; the names added or changed, by the
+        recipe key of ``model_sync``. Enumerations go first, so an attribute may be typed by one, and
+        classes before attributes and associations, which may name them. What it leaves out is in
+        ``self._model_sync_left_out``."""
+        self._model_sync_left_out: list[dict] = []
         before = {c.name for c in self.domain_model.get_classes()}
+        enumerations = self._apply_new_enumerations(deltas.get("new_enumerations") or [])
         self._apply_new_classes(deltas.get("new_classes") or [])
         return {
+            "added_enumerations": enumerations,
             "added_classes": sorted({c.name for c in self.domain_model.get_classes()} - before),
             "added_attributes": self._apply_new_attributes(deltas.get("new_attributes") or []),
             "added_literals": self._apply_new_literals(deltas.get("new_literals") or []),
+            "added_associations": self._apply_new_associations(deltas.get("new_associations") or []),
+            "changed_optionality": self._apply_optionality_changes(deltas.get("optionality_changes") or []),
         }
 
-    def _apply_new_attributes(self, specs: list) -> list[str]:
-        """Add each ``{"class", "name", "type"}`` to its existing class; ``Class.attribute`` of each
-        added. One naming no class, no identifier, a keyword, ``id`` (the generated primary key) or a
-        name that the class, a parent or a child already holds as an attribute or an association end,
-        ignoring case (one table, one column), is skipped. ``type`` names a primitive or an enumeration;
-        any other type (a class, ``list[str]``, ``Optional[str]``) is skipped, never made a ``str``."""
-        from besser.BUML.metamodel.structural import Enumeration, PrimitiveDataType, Property
+    @staticmethod
+    def _names_taken(cls) -> set[str]:
+        """What a new attribute or association end of ``cls`` may not be named, lower-cased: ``id`` (the
+        generated primary key) and every attribute and association end the class, a parent or a child
+        holds (one table, one column)."""
+        related = {cls} | cls.all_parents() | cls.all_specializations()
+        return {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
 
+    def _apply_new_attributes(self, specs: list) -> list[str]:
+        """Add each ``{"class", "name", "type", "optional"?, "derived"?}`` to its existing class;
+        ``Class.attribute`` of each added. One naming no class, or a name ``_names_taken`` holds (an
+        attribute the class itself has: model sync never changes its type or name), is skipped, and so is
+        one ``_new_property`` refuses (a name ``model_names`` refuses, a type that is no primitive or
+        enumeration, never made a ``str``, a flag that is no boolean). Each skipped one is left out
+        (``_leave_out``)."""
         added = []
         for spec in specs:
             if not isinstance(spec, dict):
                 continue
             cls = self.domain_model.get_class_by_name(spec.get("class"))
             name = spec.get("name")
-            if cls is None or not self._is_code_identifier(name):
+            if cls is None:
+                self._leave_out(f"{spec.get('class')}.{name}", "the model has no such class")
                 continue
-            related = {cls} | cls.all_parents() | cls.all_specializations()
-            taken = {"id"} | {p.name.lower() for c in related for p in c.attributes | c.association_ends()}
-            if name.lower() in taken:
-                logger.warning("modify: model sync left out %s.%s: the generated id, the class, a parent or "
-                               "a child already holds that name", cls.name, name)
+            if self._refuses_model_name(name, cls.name):
                 continue
-            type_name = spec.get("type") if isinstance(spec.get("type"), str) else ""
-            named = self.domain_model.get_type_by_name(type_name)
-            primitive = self._PRIMITIVE_TYPE_ALIASES.get(type_name.strip().lower())
-            if not isinstance(named, Enumeration) and primitive is None:
-                logger.warning("modify: model sync left out %s.%s: its type %r is no primitive or enumeration",
-                               cls.name, name, type_name)
+            if name in {a.name for a in cls.attributes}:
+                self._leave_out(f"{cls.name}.{name}", "the class already has that attribute; model sync changes "
+                                                       "only its optionality, never its type or name")
                 continue
-            prop_type = named if isinstance(named, Enumeration) else PrimitiveDataType(primitive)
+            if name.lower() in self._names_taken(cls):
+                self._leave_out(f"{cls.name}.{name}", _NAME_TAKEN)
+                continue
+            prop = self._new_property(cls.name, spec)
+            if prop is None:
+                continue
             try:
-                cls.add_attribute(Property(name=name, type=prop_type))
+                cls.add_attribute(prop)
             except Exception:
                 logger.debug("modify: skipped invalid model delta %s.%r", cls.name, name, exc_info=True)
+                self._leave_out(f"{cls.name}.{name}", _METAMODEL_REFUSED)
                 continue
             added.append(f"{cls.name}.{name}")
         return added
 
     def _apply_new_literals(self, specs: list) -> list[str]:
         """Add each ``{"enumeration", "literals"}`` to its existing enumeration;
-        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case), no
-        identifier or a keyword is skipped."""
+        ``Enumeration.LITERAL`` of each added. A literal it already has (ignoring case), one of no
+        enumeration of the model or a name ``model_names`` refuses is left out (``_leave_out``)."""
         from besser.BUML.metamodel.structural import Enumeration, EnumerationLiteral
 
         added = []
@@ -1599,18 +2318,179 @@ class ModifyRunMixin:
                 continue
             enumeration = self.domain_model.get_type_by_name(spec.get("enumeration"))
             if not isinstance(enumeration, Enumeration):
+                for name in spec["literals"]:
+                    self._leave_out(f"{spec.get('enumeration')}.{name}", "the model has no such enumeration")
                 continue
             for name in spec["literals"]:
-                if (not self._is_code_identifier(name)
-                        or name.lower() in {lit.name.lower() for lit in enumeration.literals}):
+                if self._refuses_model_name(name, enumeration.name):
+                    continue
+                if name.lower() in {lit.name.lower() for lit in enumeration.literals}:
+                    self._leave_out(f"{enumeration.name}.{name}", "the enumeration already has that literal")
                     continue
                 try:
                     enumeration.add_literal(EnumerationLiteral(name=name))
                 except Exception:
                     logger.debug("modify: skipped invalid literal %s.%r", enumeration.name, name, exc_info=True)
+                    self._leave_out(f"{enumeration.name}.{name}", _METAMODEL_REFUSED)
                     continue
                 added.append(f"{enumeration.name}.{name}")
         return added
+
+    def _association_ends_or_refusal(self, ends) -> tuple[list[tuple], str | None]:
+        """The ends of a ``new_associations`` entry as ``(holder class, name, Multiplicity, navigable)``,
+        or why model sync leaves the association out: not two ends, a class the model lacks, a name
+        ``model_names`` refuses or ``_names_taken`` holds on the class that reaches it, an end whose key
+        column (``<name>_id``, which the ORM generator writes) is an attribute of that class, a
+        multiplicity ``_multiplicity`` refuses, a navigable flag that is no boolean, a mandatory end that
+        is not navigable (the generator gives it no Create field: a key column no create can fill), two
+        ends of one name, no navigable end, two mandatory ends (neither record could be created first),
+        or a mandatory end closing a cycle of mandatory links (``_mandatory_cycle``)."""
+        if not (isinstance(ends, list) and len(ends) == 2 and all(isinstance(end, dict) for end in ends)):
+            return [], "an association has exactly two ends"
+        parts = []
+        for end in ends:
+            holder, name = self.domain_model.get_class_by_name(end.get("class")), end.get("name")
+            if holder is None:
+                return [], f"the model has no class {str(end.get('class'))[:_LEFT_OUT_TYPE_CHARS]!r}"
+            label = f"{holder.name}.{str(name)[:_LEFT_OUT_TYPE_CHARS]}"
+            refusal = model_name_refusal(name)
+            if refusal:
+                return [], f"{label}: {refusal}"
+            if name.lower() in self._names_taken(holder):
+                return [], f"{label}: {_NAME_TAKEN}"
+            if f"{name}_id".lower() in {a.name.lower() for a in holder.all_attributes()}:
+                return [], f"{label}: its key column {name}_id is an attribute of the class"
+            multiplicity = _multiplicity(end.get("multiplicity"))
+            if multiplicity is None:
+                return [], (f"{label}: multiplicity {str(end.get('multiplicity'))[:_LEFT_OUT_TYPE_CHARS]!r} is "
+                            "not 1, 0..1, 0..*, 1..* or n..m with 0 <= n <= m and m > 0"
+                            if isinstance(end.get("multiplicity"), str) else
+                            f"{label}: multiplicity {end.get('multiplicity')!r} is no text")
+            navigable = end.get("navigable", True)
+            if not isinstance(navigable, bool):
+                return [], f"{label}: its navigable flag is not true or false"
+            if multiplicity.min >= 1 and not navigable:
+                return [], f"{label}: a mandatory end must be navigable, or no create could set it"
+            parts.append((holder, name, multiplicity, navigable))
+        (_, first, low, ahead), (_, second, high, back) = parts
+        if first.lower() == second.lower():
+            return [], f"both ends are named {first.lower()!r}"
+        if not (ahead or back):
+            return [], "neither end is navigable"
+        if low.min >= 1 and high.min >= 1:
+            return [], "both ends are mandatory, so neither record could be created first"
+        cycle = self._mandatory_cycle(parts)
+        if cycle:
+            return [], f"a {cycle} could never be created first: its mandatory links lead back to {cycle}"
+        return parts, None
+
+    def _mandatory_cycle(self, parts: list[tuple]) -> str | None:
+        """The class whose records the new association's ends ``parts`` would make impossible to create
+        first, or None. A mandatory end (minimum 1 or more) of class A reaching B means a new A needs an
+        existing B (the generated Create schema requires the link); a cycle of such links through the
+        model's binary associations and the new ends, a mandatory self link included, means no record of
+        the cycle can be the first (CRM-shaped probe: ``Contact.mentor [1]`` made every Contact create
+        fail)."""
+        needs: dict[str, set[str]] = {}
+        for association in self.domain_model.associations:
+            if len(association.ends) == 2:
+                for holder, end in _association_ends(association):
+                    if end.multiplicity.min >= 1:
+                        needs.setdefault(holder, set()).add(end.type.name)
+        new = [(holder.name, other.name) for (holder, _, multiplicity, _), (other, *_) in zip(parts, parts[::-1])
+               if multiplicity.min >= 1]
+        for holder, other in new:
+            needs.setdefault(holder, set()).add(other)
+        for holder, other in new:
+            seen, stack = set(), [other]
+            while stack:
+                current = stack.pop()
+                if current == holder:
+                    return holder
+                if current not in seen:
+                    seen.add(current)
+                    stack.extend(needs.get(current, ()))
+        return None
+
+    def _association_name(self, spec: dict, holders: list) -> str | None:
+        """The new association's name: ``spec["name"]`` when given (an association kept from an earlier
+        run, see ``earlier_sync_elements``; the LLM's schema has no name), else
+        ``<FirstHolder>_<SecondHolder>`` as the editor names an unnamed one, numbered (``_1``, ...) when a
+        type or an association already has it, ignoring case. None when a given name is refused or taken."""
+        taken = {t.name.lower() for t in self.domain_model.types} | {
+            a.name.lower() for a in self.domain_model.associations}
+        if "name" in spec:
+            name = spec["name"]
+            return None if model_name_refusal(name) or name.lower() in taken else name
+        base = name = f"{holders[0].name}_{holders[1].name}"
+        counter = 0
+        while name.lower() in taken:
+            counter += 1
+            name = f"{base}_{counter}"
+        return None if model_name_refusal(name) else name
+
+    def _apply_new_associations(self, specs: list) -> list[str]:
+        """Add each ``{"ends": [end, end]}`` as a binary association; its name (``_association_name``) for
+        each added. An end ``{"class", "name", "multiplicity", "navigable"?}`` says that each object of
+        ``class`` reaches the class of the other end through ``name``, ``multiplicity`` of them; it becomes
+        the B-UML end typed by the other end's class. One ``_association_ends_or_refusal`` refuses, or
+        whose name is refused, is left out (``_leave_out``) whole."""
+        from besser.BUML.metamodel.structural import BinaryAssociation, Property
+
+        added = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            ends = spec.get("ends")
+            label = " - ".join(f"{end.get('class')}.{end.get('name')}" for end in ends
+                               if isinstance(end, dict)) if isinstance(ends, list) else "an association"
+            parts, refusal = self._association_ends_or_refusal(ends)
+            name = self._association_name(spec, [holder for holder, *_ in parts]) if parts else None
+            if refusal or name is None:
+                self._leave_out(label, refusal or "its name is refused or taken")
+                continue
+            association = None
+            try:
+                properties = [Property(name=end, type=other, multiplicity=multiplicity, is_navigable=navigable)
+                              for (_, end, multiplicity, navigable), (other, *_) in zip(parts, parts[::-1])]
+                association = BinaryAssociation(name=name, ends=set(properties))
+                self.domain_model.add_association(association)
+            except Exception:
+                logger.debug("modify: skipped invalid association %s", label, exc_info=True)
+                if association is not None:  # the ends setter registered it with both classes
+                    for holder, *_ in parts:
+                        holder.associations.discard(association)
+                self._leave_out(label, _METAMODEL_REFUSED)
+                continue
+            added.append(name)
+        return added
+
+    def _apply_optionality_changes(self, specs: list) -> list[str]:
+        """Make each ``{"class", "name", "optional"}`` attribute of an existing class optional or required;
+        ``Class.attribute: optional`` (or ``required``) of each changed. One naming no class or no
+        attribute of the class itself, whose ``optional`` is no boolean, that already is so, or the
+        class's identifier made optional, is left out (``_leave_out``). Only optionality: model sync never
+        changes an attribute's type or name."""
+        changed = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            cls, name, optional = (self.domain_model.get_class_by_name(spec.get("class")), spec.get("name"),
+                                   spec.get("optional"))
+            element = f"{spec.get('class')}.{name}"
+            attribute = next((a for a in cls.attributes if a.name == name), None) if cls else None
+            reason = ("the model has no such class" if cls is None
+                      else "the class has no such attribute" if attribute is None
+                      else "its optional flag is not true or false" if not isinstance(optional, bool)
+                      else f"it is {'optional' if optional else 'required'} already"
+                      if attribute.is_optional == optional
+                      else "it is the class's identifier, never optional" if attribute.is_id else None)
+            if reason:
+                self._leave_out(element, reason)
+                continue
+            attribute.is_optional = optional
+            changed.append(f"{cls.name}.{name}: {'optional' if optional else 'required'}")
+        return changed
 
     def _build_updated_project_export(self, updated_class_json: dict):
         """Slot ``updated_class_json`` into a copy of the run's export.

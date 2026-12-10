@@ -54,6 +54,9 @@ EVENT_TURN_START = "turn_start"
 # judge, a runtime gate's checks) is not the turn's.
 EVENT_TURN_END = "turn_end"
 EVENT_TOOL_CALL = "tool_call"
+# A reply wrote a tool call as text (``tool``, ``phase``) and the model was asked
+# to send it again (``resend``: the run's count so far).
+EVENT_TEXT_TOOL_CALL = "text_tool_call"
 EVENT_COST_UPDATE = "cost_update"
 # One LLM call outside the Phase 2 tool loop (planner, requirements judge,
 # repair, ...). Payload: ``purpose``, ``outcome``, the call's ``*_tokens``
@@ -84,6 +87,10 @@ EVENT_GENERATOR_OUTPUT = "generator_output"
 # The requirements ledger was built: its source ("editor" or "extracted"), its
 # items and, for an extraction, the tokens that call used.
 EVENT_REQUIREMENTS = "requirements"
+# What Phase 2's fixed prefix is made of: ``system_chars`` and ``sections`` (characters per
+# system prompt section, ``prompt_builder.prompt_sections``), ``tools_chars`` and ``tools``
+# (per tool schema), ``recap_model`` and the estimated ``prefix_tokens``.
+EVENT_PROMPT_PREFIX = "prompt_prefix"
 
 # Events stamped with the LLM client's cumulative token counters (``usage``),
 # when the writer has a ``usage`` source. They bound the run's LLM turns, so the

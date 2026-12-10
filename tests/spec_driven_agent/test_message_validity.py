@@ -231,6 +231,7 @@ class _CompactionHost:
     _maybe_compact = LLMOrchestrator._maybe_compact
     _compaction_reserve = LLMOrchestrator._compaction_reserve
     _drop_stale_thinking = LLMOrchestrator._drop_stale_thinking
+    _emit_progress = LLMOrchestrator._emit_progress
 
     def __init__(self, output_dir: str):
         self.client = SimpleNamespace(model="scripted", max_tokens=0)
@@ -240,6 +241,8 @@ class _CompactionHost:
         self.state_machines = self.object_model = self.quantum_circuit = None
         self.bpmn_model = self.nn_model = self.primary_kind = None
         self._compaction_count = 0
+        self.phase3_started_at = None
+        self.on_progress = None
         self.total_turns = 0
         self._trace = NullTraceWriter()
         self.executor = SimpleNamespace(forget_shown_results=lambda: None, forget_full_views=lambda paths: None)
@@ -259,7 +262,7 @@ def fast_tokens(monkeypatch):
 def threshold(monkeypatch):
     holder = {"value": _THRESHOLDS[0]}
 
-    def fixed(model, threshold=0, reserve=0):
+    def fixed(model, threshold=0, reserve=0, **kwargs):
         return holder["value"]
 
     monkeypatch.setattr(compaction, "effective_threshold", fixed)
@@ -498,7 +501,7 @@ def _recorded_histories(tmp_path_factory) -> list[list[dict]]:
             patch.setattr(llm_client, "_ROLLING_MESSAGE_CACHE", True)
             holder = {"value": 0}
 
-            def fixed(model, threshold=0, reserve=0):
+            def fixed(model, threshold=0, reserve=0, **kwargs):
                 return holder["value"]
 
             patch.setattr(compaction, "effective_threshold", fixed)

@@ -19,6 +19,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.spec_driven_agent.validation.user_wording import (
     GENERIC_SENTENCE, Finding, summary_lines, user_sentence,
 )
+from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 
 # What an agent-facing message carries that a user sentence never may.
 FORBIDDEN = (
@@ -79,10 +80,16 @@ def _action_crashed():
                         "attempt": {"status": 500, "body": "Internal Server Error"}}])[0]
 
 
-def _requirement(status, kind="rule"):
+def _requirement(status, kind="rule", **extra):
     return ledger_issues([{"id": 4, "kind": kind, "text": "An order total is never negative.", "status": status,
                            "evidence": [{"path": "backend/routers/order.py", "line": "total: float"}],
-                           "note": "[citation 1 (backend/routers/order.py): declares data]"}])[0]
+                           "note": "[citation 1 (backend/routers/order.py): declares data]", **extra}])[0]
+
+
+# A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
+NEGATIVE_TOTAL = counterexample("POST /order/", "stores an order with total -5", "refuses a negative total")
+ADMIN_ONLY = counterexample("DELETE /orders/{id}", "deletes the order for a non-admin user",
+                            "refuses a non-admin user with 403")
 
 
 CASES = [
@@ -99,7 +106,10 @@ CASES = [
     (_requirement("unverified"),
      "Requirement R4 could not be confirmed in the code: An order total is never negative."),
     (_requirement("missing"), "Requirement R4 is not implemented: An order total is never negative."),
-    (_requirement("partial"), "Requirement R4 is only partly implemented: An order total is never negative."),
+    (_requirement("partial", **NEGATIVE_TOTAL),
+     "Requirement R4 is only partly implemented: An order total is never negative."),
+    # The mirror: a partial without a counterexample is not confirmed.
+    (_requirement("partial"), "Requirement R4 could not be confirmed in the code: An order total is never negative."),
     ("task unverified: task 3 remains unresolved: Add a page listing open orders. Blocked: no route. "
      "Inspect and implement the required work; record exact current evidence with task_list.",
      "A planned change could not be confirmed as done: Add a page listing open orders"),
@@ -133,10 +143,10 @@ CASES = [
     ("open since the previous version: ruff: backend/main_api.py:3:1: F821 Undefined name `Order`",
      "Open since the previous version: The backend code uses a name that is undefined or defined twice, "
      "so it fails when that code runs."),
-    ("regression to confirm: api scenario add-book passed on the previous version and fails now: "
-     '{"assertion_failures": []}',
-     "The test workflow 'add-book' passed on the previous version and fails now: check whether the requested "
-     "change meant that."),
+    ("regression: api scenario add-book passed on the previous version and fails now: "
+     '{"assertion_failures": []}. Its requests: []. Restore that behaviour; if this run\'s request changed it, '
+     "run the corrected workflow with test_api under scenario_id 'add-book', which replaces this one.",
+     "The test workflow 'add-book' passed on the previous version and fails now."),
 ]
 
 
@@ -190,8 +200,12 @@ TRUE_TO_SEVERITY = [
                      "note": "no export route"}])[0],
      "Requirement R1 is not implemented: Users export orders (CSV) every week"),
     (ledger_issues([{"id": 2, "kind": "rule", "text": "Only admins delete orders", "status": "partial",
-                     "note": "check in routes.py line 4"}])[0],
+                     "note": "check in routes.py line 4", **ADMIN_ONLY}])[0],
      "Requirement R2 is only partly implemented: Only admins delete orders"),
+    # The mirror: a partial without a counterexample is not confirmed.
+    (ledger_issues([{"id": 2, "kind": "rule", "text": "Only admins delete orders", "status": "partial",
+                     "note": "check in routes.py line 4"}])[0],
+     "Requirement R2 could not be confirmed in the code: Only admins delete orders"),
     # A server path in a reason is not the user's.
     (_check_did_not_run("the constructibility probe",
                         "backend: RuntimeError: Event loop is closed in /srv/runs/besser_llm_ab12_x/backend/main.py"),

@@ -19,7 +19,7 @@ from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
     OPEN_SINCE_PREVIOUS,
-    REGRESSION_TO_CONFIRM,
+    SEED_REGRESSION,
     _TRUNCATION_NOTE_RE,
     _classify_issue,
 )
@@ -60,6 +60,9 @@ GROUP_SENTENCES = {
     "create_unresolved": "Whether the user interface can create these could not be resolved, because their pages "
                          "create through a shared component the check could not trace: {subjects}.",
     "operation_missing": "{n} operations of the model are not implemented: {subjects}.",
+    "rule_broken": "{n} rules of the model do not hold: in the test run, a record that breaks each was not "
+                   "refused: {subjects}.",
+    "rule_unconfirmed": "{n} rules of the model were not tested with a request that breaks them: {subjects}.",
     "record_not_shown": "For {n} kinds of record created through the app's API, the record's text was not found "
                         "in the page text or form fields of any screen that was opened: {subjects}.",
 }
@@ -88,13 +91,13 @@ _ACTION = re.compile(r"POST \S+ - (?P<action>\w+) (?:on (?P<entity>\w+)|answered
 _ACTION_CALLING = re.compile(r"failure calling (?P<action>\w+) on a (?P<entity>\w+)")
 _ACTION_ENTITY = re.compile(r"the (?P<entity>\w+) created one request earlier")
 _SCENARIO = re.compile(r"^api scenario: (?P<id>.+?) failed:")
-_SEED_WORKFLOW = re.compile(re.escape(REGRESSION_TO_CONFIRM) + r"api scenario (?P<id>.+?) passed on the previous version")
+_SEED_WORKFLOW = re.compile(re.escape(SEED_REGRESSION) + r"api scenario (?P<id>.+?) passed on the previous version")
 _TASK = re.compile(r"(?:remains unresolved|was not confirmed|is not done|was closed by the agent, not checked"
                    r"|was implemented, not tested): "
                    r"(?P<text>.*?)\.(?: |$)", re.S)
 # ``LLMOrchestrator._collect_task_issues``'s one line for the items closed with no check.
-_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items? (?:was|were) closed with no check: "
-                              r"(?P<ids>[\d, ]+)\.")
+_TASKS_WORD_ONLY = re.compile(r"task unverified: (?P<count>\d+) checklist items?(?P<added> the agent added)? "
+                              r"(?:was|were) closed with no check: (?P<ids>[\d, ]+)\.")
 # What an unconfirmed item's message says about it, said for the user.
 _TASK_NOTES = (("was closed by the agent, not checked", " (the agent marked it done)"),
                ("was implemented, not tested", " (implemented; no test called it)"),
@@ -118,6 +121,8 @@ _DID_NOT_RUN = re.compile(r"^validation(?: unverified)?: (?P<check>.+?) did not 
 _DETAIL_TEXT = re.compile(r'"detail"\s*:\s*"((?:[^"\\]|\\.)+)"')
 _ERROR_MSG = re.compile(r'"loc"\s*:\s*\[(?P<loc>[^\]]*)\].*?"msg"\s*:\s*"(?P<msg>(?:[^"\\]|\\.)+)"', re.S)
 _ACCEPTANCE = re.compile(r"^acceptance: entity (?P<entity>\w+) — (?P<detail>.*)")
+# A model invariant tested with a create that breaks it (invariant_rules.rule_issue_text).
+_RULE = re.compile(r"^rule(?P<unverified> unverified)?: \S+: (?:POST \S+ - )?(?P<entity>\w+) invariant (?P<name>\S+) ")
 _SCREENS_NOT_RUN = re.compile(r"^screens: not run \((?P<reason>.*)\)$", re.S)
 _NOT_SHOWN = re.compile(r"^screen warning: \[[^\]]*\] created an? (?P<entity>\w+) through the API .* was not found")
 # What the screen check could not look at (ui_probe.COVERAGE), as opposed to what it saw.
@@ -134,6 +139,9 @@ _SIMPLE = (
     ("form json textarea:", "A form in the user interface asks for raw data instead of fields."),
     ("form field type:", "A form field does not match the type of value it collects."),
     ("screen warning:", "A screen of the app reported a problem when it was opened in a browser."),
+    ("screen crash:", "Every screen of the app is blank, because each one fails with an error as it opens."),
+    ("screen api route:", "Once deployed, the app's screens get its web page instead of data: its web server "
+                          "does not forward their requests to the backend."),
     ("api call:", "A screen sends a request, or reads its answer, in a shape the backend does not use."),
     ("endpoint coherence:", "A screen calls an API route or client function the backend does not have."),
     ("data contract", "The code does not match the class diagram (an identifier or a field type)."),
@@ -159,6 +167,7 @@ _SIMPLE = (
     ("frontend build [", "The user interface does not build."),
     ("cargo [", "The code does not compile."),
     ("kotlinc [", "The code does not compile."),
+    ("javac [", "The code does not compile."),
 )
 
 
@@ -299,12 +308,11 @@ def user_finding(message: str) -> Finding:
     text = " ".join(str(message or "").split())
     if text.startswith("runtime unverified: "):
         text = text[len("runtime unverified: "):]
-    # A modify run's labels (modify_run.py): the finding itself, said as old or as to confirm.
+    # A modify run's findings against the previous version (modify_run.py).
     if text.startswith(OPEN_SINCE_PREVIOUS):
         return Finding(f"Open since the previous version: {user_sentence(text[len(OPEN_SINCE_PREVIOUS):])}")
     if replayed := _SEED_WORKFLOW.match(text):
-        return Finding(f"The test workflow '{replayed.group('id')}' passed on the previous version and fails now: "
-                       "check whether the requested change meant that.")
+        return Finding(f"The test workflow '{replayed.group('id')}' passed on the previous version and fails now.")
     lower = text.lower()
     if lower.startswith(("create unverified:", "create contract:")):
         return _create(text)
@@ -321,8 +329,10 @@ def user_finding(message: str) -> Finding:
             return _requirement(text, prefix)
     if word_only := _TASKS_WORD_ONLY.match(text):
         count = int(word_only.group("count"))
+        what = (f"item{'s' if count > 1 else ''} the agent added to its own checklist" if word_only.group("added")
+                else f"planned change{'s' if count > 1 else ''}")
         # Already one line for its items: merged with no other.
-        return Finding(f"{count} planned change{'s were' if count > 1 else ' was'} marked done and confirmed by "
+        return Finding(f"{count} {what} {'were' if count > 1 else 'was'} marked done and confirmed by "
                        f"no check (item{'s' if count > 1 else ''} {word_only.group('ids')}).")
     if lower.startswith(("task unverified:", "task incomplete:")):
         task = _TASK.search(text)
@@ -369,6 +379,13 @@ def user_finding(message: str) -> Finding:
         if "create" in acceptance.group("detail"):
             return Finding(f"The user interface offers no way to create a {entity}.", "no_create_screen", entity)
         return Finding(f"{entity} has no screen or route of its own in the app.")
+    if rule := _RULE.match(text):
+        entity, name = rule.group("entity"), rule.group("name")
+        if rule.group("unverified"):
+            return Finding(f"The rule {name} of {entity} was not tested with a request that breaks it.",
+                           "rule_unconfirmed", f"{entity}.{name}")
+        return Finding(f"The rule {name} of {entity} does not hold: in the test run, a {entity} that breaks it "
+                       "was not refused.", "rule_broken", f"{entity}.{name}")
     if lower.startswith("action contract:"):
         route = _ROUTE.search(text)
         operation = f"{route.group('method')} {route.group('path')}" if route else "an operation"

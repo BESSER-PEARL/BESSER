@@ -10,6 +10,7 @@ import json
 import re
 from types import SimpleNamespace
 
+from besser.spec_driven_agent.agent.tools import parse_tool_result
 from besser.spec_driven_agent.execution.shell_session import ShellResult
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
@@ -81,7 +82,7 @@ def _orchestrator(model, tmp_path, modify=True):
 
 def _call(orchestrator, name, **arguments):
     block = SimpleNamespace(id=f"call-{len(orchestrator.tool_calls_log)}", name=name, input=arguments)
-    result = json.loads(orchestrator._execute_single_tool(block, 0)["content"])
+    result = parse_tool_result(orchestrator._execute_single_tool(block, 0)["content"])
     assert not result.get("error"), result
 
 

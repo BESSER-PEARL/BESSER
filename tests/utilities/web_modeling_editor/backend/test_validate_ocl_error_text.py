@@ -24,11 +24,13 @@ SERVER_DETAILS = ("Traceback", 'File "', INTERNAL_PATH, sys.prefix, os.getcwd())
 
 
 def _class_diagram(constraint):
-    return {"title": "Books", "model": {"type": "ClassDiagram", "elements": {
-        "c1": {"type": "Class", "name": "Book", "attributes": ["a1"], "methods": []},
-        "a1": {"type": "ClassAttribute", "name": "+ title: str", "owner": "c1"},
-        "k1": {"type": "ClassOCLConstraint", "constraint": constraint},
-    }, "relationships": {}}}
+    return {"title": "Books", "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": [
+        {"id": "c1", "type": "class", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+         "data": {"name": "Book", "methods": [], "attributes": [
+             {"id": "a1", "name": "title", "attributeType": "str", "visibility": "public"}]}},
+        {"id": "k1", "type": "ClassOCLConstraint", "position": {"x": 0, "y": 200}, "width": 200, "height": 80,
+         "data": {"name": "", "expression": constraint}},
+    ], "edges": []}}
 
 
 @pytest.fixture

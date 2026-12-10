@@ -48,6 +48,9 @@ Find what you need
 
 .. note::
 
+   Upgrading to v9? The API now rejects v3 diagram JSON: read
+   :doc:`the v9.0.0 release notes <releases/v9/v9.0.0>` first.
+
    Reading the v8 documentation while upgrading an existing installation?
    Start with :doc:`the release notes <releases/v8/v8.0.0>` and
    :doc:`the migration guide <releases/v8/migration>`.

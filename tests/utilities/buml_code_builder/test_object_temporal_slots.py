@@ -62,8 +62,8 @@ def test_a_date_and_a_time_keep_their_form_through_the_editor_json(tmp_path):
 
     project = project_to_json(path.read_text(encoding="utf-8"))
     [diagram] = project["diagrams"]["ObjectDiagram"]
-    shown = sorted(element["name"] for element in diagram["model"]["elements"].values()
-                   if element["type"] == "ObjectAttribute")
+    shown = sorted(f"{row['name']} = {row['value']}" for node in diagram["model"]["nodes"]
+                   for row in node["data"].get("attributes", []))
     [objects] = [model for model in json_to_buml_project(ProjectInput.model_validate(project)).models
                  if isinstance(model, ObjectModel)]
 

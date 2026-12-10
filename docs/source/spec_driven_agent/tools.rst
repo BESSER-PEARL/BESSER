@@ -15,6 +15,8 @@ would immediately fail.
    * - Files
      - ``list_files``, ``read_file``, ``write_file``, ``modify_file``, ``replace_file_lines``,
        ``search_in_files``, ``delete_file``
+   * - Model
+     - ``read_model`` (when the run has a domain model)
    * - Validation / bookkeeping
      - ``validate_app``, ``test_api`` (while the workspace holds a generated
        FastAPI backend), ``task_list``
@@ -24,10 +26,29 @@ would immediately fail.
      - ``run_command``
 
 A tool is offered only when it can return something the context lacks. The
-system prompt holds the whole serialized domain model (inherited members, OCL
-constraints and rejected expressions included), so there is no tool to query
-it; the write tools check the syntax of what they write, and ``validate_app``
-runs the application checks.
+write tools check the syntax of what they write, and ``validate_app`` runs the
+application checks.
+
+``read_model`` looks up the run's domain model, answered deterministically from
+the B-UML model the run holds, never by the LLM. Without ``name`` it lists every
+class, association class, enumeration and association by name. With a class
+name it returns that class's attributes and their types, methods, parents and
+inherited members, every association with an end on the class (role,
+multiplicity, navigability, composition), the generalizations it is part of,
+and the constraints (OCL) and conversion issues whose context it is. With an
+enumeration name it returns the literals. An unknown name is an error
+(``rejection_kind`` ``unknown_model_element``) listing the closest names. It
+reads no file, so it runs in parallel with any other call. On most windows the
+customization and repair prompts hold the whole serialized model as well. When
+the served context window is known and the whole model would take more than 10%
+of it, the repair prompt holds a recap instead (every class and enumeration,
+each association with its roles and multiplicities, the generalizations and the
+model-wide constraints and conversion issues) and the fix request details the
+classes its findings name; ``read_model`` returns the rest. The customization
+prompt switches to the same recap only when, with the whole model, it would
+leave the window too little room for the reply and a few tool results (about
+16,000 characters beside the opening message), a run that would otherwise stop
+within its first calls, and the whole model is past that 10%.
 
 File edits and the checklist
 ----------------------------
@@ -45,7 +66,13 @@ landed ``modify_file`` does not count as a read. Once history eviction has
 stubbed the last whole copy of a file in the conversation, it must be read
 again before a ``write_file``. Like the other
 editors, it refuses an edit that would make the ORM or Pydantic module
-(``sql_alchemy.py``, ``pydantic_classes.py``) fail to import. Only the
+(``sql_alchemy.py``, ``pydantic_classes.py``) fail to import; that check imports
+a scratch copy of the module's folder, so a refused edit never reaches the
+workspace, even for the length of the check. ``write_file``, ``modify_file``
+and ``replace_file_lines`` write a temp file and rename it over the target,
+with ``\n`` line endings on every host: a failure part-way leaves the old file
+whole, an existing file keeps its permissions, and nothing reading the
+workspace sees a half-written file. Only the
 ``N| `` line numbering that ``read_file`` displays (``7| code``, or the padded
 ``   7| code`` of the post-edit echo) is stripped from edit text, and only
 when it is uniform; a single copied numbered line is refused
@@ -54,12 +81,23 @@ exactly that display of a whole file (every line numbered from 1), so numbered
 data such as a pipe-delimited id column is written as sent; any stripping is
 reported in the result's ``note``. ``list_files`` and ``search_in_files`` skip links that
 resolve outside the workspace, and the harness never reads or writes a
-workspace file through a symbolic link or special file. A call with a missing required argument, or
+workspace file through a symbolic link or special file. A ``generate_*`` tool is refused,
+before it writes anything, when its output folder or a folder above it is a symbolic link, or
+when the folder already holds a link that leads outside the workspace, directly or through
+a link to another workspace folder (the interpreter links of a virtualenv, ``.venv/bin/python3``,
+are the exception), or holds a folder that cannot be listed. A call naming a tool
+the run does not offer is read as the offered tool it plainly means (another
+spelling such as ``WriteFile``, or a name other agents use: ``bash`` or ``shell``
+for ``run_command``, ``write`` for ``write_file``, ``edit`` or ``str_replace`` for
+``modify_file``), and only when that tool is offered; otherwise it is refused
+with the names of the tools the run can call. A call with a missing required argument, or
 arguments that are not valid JSON, returns a tool error naming the problem
 instead of running. Each argument is also checked against the type its tool's
 schema declares: a null optional argument counts as omitted, ``"12"`` or ``12.0``
 is accepted for an integer, ``"true"``/``"false"`` for a boolean and a single value
-for an array; any other mismatch (a boolean or ``1.5`` for an integer, ``inf``, an
+for an array, and an edit body (``content``, ``old_text``, ``new_text``) the model
+split into an array of strings (MiniMax does this) is joined back, inside ``edits``
+too; any other mismatch (a boolean or ``1.5`` for an integer, ``inf``, an
 object for a string, a value outside an ``enum``) is refused with an error naming
 the argument, the expected type and the type received. An argument the tool
 does not declare (``old_text`` on a range edit, a ``path`` scope on
@@ -72,7 +110,8 @@ region, or a range edit's ``read_id`` is stale, the result holds that span as a
 ``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
 second refused edit on a file (with no landed edit between), the step is to read
 the whole file and ``write_file`` it back. The orchestrator's reminders repeat
-that step. No tool call is forced: the step is in the result, and the model
+that step, and the customization and repair prompts state both steps in this
+order, in the same words. No tool call is forced: the step is in the result, and the model
 chooses its next call, in Phase 2 as in a repair attempt.
 
 A rewrite of a file this run did not create must keep its code when the file
@@ -137,24 +176,42 @@ same-file range edit. IDs are session-local and expire on resume. The tool share
 path containment, per-file locking, diagnostics, and checklist write tracking
 with the other editors. An accepted edit is not proof of business correctness.
 
-A ``read_file`` repeating an earlier call (same path, ``offset`` and
-``limit``) on unchanged content, while that earlier result is still in the
-conversation, returns a short ``unchanged`` stub naming the still-valid
-``read_id`` and line range instead of the text. Repeating the call right after
-a stub returns the text. Compaction, history eviction, a resume and each
-Phase 3 fix round (a fresh conversation) reset this, so the next read is full.
+A ``read_file`` whose lines an earlier result still in the conversation shows,
+on unchanged content, returns a short ``unchanged`` stub naming that earlier
+read's ``read_id`` and line range instead of the text, whatever the two calls'
+``offset`` and ``limit`` (a window of a whole-file read is covered). Repeating
+the same call as the read just before it, when that one got a stub, returns the
+text. Compaction, history eviction, a resume and each Phase 3 fix round (a fresh
+conversation) reset this, so the next read is full.
 From the third read of one file, a read of a window under 40 lines, or of a
 window that continues the previous read of that file, carries a ``hint``: one
 ``read_file`` without ``limit`` returns up to 60,000 characters from
 ``offset``.
 
+When the model's served context window is known, each result also enters the
+history clipped to its share of what that window has left beside the
+instructions, the history and the next reply (at least 4,000 characters; the
+compaction threshold does not clip it, and the per-tool caps stay the upper
+bound): a ``read_file`` ends at a whole line, its ``read_id`` covers
+only the lines shown, and its content ends with how many lines and characters
+it shows of how many and the ``offset`` that continues it. A clipped
+``run_command`` output, file listing or search match list keeps its status
+fields (``exit_code``, ``error``, paths) and carries a ``<field>_clipped`` note
+saying how much it shows and how to get the rest.
+
 Every tool result reaches the model as JSON with non-ASCII text kept literal
-(``é``, not ``\u00e9``). ``list_files`` returns one ``<path> <size>`` line per
+(``é``, not ``\u00e9``), except a ``read_file`` result that shows lines: it is
+plain text, a header line such as ``[app.py lines 51-80 of 200, read_id 3:7]``
+(``, truncated`` when the read stops early) followed by the numbered lines and
+a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
+backslash and line break of the file was escaped, about 12% more tokens on
+generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
 file, skipping installed dependencies, build output and any directory holding
 a ``pyvenv.cfg`` (a virtualenv, whatever its name; it is named under
 ``not_listed``). Past 300 files it lists source files first and ends with a
 ``... N more files not listed`` line counting the rest per directory.
-``search_in_files`` returns up to 50 matches; it skips lock files
+``search_in_files`` returns up to 50 matches, with a ``hint`` naming the last
+match and how to narrow the search when the cap is hit; it skips lock files
 (``package-lock.json``, ``yarn.lock``, ``pnpm-lock.yaml``, ``poetry.lock``,
 ``Cargo.lock``), minified bundles, source maps and binaries unless
 ``file_glob`` names the file exactly, and says so under ``not_searched``.
@@ -169,7 +226,19 @@ item. The earlier ``action=...`` shape (``list``, ``done``, ``add``, ``drop``,
 ``blocked``, ``mixed``) is still accepted. ``done`` runs an attached verifier
 and refuses the item while it fails; a verifier exception is a failed check,
 not success. An item without a verifier closes on the model's word, with no
-code to quote.
+code to quote. Such an item is verified by the agent's own passing check of the
+source it closed it on: a ``validate_app`` that returned ``verified: true`` or a
+``test_api`` workflow that passed, run on that source before the close or at any
+time after it. When none has, the ``done`` result carries ``check_needed``, once
+per item, asking for one; the close is not refused, and an item still unchecked
+at the end is reported as closed with no check. A later edit by the agent
+(``write_file``, ``modify_file``, ``delete_file`` or ``run_command``) that leaves
+a source no check passed makes such an item unverified again, until the next
+passing check. The harness's own writes (run instructions, deployment files) do
+not. When Phase 3 restores an earlier tree, what a check of the discarded tree
+verified is unverified again. ``add`` is for work no listed item covers: when the list already
+held items, its result says so and asks the model to drop an added item that
+repeats one.
 
 After every successful edit the harness re-runs the verifiers and closes the
 items whose check now passes. Nothing else closes an item: an edit to a file
@@ -235,7 +304,9 @@ only, not a second one before finishing.
 one generated FastAPI backend and a fresh SQLite database. It is offered, and the
 prompts name it, only while the workspace holds such a backend (``main_api.py``
 next to ``sql_alchemy.py``), decided when Phase 2 and Phase 3 start, so the tool
-list does not change within a phase. Requests share state
+list does not change within a phase. ``requests`` sent as a string that is not
+valid JSON is refused before anything runs, with the parse error, its position
+and the text around it. Requests share state
 within a scenario; later requests may reference response JSON using
 ``{{0.room.id}}``. When the path is missing from a response that wraps the record
 under exactly one key (``{"todolist": {"id": 1}, "items_ids": []}``), ``{{0.id}}``
@@ -244,7 +315,8 @@ resolved as ``{{0.todolist.id}}``; ``expected_fields`` paths are matched exactly
 Assertions specify expected statuses and dotted JSON fields;
 an expected field value accepts the same references, so a check can name an id
 an earlier request returned. Braces that resolve to no earlier value are text,
-compared and reported as written.
+compared as written; a failing check says why they did not resolve (the path is
+missing, that response had no JSON, or it is the request's own or a later one).
 
 A request body is ``json``, or ``form``: urlencoded fields (an OAuth2 password
 login, a form post), whose values accept the same references. With ``files`` the
@@ -276,9 +348,10 @@ request that sends such a field back by reference; other fields that happen to
 hold the same value are shown. References such as ``{{1.access_token}}`` still
 receive the real value.
 Named scenarios are retained during the run and replayed after source changes;
-failures block completion. A later modify run replays the ones that passed on
-its delivered tree, where a failure is a regression to confirm, not a blocker
-(see :ref:`spec-driven-recipe-size`). Correcting a mistaken test requires an explicit
+failures block completion. A later modify run replays the ones that passed in
+each Phase 3 check, where a failure is a ``regression:`` blocker the fix attempts
+work on; a scenario the agent runs under the same ``scenario_id`` replaces the
+previous version's (see :ref:`spec-driven-recipe-size`). Correcting a mistaken test requires an explicit
 ``correction_reason``. A correction that removes a request which passed in the
 scenario's last run (same method and route no longer present) is refused: such
 checks stay in the corrected scenario or go under their own ``scenario_id``.
@@ -287,7 +360,9 @@ independent proof of specification coverage.
 
 Use ``test_api(action="list")`` to discover retained workflows and
 ``test_api(action="get", scenario_id="...")`` to inspect their exact inputs,
-expectations and last report without executing them. ``action="run"`` with
+expectations and last report without executing them. In a modify run these
+include the previous version's workflows (marked ``previous_version``), until
+the run runs or retires one under the same ID. ``action="run"`` with
 only a scenario ID replays its saved definition. ``action="retire"`` with a
 scenario ID and ``correction_reason`` drops a workflow another one replaced: it
 is no longer replayed and no longer blocks the run, and the run report lists it
@@ -315,7 +390,16 @@ the same deterministic generator you would run yourself from Python. They are
 what makes the agent an orchestrator rather than a code writer: for anything
 BESSER already templates, the LLM asks for the template output and edits it
 instead of writing it from scratch. They are declared with the generators
-themselves, in ``besser/generators/registry.py``.
+themselves, in ``besser/generators/registry.py``, and all run the same way: the
+registry entry's class, called with the model, the tool's options (each
+option's default when the call leaves it out) and the run values the entry
+names, writes into the entry's ``output_dir``. A generator that raises part-way
+leaves that folder as it was before the call: files it created are removed and
+files it changed or deleted are restored, so no partial output is left to be
+credited to the model. A generator whose import of a library fails
+(``ImportError``) is refused with ``cause: harness``. A child process a generator starts
+(the SQL generator's DDL script, Django's ``startproject``) gets the scrubbed
+environment, without the server's keys.
 
 .. list-table::
    :header-rows: 1
@@ -482,6 +566,11 @@ What it does:
   ``HOME``, locale, temp dirs, a few Python/Node variables) with anything
   name-matching a secret removed, so provider API keys, OAuth secrets and SMTP
   credentials are not visible to a command or to a build backend it triggers.
+  It also sets ``PAGER=cat``, ``GIT_PAGER=cat``, ``NO_COLOR=1``,
+  ``TQDM_DISABLE=1``, ``PIP_PROGRESS_BAR=off`` and ``npm_config_progress=false``,
+  so no command waits on a pager and the captured output holds no progress bars
+  or colour codes. ``FORCE_COLOR=0`` is not set (pytest and rich read any value
+  as "on"), nor is ``CI``, which changes what a generated app's own tools do.
 - **A denylist** for the obvious catastrophes: ``sudo``, ``rm -rf /``,
   curl-pipe-shell, fork bombs, reads of ``~/.ssh`` and ``~/.aws``.
 - **A bounded amount of output** in the model's context: 15,000 characters
@@ -513,7 +602,14 @@ What it does:
   Linux host whose kernel forbids unprivileged user namespaces. The model,
   and any validation finding, sees only "the shell sandbox is unavailable on
   this server"; the cause and the override are written to the server log
-  only.
+  only. Such a refusal, like a generator whose optional toolchain (PyTorch,
+  TensorFlow) is not installed, carries ``cause: "harness"`` in the tool result
+  and the run log: the loop guards that watch for a flailing model do not count
+  it, and three of them in a row (reads in between neither count nor break the
+  row; any other call does) end the customization loop with the stop
+  ``harness_unavailable`` (the run record's ``harness unavailable``, a ``failed``
+  run). The Phase 3 repair loop and the fix cycle do not count them either, but
+  are bounded only by their own budgets.
 - **The session ends with the run.** Every process in it is killed when the
   run finishes, fails, is cancelled or times out, when its run folder is
   removed, and when the worker process exits or restarts (the session's
@@ -545,8 +641,9 @@ What it does not:
   ending the run does not stop it.
 - **It does not cut the network for commands.** ``run_command`` keeps
   outbound network access so that installs work, as do the Phase 1
-  ``npm install`` and the ``pip install --dry-run`` check, which are
-  sandboxed the same way. Only the validators that execute generated code run
+  frontend install, an edit run's backend install and the
+  ``pip install --dry-run`` check, which are sandboxed the same way and on the
+  same private network. Only the validators that execute generated code run
   without it.
 - **The denylist stops mistakes**, not a determined prompt-injection payload.
   The sandbox is what contains a command, not the denylist.
@@ -592,7 +689,10 @@ session can name an unrelated process. Several ``run_command`` calls in one
 turn run one after another, in order.
 In a turn that also writes files, a command starts only after every write the
 model emitted before it has finished, and a write emitted after it starts only
-once it has returned; reads still run in parallel.
+once it has returned. File reads and edits to the same path in a batch run
+in the order the model requested them. A deterministic generator runs after the
+preceding workspace operations and finishes before subsequent file inspections
+or edits begin. Independent file groups can run in parallel.
 A line that joins two commands with ``;`` or
 a new line, exits 0 and reports a failure in stderr gets a ``note`` that
 ``exit_code`` is the last command's alone.
@@ -610,12 +710,21 @@ The worker also lists the backend's files before and after every
 ``run_command`` call, and records a file the call
 left as written by the running app (a request sent with ``curl``, a test
 client, a script importing the app) only when all of these hold: it is new
-under the backend folder, outside dot-folders; it is a data file (``.json``,
-``.pdf``, an image), not code, configuration or docs (``.py``, ``.ts``,
-``.toml``, ``.txt``, ``.yaml``, ``.sql``, ``.html`` ...); its name holds a
-generated id, 32 hex digits or a UUID, as an app names a stored upload; and the
-command names neither its path nor its name, nor does another file the same
-command created or changed (a script writing an image under a generated name
+under the backend folder, outside dot-folders; it is either a data file
+(``.json``, ``.pdf``, an image), not code, configuration or docs (``.py``,
+``.ts``, ``.toml``, ``.txt``, ``.yaml``, ``.sql``, ``.html`` ...), whose name
+holds a generated id, 32 hex digits or a UUID, as an app names a stored upload,
+or a file of any name up to 8 KB whose whole content is a generated key: one
+token of at least 32 hex digits (a digit and a letter among them) or base64
+characters (a digit and both cases), or a PEM private key, as an app writes the
+signing key it creates on its first login (``backend/.token_secret``); and the
+command names neither its path nor its name, nor does a file the command runs
+(a script it names, as ``python make_key.py``, also after a ``cd``; the module of
+``python -m tools.genkey``; the makefile ``make`` reads; and, one step on, a file
+a makefile or shell script it runs names, as ``make keys`` running
+``tools/genkey.py`` or ``bash setup.sh`` running ``gen_key.py``; a Python file's
+own words and imports are not followed) or another
+file the same command created or changed (a script writing an image under a generated name
 and the manifest naming it; UTF-8 text files up to 1 MB, at most 50, never a
 database, log or other file the output leaves out by name, so the app's database
 storing an upload's path does not keep the upload). Those
@@ -633,8 +742,9 @@ Only the name-based exclusions (databases, logs, caches) apply, and a generated
 key or upload is delivered with the app, when the file is:
 
 - written while the app was started some other way than the probe and not
-  matching the rule above: a key under a plain name (``signing.key``), an
-  upload kept under the name it was sent with;
+  matching the rule above: a key in another form (binary bytes, a JSON key
+  set, a line such as ``SECRET=...``), an upload kept under the name it was
+  sent with;
 - written by the running server between two shell commands, for example by a
   background task;
 - written anywhere when the backend is the workspace root: the probe then
@@ -649,8 +759,22 @@ at the workspace root that a write tool of this run wrote and no other file
 names, such as a check script that ``cd``s into that folder, is deleted; the
 recipe lists those under ``scratch_files_removed``. Every other such file (any
 Python file, a script in a folder, a README, a test) is kept and listed under
-``temporary_path_files``. ``BESSER_GENERATION.md`` names both. A workspace
-folder the caller chose (a :doc:`Python library run <usage>` with its own
+``temporary_path_files``. ``BESSER_GENERATION.md`` names both. The probe
+(``.besser_probe.py``) is not delivered either, so a script at the workspace root
+that a write tool of this run wrote, that runs the probe and that no other file
+names or imports (Python included) is deleted too. Running it means loading or
+executing it: a Python script names the probe in a string that is not a docstring
+and calls the import machinery, ``exec``, or a ``subprocess`` or ``os`` function; a
+shell script names it
+on a line that is not a comment or an ``echo``. A script that only mentions the
+probe, or that does not parse, is kept. With such a script go the data files
+(``.json``, ``.csv``, ``.xml``; never a manifest) at the root, written this run,
+that only it named, and the ``.json`` bodies a probe command sent as a whole
+``@body.json`` argument; a body goes only when a probe script was removed too,
+and never an upload (``-F "file=@x"``), which may be data the user asked for. A
+file another file names (code, README, compose file, Dockerfile, manifest) is
+kept. Removed files are listed under ``scratch_files_removed``, and
+``BESSER_GENERATION.md`` names them. A workspace folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
 
 Two more lists are advisory, never a blocker, and change nothing in the output.
@@ -698,5 +822,6 @@ only there so a runaway command cannot fill the disk.
    when the models it needs are present), and a handler in
    ``ToolExecutor._handlers`` (``agent/tool_executor.py``). A generator tool is
    the ``agent_tool`` of the generator's entry in
-   ``besser/generators/registry.py`` (declaration and requirements in one), its
-   id in ``AGENT_TOOL_ORDER``, plus the handler. See :doc:`../contributor_guide`.
+   ``besser/generators/registry.py`` (declaration, requirements, output folder
+   and run inputs in one) and its id in ``AGENT_TOOL_ORDER``; it needs no
+   handler. See :doc:`../contributor_guide`.

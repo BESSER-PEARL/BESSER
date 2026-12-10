@@ -158,13 +158,33 @@ RELATIONSHIP_TYPES = {
 # BPMN — WME ↔ B-UML BPMN metamodel constants
 # Single source of truth for the BPMN converter pair (json_to_buml /
 # buml_to_json). Diagram-type discriminator: "BPMNDiagram" (uniform with
-# "ClassDiagram", "StateMachineDiagram", …).
+# "ClassDiagram", "StateMachineDiagram", …) — the value of
+# ``UMLDiagramType.BPMN`` in ``packages/library/lib/types/DiagramType.ts``.
 # ---------------------------------------------------------------------------
 BPMN_DIAGRAM_TYPE = "BPMNDiagram"
-BPMN_RELATIONSHIP_TYPE = "BPMNFlow"
+# Both spellings accepted on read: "BPMN" was the canonical v4 value for a while
+# (and is the project-envelope key, ``project.diagrams.BPMN``).
+BPMN_DIAGRAM_TYPES = ("BPMNDiagram", "BPMN")
+# Key of the BPMN bucket in the project envelope (``project.diagrams.BPMN``,
+# ``SupportedDiagramType`` in the webapp) — NOT the model ``type`` above.
+BPMN_PROJECT_DIAGRAM_KEY = "BPMN"
 
 # UML Deployment diagram type (the Docker Compose generator's input).
 DEPLOYMENT_DIAGRAM_TYPE = "DeploymentDiagram"
+
+# v4 required-interface edge types per diagram. The socket variants differ only
+# in how much of the socket is drawn; all read as InterfaceRequired, and the
+# converters keep the drawn variant in the relationship layout.
+COMPONENT_REQUIRED_INTERFACE_EDGE_TYPES = frozenset({
+    "ComponentRequiredInterface",
+    "ComponentRequiredQuarterInterface",
+    "ComponentRequiredThreeQuarterInterface",
+})
+DEPLOYMENT_REQUIRED_INTERFACE_EDGE_TYPES = frozenset({
+    "DeploymentRequiredInterface",
+    "DeploymentRequiredQuarterInterface",
+    "DeploymentRequiredThreeQuarterInterface",
+})
 
 # Knowledge Graph diagram type (the KG editor's model, see ``routers/kg_router.py``).
 KG_DIAGRAM_TYPE = "KnowledgeGraphDiagram"
@@ -223,6 +243,29 @@ AGENT_SIMULATOR_WS_OPEN_TIMEOUT_SECONDS = 15
 # Frontend -> backend WebSocket: the first frame must be
 # {"type": "auth", "githubSession": "..."} within this many seconds.
 AGENT_SIMULATOR_WS_AUTH_TIMEOUT_SECONDS = 10
+
+# ---------------------------------------------------------------------------
+# Test links on the app host (/besser_api/app-host/*)
+# ---------------------------------------------------------------------------
+# Header carrying an app's key; a header keeps it out of URLs and access logs.
+APP_HOST_KEY_HEADER = "X-App-Key"
+
+# Deploys per client address per hour: each one generates an app and holds the
+# app host's single build slot for about a minute.
+APP_HOST_DEPLOYS_PER_HOUR = 10
+# Client addresses the deploy limiter tracks at once (bounds its memory).
+APP_HOST_RATE_LIMIT_MAX_KEYS = 10000
+
+# Timeouts (seconds) for calls to the app host. An upload is about 1 MB and
+# answered at once; the build runs after the answer.
+APP_HOST_UPLOAD_TIMEOUT_SECONDS = 60
+APP_HOST_TIMEOUT_SECONDS = 10
+
+# The app host's own limits on an upload (host/runner.py in the app host repository),
+# checked here first so a run it would refuse is neither copied nor packed.
+APP_HOST_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+APP_HOST_MAX_UNPACKED_BYTES = 60 * 1024 * 1024
+APP_HOST_MAX_FILES = 5000  # files and folders: the app host counts both
 
 # Largest request body the backend accepts (RequestSizeLimitMiddleware); an endpoint's own
 # upload cap cannot be above it.

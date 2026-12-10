@@ -63,11 +63,11 @@ def test_a_partial_without_a_counterexample_is_not_confirmed(app):
 
 
 @pytest.mark.parametrize("counterexample", [
-    {"operation": "PUT /order/{id}/", "outcome": "accepts a quantity of 0"},
-    {"operation": "PUT /api/order/7/", "outcome": "accepts a quantity of 0"},  # mounted under a prefix
-    {"operation": "frontend/src/OrderForm.jsx", "outcome": "has no quantity field"},
-    {"operation": "OrderForm.jsx", "outcome": "has no quantity field"},
-    "PUT /order/{order_id}/ stores quantity 0",  # sent as a string
+    {"operation": "PUT /order/{id}/", "expected": "refuses a quantity of 0", "outcome": "accepts a quantity of 0"},
+    # mounted under a prefix
+    {"operation": "PUT /api/order/7/", "expected": "refuses a quantity of 0", "outcome": "accepts a quantity of 0"},
+    {"operation": "frontend/src/OrderForm.jsx", "expected": "a quantity field", "outcome": "has no quantity field"},
+    {"operation": "OrderForm.jsx", "expected": "a quantity field", "outcome": "has no quantity field"},
 ])
 def test_a_partial_whose_counterexample_names_the_app_blocks(app, counterexample):
     checked = _status(app, _partial(counterexample))
@@ -78,19 +78,26 @@ def test_a_partial_whose_counterexample_names_the_app_blocks(app, counterexample
     assert "counterexample: " in issue
 
 
+# Each not-confirmed case below states an expected result that differs from its outcome, so it
+# fails only for the reason it names (test_partial_counterexample_states_a_different_result).
 @pytest.mark.parametrize("counterexample", [
-    {"operation": "DELETE /order/{id}/", "outcome": "deletes a shipped order"},  # no such route
-    {"operation": "POST /invoice/", "outcome": "accepts a quantity of 0"},
-    {"operation": "backend/routers/invoice.py", "outcome": "has no check"},  # no such file
-    {"operation": "the order schema", "outcome": "may accept zero"},  # names nothing checkable
+    {"operation": "DELETE /order/{id}/", "expected": "refuses to delete a shipped order",
+     "outcome": "deletes a shipped order"},  # no such route
+    {"operation": "POST /invoice/", "expected": "refuses a quantity of 0", "outcome": "accepts a quantity of 0"},
+    {"operation": "backend/routers/invoice.py", "expected": "checks the quantity",
+     "outcome": "has no check"},  # no such file
+    {"operation": "the order schema", "expected": "refuses zero", "outcome": "may accept zero"},  # names nothing
 ])
 def test_a_partial_whose_counterexample_names_nothing_the_app_has_is_not_confirmed(app, counterexample):
     assert _status(app, _partial(counterexample))["status"] == "unverified"
 
 
 @pytest.mark.parametrize("counterexample", [
-    {"operation": "POST /order/ (base route)", "outcome": "OrderForm.jsx sends no quantity"},
-    "DELETE /order/{id}/ in backend/routers/order.py deletes a shipped order",
+    {"operation": "POST /order/ (base route)", "expected": "OrderForm.jsx sends the quantity",
+     "outcome": "OrderForm.jsx sends no quantity"},
+    # Was sent as a string, which states no expected result and so could no longer fail for the route.
+    {"operation": "DELETE /order/{id}/", "expected": "refuses to delete a shipped order",
+     "outcome": "in backend/routers/order.py deletes a shipped order"},
 ])
 def test_a_file_the_app_has_does_not_vouch_for_a_route_it_does_not_declare(app, counterexample):
     # The named route is the gap's claim; a file token beside it shows nothing about that route.
@@ -103,8 +110,10 @@ CANCELLING_FORM = ("import api from './api';\n"
 
 
 @pytest.mark.parametrize("counterexample", [
-    {"operation": "frontend/src/OrderForm.jsx", "outcome": "calls POST /order/{id}/cancel/, which no route serves (404)"},
-    {"operation": "POST /order/{id}/cancel/", "outcome": "is not declared in backend/routers/order.py"},
+    {"operation": "frontend/src/OrderForm.jsx", "expected": "cancels the order",
+     "outcome": "calls POST /order/{id}/cancel/, which no route serves (404)"},
+    {"operation": "POST /order/{id}/cancel/", "expected": "cancels the order",
+     "outcome": "is not declared in backend/routers/order.py"},
 ])
 @pytest.mark.parametrize("client", [
     "import axios from 'axios';\nexport default axios.create({ baseURL: '/' });\n",
@@ -120,8 +129,10 @@ def test_an_undeclared_route_a_page_calls_is_an_observed_gap(app, counterexample
 
 
 @pytest.mark.parametrize("counterexample", [
-    {"operation": "PUT /order/{id}/refresh/", "outcome": "is not served"},  # the page calls it with GET
-    {"operation": "POST /order/{id}/archive/", "outcome": "is not declared in backend/routers/order.py"},
+    # the page calls it with GET
+    {"operation": "PUT /order/{id}/refresh/", "expected": "refreshes the order", "outcome": "is not served"},
+    {"operation": "POST /order/{id}/archive/", "expected": "archives the order",
+     "outcome": "is not declared in backend/routers/order.py"},
 ])
 def test_an_undeclared_route_no_page_calls_with_that_method_is_not_confirmed(app, counterexample):
     _write(app, "frontend/src/api.js", "const request = (method, path) => fetch(path, { method });\n"
@@ -131,13 +142,15 @@ def test_an_undeclared_route_no_page_calls_with_that_method_is_not_confirmed(app
 
 
 def test_a_declared_route_with_a_file_still_blocks(app):
-    counterexample = {"operation": "PUT /order/{id}/", "outcome": "backend/routers/order.py stores quantity 0"}
+    counterexample = {"operation": "PUT /order/{id}/", "expected": "refuses quantity 0",
+                      "outcome": "backend/routers/order.py stores quantity 0"}
     assert _status(app, _partial(counterexample))["status"] == "partial"
 
 
 def test_a_route_is_taken_as_named_when_the_app_declares_no_route_the_check_can_read(tmp_path):
     _write(tmp_path, "server/index.js", "app.put('/order/:id', handler);\n")
-    checked = _status(tmp_path, _partial({"operation": "PUT /order/{id}", "outcome": "accepts 0"}))
+    checked = _status(tmp_path, _partial({"operation": "PUT /order/{id}", "expected": "refuses 0",
+                                          "outcome": "accepts 0"}))
     assert checked["status"] == "partial"
 
 
@@ -193,7 +206,7 @@ def test_the_providers_accept_the_changed_judge_tool():
 
 def test_a_stored_partial_keeps_its_counterexample_and_an_old_one_is_not_confirmed(app):
     recorded = [
-        {**_partial({"operation": "PUT /order/{id}/", "outcome": "accepts 0"}), "id": 1},
+        {**_partial({"operation": "PUT /order/{id}/", "expected": "refuses 0", "outcome": "accepts 0"}), "id": 1},
         {"id": 2, "text": "Orders list their lines", "status": "partial", "kind": "", "note": "lines not shown"},
     ]
     shown, old = ledger.previous_run_verdicts(recorded, str(app))
@@ -244,7 +257,7 @@ def test_a_rejudge_that_answers_unverified_replaces_a_partial(orch, monkeypatch)
     monkeypatch.setattr(ledger, "_DIGEST_MAX_TOTAL_CHARS", 300)
     first = {"status": "partial", "evidence": "", "note": "see backend/routers/order.py",
              "inspection_paths": ["backend/routers/order.py"],
-             ledger.COUNTEREXAMPLE: {"operation": "PUT /order/{id}/", "outcome": "accepts 0"}}
+             ledger.COUNTEREXAMPLE: {"operation": "PUT /order/{id}/", "expected": "refuses 0", "outcome": "accepts 0"}}
     calls = _judge(monkeypatch, first, {"status": "unverified", "evidence": "", "note": "cannot tell"})
     issues = orch._collect_requirement_issues()
     assert len(calls) == 2
@@ -253,7 +266,7 @@ def test_a_rejudge_that_answers_unverified_replaces_a_partial(orch, monkeypatch)
 
 
 def test_a_rejudge_partial_with_a_counterexample_restores_the_blocker(orch, monkeypatch):
-    shown = {"operation": "PUT /order/{id}/", "outcome": "stores quantity 0"}
+    shown = {"operation": "PUT /order/{id}/", "expected": "refuses quantity 0", "outcome": "stores quantity 0"}
     calls = _judge(monkeypatch, {"status": "partial", "evidence": "", "note": "unsure"},
                    {"status": "partial", "evidence": "", "note": "the update has no check",
                     ledger.COUNTEREXAMPLE: shown})
@@ -267,7 +280,8 @@ def test_the_rejudge_is_told_why_a_partial_was_not_confirmed(orch, monkeypatch):
     sent = []
     script = [{"status": "partial", "evidence": "", "note": "the update path looks unchecked"},
               {"status": "partial", "evidence": "", "note": "still unchecked",
-               ledger.COUNTEREXAMPLE: {"operation": "PUT /order/{id}/", "outcome": "stores quantity 0"}}]
+               ledger.COUNTEREXAMPLE: {"operation": "PUT /order/{id}/", "expected": "refuses quantity 0",
+                                       "outcome": "stores quantity 0"}}]
 
     def judge(requirements, digest, client, previous_verdicts=None, **kwargs):
         sent.append(previous_verdicts)
@@ -281,9 +295,9 @@ def test_the_rejudge_is_told_why_a_partial_was_not_confirmed(orch, monkeypatch):
 
 
 @pytest.mark.parametrize("counterexample, blocks", [
-    ({"operation": "PUT /order/{id}/", "outcome": "stores quantity 0"}, True),
+    ({"operation": "PUT /order/{id}/", "expected": "refuses quantity 0", "outcome": "stores quantity 0"}, True),
     (None, False),
-    ({"operation": "PATCH /nowhere/", "outcome": "stores quantity 0"}, False),
+    ({"operation": "PATCH /nowhere/", "expected": "refuses quantity 0", "outcome": "stores quantity 0"}, False),
 ])
 def test_a_rejudge_missing_settles_a_partial_that_showed_no_gap_like_a_partial(orch, monkeypatch,
                                                                               counterexample, blocks):

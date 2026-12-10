@@ -38,6 +38,28 @@ def _next_timestamp() -> datetime:
         _last_timestamp = now
         return now
 
+
+class ValidationIssue(str):
+    """A ``validate()`` message that knows the model elements it is about.
+
+    It is the message itself, so code that reads messages as strings is unaffected. ``element_ids`` holds
+    the ``id`` of each of those elements, most specific first (an attribute before its class), leaving out
+    the elements that have none.
+
+    Args:
+        message (str): The message.
+        *elements: The elements, or their ids as strings.
+    """
+
+    element_ids: tuple[str, ...]
+
+    def __new__(cls, message: str, *elements):
+        issue = super().__new__(cls, message)
+        ids = (element if isinstance(element, str) else getattr(element, "id", None) for element in elements)
+        issue.element_ids = tuple(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+        return issue
+
+
 class Element(ABC):
     """Element is the Superclass of all structural model elements.
 
@@ -785,10 +807,11 @@ class Property(TypedElement):
 
         External identifiers are user-facing keys (e.g. ``name``, ``email``,
         ``sku``) that people outside the system use to locate an object,
-        distinct from the internal/surrogate primary key (``is_id``). A class
-        may have multiple external-id properties forming a composite key, and a
-        property can be both ``is_id`` and ``is_external_id`` when a natural
-        key also serves as the PK.
+        distinct from the internal/surrogate primary key (``is_id``). The
+        external ids a class declares together form its key: one alone is a
+        unique attribute, several are unique together, and inherited ones are
+        the parent's key. A property can be both ``is_id`` and
+        ``is_external_id`` when a natural key also serves as the PK.
         """
         return self.__is_external_id
 
@@ -1847,16 +1870,18 @@ class BinaryAssociation(Association):
         errors: list[str] = []
         end_a, end_b = sorted(ends, key=lambda e: e.name or "")
         if end_a.is_navigable is False and end_b.is_navigable is False:
-            errors.append(
+            errors.append(ValidationIssue(
                 f"Association '{self.name}': at least one end must be navigable, but both "
-                f"'{end_a.name}' ({end_a.type.name}) and '{end_b.name}' ({end_b.type.name}) are non-navigable"
-            )
+                f"'{end_a.name}' ({end_a.type.name}) and '{end_b.name}' ({end_b.type.name}) are non-navigable",
+                self,
+            ))
         for whole, part in ((end_a, end_b), (end_b, end_a)):
             if whole.is_composite is True and part.is_navigable is False:
-                errors.append(
+                errors.append(ValidationIssue(
                     f"Association '{self.name}': the non-composite end '{part.name}' ({part.type.name}) "
-                    f"of a composition must be navigable"
-                )
+                    f"of a composition must be navigable",
+                    self,
+                ))
         return errors
 
     def __repr__(self):
@@ -2677,15 +2702,17 @@ class DomainModel(Model):
         """Validate that generalizations reference types in the model."""
         for generalization in self.__generalizations:
             if generalization.general not in self.get_classes():
-                errors.append(
+                errors.append(ValidationIssue(
                     f"Generalization references general class '{generalization.general.name}' "
-                    f"which is not in the domain model '{self.name}'."
-                )
+                    f"which is not in the domain model '{self.name}'.",
+                    generalization, generalization.specific,
+                ))
             if generalization.specific not in self.get_classes():
-                errors.append(
+                errors.append(ValidationIssue(
                     f"Generalization references specific class '{generalization.specific.name}' "
-                    f"which is not in the domain model '{self.name}'."
-                )
+                    f"which is not in the domain model '{self.name}'.",
+                    generalization, generalization.general,
+                ))
 
     def _validate_associations(self, errors: list[str]):
         """Validate that association ends reference types in the model and that binary associations respect
@@ -2693,10 +2720,11 @@ class DomainModel(Model):
         for association in self.__associations:
             for end in association.ends:
                 if end.type not in self.__types:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Association '{association.name}' has end '{end.name}' "
-                        f"referencing type '{end.type.name}' which is not in the domain model '{self.name}'."
-                    )
+                        f"referencing type '{end.type.name}' which is not in the domain model '{self.name}'.",
+                        association,
+                    ))
             if isinstance(association, BinaryAssociation):
                 errors.extend(association._navigability_errors())
 
@@ -2706,20 +2734,23 @@ class DomainModel(Model):
             for end in association.ends:
                 mult = end.multiplicity
                 if mult.min < 0:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Association '{association.name}', end '{end.name}': "
-                        f"min multiplicity ({mult.min}) cannot be negative."
-                    )
+                        f"min multiplicity ({mult.min}) cannot be negative.",
+                        association,
+                    ))
                 if mult.max <= 0:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Association '{association.name}', end '{end.name}': "
-                        f"max multiplicity ({mult.max}) must be greater than 0."
-                    )
+                        f"max multiplicity ({mult.max}) must be greater than 0.",
+                        association,
+                    ))
                 if mult.min > mult.max:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Association '{association.name}', end '{end.name}': "
-                        f"min multiplicity ({mult.min}) cannot exceed max ({mult.max})."
-                    )
+                        f"min multiplicity ({mult.min}) cannot exceed max ({mult.max}).",
+                        association,
+                    ))
 
     def _mandatory_dependencies(self) -> dict[str, set[str]]:
         """``{class: classes it needs to exist before it can be created}``.
@@ -2773,7 +2804,7 @@ class DomainModel(Model):
                         if key in reported:
                             continue
                         reported.add(key)
-                        warnings.append(
+                        warnings.append(ValidationIssue(
                             "Mandatory creation cycle: "
                             + " -> ".join(cycle + [nxt])
                             + ". Each class requires an instance of the next "
@@ -2781,8 +2812,9 @@ class DomainModel(Model):
                             "created first and the generated API cannot "
                             "construct any of them. Relax one of the "
                             "association ends in the cycle to an optional "
-                            "multiplicity (0..1 or 0..*)."
-                        )
+                            "multiplicity (0..1 or 0..*).",
+                            *(self.get_class_by_name(name) for name in cycle),
+                        ))
                     elif nxt not in seen:
                         seen.add(nxt)
                         stack.append((nxt, path + [nxt]))
@@ -2796,27 +2828,30 @@ class DomainModel(Model):
         plus a ``_1``-suffixed role name (the collision marker) in the
         generated schema.
         """
-        by_pair: dict[frozenset, list[str]] = {}
+        by_pair: dict[frozenset, list[Association]] = {}
         for association in self.__associations:
             ends = list(association.ends)
             if len(ends) != 2:
                 continue
             pair = frozenset((ends[0].type.name, ends[1].type.name))
-            by_pair.setdefault(pair, []).append(association.name)
-        for pair, names in by_pair.items():
-            if len(names) < 2:
+            by_pair.setdefault(pair, []).append(association)
+        for pair, associations in by_pair.items():
+            if len(associations) < 2:
                 continue
+            associations = sorted(associations, key=lambda a: a.name)
             classes = " and ".join(f"'{n}'" for n in sorted(pair))
-            warnings.append(
-                f"Classes {classes} are connected by {len(names)} "
-                f"associations ({', '.join(sorted(names))}). If these are the "
+            warnings.append(ValidationIssue(
+                f"Classes {classes} are connected by {len(associations)} "
+                f"associations ({', '.join(a.name for a in associations)}). If these are the "
                 "same relationship drawn twice, the generated code will carry "
                 "duplicate foreign keys and a suffixed role name for one of "
-                "them; keep both only if they are genuinely different roles."
-            )
+                "them; keep both only if they are genuinely different roles.",
+                *associations,
+            ))
 
     def _code_names(self):
-        """Yield ``(label, name)`` for every model name a generator emits as a code identifier.
+        """Yield ``(label, name, elements)`` for every model name a generator emits as a code identifier,
+        ``elements`` being the named element and its owners, most specific first.
 
         Classes, enumerations and their literals, attributes, methods and their
         parameters, association ends, and the associations stored in a join
@@ -2825,23 +2860,25 @@ class DomainModel(Model):
         the messages built from it are deterministic.
         """
         for cls in sorted(self.get_classes(), key=lambda e: e.name):
-            yield f"Class '{cls.name}'", cls.name
+            yield f"Class '{cls.name}'", cls.name, (cls,)
             for attr in sorted(cls.attributes, key=lambda e: e.name):
-                yield f"Attribute '{attr.name}' of class '{cls.name}'", attr.name
+                yield f"Attribute '{attr.name}' of class '{cls.name}'", attr.name, (attr, cls)
             for method in sorted(cls.methods, key=lambda e: e.name):
-                yield f"Method '{method.name}' of class '{cls.name}'", method.name
+                yield f"Method '{method.name}' of class '{cls.name}'", method.name, (method, cls)
                 for param in method.parameters:
-                    yield f"Parameter '{param.name}' of method '{cls.name}.{method.name}'", param.name
+                    yield (f"Parameter '{param.name}' of method '{cls.name}.{method.name}'", param.name,
+                           (method, cls))
         for enum in sorted(self.get_enumerations(), key=lambda e: e.name):
-            yield f"Enumeration '{enum.name}'", enum.name
+            yield f"Enumeration '{enum.name}'", enum.name, (enum,)
             for literal in sorted(enum.literals, key=lambda e: e.name):
-                yield f"Literal '{literal.name}' of enumeration '{enum.name}'", literal.name
+                yield f"Literal '{literal.name}' of enumeration '{enum.name}'", literal.name, (literal, enum)
         join_tables = self._join_table_associations()
         for association in sorted(self.__associations, key=lambda e: e.name):
             if association in join_tables:
-                yield f"Many-to-many association '{association.name}'", association.name
+                yield f"Many-to-many association '{association.name}'", association.name, (association,)
             for end in sorted(association.ends, key=lambda e: e.name):
-                yield f"Association end '{end.name}' of association '{association.name}'", end.name
+                yield (f"Association end '{end.name}' of association '{association.name}'", end.name,
+                       (association,))
 
     def _join_table_associations(self) -> set:
         """The associations the SQLAlchemy generator stores in a join table named after them.
@@ -2878,9 +2915,12 @@ class DomainModel(Model):
         if pruned is not self:
             return pruned.invalid_identifier_names()
         errors = [
-            f"{label} is not a valid identifier: generated code uses the name as written, "
-            f"so it will not parse. Use letters, digits and '_' only, not starting with a digit."
-            for label, name in self._code_names()
+            ValidationIssue(
+                f"{label} is not a valid identifier: generated code uses the name as written, "
+                f"so it will not parse. Use letters, digits and '_' only, not starting with a digit.",
+                *elements,
+            )
+            for label, name, elements in self._code_names()
             if not name.isidentifier()
         ]
         # The model's own name is written inside strings (a database file name, a docstring): it need
@@ -2903,11 +2943,12 @@ class DomainModel(Model):
                 if isinstance(attr.type, PrimitiveDataType) or attr.type in self.__types:
                     continue
                 type_name = attr.type.name if isinstance(attr.type, Type) else str(attr.type)
-                errors.append(
+                errors.append(ValidationIssue(
                     f"Attribute '{attr.name}' of class '{cls.name}' has type '{type_name}', "
                     f"which is not in the domain model '{self.name}'. Generated code would refer to a type "
-                    f"it never defines. Add '{type_name}' to the model or use a primitive type."
-                )
+                    f"it never defines. Add '{type_name}' to the model or use a primitive type.",
+                    attr, cls,
+                ))
 
     def _validate_enumeration_defaults(self, errors: list[str]):
         """Report an attribute typed by an enumeration whose default is not one of its literals.
@@ -2955,12 +2996,13 @@ class DomainModel(Model):
                     outcome = (f"the attribute comes from a parent class, where it stays, so in the SQLAlchemy "
                                f"model of '{cls.name}' the relationship hides the attribute's column and the "
                                f"generated backend cannot create a '{cls.name}'")
-                warnings.append(
+                warnings.append(ValidationIssue(
                     f"Attribute and association end share a name: class '{cls.name}' has an attribute and an "
                     f"association end both named '{name}'. Generated code gives a class one member per name: "
                     f"the Java class does not compile, and {outcome}. Rename one; if the "
-                    f"attribute stores the related object, delete it and keep the association."
-                )
+                    f"attribute stores the related object, delete it and keep the association.",
+                    attributes[name], ends[name].owner, cls,
+                ))
 
     def _validate_python_keyword_names(self, warnings: list[str]):
         """Warn about a name that is a Python keyword (``from``, ``class``, ``None``).
@@ -2969,13 +3011,14 @@ class DomainModel(Model):
         Python-based generators (SQLAlchemy, FastAPI backend, Django, Pydantic,
         Python classes) emit it verbatim and the generated module does not parse.
         """
-        for label, name in self._code_names():
+        for label, name, elements in self._code_names():
             if keyword.iskeyword(name):
-                warnings.append(
+                warnings.append(ValidationIssue(
                     f"Python keyword name: {label} is the Python keyword '{name}'. The Python generators "
                     f"(SQLAlchemy, FastAPI backend, Django, Pydantic) emit it verbatim, so the generated "
-                    f"code will not parse. Rename it, e.g. '{name}_' or a more specific name."
-                )
+                    f"code will not parse. Rename it, e.g. '{name}_' or a more specific name.",
+                    *elements,
+                ))
 
     def _validate_case_only_class_names(self, warnings: list[str]):
         """Warn about classes whose names differ only in case (``Order`` / ``order``).
@@ -2984,18 +3027,20 @@ class DomainModel(Model):
         lower case, so the second class redefines the first table and the
         application does not start.
         """
-        groups: dict[str, list[str]] = {}
+        groups: dict[str, list[Class]] = {}
         for cls in self.get_classes():
-            groups.setdefault(cls.name.lower(), []).append(cls.name)
-        for names in sorted(groups.values()):
-            if len(names) < 2:
+            groups.setdefault(cls.name.lower(), []).append(cls)
+        for classes in sorted(groups.values(), key=lambda group: sorted(c.name for c in group)):
+            if len(classes) < 2:
                 continue
-            listed = ", ".join(f"'{n}'" for n in sorted(names))
-            warnings.append(
+            classes = sorted(classes, key=lambda c: c.name)
+            listed = ", ".join(f"'{c.name}'" for c in classes)
+            warnings.append(ValidationIssue(
                 f"Class names differ only in case: {listed}. Generated database tables are named in "
-                f"lower case, so these classes map to the same table '{names[0].lower()}' and the "
-                f"application fails at startup. Give the classes distinct names."
-            )
+                f"lower case, so these classes map to the same table '{classes[0].name.lower()}' and the "
+                f"application fails at startup. Give the classes distinct names.",
+                *classes,
+            ))
 
     def _validate_case_only_attribute_names(self, warnings: list[str]):
         """Warn about attributes of one class whose names differ only in case (``Name`` / ``name``).
@@ -3005,18 +3050,20 @@ class DomainModel(Model):
         table cannot be created.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
-            groups: dict[str, list[str]] = {}
+            groups: dict[str, list[Property]] = {}
             for attr in cls.attributes:
-                groups.setdefault(attr.name.lower(), []).append(attr.name)
-            for names in sorted(groups.values()):
-                if len(names) < 2:
+                groups.setdefault(attr.name.lower(), []).append(attr)
+            for attrs in sorted(groups.values(), key=lambda group: sorted(a.name for a in group)):
+                if len(attrs) < 2:
                     continue
-                listed = ", ".join(f"'{n}'" for n in sorted(names))
-                warnings.append(
+                attrs = sorted(attrs, key=lambda a: a.name)
+                listed = ", ".join(f"'{a.name}'" for a in attrs)
+                warnings.append(ValidationIssue(
                     f"Attribute names differ only in case: {listed} in class '{cls.name}'. They become "
                     f"columns of one table, and SQLite and MySQL treat column names case-insensitively, "
-                    f"so the table cannot be created. Rename one of them."
-                )
+                    f"so the table cannot be created. Rename one of them.",
+                    *attrs, cls,
+                ))
 
     def _validate_join_table_names(self, warnings: list[str]):
         """Warn when a many-to-many association's join table takes the name of another table.
@@ -3027,22 +3074,24 @@ class DomainModel(Model):
         table per class (also lower case). Two tables with one name stop the
         application at startup ("Table 'enrollment' is already defined").
         """
-        class_tables: dict[str, list[str]] = {}
+        class_tables: dict[str, list[tuple[str, Class]]] = {}
         for cls in self.get_classes():
-            class_tables.setdefault(cls.name.lower(), []).append(f"class '{cls.name}'")
-        join_tables: dict[str, list[str]] = {}
+            class_tables.setdefault(cls.name.lower(), []).append((f"class '{cls.name}'", cls))
+        join_tables: dict[str, list[tuple[str, Association]]] = {}
         for association in self._join_table_associations():
             join_tables.setdefault(association.name.lower(), []).append(
-                f"many-to-many association '{association.name}'")
+                (f"many-to-many association '{association.name}'", association))
         for table, joins in sorted(join_tables.items()):
-            owners = sorted(class_tables.get(table, [])) + sorted(joins)
+            owners = (sorted(class_tables.get(table, []), key=lambda o: o[0])
+                      + sorted(joins, key=lambda o: o[0]))
             if len(owners) < 2:
                 continue
-            warnings.append(
-                f"Join table name clash: {' and '.join(owners)} map to the same table '{table}' "
-                f"(a many-to-many association gets a join table named after it, in lower case). The "
-                f"application fails at startup because the table is defined twice. Rename the association."
-            )
+            warnings.append(ValidationIssue(
+                f"Join table name clash: {' and '.join(label for label, _ in owners)} map to the same table "
+                f"'{table}' (a many-to-many association gets a join table named after it, in lower case). The "
+                f"application fails at startup because the table is defined twice. Rename the association.",
+                *(element for _, element in reversed(owners)),
+            ))
 
     def _validate_foreign_key_column_clashes(self, warnings: list[str]):
         """Warn about an attribute named like the foreign key generated for an association end.
@@ -3061,12 +3110,14 @@ class DomainModel(Model):
                 column = f"{end.name}_id"
                 if column.lower() not in attr_names:
                     continue
-                warnings.append(
-                    f"Foreign key column clash: attribute '{attr_names[column.lower()]}' of class "
+                attr = next(a for a in cls.attributes if a.name == attr_names[column.lower()])
+                warnings.append(ValidationIssue(
+                    f"Foreign key column clash: attribute '{attr.name}' of class "
                     f"'{cls.name}' has the name of the foreign key generated for association end "
                     f"'{end.name}' ('{column}'). The generated backend and Django define it twice and "
-                    f"fail to load. Delete the attribute; the association already stores the reference."
-                )
+                    f"fail to load. Delete the attribute; the association already stores the reference.",
+                    attr, cls, end.owner,
+                ))
 
     def _validate_id_attributes(self, warnings: list[str]):
         """Warn about an attribute named ``id`` that clashes with the generated primary key.
@@ -3082,18 +3133,20 @@ class DomainModel(Model):
                 if attr.name.lower() != "id":
                     continue
                 if cls.parents():
-                    warnings.append(
+                    warnings.append(ValidationIssue(
                         f"Subclass declares 'id': class '{cls.name}' defines attribute '{attr.name}', but it "
                         f"inherits its primary key 'id' from its parent class. The generated SQLAlchemy and "
-                        f"Django models cannot map the inheritance. Delete the attribute or rename it."
-                    )
+                        f"Django models cannot map the inheritance. Delete the attribute or rename it.",
+                        attr, cls,
+                    ))
                 elif attr.name == "id" and not attr.is_id:
-                    warnings.append(
+                    warnings.append(ValidationIssue(
                         f"Attribute 'id' is not the identifier: class '{cls.name}' has an attribute 'id' that "
                         f"is not marked as its identifier, while generated models reserve 'id' for the primary "
                         f"key. Django rejects the model, and SQLAlchemy silently turns it into the key. Mark it "
-                        f"as the identifier (is_id) or rename it."
-                    )
+                        f"as the identifier (is_id) or rename it.",
+                        attr, cls,
+                    ))
 
     def _validate_empty_enumerations(self, warnings: list[str]):
         """Warn about an enumeration without literals.
@@ -3105,11 +3158,12 @@ class DomainModel(Model):
         """
         for enum in sorted(self.get_enumerations(), key=lambda e: e.name):
             if not enum.literals:
-                warnings.append(
+                warnings.append(ValidationIssue(
                     f"Empty enumeration: '{enum.name}' has no literals, so no attribute of that type can hold "
                     f"a value, and the SQLAlchemy, Pydantic and Django generators emit an empty class body that does "
-                    f"not parse. Add its literals, or delete it."
-                )
+                    f"not parse. Add its literals, or delete it.",
+                    enum,
+                ))
 
     def _validate_class_typed_attributes(self, warnings: list[str]):
         """Warn about an attribute whose type is a class of the model.
@@ -3122,12 +3176,13 @@ class DomainModel(Model):
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for attr in sorted(cls.attributes, key=lambda a: a.name):
                 if isinstance(attr.type, Class) and attr.type in self.__types:
-                    warnings.append(
+                    warnings.append(ValidationIssue(
                         f"Class-typed attribute: attribute '{attr.name}' of class '{cls.name}' has the class "
                         f"'{attr.type.name}' as its type. A database column cannot hold an object, so the "
                         f"SQLAlchemy and FastAPI backend generators stop with an unsupported type. Replace the "
-                        f"attribute with an association from '{cls.name}' to '{attr.type.name}'."
-                    )
+                        f"attribute with an association from '{cls.name}' to '{attr.type.name}'.",
+                        attr, cls,
+                    ))
 
     def _validate_isolated_classes(self, warnings: list[str]):
         """Warn about a class with no attributes, methods, associations or generalizations.
@@ -3140,11 +3195,12 @@ class DomainModel(Model):
                 continue
             if cls.all_association_ends() or cls.parents() or cls.specializations():
                 continue
-            warnings.append(
+            warnings.append(ValidationIssue(
                 f"Isolated class: '{cls.name}' has no attributes, methods, associations or generalizations, "
                 f"so the generated application stores and shows nothing for it. Add its attributes and "
-                f"relationships, or delete it."
-            )
+                f"relationships, or delete it.",
+                cls,
+            ))
 
     def _validate_abstract_classes_without_concrete_subclass(self, warnings: list[str]):
         """Warn about an abstract class that no concrete class specializes.
@@ -3168,11 +3224,12 @@ class DomainModel(Model):
                 f"mandatory association end, so they cannot be created either."
                 if required_by else ""
             )
-            warnings.append(
+            warnings.append(ValidationIssue(
                 f"Abstract class without concrete subclass: '{cls.name}' is abstract and no concrete class "
                 f"specializes it, so no '{cls.name}' object can exist.{consequence} Add a concrete subclass, "
-                f"or make '{cls.name}' concrete."
-            )
+                f"or make '{cls.name}' concrete.",
+                cls,
+            ))
 
     def _validate_shared_composite_parts(self, warnings: list[str]):
         """Warn about a class that must belong to two composites at once.
@@ -3182,23 +3239,28 @@ class DomainModel(Model):
         to have two owners, and deleting either whole deletes the part the
         other still requires.
         """
-        owners: dict[str, list[str]] = {}
+        owners: dict[str, list[tuple[str, Association]]] = {}
+        part_classes: dict[str, Type] = {}
         for association in self.__associations:
             ends = list(association.ends)
             if len(ends) != 2:
                 continue
             for whole, part in ((ends[0], ends[1]), (ends[1], ends[0])):
                 if whole.is_composite and whole.multiplicity.min >= 1:
-                    owners.setdefault(part.type.name, []).append(f"'{whole.type.name}' ({association.name})")
+                    owners.setdefault(part.type.name, []).append(
+                        (f"'{whole.type.name}' ({association.name})", association))
+                    part_classes[part.type.name] = part.type
         for part, wholes in sorted(owners.items()):
             if len(wholes) < 2:
                 continue
-            warnings.append(
+            wholes = sorted(wholes, key=lambda w: w[0])
+            warnings.append(ValidationIssue(
                 f"Part with several mandatory owners: class '{part}' is a mandatory part of "
-                f"{' and '.join(sorted(wholes))}, but a part belongs to one whole at a time and deleting "
-                f"either whole deletes it. Make all but one of these compositions plain associations, or "
-                f"their owner ends optional (0..1)."
-            )
+                f"{' and '.join(label for label, _ in wholes)}, but a part belongs to one whole at a time and "
+                f"deleting either whole deletes it. Make all but one of these compositions plain associations, "
+                f"or their owner ends optional (0..1).",
+                part_classes[part], *(association for _, association in wholes),
+            ))
 
     def _validate_composite_whole_multiplicity(self, warnings: list[str]):
         """Warn about a composition whose whole end allows more than one whole.
@@ -3213,13 +3275,14 @@ class DomainModel(Model):
                 continue
             for whole, part in ((ends[0], ends[1]), (ends[1], ends[0])):
                 if whole.is_composite and whole.multiplicity.max > 1:
-                    warnings.append(
+                    warnings.append(ValidationIssue(
                         f"Part with several wholes: in composition '{association.name}', each "
                         f"'{part.type.name}' is a part of many '{whole.type.name}', but a part belongs to one "
                         f"whole, so generated backends do not delete the parts with their whole. If the "
                         f"diamond is at the wrong end, move it to '{part.type.name}'; otherwise set the "
-                        f"multiplicity at '{whole.type.name}' to 1 or 0..1."
-                    )
+                        f"multiplicity at '{whole.type.name}' to 1 or 0..1.",
+                        association,
+                    ))
 
     def _validate_constraints(self, errors: list[str]):
         """Validate that constraint contexts reference classes in the model.
@@ -3232,11 +3295,12 @@ class DomainModel(Model):
 
         def _check(constraint: "Constraint", label: str):
             if constraint.context not in classes:
-                errors.append(
+                errors.append(ValidationIssue(
                     f"{label} '{constraint.name}' references context class "
                     f"'{constraint.context.name}' which is not in the domain "
-                    f"model '{self.name}'."
-                )
+                    f"model '{self.name}'.",
+                    constraint,
+                ))
 
         for constraint in self.__constraints:
             _check(constraint, "Constraint")
@@ -3277,9 +3341,10 @@ class DomainModel(Model):
         visited = set()
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             if cls not in visited and has_cycle(cls):
-                errors.append(
-                    f"Circular inheritance detected involving class '{cls.name}'."
-                )
+                errors.append(ValidationIssue(
+                    f"Circular inheritance detected involving class '{cls.name}'.",
+                    cls,
+                ))
 
     def _validate_attribute_shadowing(self, errors: list[str]):
         """Validate that subclass attributes do not shadow inherited attributes."""
@@ -3287,10 +3352,11 @@ class DomainModel(Model):
             inherited_names = {attr.name for attr in cls.inherited_attributes()}
             for attr in cls.attributes:
                 if attr.name in inherited_names:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Class '{cls.name}' defines attribute '{attr.name}' "
-                        f"which already exists in a parent class."
-                    )
+                        f"which already exists in a parent class.",
+                        attr, cls,
+                    ))
 
     def _validate_member_name_collisions(self, errors: list[str]):
         """Validate that a method does not share its name with a feature of the class.
@@ -3304,11 +3370,12 @@ class DomainModel(Model):
             feature_names |= {end.name for end in cls.association_ends()}
             for method in cls.methods:
                 if method.name in feature_names:
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Class '{cls.name}' defines method '{method.name}' with the name "
                         f"of one of its attributes or association ends. A generated object "
-                        f"can only carry one of them under that name."
-                    )
+                        f"can only carry one of them under that name.",
+                        method, cls,
+                    ))
 
     def _validate_unique_end_names(self, errors: list[str]):
         """Validate that no class reaches two association ends with the same name.
@@ -3318,9 +3385,10 @@ class DomainModel(Model):
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for name in sorted(cls._duplicate_end_names()):
-                errors.append(
-                    f"Class '{cls.name}' has more than one association end named '{name}'."
-                )
+                errors.append(ValidationIssue(
+                    f"Class '{cls.name}' has more than one association end named '{name}'.",
+                    cls,
+                ))
 
     def __repr__(self):
         return (

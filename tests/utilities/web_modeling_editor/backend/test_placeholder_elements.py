@@ -10,20 +10,20 @@ import pytest
 
 from besser.BUML.metamodel.structural import PLACEHOLDER_NAME
 from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram
-from tests.utilities.web_modeling_editor.backend.services.converters.placeholder_diagram import placeholder_diagram
+from tests.utilities.web_modeling_editor.backend.services.converters.placeholder_diagram import (
+    association, class_diagram, class_node, edge, placeholder_diagram,
+)
 
 
 def _visible_diagram() -> dict:
     """The diagram of ``placeholder_diagram`` without its "..." classes and literals."""
     diagram = placeholder_diagram()
-    elements = diagram["model"]["elements"]
-    hidden = {key for key, element in elements.items()
-              if element.get("name") == PLACEHOLDER_NAME and element["type"] in ("Class", "EnumerationLiteral")}
-    diagram["model"]["elements"] = {key: element for key, element in elements.items() if key not in hidden}
-    diagram["model"]["elements"]["kind"]["attributes"].remove("hidden-lit")
-    diagram["model"]["relationships"] = {
-        key: rel for key, rel in diagram["model"]["relationships"].items()
-        if not ({rel["source"]["element"], rel["target"]["element"]} & hidden)}
+    model = diagram["model"]
+    hidden = {node["id"] for node in model["nodes"] if node["data"]["name"] == PLACEHOLDER_NAME}
+    model["nodes"] = [node for node in model["nodes"] if node["id"] not in hidden]
+    for node in model["nodes"]:
+        node["data"]["attributes"] = [row for row in node["data"]["attributes"] if row["name"] != PLACEHOLDER_NAME]
+    model["edges"] = [e for e in model["edges"] if not ({e["source"], e["target"]} & hidden)]
     return diagram
 
 
@@ -54,7 +54,7 @@ def test_the_quality_check_accepts_placeholders(post):
 
 def test_the_quality_check_still_reports_a_real_invalid_name(post):
     diagram = placeholder_diagram()
-    diagram["model"]["elements"]["dog"]["name"] = "2nd"
+    next(node for node in diagram["model"]["nodes"] if node["id"] == "dog")["data"]["name"] = "2nd"
 
     data = post("validate-diagram", diagram).json()
 
@@ -85,30 +85,14 @@ def test_generation_keeps_the_real_literals_of_an_enumeration_with_a_placeholder
     assert "class ..." not in response.text
 
 
-def _class(name):
-    return {"type": "Class", "name": name, "attributes": [], "methods": [],
-            "bounds": {"x": 0, "y": 0, "width": 160, "height": 100}}
-
-
-def _inheritance(specific, general):
-    return {"type": "ClassInheritance", "source": {"element": specific}, "target": {"element": general}}
-
-
-def _diagram(elements, relationships=None):
-    return {"title": "Zoo", "model": {"type": "ClassDiagram", "elements": elements,
-                                      "relationships": relationships or {}}}
-
-
 _EXPORT_CASES = {
-    "generalization": _diagram({"animal": _class("Animal"), "h1": _class(PLACEHOLDER_NAME)},
-                               {"g1": _inheritance("h1", "animal")}),
-    "two": _diagram({"animal": _class("Animal"), "dog": _class("Dog"),
-                     "h1": _class(PLACEHOLDER_NAME), "h2": _class(PLACEHOLDER_NAME)},
-                    {"g1": _inheritance("h1", "animal"), "g2": _inheritance("h2", "dog")}),
-    "association": _diagram({"owner": _class("Owner"), "h1": _class(PLACEHOLDER_NAME)}, {"a1": {
-        "type": "ClassBidirectional",
-        "source": {"element": "owner", "multiplicity": "1", "role": "owner"},
-        "target": {"element": "h1", "multiplicity": "0..*", "role": "hidden"}}}),
+    "generalization": class_diagram([class_node("animal", "Animal"), class_node("h1", PLACEHOLDER_NAME)],
+                                    [edge("g1", "ClassInheritance", "h1", "animal")]),
+    "two": class_diagram([class_node("animal", "Animal"), class_node("dog", "Dog"),
+                          class_node("h1", PLACEHOLDER_NAME), class_node("h2", PLACEHOLDER_NAME)],
+                         [edge("g1", "ClassInheritance", "h1", "animal"), edge("g2", "ClassInheritance", "h2", "dog")]),
+    "association": class_diagram([class_node("owner", "Owner"), class_node("h1", PLACEHOLDER_NAME)],
+                                 [association("a1", "owner", "h1", "owner", "hidden")]),
     "all": placeholder_diagram(),
 }
 

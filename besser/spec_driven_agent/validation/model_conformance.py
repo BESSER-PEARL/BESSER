@@ -17,8 +17,9 @@ logged; an app without these files (another stack) returns ``None`` so the
 caller can report the check as not run. Findings start with
 ``model conformance:`` and are Phase 3 blockers.
 
-The other direction, ``model_drift``: what the ORM code has that the model lacks,
-recorded in every recipe (G38, #648), not a finding.
+The other direction, ``model_drift``: what the ORM code (and, for optionality,
+the ``Create`` schemas) has that the model lacks, recorded in every recipe (G38,
+#648), not a finding.
 """
 
 from __future__ import annotations
@@ -137,6 +138,20 @@ class _Field:
         return self._keyword("primary_key") is not None
 
     @property
+    def has_default(self) -> bool:
+        """A column's ``default`` / ``server_default`` (not ``None``), or a schema field's default value
+        (``Field(...)`` without a default is required)."""
+        call = self.column_call()
+        if call is not None:
+            return any(not (isinstance(value, ast.Constant) and value.value is None)
+                       for value in (self._keyword("default"), self._keyword("server_default")) if value is not None)
+        if isinstance(self.value, ast.Call) and _bare(_name(self.value.func)) == "Field":
+            first = self.value.args[0] if self.value.args else None
+            return (any(k.arg in ("default", "default_factory") for k in self.value.keywords)
+                    or (first is not None and not (isinstance(first, ast.Constant) and first.value is Ellipsis)))
+        return self.value is not None
+
+    @property
     def is_not_null(self) -> bool:
         """SQLAlchemy's rule: an explicit ``nullable`` decides, else a
         ``Mapped[X]`` annotation without Optional; a bare ``Column()`` or
@@ -156,6 +171,7 @@ class _Module:
         self.methods: dict[str, set[str]] = {}
         self.bases: dict[str, list[str]] = {}
         self.outside: dict[str, set[str]] = {}  # ``Class.attr = ...`` at module level
+        self.outside_fields: dict[str, dict[str, _Field]] = {}  # the same, with their values
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 fields, methods = {}, set()
@@ -175,6 +191,8 @@ class _Module:
             for target in targets:
                 if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
                     self.outside.setdefault(target.value.id, set()).add(target.attr)
+                    self.outside_fields.setdefault(target.value.id, {})[target.attr] = _Field(
+                        getattr(node, "annotation", None), node.value)
 
     def lineage(self, cls: str) -> list[str]:
         """``cls`` and its ancestors defined in this file."""
@@ -386,15 +404,98 @@ def _code_model(module: _Module) -> tuple[dict[str, set[str]], dict[str, set[str
     return classes, enumerations
 
 
+def _links(module: _Module, cls: str) -> set[str]:
+    """The association ends the ORM code gives ``cls``: its relationships, in the class body or set at
+    module level (where the generator writes them), and its foreign-key columns (``<end>_id``, read
+    as ``<end>``), not the joined-table key ``id``."""
+    links = {name for name, field in {**module.fields[cls], **module.outside_fields.get(cls, {})}.items()
+             if field.is_relationship}
+    links |= {name[:-3] if name.endswith("_id") else name for name, field in module.fields[cls].items()
+              if name != "id" and _foreign_key(field)}
+    return links
+
+
+def _model_ends(domain_model) -> dict[str, set[str]]:
+    """The association ends each class of ``domain_model`` may carry in the generated ORM code: those it
+    and its parents reach, an association class's own (its association's ends), and the generator's
+    ``<association class>s`` collection on each class an association class links."""
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    ends = {cls.name: {end.name for end in cls.all_association_ends()} for cls in domain_model.get_classes()}
+    for cls in domain_model.get_classes():
+        if isinstance(cls, AssociationClass):
+            ends[cls.name] |= {end.name for end in cls.association.ends}
+            for end in cls.association.ends:
+                ends.setdefault(end.type.name, set()).add(f"{cls.name.lower()}s")
+    return ends
+
+
+def _without_default(attribute) -> bool:
+    """Required as the generators read it, and not a timestamp the server stamps: not optional, no default."""
+    return (not attribute.is_optional and attribute.default_value is None
+            and attribute.name.lower().replace("_", "") not in _SERVER_OWNED)
+
+
+def _optionality_drift(module: _Module, cls: str, model_cls) -> set[str]:
+    """``Class.attribute (optional)`` or ``(required)`` of each column of ``cls`` whose nullability the
+    model's attribute contradicts, or that has a default where the attribute is required without one.
+    The generator makes a column nullable exactly when the attribute is optional and defaults it only
+    to the model's default, except an identifier, a derived attribute and a server-owned timestamp, so
+    those, relationships, foreign keys and ``column_property`` are not judged."""
+    own = {a.name: a for a in model_cls.attributes if not (a.is_id or a.is_derived)}
+    found = set()
+    for name, field in module.fields[cls].items():
+        attribute, call = own.get(name), field.column_call()
+        if (attribute is None or field.is_relationship or _foreign_key(field) or field.is_primary_key
+                or (call is None and field.mapped_annotation() is None)
+                or (call is not None and _bare(_name(call.func)) == "column_property")):
+            continue
+        nullable = not field.is_not_null
+        if nullable != bool(attribute.is_optional):
+            found.add(f"{cls}.{name} ({'optional' if nullable else 'required'})")
+        elif _without_default(attribute) and call is not None and field.has_default:
+            found.add(f"{cls}.{name} (optional)")
+    return found
+
+
+def _schema_optionality_drift(module: _Module, model_cls, ends: set[str]) -> set[str]:
+    """The same for the fields of ``<Class>Create`` (and an association class's ``<Class>LinkCreate``)
+    in ``pydantic_classes.py``: one ``Optional`` or with a default where the attribute is required
+    without a default is ``(optional)``; one required where the attribute is optional, ``(required)``.
+    Not judged: an identifier, a derived attribute, a server-owned field, an attribute with a default
+    and one named like an association end of the class (``ends``: the generator's field is the end's)."""
+    own = {a.name: a for a in model_cls.attributes if not (a.is_id or a.is_derived) and a.default_value is None
+           and a.name.lower().replace("_", "") not in _SERVER_OWNED and a.name not in ends}
+    found = set()
+    for schema in (f"{model_cls.name}Create", f"{model_cls.name}LinkCreate"):
+        for name, field in module.fields.get(schema, {}).items():
+            attribute = own.get(name)
+            if attribute is None or field.annotation is None:
+                continue
+            optional = _unwrap_optional(field.annotation)[1] or field.has_default
+            if optional != bool(attribute.is_optional):
+                found.add(f"{model_cls.name}.{name} ({'optional' if optional else 'required'})")
+    return found
+
+
 def model_drift(workspace: str, domain_model) -> dict | None:
     """What the app's ORM code (``sql_alchemy.py``) has that ``domain_model`` lacks, by element:
-    ``classes``, ``attributes`` (``Class.attribute``), ``enumerations`` and ``literals``
-    (``Enumeration.LITERAL``), each sorted. A regeneration from the model would drop them.
+    ``classes``, ``attributes`` (``Class.attribute``, also a column named after an association end),
+    ``enumerations``, ``literals`` (``Enumeration.LITERAL``), ``associations`` (``Class.end``: a relationship or foreign key of a
+    class of the model that names no association end of it) and ``optionality`` (``Class.attribute
+    (optional)`` or ``(required)``: a column whose nullability the attribute contradicts, a default on a
+    column or a ``Create`` schema field (``pydantic_classes.py``) of an attribute required without one,
+    or a schema field whose optionality the attribute contradicts), each sorted.
+    A regeneration from the model would drop or change them. Not compared: an end's multiplicity and
+    navigability, a derived flag (no ORM column shows it) and anything outside ``sql_alchemy.py`` but
+    the schemas' optionality.
     ``None`` when the workspace has no readable ORM file (another stack), so nothing was compared.
     """
     model_classes = {c.name: c for c in domain_model.get_classes()}
     model_enums = {e.name: {lit.name for lit in e.literals} for e in domain_model.get_enumerations()}
-    drift = {"classes": set(), "attributes": set(), "enumerations": set(), "literals": set()}
+    model_ends = _model_ends(domain_model)
+    drift = {"classes": set(), "attributes": set(), "enumerations": set(), "literals": set(),
+             "associations": set(), "optionality": set()}
     checked = False
     for path in _files(workspace, _ORM_FILE):
         module = _parse(path, workspace)
@@ -406,14 +507,21 @@ def model_drift(workspace: str, domain_model) -> dict | None:
             if cls not in model_classes:
                 drift["classes"].add(cls)
                 continue
-            known = ({a.name for a in model_classes[cls].all_attributes()}
-                     | {e.name for e in model_classes[cls].all_association_ends()})
+            # A column named after an association end is a value where the model has a link: drift too.
+            known = {a.name for a in model_classes[cls].all_attributes()}
             drift["attributes"].update(f"{cls}.{name}" for name in columns - known)
+            drift["associations"].update(f"{cls}.{name}" for name in _links(module, cls) - model_ends[cls])
+            drift["optionality"] |= _optionality_drift(module, cls, model_classes[cls])
         for enum, literals in enumerations.items():
             if enum not in model_enums:
                 drift["enumerations"].add(enum)
             else:
                 drift["literals"].update(f"{enum}.{name}" for name in literals - model_enums[enum])
+    if checked:
+        for path in _files(workspace, _SCHEMA_FILE):
+            module = _parse(path, workspace)
+            for model_cls in model_classes.values() if module is not None else ():
+                drift["optionality"] |= _schema_optionality_drift(module, model_cls, model_ends[model_cls.name])
     return {key: sorted(names) for key, names in drift.items()} if checked else None
 
 
@@ -421,7 +529,7 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
     """What ``domain_model`` has that the app's ORM code (``sql_alchemy.py``) no longer has, by
     element: ``classes``, ``attributes`` (``Class.attribute``, of a class the code has) and
     ``associations`` (by name, between classes the code has, when no end of it is reachable in the
-    code from the class at its other end), each sorted. ``None`` as for :func:`model_drift`."""
+    code from the class at its other end as a relationship or foreign key), each sorted. ``None`` as for :func:`model_drift`."""
     modules = [module for module in map(lambda path: _parse(path, workspace), _files(workspace, _ORM_FILE))
                if module is not None]
     if not modules:
@@ -429,6 +537,10 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
 
     def defines(cls: str, attr: str) -> bool:
         return any(cls in module.fields and module.defines(cls, attr) for module in modules)
+
+    def links(cls: str, end: str) -> bool:
+        """A relationship or foreign key for ``end``: a plain column of that name is a value, not the link."""
+        return any(end in _links(module, c) for module in modules for c in module.lineage(cls))
 
     in_code = {cls for module in modules for cls in module.fields}
     missing = {"classes": set(), "attributes": set(), "associations": set()}
@@ -443,8 +555,7 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
         if len(ends) != 2 or not all(end.type.name in in_code for end in ends):
             continue
         # Each end is reached from the class at the other end: as a relationship or its key column.
-        if not any(defines(other.type.name, end.name) or defines(other.type.name, f"{end.name}_id")
-                   for end, other in (ends, ends[::-1])):
+        if not any(links(other.type.name, end.name) for end, other in (ends, ends[::-1])):
             missing["associations"].add(association.name)
     return {key: sorted(names) for key, names in missing.items()}
 

@@ -4,8 +4,10 @@ Project Builder
 This module generates Python code for complete BUML projects including all models.
 """
 
+import json
 import logging
 import os
+import re
 import tempfile
 import uuid
 import shutil
@@ -87,6 +89,44 @@ def _suffixed_name(base_name: str, index: int, total: int) -> str:
     return f"{base_name}_{index}"
 
 
+# The fixed "# <KIND> MODEL #" banner a model builder writes, with its borders.
+_BUILDER_BANNER = re.compile(r"^#+\n# [A-Z ]+ MODEL #\n#+\n", re.MULTILINE)
+
+
+def _editor_id_lines(project: Project) -> list:
+    """``# diagram-id`` / ``# diagram-title`` / ``# diagram-references`` /
+    ``# class-ids`` comment lines for the web editor.
+
+    ``json_to_buml_project`` records the diagram each model came from; the
+    importer restores those ids, titles and object diagram references (in
+    section order per diagram type) and the class node ids, which
+    cross-diagram references (object ``classId``, component ``realizes`` /
+    ``processModelRefs``, ...) point at.
+    """
+    diagram_ids = getattr(project, "_diagram_ids", None) or {}
+    diagram_references = getattr(project, "_diagram_references", None) or {}
+    lines = []
+    class_ids = {}
+    for model in project.models:
+        entry = diagram_ids.get(id(model))
+        if entry is None:
+            continue
+        diagram_type, diagram_id, title = entry
+        lines.append(f"# diagram-id {diagram_type}: {json.dumps(diagram_id)}")
+        # One per id, empty when untitled, so the titles line up with the ids.
+        title = title if isinstance(title, str) else ""
+        lines.append(f"# diagram-title {diagram_type}: {json.dumps(title)}")
+        if diagram_type == "ObjectDiagram":
+            references = diagram_references.get(id(model)) or {}
+            lines.append(f"# diagram-references {diagram_type}: {json.dumps(references, sort_keys=True)}")
+        index = getattr(model, "_wme_class_index", None)
+        if diagram_type == "ClassDiagram" and index:
+            class_ids[diagram_id] = {cls.name: wid for wid, cls in index.items()}
+    if class_ids:
+        lines.append(f"# class-ids {json.dumps(class_ids, sort_keys=True)}")
+    return lines
+
+
 def _section_titles(models: Sequence, titles_by_id: Dict[int, str]) -> List[str]:
     """Return the title each model's section banner carries, in order.
 
@@ -111,6 +151,9 @@ def _write_temp_to_output(temp_path: str, out_file, section_header: str = ""):
     # One version header per file: the project writes its own at the top.
     content = content.removeprefix(buml_header())
     if section_header:
+        # The numbered header replaces the builder's banner: with both, the
+        # importer reads each model as two sections.
+        content = _BUILDER_BANNER.sub("", content, count=1)
         out_file.write(section_header)
     out_file.write(content)
     out_file.write("\n\n")
@@ -618,6 +661,13 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
         f.write("######################\n\n")
         f.write("from besser.BUML.metamodel.project import Project\n")
         f.write("from besser.BUML.metamodel.structural.structural import Metadata\n\n")
+        id_lines = _editor_id_lines(project)
+        display_name = getattr(project, "_display_name", None)
+        if display_name:
+            id_lines.insert(0, f"# project-name {json.dumps(display_name)}")
+        if id_lines:
+            f.write("# Web editor ids, read back on import\n")
+            f.write("\n".join(id_lines) + "\n\n")
 
         # Write metadata and project
         # ``Project(name, models)`` has no metadata, and a Metadata no description, unless given one.

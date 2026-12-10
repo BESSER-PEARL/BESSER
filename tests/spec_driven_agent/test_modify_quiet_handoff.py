@@ -86,7 +86,7 @@ def _run(model, tmp_path, monkeypatch, turns, modify=True):
     monkeypatch.setattr(orch, "_modify_opening_issues", lambda issues: issues)
     monkeypatch.setattr(orch, "_validate_app", lambda: {"issues": [], "blocker_count": 0})
     monkeypatch.setattr(orch, "_build_system_prompt", lambda **kw: "Edit the app")
-    monkeypatch.setattr(orch, "_maybe_compact", lambda messages: messages)
+    monkeypatch.setattr(orch, "_maybe_compact", lambda messages, **kwargs: messages)
     orch._run_phase2("Make the pages nicer.")
     return orch, seen["calls"], _reminders(seen["messages"])
 

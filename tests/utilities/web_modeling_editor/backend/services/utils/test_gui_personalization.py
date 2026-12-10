@@ -22,7 +22,7 @@ from besser.utilities.web_modeling_editor.backend.services.utils.gui_personaliza
 MODULE = "besser.utilities.web_modeling_editor.backend.services.utils.gui_personalization_utils"
 
 _PAGE = {"components": [{"type": "text", "content": "Hello"}], "css": []}
-_PROFILE = {"type": "UserDiagram", "elements": {}, "relationships": {}}
+_PROFILE = {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}
 
 
 def _mock_llm(return_value=None, side_effect=None):

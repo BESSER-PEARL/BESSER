@@ -68,6 +68,7 @@ that was already broken is never refused, so it can be repaired.
   declared in the app's manifest satisfies its import name, matched
   case-insensitively and, for names that differ (``python-socketio`` /
   ``socketio``), by name prefix, unless the app ships a module of that name.
+  An extra counts as declared too: ``celery[redis]`` declares ``redis``.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
   submit handler is a no-op (cannot save).
@@ -171,7 +172,15 @@ that was already broken is never refused, so it can be repaired.
   not UTF-8) is not a lint finding: it is reported as ``validation: ruff did not
   run (it could not read N file(s), first: …)``, so the result does not claim the
   file was linted.
-- Optionally ``tsc --noEmit``, ``cargo check`` and ``kotlinc``, per project.
+- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc`` and ``javac``, per project.
+  ``javac`` type-checks each Java module (the folder of a ``pom.xml`` or Gradle build
+  file, else the workspace) when it is on ``PATH``, with no annotation processing,
+  an empty class path and a 120 s cap; it writes no class file into the workspace.
+  A ``javac [<module>]:`` error is a blocker. A module that uses a package it does
+  not declare (a Maven or Gradle dependency, which the build server does not have),
+  or whose ``module-info.java`` requires a module the JDK does not ship (JavaFX, for
+  example), is not compiled, never a blocker: it is reported like a language with no compiler
+  (below), and so is a ``javac`` that times out or cannot start.
 
 Every import a generated frontend makes is resolved against the files it
 actually ships, with no install, no bundler and no shell, so this runs in every
@@ -236,7 +245,9 @@ replay of a retained ``test_api`` workflow) report a run that did not happen
 as ``httpx``) as ``validation unverified: runtime check (<check>) did not run
 (<reason>)``. The auto-fix loop does not spend rounds on them, and the run
 ends *unverified*: neither verified complete nor incomplete. A retained
-workflow that did not run is kept and replayed on the next source revision;
+workflow that did not run is kept and replayed on the next source revision,
+as is one left for a cancel or the checks running out of time (asked before each
+workflow, so a cancel does not wait for the rest to boot);
 only a workflow that ran and failed is an ``api scenario:`` blocker; one the
 agent retired as replaced (``test_api(action="retire")``) is not replayed. A repair
 after which the probe can no longer measure a backend it measured before is
@@ -249,6 +260,23 @@ blocker. One cause of a probe timeout is found without running anything: a
 ``main_api.py`` that calls ``uvicorn.run()`` outside
 ``if __name__ == "__main__":`` never finishes importing, and is reported as an
 ``application startup:`` blocker that names the line.
+
+A Django project the run delivers (a folder whose ``manage.py`` names its
+settings module) is started by the Django startup check (``django_check.py``),
+which runs with the other runtime checks: on a scratch copy, in the sandbox with
+no network, ``manage.py check``, ``makemigrations`` and ``migrate`` run against a
+scratch SQLite database, whatever database the settings name, within 60 seconds
+for the three. A command that fails is an ``application startup:`` blocker that
+names the command and Django's system check errors (a relation to a model that
+does not exist is ``fields.E300``) or the file and line of the exception, so the
+run is not completed. So is a module missing from one of the project's own
+packages (an import of a file the run never wrote, a ``manage.py`` naming a
+settings module that is not there). A package the server does not have, the
+time limit or no sandbox is ``validation unverified: runtime check (the Django startup check) did
+not run (...)``. The check creates no record: a project that passes is started,
+and its *records* class is a limit of its kind (see
+:ref:`spec-driven-not-verified`). The backend's requirements install
+``django-jazzmin``, the admin theme every generated Django project lists.
 
 When both toolchain validation and shell tools are explicitly enabled, npm is
 available, and project dependencies are missing, ``verification setup:`` is
@@ -291,8 +319,8 @@ no-network sandbox it first creates records through the app's own API with the
 create probe described above, into a scratch SQLite database, then boots the
 generated FastAPI backend on that database (on every local port the built
 bundle calls), serves the build output under its base path (``vite build --base
-/app/`` included; ``index.html`` for page loads, the backend for any other path
-the build does not hold) and opens each screen in a fresh tab: ``/``, every path
+/app/`` included) the way the delivered app's server serves it, and opens each
+screen in a fresh tab: ``/``, every path
 the router declares (``<Route path>``, nested relative routes,
 ``createBrowserRouter`` objects and their ``children``, the scaffold's
 ``ui_components.json``), then same-origin links found on the opened pages that
@@ -301,10 +329,79 @@ a ``/orders/:id`` screen is reached. A page that is still empty once the network
 is quiet is looked at again for up to 3 seconds, so a late first render is not
 called empty. At most 25 screens, 15 seconds each and 150 seconds in all for
 every frontend of the run together (less when the run has less time left).
+The browser's start is inside that total: it is waited for 30 seconds, or
+longer for as long as one screen would still have its 15 seconds afterwards,
+so a browser that is slow to start on a loaded server is used, and one that
+never opens its DevTools endpoint ends the check as ``screens: not run`` no
+later than the total. That note gives the seconds the start was waited for:
+fewer than 30 means the earlier steps (creating records, booting the backend)
+had left the check less.
 Nothing is clicked or typed, so forms and buttons are not exercised.
 
-Every finding is a ``screen warning:``; nothing from this check blocks, counts
-as a blocker or is sent to repair, on a fix run too. A finding names the route
+The delivered server is read from the output
+(``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
+``server.proxy`` only ``npm run dev`` applies:
+
+- BESSER's frontend image (the scaffold repair's ``frontend/Dockerfile``, or the
+  one the next sweep writes) serves the build with nginx and forwards the paths
+  of ``server.proxy`` in the Vite config to the backend service
+  (``frontend/nginx.conf``). A key forwards its own path and everything below
+  it, never a string prefix as in Vite, so an API path ``/note`` does not take
+  a ``/notes`` screen; a ``rewrite`` that removes the key (``path.replace(/^\/api/,
+  '')``) removes it in nginx too. Only ``server.proxy`` is read, never
+  ``preview.proxy`` or a commented-out one; a ``ws: true`` entry also passes
+  the WebSocket upgrade, and request bodies up to 25 MB pass (nginx's default
+  is 1 MB). An entry nginx cannot forward the same way (a
+  RegExp key, a key that is not a plain path, another rewrite, a target other
+  than the local backend, a ``server.proxy`` that is not an object literal)
+  gets no location and a ``screen warning:`` naming it. The ``nginx.conf`` is rewritten
+  from the Vite config while its first line is BESSER's marker; without it the
+  file is the user's, and the check reads it.
+- A frontend ``Dockerfile`` of the author's own is read too: the nginx config
+  it copies (prefix and exact ``proxy_pass`` locations), or nothing forwarded
+  when it serves plain files (``serve``, ``http-server``; the web app
+  generator's image is one, and its bundle calls the API by ``VITE_API_URL``).
+  A ``COPY`` source is read from the build context (the compose
+  ``build.context`` when a compose file builds the image), and a ``COPY
+  --from=<stage>`` copies from a build stage, which the check does not read.
+- The delivery is unknown when the check cannot fully read the nginx config
+  (BESSER's ``nginx.conf`` without its marker included): a ``proxy_pass`` (or
+  another ``*_pass``) outside a plain prefix or exact location (a regex or
+  named location, a variable, a block such as ``if`` inside the location), a
+  ``rewrite``, an environment-variable template (``${...}``), or a source that
+  is a folder or not in the build context. It is unknown too when the app
+  reads ``VITE_API_URL`` and the image build gets a value for it (BESSER's
+  compose file passes ``http://localhost:8000``): the check's own build had
+  none, so its calls are not the delivered app's.
+- Any other path the build does not hold gets ``index.html`` (``GET``) or 405
+  (another method), as nginx's ``try_files $uri /index.html`` does. When the
+  delivery is unknown (no image and none the scaffold repair writes, or one of
+  the cases above), the check answers page loads with ``index.html`` and other
+  paths from the backend, as before, and says so in one ``not checked:``
+  warning naming the data requests it sent that way and why. An unchanged
+  ``serve -s`` image of an earlier run counts as BESSER's (the sweep replaces
+  it) only while the compose file is BESSER's too: nginx needs its ``backend``
+  service to start.
+
+Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
+fallback give them) reach the backend directly, as the compose file publishes it.
+
+Every finding but two is a ``screen warning:``: it does not block, count as a
+blocker or go to repair, on a fix run too. The first exception is ``screen
+crash:``, a blocker: every screen the check opened, when it opened all it meant
+to, threw an uncaught error while loading and showed nothing, for a reason of
+the app's own (not a backend or an external script the check could not reach),
+so the app is a blank page wherever it is opened (an ``AuthProvider`` never
+mounted, a ``<BrowserRouter>`` inside another). It names the error, the routes
+and their page files. One failing screen among working ones stays a warning. A
+repair that leaves the screens unchecked (the build fails, the check does not
+run or stops early) does not count as retiring it. The second is ``screen api
+route:``, a blocker: the delivered server answered the screens' data requests
+(fetch, XHR, EventSource) with ``index.html`` and none of them reached the
+backend, so once deployed no screen gets data. It names the requests and the
+server, and says to list the paths in ``server.proxy`` (BESSER's image) or
+forward them in the author's server, or read the API address from
+``VITE_API_URL``. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
@@ -316,6 +413,8 @@ and, when the router names it, the page's source file:
 - a 5xx from the app's backend, a 4xx, a request to a local address nothing
   answers, and a page that did not settle (a request still open, or a fetch
   loop);
+- a data request the delivered server answered with ``index.html`` instead of
+  forwarding it to the backend;
 - a created record that the API lists but whose text is not found in the page
   text or form fields (input and textarea values, select options) of any opened
   screen, naming the screens that load its list route, or saying that none
@@ -331,9 +430,10 @@ refused or needs a record it could not create first, the record has no text
 field, its list route needs a parent record, or the API lists it only to a
 signed-in user).
 
-A screen that threw and showed nothing is also written to the trace, under the
-``screen_blocker_candidates`` key of the ``phase3_screens`` phase's exit, so the
-precision of that rule can be measured on real runs before it blocks anything.
+A screen that threw and showed nothing, for a reason of the app's own, is also
+written to the trace, under the ``screen_blocker_candidates`` key of the
+``phase3_screens`` phase's exit, so the precision of a per-screen rule can be
+measured on real runs before one screen blocks anything.
 ``screens: not run (reason)`` -- no browser, no Node.js, no sandbox, no build
 output, or the check turned off -- is a note that does not withhold verified
 completion.
@@ -380,6 +480,34 @@ answered 2xx with the record's id in it. A read refused 401 or 403 before the
 probe logged in is retried after logging in through the app's register/login
 routes, as a refused create is. A collection route that refuses without a server
 error (a required query parameter, a 404) is no finding.
+Last, the probe tests the model's OCL invariants (``invariant_rules.py``). An
+invariant the FastAPI scaffold enforces in its ``<Name>Create`` schema (one
+attribute against a literal, such as ``self.capacity > 0``, a compound of those,
+or a comparison of the class's own attributes, such as ``self.checkIn <=
+self.checkOut``) is sent as a create built like the one the app accepted for that
+class, with only the rule's attributes changed to values that break it; the
+values are found by evaluating the generator's own validator expression on a few
+candidates. A rule of an abstract class is sent to each subclass with a create
+route. The app passes when it refuses that create, the class's ``/count/`` stays
+the same, and the same create without the violation succeeds. Accepting it,
+refusing it but storing the record, or answering 5xx while the same create
+without the violation succeeds is a ``rule:`` blocker naming the route, the rule
+and the input. An invariant the generator leaves to the app's code (one across a
+relationship, or rejected by the OCL converter), one no candidate breaks, one
+that is not evaluated, one of a class the probe could not create, one whose create is refused with and without
+the violation (an overlap or duplicate check), and one past the check's
+20-second budget are ``rule unverified:``. The
+evaluation runs in the worker process, so a rule is evaluated only when every
+``+``, ``*`` and ``%`` in its validator expression has number operands (number
+literals and ``int`` or ``float`` attributes) and it has at most 32 arithmetic
+operations: ``self.title * 3 <> 'x'`` or ``self.title + self.title <> 'x'`` is
+not evaluated. An integer literal in such arithmetic is at most 10\ :sup:`30`, and
+a ``matches`` pattern is run only when it is at most 2000 characters and an
+estimate of its matching steps on a one-character value is small: nested
+counted repeats such as ``(?:(?:x?){300}){300}``, many nested ``(...)*``, and a
+``re.fullmatch`` typed into the rule itself are not evaluated. The generated
+validator and the editor's OCL check accept such a rule as before. Only
+creates are tested, and only on the FastAPI backends the probe drives.
 The probe drives only entity creates: a ``POST`` whose body is ``<Name>Create``
 where ``<Name>`` is a mapped ORM class the model does not mark abstract. A
 ``*Create`` body whose handler writes no table (a signup or login form) persists
@@ -472,11 +600,22 @@ B, through the app's own routes, over https so that a login kept in a
 never opens the database.
 
 Every finding is a **warning** in the run's report, stated as what was observed.
-None is a blocker: none is sent to repair, ranks a tree, counts for rollback or
-withholds verified completion, and the check runs only in the Phase 3 sweep, so
-the agent's ``validate_app`` never shows them. From outside, a designed feature
-(a shared workspace, a role, a link the request asks for) can look like a hole;
-the user decides.
+None is a blocker: none withholds verified completion, and the check runs only
+in the Phase 3 sweep, so the agent's ``validate_app`` never shows them. From
+outside, a designed feature (a shared workspace, a role, a link the request asks
+for) can look like a hole; the user decides. The findings that show their effect
+also go to Phase 3's repair, beside the blockers: a record of A's changed,
+deleted or locked by B, a password set and then logged in with, a password or
+its hash returned to other callers, and a write that took the records' own body
+from a caller who is not logged in where another such write of those records
+refused that caller. The repair is told to require the app's login and
+ownership on the route and to keep the route. Its attempt is kept or rolled back
+like any other, comparing blockers with blockers: these findings decide only
+between two trees with as many blockers, so closing one never pays for a blocker
+added, and a blocker fixed is kept even when the record it lets the check create
+shows more findings. A finding the check could not look for again (it did not
+run, or two accounts could not be opened) is not counted as repaired, and one
+that survives the repair stays a warning.
 
 Account A creates one record of every entity it can, through the entity's plain
 create route. Account B then sends every update method (``PUT`` and ``PATCH``)
@@ -496,8 +635,13 @@ rule too. A reads its record back after each request, and that read-back is the
 result: a request counts only when a field now holds the value B sent under
 that name, a link now points at B's record, the record is gone, or A is refused
 its own record right after B's request was accepted. A timestamp, counter or
-derived value that moved on its own does not count. A's own account record is
-tested last. A caller who is not logged in sends every write route a valid
+derived value that moved on its own does not count. A password is stored
+hashed, so it never reads back as sent: it is judged by its effect. A caller who
+is not logged in, then B, sends a new password for a third account through the
+account record's update routes, keeping that account's other values, and the
+account then logs in with it through the app's own login route; it counts only
+when that login was refused just before the request and accepted after it. A's
+own account record is tested last. A caller who is not logged in sends every write route a valid
 request and reads every ``GET`` route, and an account that deleted itself sends
 its old token again.
 
@@ -521,7 +665,18 @@ its old token again.
        itself
    * - B changed or deleted a record on which the app refused B nowhere
      - nothing: shared data, or a record locked for everyone
-   * - A write route answers a caller who is not logged in with success
+   * - A caller who is not logged in, or B, set another account's password
+       and that account then logged in with it
+     - ``a caller who is not logged in could set an account's password
+       through PUT /user/{user_id}/, and that account then logged in with the
+       password sent``
+   * - A write route that takes its records' own create or update body
+       answers a caller who is not logged in with success, where another such
+       route of those records refused that caller (a generated bulk create
+       beside a single create that requires login)
+     - ``a caller who is not logged in could successfully send POST
+       /listing/bulk/, where POST /listing/ refused such a caller``
+   * - Any other write route answers a caller who is not logged in with success
        (register, login, session routes and the account entity's own create
        are left out, and so are the account routes the probe already reports)
      - ``a caller who is not logged in could successfully send ...``; only
@@ -682,7 +837,7 @@ Findings are classified into three severities:
        app's code (its models, database, API or a helper), while a greeting
        or a fixed fact may keep a fixed reply; the citation is the line that
        reads or writes the records);
-       partial requirements; a checklist item whose deterministic check fails (an action
+       partial requirements with a counterexample (below); a checklist item whose deterministic check fails (an action
        handler still a stub, a requested route the app does not declare, a
        missing frontend; a stub already reported as an ``action contract:``
        is not reported a second time) and unimplemented action contracts;
@@ -694,7 +849,7 @@ Findings are classified into three severities:
        (undefined name — the classic "ships green, boots dead" bug) and
        **F811** (redefinition, e.g. an ORM model shadowed by a Pydantic model
        of the same name); per-project toolchain errors from ``tsc`` /
-       ``cargo`` / ``kotlinc`` and a failing frontend production build
+       ``cargo`` / ``kotlinc`` / ``javac`` and a failing frontend production build
        (``frontend build [...]``). By prefix, the blockers are ``Syntax error
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
        ``frontend contract:``, ``api url:``, ``form create target:``,
@@ -702,19 +857,22 @@ Findings are classified into three severities:
        ``model conformance:``, ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
-       included), ``api scenario:``,
-       ``create contract:``, ``action call:``, ``read contract:``, ``requirement:``,
+       included), ``api scenario:``, ``regression:`` (a modify run's workflow that
+       passed on the previous version and fails now),
+       ``create contract:``, ``action call:``, ``read contract:``, ``rule:``, ``requirement:``,
        ``requirement partial:``, ``requirement unsupported:``,
        ``action contract:``, ``task incomplete:``, ``verification setup:``
        (dependencies a permitted install would provide), ``tsc [``,
-       ``cargo [``, ``kotlinc [`` and ``frontend build [``. These drive the
+       ``cargo [``, ``kotlinc [``, ``javac [`` and ``frontend build [``. These drive the
        auto-fix loop.
    * - ``style``
-     - The ``(+N more ... truncated)`` notes of ``ruff``, ``tsc``, ``cargo``
-       and ``kotlinc``, which are counts, not defects. The lint selects no
+     - The ``(+N more ... truncated)`` notes of ``ruff``, ``tsc``, ``cargo``,
+       ``kotlinc`` and ``javac``, which are counts, not defects. The lint selects no
        cosmetic rule, so no ``ruff`` finding is ``style``.
    * - ``warning``
-     - Everything else, including endpoint-coherence findings (report-only for
+     - Every other prefix the classifier knows (``KNOWN_FINDING_PREFIXES`` in
+       ``validation/issues.py``; a prefix it does not know is not confirmed, below),
+       including endpoint-coherence findings (report-only for
        now), ``task unverified:`` (a checklist item nothing closed: no
        passing check and no ``task_list`` done, or the model recorded it as
        ``blocked``, whose reason is shown; the finding says whether the files
@@ -782,26 +940,44 @@ severity a finding was built or stored with:
 - ``requirement unverified:`` — the judge said the requirement is implemented and
   its citation could not be located in the code (a quote that differs from the
   file, a line cut short, the right line named in the wrong file), the judge
-  itself answered unverified, or the judge, the requirement extraction or Phase 3
+  itself answered unverified, the judge answered partial without a counterexample
+  that shows the gap (see below), or the judge, the requirement extraction or Phase 3
   did not run (stopped, or out of time or budget);
 - ``create unverified:`` and ``action unverified:`` — the probe's own guessed
   request was refused (a 4xx, a login it could not pass, a record it could not set
   up), or the record it created could not be read back by id without a server
   error (a 401, 403 or 404) and its list did not show it, and no ``test_api`` scenario settled it; ``runtime unverified:`` is the same
   finding once no scenario did;
+- ``rule unverified:`` — a model invariant no request tested: the generator does
+  not enforce it in the Create schema, or the probe could not build or send a
+  create that breaks it (see the runtime probe above);
 - ``validation unverified:`` — a required check did not run (a runtime check
   without a sandbox, a judge that returned no verdicts, a build that timed out),
   and the runtime gate's "no runtime evidence at all" when nothing started the
   app on the delivered tree;
 - ``task unverified:`` — a checklist item no check and no ``task_list`` close
-  settled, or a model action's item whose handler is implemented but that no
-  passing ``test_api`` scenario on the final source called;
-- ``open since the previous version:`` and ``regression to confirm:`` — on a
-  modify run, a defect the previous version already had, and a workflow that
-  passed on the previous version and fails now (see
-  :ref:`modifying a previous run <spec-driven-modify-mode>` and
-  :ref:`the recipe <spec-driven-recipe-size>`): not this run's to repair, and
-  the app is not verified while they are open.
+  settled, a model action's item whose handler is implemented but that no
+  passing ``test_api`` scenario on the final source called, or items the agent
+  closed on its word with no passing ``validate_app`` or ``test_api`` of the
+  source it closed them on, before or after the close;
+- ``open since the previous version:`` — on a modify run, a defect the previous
+  version already had (see :ref:`modifying a previous run <spec-driven-modify-mode>`):
+  not this run's to repair, and the app is not verified while it is open. A
+  workflow that passed on the previous version and fails now is not in this list:
+  it is a ``regression:`` blocker, repaired in Phase 3 (see
+  :ref:`the recipe <spec-driven-recipe-size>`);
+- ``regression to confirm:`` — no check emits it any more. It is that workflow as
+  a run saved before the ``regression:`` blocker recorded it, and a modify run of
+  such a run still reads it as it was then: not confirmed, never a blocker;
+- a finding whose prefix the classifier does not know (none of
+  ``KNOWN_FINDING_PREFIXES`` in ``validation/issues.py``, and no ``... but it
+  doesn't exist``): a ``warning``, logged at warning level, counted in
+  ``notConfirmedCount`` rather than passing as a plain warning that counts
+  nowhere. One stored as a ``blocker`` stays a blocker. Under pytest it raises
+  ``UnclassifiedFinding`` instead, so a new prefix cannot ship unclassified:
+  give it a row in ``_classify_issue`` and an entry in that tuple;
+  ``tests/spec_driven_agent/test_finding_default.py`` checks every prefix of the
+  validator modules (``fixtures/calibration/finding_prefixes.json``) is one.
 
 ``requirement unsupported:`` is the judge saying implemented while the verifier
 found the cited code does not do it: every line it cites was found whole and none
@@ -855,7 +1031,8 @@ unverified:``, ``validation unverified:``, ``task unverified:`` and the screen
 check's findings (``screen:``, ``screen warning:``, ``screens: not run``) are never
 promoted and never hold that gate (one tuple, ``_NEVER_PROMOTED`` in
 ``modify_run.py``). Leaving the screen check out is a policy choice: its findings
-stay warnings until it is calibrated.
+stay warnings until it is calibrated. ``screen api route:`` is a blocker of its
+own and needs no promotion.
 
 .. _spec-driven-not-verified:
 
@@ -877,9 +1054,10 @@ stays reserved for a known defect. The classes are:
   test workflow that booted it or passed. When no runtime check note already says
   why, the runtime gate records it as ``validation unverified: runtime gate:
   ...``, so a timed-out probe is listed once. Only the FastAPI backends the probe
-  drives are started. A run that built another kind of server (a
-  whole-application generator ran, or the target is a web app or a backend, and
-  the workspace holds no backend the probe drives, as a Django or Flask app)
+  drives and the Django projects the Django startup check runs are started. A
+  run that built another kind of server (a whole-application generator ran, or
+  the target is a web app or a backend, and the workspace holds neither, as a
+  Flask app)
   records the class with the reason "no check can start this kind of backend",
   and one that built another program (an ``other`` target, such as a
   command-line tool) with "no check can run this kind of program", a limit of its
@@ -892,7 +1070,12 @@ stays reserved for a known defect. The classes are:
   through the app's API, and the progress steps do not announce a backend start;
 - *records*: the probe started the backend, no entity came back created, and no
   workflow created a record and read it back ("no record could be created through
-  the API"); a single refused create stays a finding not confirmed;
+  the API"); a single refused create stays a finding not confirmed. A Django
+  project that passed the Django startup check, with no FastAPI backend started,
+  records the class with the reason "no check creates records in this kind of
+  backend", marked like a check that is off (``configured_off``, ``records`` in
+  the ``done`` event's ``checksOff``): no edit can give it evidence, so it never
+  makes the run not verified;
 - *build*: a frontend with a ``package.json`` that was never built (its
   dependencies were not installed, or a limit stopped it).
 
@@ -906,9 +1089,20 @@ A class the server has switched off (the requirements ledger, the startup check,
 the build check or shell tools) has no evidence on any run there. It is reported
 apart, as ``configured_off`` in the run record and in the ``done`` event's
 ``checksOff``, and never makes a run "not verified". When the judge did not run on
-the delivered tree, the recipe keeps the last verdicts as ``unverified`` with the
+the delivered tree (including when it was deferred until the app starts and
+saves data), the recipe keeps the last verdicts as ``unverified`` with the
 note "not judged on the delivered version of the app", so the report never says a
-requirement was found in code nobody judged.
+requirement was found in code nobody judged. When no judgment of the run completed,
+the recipe records each requirement the judge would have been asked about as
+``unverified`` with the note "not judged: <why>" (a deferred judge: "not judged: the
+app must start and save data first") and ``never_judged: true`` (and no
+``last_judged_in_run``), so the report and the next edit keep the list. In a modify
+run, a requirement carried from the previous run keeps that run's verdict as it was
+(an implemented one with its citation): this run has nothing to replace it with. When
+this run changed the files that verdict rests on, it is marked
+``kept_from_previous_run`` and the report lists it as not confirmed ("not checked on
+this version"), never as found in the delivered code. A requirement no judge
+answered in this run either keeps ``never_judged``.
 
 One Python defect is one finding: a file that does not parse is reported as
 ``Syntax error in``, without the python contract's and ``ruff``'s copies of the
@@ -1175,6 +1369,11 @@ unmet, they are a warning, ``requirement changed by your newest message:``, neve
 a regression and never work for the fix loop; when it was implemented as the
 previous run ended, the warning says so, which tells a deliberate change from a
 break. A changed or restated requirement comes back as a new requirement of its own.
+A previous requirement whose text names what the run's model change removed or
+renamed is treated the same way (see :ref:`spec-driven-modify-mode`). The planner,
+Phase 2 and the fix attempts see such a requirement, in this run and every later
+one, marked as changed by a newer request or model change, so its old form is no
+work.
 It also says whether the messages only ask to retry, continue or finish earlier
 work. When that extraction fails, the whole request is extracted instead and
 judged as in a run without a previous ledger. When the editor sends its own
@@ -1186,7 +1385,10 @@ The previous verdicts are taken as of the tree the run starts from: an
 stays "implemented" but is judged again), and every verdict records the hashes of
 the files it cites or names and of the files they rest on; a verdict that names no
 file records none and is judged again. A verdict whose files this run leaves
-byte-identical is not judged again, whether it was met or not. A recipe whose
+byte-identical is not judged again, whether it was met or not. When the judge is
+asked about the others, its ``llm_call`` trace record lists under ``carried`` the
+ids whose earlier verdict (the previous run's, or an earlier check of this run)
+stood this way. A recipe whose
 verdicts cannot be read is ignored, and the whole request is judged. Then:
 
 - a requirement that was implemented and is no longer is a blocker, and its
@@ -1194,6 +1396,13 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
 - a requirement of the new messages that is not implemented is a blocker;
 - a requirement the previous run had left partial, missing or unverified that
   is still so is a warning, ``requirement still open from the previous run:``.
+  One the previous run never judged (``never_judged``) was not known to be unmet:
+  judged missing or partial with a named file (an inspection path or a citation)
+  that this run changed, or a file that one rests on, it is a blocker, since this
+  run may have broken it; otherwise it is a warning, ``requirement the previous run
+  did not judge, not tied to a file this edit changed:``. A missing verdict
+  rarely names a file, so a requirement this run broke without the judge naming
+  where is reported by that warning.
   It does not drive the fix loop and does not make the run incomplete; the
   report lists it with "open since the previous run". When the new messages only
   ask to retry or finish earlier work, these requirements are this run's own
@@ -1207,8 +1416,27 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
   its counts, with its warning: the request retired it, and the requirement in its
   new form, if any, is judged and reported on its own.
 
+The same verdicts scope what a modify run plans. A carried requirement the previous run
+delivered (its verdict "implemented", its cited files and the files they rest on unchanged
+when planning starts, and no message, of this run or an earlier one, changing it) is shown
+to the planner and to the Phase 2 prompt after the others, as delivered work to keep, with
+no task planned for it. The new messages' requirements, and the carried ones left partial,
+missing or unverified, changed or retired by a message, whose citation no longer matches the
+tree, or whose files changed (by the regeneration, for one), are planned as work. The whole
+ledger is planned when the base recorded no verdicts, when its verdicts were not given on the
+tree the run starts from (a cancelled edit's ledger, a repository with commits since its
+run), and when the model changed since the previous run. All of them are still judged as
+above. The ``gap_analysis`` call of the run log records the ids handed over as delivered
+(``delivered_requirements``).
+
 The judge gives a ``partial`` or ``missing`` verdict a ``counterexample``
-(``operation``: a route or a file; ``outcome``: what it does wrong or lacks). A
+(``operation``: a route or a file; ``outcome``: the result it gives instead, or what it
+lacks; ``expected``: the result the requirement demands there, which the tool schema
+leaves optional and the prompt asks for with every counterexample, since a focused
+round's ``missing`` that settles a ``partial`` is checked as one). A ``partial`` is kept only when its
+``expected`` and ``outcome`` are two different results (compared ignoring case, spacing
+and a closing full stop): an outcome that restates the required result, or a
+counterexample with no expected result, shows no failing case. A
 ``partial`` whose counterexample names a route is kept only when the app declares that
 route (a Python route, matched as the API check below does; in an app with none, a named
 route is taken as it is) or a frontend file calls it with that method (a call to a route
@@ -1219,9 +1447,35 @@ the field existed has none, so a stored ``partial`` replays as ``unverified``. T
 report lists an unmet requirement with its counterexample (an older verdict with its
 note).
 
+The judge tool lists each verdict's ``status`` last, after the ``evidence`` (its
+citations), the note and the counterexample, so the model writes its conclusion after
+its reasoning, and bounds the ``outcome`` to one observed result (300 characters). The
+prompt names these fields as the tool does. A judgment that answers ``implemented`` for
+two or more requirements and quotes no source line for any of them (a citation with a
+path and no line counts as none, as the check reads it) is a malformed reply: it gets the judge's
+one retry, on the primary model. When the retry returns nothing usable the first reply
+stands; either way the judgment kept is checked like any other, and an uncited
+``implemented`` is never verified. A
+verdict field the tool does not have is not read, and is named in a warning in the
+log. A ``partial`` that would block
+is one judgment: the focused re-judge, shown the gap it claims (``claimed_gap`` in its
+feedback), checks it once more on the same source, and the blocker stands only when the
+two agree (a second ``partial`` that shows a gap, or a ``missing``). A cited
+``implemented`` that verifies replaces it; an ``unverified`` or uncited answer leaves a
+``requirement unverified:`` finding. When the call cannot be made (stop, budget, judge
+failures), the first verdict stands. A fix attempt that faces only requirement
+blockers and tries no edit does not end the loop on the cached verdicts (one whose
+edits were all refused is retried, told why, as before): those
+requirements are judged again once per source revision, with what the attempt did and
+observed (``fix_attempt``: its tool calls, the files it read, and each API scenario it
+ran with the status the app answered per request), and the re-check reads the new
+verdicts.
+
 Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
-``not_provable`` (see below) or ``out_of_scope``. ``open_since_previous_run`` and
+``not_provable`` (see below) or ``out_of_scope``. A non-implemented verdict may carry
+the judge's ``counterexample`` (above).
+``open_since_previous_run``, ``not_judged_by_previous_run`` and
 ``changed_by_newer_message`` mark an unmet one as described above
 (``changed_by_earlier_message`` too for one retired earlier), and
 ``verification`` says what checked an implemented one (below). Its life cycle,
@@ -1245,7 +1499,13 @@ Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``requirements_source`` says where the ledger came from (``editor`` or
 ``extracted``, or ``extraction returned nothing`` when a request that says
 something came back with no requirement twice: the extraction is asked once more
-after an empty answer). The assistant extracts from the user's first request only, so a
+after an empty answer). A reply with no usable requirement list is asked once more
+too, before Phase 2 plans; a list sent as a JSON string is read as the list. An
+extracted item whose text has no word character (``...``, ``…``) is not a
+requirement: it is dropped with a warning, and since it stands for items the reply
+left out, that reply is asked once more too; a second reply with one is kept
+without it. A modify run's follow-up extraction drops it the same way, and its
+first such reply falls back to extracting the whole request. The assistant extracts from the user's first request only, so a
 request carrying later messages is extracted as before, with a warning in the log.
 A newest message that only asks to retry, continue or fix earlier work ("try
 again", "fix it"; a bare "continue" sends the earlier request unchanged) does not
@@ -1256,8 +1516,17 @@ earlier work, so the previous run's open requirements are judged and repaired.
 Without that field, such a message is extracted like any other
 later message: one call, and verdicts without trace ids.
 
-The judge reads a digest of the app of at most 200,000 characters. Which files
-fit is decided by rank: the schema files first, then the backend code ranked by
+The judge reads a digest of the app of at most 200,000 characters. On a model whose
+served context window is known (the self-hosted 60,000-token qwen3 and qwen4, for
+example; the smaller of the primary and planning models' windows), the digest is
+also sized to what the window leaves once the judge's instructions, the original
+request, the previous round's feedback, the requirement list and the reply (250
+tokens per requirement, at least 4,096) are counted, and the request goes through
+the same pre-send fit as every other call. The original request is never cut: a
+request whose fixed part alone overflows the window is not sent, and the judge
+counts as having returned nothing. The same holds when the fixed part fits but
+leaves no room for a single source file (the first judge or the focused re-judge):
+a judge shown no code would report correct code missing. Which files fit is decided by rank: the schema files first, then the backend code ranked by
 the share of its lines the agent wrote (a module the generator never wrote
 first, untouched generator output last), with 30% reserved for pages and
 components. The shares are read against the stored generator output, which a
@@ -1265,8 +1534,12 @@ FastAPI backend and a web app's backend and typed client have; without one,
 routers come first. The files that fit are shown in an order no edit changes
 (cited files, schemas, routers, other Python, pages and components, the rest,
 each by path), after the original request and before the previous round's
-feedback and the requirements, so a repeated judge call can reuse the cached
-prompt up to the first file that changed. When the whole app does not
+feedback and the requirements, so on a provider that caches any repeated prefix
+(OpenAI-compatible endpoints, vLLM, Ollama) a repeated judge call can reuse the
+prompt up to the first file that changed. Anthropic caches only up to a marked
+block: the judge's tool and instructions, the same in every judge and re-judge
+call, are marked; the prompt is not, since no later call sends it again and
+writing it costs a quarter more than sending it. When the whole app does not
 fit, a generator file the agent edited in under half of its lines is shown as
 its edits with three lines of context; the unchanged generator lines left out,
 and the places where generator lines were removed, are marked. A file over 1,500
@@ -1277,9 +1550,13 @@ the round is shown the files it is about by the app's structure: the tests when 
 verdict cites nothing or names a test, a server-rendered app's templates and static
 files, and the files that declare routes (mounted routers, a router of pages, URL
 patterns). Tests and HTML templates are shown only there: neither is judged source, so
-neither is citable. The focused round shows up to
-ten distinct files, taken from each requirement's files in turn, so one
-requirement's files cannot crowd out another's. That focused answer replaces the
+neither is citable. A focused call shows up to
+ten distinct files, the files each requirement names first, taken from each in turn,
+so one requirement's files cannot crowd out another's. When a round's requirements
+name more files than one call shows, the round is split into up to three calls, each
+requirement joining the first call its own files fit in; the requirements no call has
+room for join the last one. Each call is a ``requirements_rejudge`` trace event and
+counts in the run's usage like any other. That focused answer replaces the
 verdict only when it is a verified "implemented"; otherwise a missing or partial
 from it proves no absence, so the checked verdict keeps its status (but an
 ``unverified`` answer, or an ``implemented`` one without a citation, turns a
@@ -1327,7 +1604,61 @@ absence is not sent to the focused round:
 
 A ``not_provable`` requirement is a warning, ``requirement not provable:``, never a
 blocker; the report lists it as not verified, with its note. A judge verdict of
-missing or partial for either kind stays a blocker.
+missing, or partial with a counterexample, for either kind stays a blocker.
+
+A ``partial`` verdict is a blocker only with a counterexample that shows the gap
+(the ``counterexample`` of its verdict, above, asked for in the first judgment and the
+focused round alike). Its prompt says that stylistic or implementation-detail
+objections, files it was not shown and "cannot be sure" are not partial. Besides naming
+a route or a file of the app, the counterexample must state the expected result and an
+``outcome`` that is a different one, and the outcome must state what happens: one that
+only may happen ("may", "might", "possibly", "cannot be sure") shows no gap.
+Then:
+
+- With such a counterexample, the finding is ``requirement partial:``, a blocker as
+  before; the counterexample is in its text (after ``— counterexample:``), so the
+  Phase 3 fix prompt names the case to make pass, and the report lists it as shipped
+  unenforced with the counterexample.
+- Without one, the verdict is recorded as ``unverified`` with ``gap_not_shown`` and the
+  finding is ``requirement unverified:`` with ``judged partial, but the gap is not
+  shown``: not confirmed, counted in ``notConfirmedCount``, never a blocker and never
+  repaired; the report lists it as not verified.
+- A ``missing`` verdict blocks as before, with or without a counterexample.
+
+When the focused round keeps a partial on its own note, the partial carries the
+focused judge's counterexample, or none. Counterexamples are not run against the app.
+
+Every extracted item also carries a required ``subject``, who it asks to act:
+``app`` (something the application must do or have), ``existing`` (behaviour the
+application already has that must keep working as it is) or ``builder`` (how the
+builder should work, test, verify or report). The ``kind`` is optional, and live
+extractions leave it empty, so an item without a kind takes its class from the
+subject: ``existing`` is a ``preservation``, ``builder`` an ``instruction``, and
+``app`` leaves the kind empty. A kind the extraction gave wins over the subject.
+An ``instruction`` the extraction gave, by its kind or its subject, passes the same
+check in code as the judge's ``instruction`` answer (below); where the check refuses
+it, the item has no kind and is judged as a requirement, with a warning in the log.
+
+The extraction may label a sentence that tells the builder how to work, test or
+report ("verify the behavior by exercising the API", "test it", "explain what you
+did") ``instruction``. Such an item stays in the ledger for traceability, is never
+sent to the judge (its verdict is ``out_of_scope`` with a note saying so) and gives
+no finding and no line of the verification report. A sentence about what the app
+itself must do ("read the values from the database") is a requirement, not an
+instruction.
+
+An item the extraction left without a class (no kind, and a ``subject`` of ``app`` or
+none, as in a record from before the field) may still be one, so the judge may answer
+``instruction`` too, in the first judgment and the focused round; its prompt gives the recorded
+process sentences as examples and "read values from the database" and "preserve the
+existing CRUD API" as requirements to judge. The answer takes the same path as the
+extraction's kind (the verdict's ``kind`` becomes ``instruction``), but only where a
+check in code allows it: never for an item the extraction gave a behaviour kind, one
+traced to the model (``ref``, a conversion issue), one naming a route, an HTTP method,
+a status code or a model element, or one with no word about working or verifying
+(verify, test, exercise, explain, demonstrate). Otherwise it stays ``unverified``, its
+note saying why. The run record counts the items set aside (``counts.instructions``,
+absent while zero), and the run report's Outcome section shows the count.
 
 The recipe records, for each implemented requirement, ``verification`` and a
 ``verification_note`` giving its API half and its screens half apart. The API half
@@ -1439,12 +1770,18 @@ broken artifact as a green success is worse than spending a few more turns.
    would report "0 blockers" having verified nothing. These are ``warning``
    findings on purpose: not looking is not evidence of a defect.
 
-   The same finding names every compiled language that nothing here compiles,
-   for example ``validation: the Dart compiler did not run (the build server has
-   no Dart toolchain; 12 file(s) were not compiled)``: Dart, C#, Swift, Java,
-   Go, C/C++, Objective-C, GDScript and Scala always, and Rust and Kotlin when
-   toolchain validation is off. An Android Kotlin module is never compiled with
-   bare ``kotlinc``, which has no Android SDK; it reports the same way.
+   Every compiled language that nothing here compiles is a finding that is not
+   confirmed, for example ``validation unverified: the Dart compiler did not run
+   completely (the build server has no Dart toolchain; 12 file(s) were not
+   compiled)``: Dart, C#, Swift, Go, C/C++, Objective-C, GDScript and Scala
+   always, and Rust, Kotlin and Java when toolchain validation is off (Java too
+   when ``javac`` could not compile it, above). It counts in ``notConfirmedCount``,
+   and the run gets one ``build`` gap the server sets (``nothing on this server
+   compiled its Dart code``, in ``checksOff``), so a run with nothing else open
+   still ends ``completed``. It keeps no checkpoint: a resume cannot install a
+   compiler. An Android Kotlin module is never compiled with bare ``kotlinc``,
+   which has no Android SDK; it reports as ``validation: kotlinc [...] did not
+   run``.
 
    For the same reason the acceptance matrix's ``route`` cell is *unmeasured*,
    not *missing*, on stacks its route parser does not read. That parser

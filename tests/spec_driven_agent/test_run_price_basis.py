@@ -141,7 +141,9 @@ def test_a_fallback_records_its_hop_reason_and_the_tokens_each_model_served(monk
     provider.usage.record(CALL)
 
     summary = provider.usage.summary()
-    assert summary["model_hops"] == [{"model": LOCAL, "reason": "quota_exhausted", "from_api_call": 2}]
+    (hop,) = summary["model_hops"]
+    assert {k: v for k, v in hop.items() if k != "seconds"} == {
+        "model": LOCAL, "reason": "quota_exhausted", "from_api_call": 2}
     assert list(summary["by_model"]) == [KIMI_K3, LOCAL]
     assert summary["by_model"][KIMI_K3]["api_calls"] == 1 and summary["by_model"][LOCAL]["api_calls"] == 2
     assert summary["by_model"][LOCAL]["input_tokens"] == 2 * CALL.input_tokens

@@ -61,8 +61,13 @@ def _ids(project):
         for diagram in diagrams:
             ids.append(diagram["id"])
             model = diagram["model"]
-            ids.extend(model.get("elements", {}) if isinstance(model.get("elements"), dict) else [])
-            ids.extend(model.get("relationships", {}) if isinstance(model.get("relationships"), dict) else [])
+            # v4 diagrams: nodes, the rows they hold (attributes, methods) and edges.
+            for node in model.get("nodes") or []:
+                ids.append(node["id"])
+                data = node.get("data") if isinstance(node.get("data"), dict) else {}
+                ids.extend(row["id"] for key in ("attributes", "methods") for row in data.get(key) or []
+                           if isinstance(row, dict) and row.get("id"))
+            ids.extend(edge["id"] for edge in model.get("edges") or [])
     return ids
 
 
@@ -131,7 +136,7 @@ def test_an_id_a_model_carries_shifts_no_derived_id_outside_its_diagram():
     assert carried["id"] == plain["id"]
     assert [d["id"] for d in carried["diagrams"]["StateMachineDiagram"]] == \
         [d["id"] for d in plain["diagrams"]["StateMachineDiagram"]]
-    assert "lib-1" in carried["diagrams"]["ClassDiagram"][0]["model"]["elements"]
+    assert "lib-1" in [node["id"] for node in carried["diagrams"]["ClassDiagram"][0]["model"]["nodes"]]
 
 
 @pytest.mark.parametrize("arguments", [{"id_seed": "abc"}, {"timestamp": FIXED_TIME}])

@@ -281,6 +281,10 @@ class GuiSerializationMixin:
                     is_instance = getattr(element, "is_instance_method", False)
                     attributes['is-instance-method'] = str(is_instance).lower()
 
+                    # Same default message as a CRUD button's confirmation
+                    if getattr(element, "confirmation_required", False):
+                        attributes['confirm-message'] = element.confirmation_message or "Are you sure?"
+
                     # Extract input parameters from the method
                     if hasattr(method_btn, 'parameters') and method_btn.parameters:
                         input_params = {}

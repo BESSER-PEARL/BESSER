@@ -113,9 +113,10 @@ def _source_export() -> dict:
                     "id": "cd1",
                     "title": "Library",
                     "model": {
+                        "version": "4.0.0",
                         "type": "ClassDiagram",
-                        "elements": {},
-                        "relationships": {},
+                        "nodes": [],
+                        "edges": [],
                     },
                 }
             ]
@@ -223,9 +224,9 @@ def test_new_class_applied_and_slotted_into_export(tmp_path):
     # class_buml_to_json reflects the new class.
     serialized = class_buml_to_json(orch.domain_model)
     class_element_names = {
-        e.get("name")
-        for e in serialized["elements"].values()
-        if e.get("type") == "Class"
+        (n.get("data") or {}).get("name")
+        for n in serialized["nodes"]
+        if n.get("type") == "class"
     }
     assert "User" in class_element_names
     assert "Book" in class_element_names
@@ -237,9 +238,9 @@ def test_new_class_applied_and_slotted_into_export(tmp_path):
         orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]
     )
     exported_names = {
-        e.get("name")
-        for e in entry_model["elements"].values()
-        if e.get("type") == "Class"
+        (n.get("data") or {}).get("name")
+        for n in entry_model["nodes"]
+        if n.get("type") == "class"
     }
     assert "User" in exported_names
 
@@ -372,17 +373,15 @@ def test_model_sync_keeps_existing_element_ids(tmp_path):
         get_element_by_id,
     )
 
-    bounds = {"x": 0, "y": 0, "width": 160, "height": 100}
     class_model = {
+        "version": "4.0.0",
         "type": "ClassDiagram",
-        "elements": {
-            "cls-book": {"id": "cls-book", "name": "Book", "type": "Class", "owner": None,
-                         "bounds": bounds, "attributes": ["attr-title"], "methods": []},
-            "attr-title": {"id": "attr-title", "name": "title", "type": "ClassAttribute",
-                           "owner": "cls-book", "bounds": bounds,
-                           "visibility": "public", "attributeType": "str"},
-        },
-        "relationships": {},
+        "nodes": [{
+            "id": "cls-book", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+            "data": {"name": "Book", "methods": [], "attributes": [
+                {"id": "attr-title", "name": "title", "visibility": "public", "attributeType": "str"}]},
+        }],
+        "edges": [],
     }
     export = _source_export()
     export["diagrams"]["ClassDiagram"][0]["model"] = class_model
@@ -402,12 +401,13 @@ def test_model_sync_keeps_existing_element_ids(tmp_path):
     orch._derive_and_apply_model_deltas("add users")
 
     updated = orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]
-    assert updated["elements"]["cls-book"]["name"] == "Book"
-    assert updated["elements"]["attr-title"]["owner"] == "cls-book"
+    book = next(n for n in updated["nodes"] if n["id"] == "cls-book")
+    assert book["data"]["name"] == "Book"
+    assert [row["id"] for row in book["data"]["attributes"]] == ["attr-title"]
     gui_ref = orch._updated_project_export["diagrams"]["GUINoCodeDiagram"][0]["model"][
         "pages"][0]["frames"][0]["component"]["components"][0]["attributes"]["data-source"]
     assert get_element_by_id(updated, gui_ref)["name"] == "Book"
-    user_ids = [k for k, e in updated["elements"].items() if e.get("name") == "User"]
+    user_ids = [n["id"] for n in updated["nodes"] if n["data"].get("name") == "User"]
     assert len(user_ids) == 1 and user_ids[0] not in ("cls-book", "attr-title")
 
 
@@ -609,16 +609,19 @@ def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
                               source_export=_source_export())
     orch._derive_and_apply_model_deltas("add users")
     assert orch._model_sync == {"status": "synced", "reason": None, "added_classes": ["User"],
-                                "added_attributes": [], "added_literals": [],
+                                "added_attributes": [], "added_literals": [], "added_enumerations": [],
+                                "added_associations": [], "changed_optionality": [],
                                 "not_covered": list(MODEL_SYNC_NOT_COVERED)}
 
     orch = _make_orchestrator(tmp_path, _DeltaClient([]))
     orch._derive_and_apply_model_deltas("make it blue")
     assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_elements")
 
+    # A reply whose only proposal was refused is not a reply that proposed nothing (CRM chain i01).
     orch = _make_orchestrator(tmp_path, _DeltaClient([{"name": "Book"}]))
     orch._derive_and_apply_model_deltas("add books")
-    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "no_new_elements")
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "all_left_out")
+    assert [entry["element"] for entry in orch._model_sync["left_out"]] == ["Book"]
 
     class _Scripted:
         model, planning_model = "m", None
@@ -635,7 +638,8 @@ def test_model_sync_records_how_it_went(tmp_path, monkeypatch):
     orch = _make_orchestrator(tmp_path, client)
     orch._derive_and_apply_model_deltas("add auth")
     assert orch._model_sync == {"status": "failed", "reason": "llm_error", "added_classes": [],
-                                "added_attributes": [], "added_literals": [],
+                                "added_attributes": [], "added_literals": [], "added_enumerations": [],
+                                "added_associations": [], "changed_optionality": [],
                                 "not_covered": list(MODEL_SYNC_NOT_COVERED), "error_code": "request_rejected"}
 
 
@@ -772,8 +776,9 @@ def test_model_sync_adds_attributes_and_literals_to_existing_elements(tmp_path):
     assert "attributes_of_existing_classes" not in orch._model_sync["not_covered"]
 
     # The push writes buml/ from the updated model.
-    exported = orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]["elements"]
-    assert {"rating", "Podcast", "Game"} <= {e.get("name") for e in exported.values()}
+    exported = orch._updated_project_export["diagrams"]["ClassDiagram"][0]["model"]["nodes"]
+    rows = {row.get("name") for n in exported for row in (n.get("data") or {}).get("attributes") or []}
+    assert {"rating", "Podcast", "Game"} <= rows
 
 
 def test_model_sync_of_existing_elements_reaches_the_run_summary():
@@ -956,3 +961,85 @@ def test_model_sync_skips_a_literal_that_breaks_the_model_contract(tmp_path, lit
                                                         "literals": [literal, "ARCHIVED"]}]})
 
     assert added["added_literals"] == ["Status.ARCHIVED"]
+
+
+# Each name an LLM may write that is no identifier in both Python and TypeScript (S38, P5).
+_REFUSED_NAMES = ["routers/evil", "../up", "due.date", "O'Brien", 'say"hi"', "len()", "Café", "delete",
+                  "__tablename__", "x" * 64]
+
+
+@pytest.mark.parametrize("name", _REFUSED_NAMES)
+def test_model_sync_refuses_a_name_that_is_no_identifier_before_generation(tmp_path, name):
+    """The metamodel accepted a class named ``routers/evil`` or ``O'Brien`` (``NamedElement.name``
+    rejects only spaces and hyphens), and the generators write files and code named after it.
+    Every name model sync takes from the LLM, for a class, its attributes, a new attribute of an
+    existing class or a new literal, is refused before the regeneration that would write it."""
+    client = _DeltaClient(
+        [{"name": name}, {"name": "Member", "attributes": [{"name": name, "type": "str"},
+                                                           {"name": "email", "type": "str"}]}],
+        new_attributes=[{"class": "Task", "name": name, "type": "str"},
+                        {"class": "Task", "name": "notes", "type": "str"}],
+        new_literals=[{"enumeration": "Status", "literals": [name, "ARCHIVED"]}])
+    orch = LLMOrchestrator(
+        llm_client=client, domain_model=_contract_domain(), output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        source_project_export=_source_export())
+
+    orch._derive_and_apply_model_deltas("Add members, notes on tasks and an archived status")
+
+    assert orch._model_sync["added_classes"] == ["Member"]
+    assert {a.name for a in orch.domain_model.get_class_by_name("Member").attributes} == {"email"}
+    assert orch._model_sync["added_attributes"] == ["Task.notes"]
+    assert orch._model_sync["added_literals"] == ["Status.ARCHIVED"]
+    assert name not in {t.name for t in orch.domain_model.types}
+
+
+# ----------------------------------------------------------------------
+# (j) what model sync left out is recorded, and a new class keeps only attributes it can hold
+# ----------------------------------------------------------------------
+
+
+def test_model_sync_records_an_element_it_left_out(tmp_path):
+    """CRM chain i01 (s34): the sync answered Deal.priority typed by a new enumeration DealPriority;
+    it was refused (a warning in the log), and the recipe said "empty / no_new_elements", the same as
+    a reply that proposed nothing."""
+    priority = {"class": "Book", "name": "priority", "type": "BookPriority"}
+    orch = _make_orchestrator(tmp_path, _DeltaClient([], new_attributes=[priority]))
+
+    orch._derive_and_apply_model_deltas("add a priority")
+
+    assert (orch._model_sync["status"], orch._model_sync["reason"]) == ("empty", "all_left_out")
+    assert orch._model_sync["left_out"] == [
+        {"element": "Book.priority", "reason": "its type 'BookPriority' is no primitive or enumeration"}]
+
+    # Beside an element it added, a refused one is recorded too.
+    pages = {"class": "Book", "name": "pages", "type": "int"}
+    orch = _make_orchestrator(tmp_path, _DeltaClient([], new_attributes=[priority, pages]),
+                              source_export=_source_export())
+    orch._derive_and_apply_model_deltas("add a priority and a page count")
+
+    assert (orch._model_sync["status"], orch._model_sync["added_attributes"]) == ("synced", ["Book.pages"])
+    assert [entry["element"] for entry in orch._model_sync["left_out"]] == ["Book.priority"]
+
+
+def test_new_class_attribute_of_a_type_the_model_cannot_hold_is_left_out(tmp_path):
+    """An attribute of a NEW class typed by a class (an association, which model sync does not cover)
+    became a required ``str`` column, while the same attribute on an existing class was refused. An
+    attribute typed by an existing enumeration keeps that enumeration."""
+    client = _DeltaClient([{"name": "Review", "attributes": [
+        {"name": "recommendation", "type": "Recommendation"},
+        {"name": "mood", "type": "Status"},
+        {"name": "stars", "type": "int"}]}])
+    orch = LLMOrchestrator(
+        llm_client=client, domain_model=_recommendations_domain(), output_dir=str(tmp_path),
+        enable_tracing=False, enable_checkpointing=False, enable_toolchain_validation=False,
+        source_project_export=_source_export())
+
+    orch._derive_and_apply_model_deltas("let users review a recommendation")
+
+    review = orch.domain_model.get_class_by_name("Review")
+    assert {a.name: a.type.name for a in review.attributes} == {"mood": "Status", "stars": "int"}
+    assert orch._model_sync["added_classes"] == ["Review"]
+    assert orch._model_sync["left_out"] == [{
+        "element": "Review.recommendation",
+        "reason": "its type 'Recommendation' is no primitive or enumeration"}]

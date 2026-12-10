@@ -25,7 +25,9 @@ from besser.spec_driven_agent.model_serializer import (
     serialize_state_machines,
     to_prompt_json,
 )
+from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.agent.runbook import runbook_section
+from besser.spec_driven_agent.agent.tools import DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER
 from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
@@ -63,6 +65,13 @@ DROPPED_RULES_NOTE = (
     "just removed from the model: do not re-implement them and do not add back "
     "what they used."
 )
+# Heads the recapped Domain Model section (``recap_model``).
+MODEL_RECAP_NOTE = (
+    "The model is too large for this model's context window beside the rest of these instructions, "
+    "so it is recapped below: every class, enumeration, association with its multiplicities and "
+    "generalization. read_model with a class name returns its attributes and types, methods, "
+    "association ends and constraints: call it before you write code for that class."
+)
 # In place of the runtime runbook in a modify run whose tasks are all frontend work.
 RUNBOOK_POINTER = (
     "\n\nvalidate_app checks the app: call it after your edits. Boot the app yourself "
@@ -96,6 +105,7 @@ def build_system_prompt(
     routed_stack: str | None = None,
     scaffold_family: str | None = None,
     runbook_in_scope: bool = True,
+    recap_model: bool = False,
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -155,17 +165,24 @@ def build_system_prompt(
         runbook_in_scope: False when a modify run's work does not reach the
             backend: the runbook is replaced by ``RUNBOOK_POINTER``. Ignored
             outside a modify run.
+        recap_model: Embed ``model_recap`` of the domain model, with a note
+            pointing at ``read_model``, instead of the whole serialized model.
+            The orchestrator sets it only when, on a known served window, the
+            prompt with the whole model leaves too little room for history and
+            the model is past the repair prompt's share of the window.
 
     Returns:
         The full system prompt string.
     """
     model_sections: list[str] = []
     if domain_model is not None:
+        serialized = serialize_domain_model(domain_model)
         model_sections.extend([
             "## Domain Model",
             "",
+            *([MODEL_RECAP_NOTE, ""] if recap_model else []),
             "```json",
-            to_prompt_json(serialize_domain_model(domain_model)),
+            to_prompt_json(model_recap(serialized, set()) if recap_model else serialized),
             "```",
         ])
         issues = getattr(domain_model, "conversion_issues", None) or []
@@ -471,10 +488,7 @@ def build_system_prompt(
     # With a GUI design the pages are styled by design.css: a rewrite loses the
     # design, and a new stylesheet or theme competes with it.
     if design_system:
-        write_back = (
-            "   file, then `write_file` it back with your change applied (a designed page:\n"
-            "   `replace_file_lines` on the block instead). Never\n"
-        )
+        write_back = f"   {DESIGNED_PAGE_EXCEPTION}\n"
         rewrite_scope = "   in full, except a designed page (see Design system). Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER - through the design\n"
@@ -491,7 +505,7 @@ def build_system_prompt(
             "      no second stylesheet, no unstyled browser-default HTML."
         )
     else:
-        write_back = "   file, then `write_file` it back with your change applied. Never\n"
+        write_back = ""
         rewrite_scope = "   in full. Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER.** When the user names\n"
@@ -690,8 +704,8 @@ Keep the plan short (a few lines), then proceed with surgical edits.
    long as every `old_text` comes from your most recent read of that file. Once an
    edit is refused, go back to one edit per turn until one lands: a batch built on
    a stale view fails as a batch.
-   After two refused edits on one file, switch strategy: `read_file` the WHOLE
-{write_back}   repeat a rejected edit or treat a refused edit as done.
+   {EDIT_RECOVERY_LADDER}
+{write_back}   Never repeat a rejected edit or treat a refused edit as done.
    Use `write_file` for new files, and to replace any file you have just read
 {rewrite_scope}   you have not read this run.
 3. **The user's original specification is the behavior authority.** The models
@@ -749,30 +763,10 @@ Keep the plan short (a few lines), then proceed with surgical edits.
 {crud_rule}
 """
 
-    # What the scaffold holds is listed above; naming parts here claimed some a generator never makes.
-    request_intro = (
-        "The generator output above is your starting point. Your job is to\n"
-        "implement what the user asked for, on top of it:"
-        if has_scaffold else
-        "No generator ran. Build what the user asked for, from the specification and the models:"
-    )
-    idiom_block = f"\n{idiom_section}" if idiom_section else ""
-    models_part = f"\n{models_block}\n" if models_block else ""
-    variable_tail = f"""{SYSTEM_CACHE_SPLIT} (per run)
-{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
-## User request
-
-{request_intro}
-
-> {instructions.strip()}
-{_render_gap_section(gap_tasks)}{issues_section}{runbook_block}
-When done, briefly summarize what you changed.
-"""
-
-    # Incremental-modify directive. Prepended (not woven into the
-    # cached header) so the from-scratch prompt is byte-identical when
-    # ``modify_mode`` is False — the whole point of the hard separation
-    # between the from-scratch path and the modify path.
+    # Incremental-modify directive. Placed after ``SYSTEM_CACHE_SPLIT`` so
+    # ``generate`` and ``modify`` runs share the identical cached
+    # ``stable_header`` prefix, while keeping the from-scratch prompt
+    # byte-identical when ``modify_mode`` is False.
     modify_directive = ""
     if modify_mode:
         modify_directive = (
@@ -783,7 +777,27 @@ When done, briefly summarize what you changed.
             "is refused when the rewrite drops code the file has.\n\n"
         )
 
-    return f"{modify_directive}{stable_header}{variable_tail}"
+    # What the scaffold holds is listed above; naming parts here claimed some a generator never makes.
+    request_intro = (
+        "The generator output above is your starting point. Your job is to\n"
+        "implement what the user asked for, on top of it:"
+        if has_scaffold else
+        "No generator ran. Build what the user asked for, from the specification and the models:"
+    )
+    idiom_block = f"\n{idiom_section}" if idiom_section else ""
+    models_part = f"\n{models_block}\n" if models_block else ""
+    variable_tail = f"""{SYSTEM_CACHE_SPLIT} (per run)
+{modify_directive}{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
+## User request
+
+{request_intro}
+
+> {instructions.strip()}
+{_render_gap_section(gap_tasks)}{issues_section}{runbook_block}
+When done, briefly summarize what you changed.
+"""
+
+    return f"{stable_header}{variable_tail}"
 
 
 # Wire-type mapping for the contract table: model type -> TypeScript type.
@@ -799,6 +813,49 @@ _TS_TYPES = {
     "date": "string (ISO)",
     "time": "string (ISO)",
 }
+
+
+# Section headings in the order build_system_prompt emits them; each section
+# runs from its heading to the next heading present in the prompt.
+PROMPT_SECTION_MARKERS = (
+    ("rules", "\n## Rules\n"),
+    # The cached block shared across runs ends here (llm_client.SYSTEM_CACHE_SPLIT).
+    ("tail_header", "\n## Variable context"),
+    ("models", ("\n## Domain Model", "\n## GUI Model", "\n## Agent Model", "\n## Object Model",
+                "\n## State Machines", "\n## Quantum Circuit", "\n## BPMN Process Model",
+                "\n## Neural Network Model")),
+    ("data_contract", "\n## Data contract"),
+    ("inventory", "\n## What was already generated"),
+    ("endpoint_manifest", "\n## Backend REST API"),
+    ("requirements", "\n## Requirements the user stated"),
+    ("request", "\n## User request"),
+    ("checklist", "\n### Focused checklist"),
+    ("phase1_issues", "\n## Issues to fix from Phase 1 validation"),
+    # The paragraph _run_phase2 appends after build_system_prompt's last line.
+    ("phase2_appendix", "briefly summarize what you changed.\n"),
+)
+
+
+def tool_chars(tool: dict) -> int:
+    """A tool schema's size as compact JSON, the form a provider request carries it in."""
+    return len(json.dumps(tool, ensure_ascii=False, separators=(",", ":")))
+
+
+def prompt_sections(system: str) -> dict[str, str]:
+    """Split the system prompt at its section headings; the parts concatenate back to it."""
+    cuts = [("role_plan", 0)]
+    position = 0
+    for name, markers in PROMPT_SECTION_MARKERS:
+        hits = [system.find(m, position) for m in ((markers,) if isinstance(markers, str) else markers)]
+        hits = [h for h in hits if h >= 0]
+        if not hits:
+            continue
+        position = min(hits)
+        if name == "phase2_appendix":
+            position += len(markers)
+        cuts.append((name, position))
+    bounds = [pos for _, pos in cuts[1:]] + [len(system)]
+    return {name: system[start:end] for (name, start), end in zip(cuts, bounds)}
 
 
 def _data_contract_section(domain_model) -> str:
@@ -1224,8 +1281,8 @@ def api_client_section(output_dir: str, max_chars: int = API_CLIENT_SECTION_CHAR
         "Each function returns the plain record, list or count (the response wrappers below never reach "
         "the caller) and throws an ApiError with `status`, `message` and `fields`. Call a route you add "
         "yourself with `apiRequest(method, path, { query, body })` from the same file; a fetch or axios "
-        "call to a route the client covers is reported. Never edit these generated files: regenerating "
-        "rewrites them.\n\n" + "\n".join(lines)
+        "call to a route the client covers is reported. The write tools refuse these generated files: "
+        "regenerating rewrites them.\n\n" + "\n".join(lines)
     )
     return (text + ("\n" + _CRUD_LEGEND if uses_crud else "")), covered
 

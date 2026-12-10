@@ -573,8 +573,16 @@ def _collect_diagrams_of_type(
 
 
 def _element_ids(diagram: DiagramInput) -> set:
-    elements = (diagram.model or {}).get("elements") if isinstance(diagram.model, dict) else None
-    return set(elements) if isinstance(elements, dict) else set()
+    """The ids of a class diagram's classes and their attribute and method rows."""
+    nodes = (diagram.model or {}).get("nodes") if isinstance(diagram.model, dict) else None
+    ids = set()
+    for node in nodes if isinstance(nodes, list) else ():
+        if not isinstance(node, dict):
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        rows = [*(data.get("attributes") or []), *(data.get("methods") or [])]
+        ids.update(item.get("id") for item in (node, *rows) if isinstance(item, dict) and item.get("id"))
+    return ids
 
 
 def _strings(value) -> set:

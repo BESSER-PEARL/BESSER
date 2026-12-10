@@ -30,7 +30,7 @@ def test_the_web_app_tool_names_the_app_after_the_project(tmp_path):
     domain, gui = _models()
     executor = ToolExecutor(workspace=str(tmp_path), domain_model=domain, gui_model=gui, app_name="Book_Shelf")
 
-    assert executor._gen_web_app({}).get("status") == "ok"
+    assert executor.execute_typed("generate_web_app", {}).payload.get("status") == "ok"
 
     out = os.path.join(str(tmp_path), "web_app")
     assert _read(out, "README.md").startswith("# Book Shelf\n")
@@ -42,7 +42,7 @@ def test_the_react_tool_names_the_app_after_the_project(tmp_path):
     domain, gui = _models()
     executor = ToolExecutor(workspace=str(tmp_path), domain_model=domain, gui_model=gui, app_name="Book_Shelf")
 
-    assert executor._gen_react({}).get("status") == "ok"
+    assert executor.execute_typed("generate_react", {}).payload.get("status") == "ok"
 
     assert "<title>Book Shelf</title>" in _read(str(tmp_path), "react", "index.html")
 
@@ -65,7 +65,7 @@ def test_an_editor_default_project_name_names_no_app(tmp_path):
     domain, gui = _models()
     executor = ToolExecutor(workspace=str(tmp_path), domain_model=domain, gui_model=gui, app_name="New_Project")
 
-    assert executor._gen_web_app({}).get("status") == "ok"
+    assert executor.execute_typed("generate_web_app", {}).payload.get("status") == "ok"
 
     out = os.path.join(str(tmp_path), "web_app")
     assert _read(out, "README.md").startswith("# Generated app\n")

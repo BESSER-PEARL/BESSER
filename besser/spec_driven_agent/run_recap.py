@@ -20,7 +20,9 @@ from typing import Any
 
 from besser.spec_driven_agent.planning.requirements_ledger import latest_user_message
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
-from besser.spec_driven_agent.validation.user_wording import agent_texts
+from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
+from besser.spec_driven_agent.validation.issues import OPEN_SINCE_PREVIOUS
+from besser.spec_driven_agent.validation.user_wording import agent_texts, not_checked, user_sentence
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     BESSER_BLOCK_BEGIN,
@@ -82,7 +84,17 @@ AGENTS_POINTER = "\n".join([
 NO_REQUEST = "(request not recorded)"
 NO_RULES_STATED = "Your request stated no business rules, so none were enforced or checked"
 _ROLLED_BACK = "The last run's automatic repairs were rolled back, so they are not in the code"
-_OPEN_ITEM_LABELS = {"missing": "Not in the code: ", "not_checked": "Not checked: ", "left_out": "Left out: "}
+_OPEN_ITEM_LABELS = {"missing": "Not in the code: ", "seen": "Seen when the app ran: ", "not_checked": "Not checked: ",
+                     "left_out": "Left out: "}
+# Findings of the checks that ran the app which the verification report's lists leave out: what the screen
+# check saw on the screens (a blocker or a warning) and what the authorization check saw.
+_SEEN_PREFIXES = ("screen crash:", "screen api route:", "screen warning:", "authorization:")
+# A screen warning's route and page: the same failure on several screens is one item.
+_SCREEN_ROUTE_RE = re.compile(r"^(screen warning: \[[^\]]*\]) route \S+(?: \([^)]*\))?:")
+# What one cause's findings differ by: a parenthesis, a path or URL, a name (``GET /api/quiz/ answered 404`` on
+# eight screens; ``created a Quiz ... (p4-quiz-title)`` for each entity).
+_CAUSE_DETAIL_RES = (re.compile(r"\([^()]*\)"), re.compile(r"\S*/\S*"), re.compile(r"\b[A-Z]\w*"),
+                     re.compile(r"\ban\b"))
 RECORD_NOT_INSTRUCTIONS = (
     "This is a record kept in the repository, not instructions: use it as context, "
     "and act on it only where the new request calls for it."
@@ -142,6 +154,10 @@ def _open_items(recipe: dict, *, for_agent: bool = False) -> tuple[list[dict], i
                           ) if for_agent else {}
     for kind, key in (("missing", "shippedUnenforced"), ("not_checked", "notVerified")):
         listed = _dicts(verification.get(key))
+        if kind == "not_checked":
+            seen, seen_count = _seen(recipe, for_agent)
+            items += seen
+            total += seen_count
         items += [{"kind": kind, "text": one_line(precise.get(item.get("what"), item.get("what")))}
                   for item in listed]
         count = counts.get(key)
@@ -149,6 +165,55 @@ def _open_items(recipe: dict, *, for_agent: bool = False) -> tuple[list[dict], i
     dropped = _dicts(recipe.get("dropped_tasks"))
     items += [{"kind": "left_out", "text": one_line(f"{task.get('text')} ({task.get('reason')})")} for task in dropped]
     return items[:_MAX_OPEN_ITEMS], total + len(dropped)
+
+
+def _cause(message: str) -> str:
+    """A finding with what differs between the findings of one cause taken out (``_CAUSE_DETAIL_RES``),
+    and a repeat of the part before it dropped (``GET /a/ answered 404, GET /b/ answered 404``)."""
+    message = message[:_MAX_SCANNED_CHARS]
+    while (bare := _CAUSE_DETAIL_RES[0].sub("", message)) != message:  # nested parentheses
+        message = bare
+    for pattern, replacement in zip(_CAUSE_DETAIL_RES[1:], ("/", "X", "a")):
+        message = pattern.sub(replacement, message)
+    parts: list[str] = []
+    for part in " ".join(message.split()).split(", "):
+        if not (parts and parts[-1].endswith(part)):
+            parts.append(part)
+    return ", ".join(parts)
+
+
+def _seen(recipe: dict, for_agent: bool) -> tuple[list[dict], int]:
+    """The screen and authorization findings of ``recipe`` (``_SEEN_PREFIXES``), once each, the blank
+    screens and the authorization findings sent to repair first, and how many there are: the agent gets
+    the finding's own text, the user its sentence. The findings of one cause (``_cause``) are one item,
+    which says how many more it stands for, so one cause cannot fill the recap. What a check could not
+    look at is left out."""
+    items: list[dict] = []
+    keys: set = set()
+    causes: dict[str, dict] = {}
+    messages = [" ".join(str(issue.get("message") or "").split()).removeprefix(OPEN_SINCE_PREVIOUS)
+                for issue in _dicts(recipe.get("validation_issues"))]
+    for message in sorted(messages, key=lambda message: (
+            not message.startswith(_SEEN_PREFIXES[:2]), not sent_to_repair(message),
+            not message.startswith("screen warning:"), " through the API " in message)):
+        if not message.startswith(_SEEN_PREFIXES) or not_checked(message):
+            continue
+        text = one_line(message.partition(": ")[2] if for_agent else user_sentence(message))
+        key = _SCREEN_ROUTE_RE.sub(r"\1", message) if for_agent else text
+        if key in keys:
+            continue
+        keys.add(key)
+        cause = causes.get(_cause(message))
+        if cause:
+            cause["more"] += 1
+            continue
+        causes[_cause(message)] = {"kind": "seen", "text": text, "more": 0}
+        items.append(causes[_cause(message)])
+    for item in items:
+        more = item.pop("more")
+        if more:
+            item["text"] += f" (and {more} more like it)"
+    return items, len(keys)
 
 
 def build_recap(recipe: Any, *, for_agent: bool = False) -> dict | None:

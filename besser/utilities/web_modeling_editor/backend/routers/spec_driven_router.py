@@ -22,6 +22,8 @@ events, and never stored on disk.
 # annotations against a decorated endpoint's ``__globals__``, which
 # ``handle_endpoint_errors``' wrapper points at the decorator module.
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import mimetypes
@@ -32,7 +34,7 @@ import uuid
 from typing import AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
 
 import httpx
-from fastapi import APIRouter, File, Header, HTTPException, Path, Query, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from besser.spec_driven_agent.planning.model_change import compare_with_base, compare_with_recipe
@@ -43,6 +45,7 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     PushSmartToGitHubRequest,
     PushSmartToGitHubResponse,
     RunModelResponse,
+    RunPrincipalResponse,
     SmartGenerateRequest,
     SmartPreviewRequest,
     SmartPreviewResponse,
@@ -54,6 +57,7 @@ from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
 from besser.utilities.web_modeling_editor.backend.settings import is_demo_token
 from besser.utilities.web_modeling_editor.backend.dependencies import (
     GitHubSessionsDep,
+    RunPrincipalDep,
     SettingsDep,
     SpecDrivenRuntimeDep,
 )
@@ -77,6 +81,9 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     run_download_dir,
     run_updated_project_export,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import ServerStopping
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_access
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
     MAX_GENERATED_CODE_BYTES,
@@ -108,6 +115,12 @@ router = APIRouter(prefix="/besser_api", tags=["spec-driven"])
 _MAX_SQLITE_SEQUENCE = (1 << 63) - 1
 
 _DOWNLOAD_CHUNK_SIZE = 65536
+# A run's clean-up (removing installed dependencies) takes a few seconds.
+_CLEAN_UP_RETRY_AFTER_SECONDS = 5
+# An operator switched a tier off; nothing says when it comes back, so ask clients to wait a while.
+_TIER_DISABLED_RETRY_AFTER_SECONDS = 600
+# The process is stopping for a restart or deploy, which takes well under a minute.
+_SHUTDOWN_RETRY_AFTER_SECONDS = 30
 
 # Any character that could break a Content-Disposition header if naively
 # interpolated (CR, LF, double quote, backslash, control chars) is
@@ -140,6 +153,7 @@ async def _stream_with_slot_release(
     runtime: SpecDrivenRuntime,
     run_reservation: Optional[tuple[str, asyncio.Event]] = None,
     after_release: Optional[Callable[[], Awaitable[None]]] = None,
+    client: Optional[str] = None,
 ) -> AsyncIterator[bytes]:
     """Yield from an SSE generator and return its concurrency slot
     when the stream ends, regardless of outcome.
@@ -213,34 +227,105 @@ async def _stream_with_slot_release(
         except Exception:
             logger.exception("Could not deliver the terminal error frame")
     finally:
-        # Closing the runner waits for its worker to stop, so the slot and the
-        # run id are free only once nothing spends on them any more.
+        # Closing the runner waits for its worker to stop, so the slot is free
+        # only once nothing spends on it any more.
         await inner.aclose()
+        runtime.slots.release()
+        runtime.client_slots.release(client)
+        if run_reservation is not None:
+            # Finished: a cancel now answers not_found, a resume still waits for the clean-up.
+            runtime.active_runs.mark_cleaning_up(*run_reservation)
+        # On its own: slow clean-up holds neither the slot nor the run's status.
+        runtime.spawn(_release_run_after_cleanup(runtime, run_reservation, after_release))
+
+
+async def _release_run_after_cleanup(
+    runtime: SpecDrivenRuntime,
+    run_reservation: Optional[tuple[str, asyncio.Event]],
+    after_release: Optional[Callable[[], Awaitable[None]]],
+) -> None:
+    """Run the clean-up, then free the run id.
+
+    The clean-up rewrites the workspace (installed dependencies, the checkpoint),
+    so the run id, which a resume must reserve, stays taken until it is done.
+    """
+    try:
+        if after_release is not None:
+            await after_release()
+    except Exception:
+        # Nothing awaits this task: without this the error is only asyncio's
+        # "Task exception was never retrieved".
+        logger.exception(
+            "Run %s: clean-up after the stream failed",
+            run_reservation[0] if run_reservation is not None else "(unreserved)",
+        )
+    finally:
         if run_reservation is not None:
             await runtime.active_runs.release(*run_reservation)
-        runtime.slots.release()
-        if after_release is not None:
-            # On its own: slow clean-up holds neither the slot nor the run's status.
-            runtime.spawn(after_release())
 
 
 # ---------------------------------------------------------------------
 # POST /besser_api/spec-driven/generate  (SSE stream)
 # ---------------------------------------------------------------------
 
-# ``Idempotency-Key`` -> ``(run_id, created_at)`` lives on the runtime. Starting
-# a run is a non-idempotent POST, and behind a TLS-inspecting proxy that is
-# exactly the request that fails ("Failed to fetch", no run to reconnect to). A
-# client-generated key makes the retry attach to the run the first attempt
-# started. In-process and best-effort on purpose: a missed hit costs one
-# duplicate run, not corruption, and the durable store stays the source of truth.
+# ``Idempotency-Key`` -> ``(run_id, fingerprint, created_at)`` lives on the
+# runtime. Starting a run is a non-idempotent POST, and behind a TLS-inspecting
+# proxy that is exactly the request that fails ("Failed to fetch", no run to
+# reconnect to). A client-generated key makes the retry attach to the run the
+# first attempt started. A key replays a run only to the same request with the
+# same credential (the fingerprint), so a key alone never hands over a run.
+# In-process and best-effort on purpose: a missed hit costs one duplicate run,
+# not corruption, and the durable store stays the source of truth.
+# Only the TTL frees a key: evicting one under pressure would let anyone push a
+# victim's key out with a flood of fresh ones. A start refused before any work
+# forgets its key (nothing to replay), and a start that finds every slot taken
+# runs without one (``_record_idempotency_key``).
 _IDEMPOTENCY_TTL_SECONDS = 900
+# Far above the starts one process sees in the TTL; bounds memory if a client floods keys.
+_IDEMPOTENCY_MAX_KEYS = 10_000
 
 
-def _prune_idempotency_keys(keys: dict[str, tuple[str, float]], now: float) -> None:
-    for key, (_, created_at) in list(keys.items()):
+def _prune_idempotency_keys(keys: dict[str, tuple[str, str, float]], now: float) -> None:
+    for key, (_, _, created_at) in list(keys.items()):
         if now - created_at > _IDEMPOTENCY_TTL_SECONDS:
             keys.pop(key, None)
+
+
+def _record_idempotency_key(runtime: SpecDrivenRuntime, key: str, run_id: str, fingerprint: str) -> bool:
+    """Claim ``key`` for ``run_id``; False when every slot holds a key inside its TTL.
+
+    Call under ``runtime.idempotency_lock``. The first start of a full spell is
+    logged at warning with the running count; the start itself goes ahead.
+    """
+    now = time.time()
+    _prune_idempotency_keys(runtime.idempotent_runs, now)
+    if len(runtime.idempotent_runs) >= _IDEMPOTENCY_MAX_KEYS:
+        runtime.idempotency_keys_not_recorded += 1
+        if not runtime.idempotency_map_full:
+            runtime.idempotency_map_full = True
+            logger.warning(
+                "Idempotency-Key map full (%d keys inside their TTL): this start runs without "
+                "replay on retry; %d start(s) so far not recorded",
+                len(runtime.idempotent_runs), runtime.idempotency_keys_not_recorded,
+            )
+        return False
+    runtime.idempotency_map_full = False
+    runtime.idempotent_runs[key] = (run_id, fingerprint, now)
+    return True
+
+
+def _request_fingerprint(request: SmartGenerateRequest, secret: bytes) -> str:
+    """Keyed hash of the canonical request body and of its credentials.
+
+    The body's secrets serialise masked, so the API key and demo token are
+    hashed separately; neither is stored, only this digest.
+    """
+    body = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    digest = hmac.new(secret, body.encode("utf-8"), hashlib.sha256)
+    for credential in (request.resolved_api_key(), request.resolved_demo_token()):
+        raw = credential.encode("utf-8")
+        digest.update(b"\0" + str(len(raw)).encode("ascii") + b":" + raw)
+    return digest.hexdigest()
 
 
 def _require_demo_token(request: SmartGenerateRequest) -> None:
@@ -268,6 +353,65 @@ def _require_demo_token(request: SmartGenerateRequest) -> None:
         )
 
 
+def _refuse_switched_off_tier(request: SmartGenerateRequest, settings) -> bool:
+    """Read the tier kill switch now; 503 when it switched off the request's keyless tier.
+
+    Returns whether it switched the shell off, which the run then starts without.
+    """
+    switched_off = switched_off_tiers(settings)
+    if request.provider in switched_off:
+        logger.warning("Refused a %s-tier run: the tier is switched off", request.provider)
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "tier_disabled", "tier": request.provider},
+            headers={"Retry-After": str(_TIER_DISABLED_RETRY_AFTER_SECONDS)},
+        )
+    return "shell" in switched_off
+
+
+def _server_stopping_error() -> HTTPException:
+    """503 for a run start that reaches a process shutting down (``DurableRunManager.shut_down``)."""
+    logger.warning("Refused a run start: the server is shutting down")
+    return HTTPException(
+        status_code=503,
+        detail="The server is restarting and starts no new run. Retry in a minute.",
+        headers={"Retry-After": str(_SHUTDOWN_RETRY_AFTER_SECONDS)},
+    )
+
+
+def _require_run_access(
+    runtime: SpecDrivenRuntime, settings, run_id: str, principal: Optional[str], action: str,
+) -> None:
+    """Refuse with the 404 of an unknown run unless ``principal`` owns ``run_id``.
+
+    In ``log`` mode (``BESSER_RUN_ACCESS_MODE``) a mismatch is only logged and counted.
+    """
+    if not run_access.allows(run_id, principal, action, mode=settings.run_access_mode,
+                             counts=runtime.run_access_mismatches):
+        raise HTTPException(status_code=404, detail="Spec-driven run not found")
+
+
+def _acquire_client_slot(runtime: SpecDrivenRuntime, http_request: Request) -> Optional[str]:
+    """Count a run against its client (``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT``); 429 when it has its share.
+
+    Returns the client to release later; None while the per-client cap is off
+    (no ``BESSER_TRUSTED_PROXIES``).
+    """
+    client = runtime.client_slots.client_of(
+        http_request.client.host if http_request.client else None,
+        ",".join(http_request.headers.getlist("x-forwarded-for")),
+    )
+    if not runtime.client_slots.try_acquire(client):
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "You already have the most spec-driven runs in flight from your address that this server "
+                "allows. Retry when one of them has finished."
+            ),
+        )
+    return client
+
+
 def _run_stream_response(
     durable_runs: DurableRunManager, run_id: str, after_sequence: int = 0,
 ) -> StreamingResponse:
@@ -290,6 +434,8 @@ async def smart_generate(
     request: SmartGenerateRequest,
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
+    http_request: Request,
+    principal: RunPrincipalDep = None,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> StreamingResponse:
     """Stream an LLM-orchestrated code generation run as SSE events.
@@ -298,43 +444,80 @@ async def smart_generate(
     ``phase`` / ``tool_call`` / ``text`` / ``cost`` / ``model_update``
     (mid-run outage-fallback model switch) → optional
     ``error(COST_CAP|TIMEOUT)`` warning → terminal ``done`` (carrying a
-    one-time ``downloadUrl``) or terminal ``error``.
+    ``downloadUrl``) or terminal ``error``.
 
     The ``api_key`` field in the request body is a ``SecretStr`` and is
     never logged, never echoed in events, and never stored. The download
-    URL returned in the ``done`` event is single-use — the first GET
-    against ``/spec-driven/download/{runId}`` serves the file; subsequent GETs
-    return 404.
+    URL returned in the ``done`` event can be fetched repeatedly until the
+    archive TTL sweep removes the output (``BESSER_LLM_ARCHIVE_TTL_SECONDS``);
+    after that ``/spec-driven/download/{runId}`` returns 404.
+
+    A retry carrying the same ``Idempotency-Key`` replays the run the key
+    started, but only for the same request body and API key; the key reused
+    for a different request is refused with 422.
+
+    The run belongs to the ``X-BESSER-Principal`` of this request; a modify
+    run's ``base_run_id`` must belong to it too (``BESSER_RUN_ACCESS_MODE``).
     """
     # Authorisation before anything is allocated: a sponsored-tier run spends
     # the org's own credits and needs the demo secret.
     _require_demo_token(request)
+    if request.base_run_id:
+        _require_run_access(runtime, settings, request.base_run_id, principal, "generate")
+    if principal is None and settings.run_access_mode == "enforce":
+        # Nobody could follow, download or push the run it would start.
+        raise HTTPException(
+            status_code=401,
+            detail="This request names no principal (X-BESSER-Principal). Reload the editor and start the run again.",
+        )
 
     # A retried start must attach to the original run, not spawn a second
     # one. Checked before the slot is acquired so a retry cannot 429 against
     # the very run it is trying to rejoin.
     idem_key = (idempotency_key or "").strip()[:200]
+    fingerprint = _request_fingerprint(request, runtime.idempotency_secret) if idem_key else ""
     if idem_key:
         async with runtime.idempotency_lock:
             _prune_idempotency_keys(runtime.idempotent_runs, time.time())
             known = runtime.idempotent_runs.get(idem_key)
             if known is not None:
-                existing_run_id = known[0]
-                if runtime.durable_runs.get_run(existing_run_id) is not None:
+                existing_run_id, known_fingerprint, _ = known
+                if runtime.durable_runs.get_run(existing_run_id) is None:
+                    # The run aged out of the store; let this request start a
+                    # fresh one under the same key.
+                    runtime.idempotent_runs.pop(idem_key, None)
+                elif not hmac.compare_digest(known_fingerprint, fingerprint):
+                    # Not a retry of that start: refuse without naming its run.
+                    logger.warning("Refused an Idempotency-Key reused for a different request")
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "This Idempotency-Key was already used for a different request. "
+                            "Send a new key for a new run."
+                        ),
+                    )
+                else:
+                    # The key and body are client-chosen: only the run's principal rejoins it.
+                    _require_run_access(runtime, settings, existing_run_id, principal, "generate")
                     logger.info(
                         "Idempotent retry for run %s — replaying from sequence 0",
                         existing_run_id,
                     )
                     return _run_stream_response(runtime.durable_runs, existing_run_id)
-                # The run aged out of the store; let this request start a
-                # fresh one under the same key.
-                runtime.idempotent_runs.pop(idem_key, None)
+
+    # A retry above may still rejoin its run; nothing new starts once the process is stopping.
+    if runtime.durable_runs.stopping:
+        raise _server_stopping_error()
+    # The operator's kill switch, read at every start (a retry above rejoins a run already started).
+    shell_switched_off = _refuse_switched_off_tier(request, settings)
 
     # Reserve a concurrency slot BEFORE allocating any resources.
     # ``slots.try_acquire`` is non-blocking: the client sees an
     # immediate 429 when the server is saturated, never a hung SSE
     # stream. The wrapper around the stream returns the slot on exit.
+    client = _acquire_client_slot(runtime, http_request)
     if not runtime.slots.try_acquire():
+        runtime.client_slots.release(client)
         raise HTTPException(
             status_code=429,
             detail=(
@@ -353,14 +536,17 @@ async def smart_generate(
         # that arrives while startup is still in flight waits for this run
         # rather than opening a second one.
         async with runtime.idempotency_lock:
-            runtime.idempotent_runs[idem_key] = (run_id, time.time())
+            if not _record_idempotency_key(runtime, idem_key, run_id, fingerprint):
+                idem_key = ""
     cancel_event = await runtime.active_runs.reserve(run_id)
     if cancel_event is None:  # UUID collision is fantastically unlikely.
         runtime.slots.release()
+        runtime.client_slots.release(client)
         if idem_key:
             async with runtime.idempotency_lock:
                 runtime.idempotent_runs.pop(idem_key, None)
         raise HTTPException(status_code=409, detail="Generated run ID is already active")
+    run_access.record_owner(run_id, principal)
 
     runner = SmartGenerationRunner(
         request,
@@ -369,12 +555,23 @@ async def smart_generate(
         reserved_cancel_event=cancel_event,
         base_run_id=request.base_run_id,
         mode=request.mode,
+        shell_switched_off=shell_switched_off,
     )
+
+    async def after_release() -> None:
+        if idem_key and runner.refused_before_work:
+            # Refused before any work: a retry has nothing to rejoin.
+            async with runtime.idempotency_lock:
+                if runtime.idempotent_runs.get(idem_key, ("",))[0] == run_id:
+                    runtime.idempotent_runs.pop(idem_key, None)
+        await runner.release_disk()
+
     source = _stream_with_slot_release(
         runner.generate_and_stream(),
         runtime,
         run_reservation=(run_id, cancel_event),
-        after_release=runner.release_disk,
+        after_release=after_release,
+        client=client,
     )
     try:
         await runtime.durable_runs.start(
@@ -387,12 +584,15 @@ async def smart_generate(
             resume_available=lambda: _locate_run_temp_dir(run_id) is not None,
             disconnect_grace_seconds=settings.llm_disconnected_grace_seconds,
         )
-    except Exception:
+    except Exception as exc:
         await runtime.active_runs.release(run_id, cancel_event)
         runtime.slots.release()
+        runtime.client_slots.release(client)
         if idem_key:
             async with runtime.idempotency_lock:
                 runtime.idempotent_runs.pop(idem_key, None)
+        if isinstance(exc, ServerStopping):  # the shutdown began after the check above
+            raise _server_stopping_error() from None
         raise
     return _run_stream_response(runtime.durable_runs, run_id)
 
@@ -405,9 +605,12 @@ async def smart_generate(
 @router.get("/spec-driven/runs/{run_id}")
 async def get_smart_run_status(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
 ) -> dict:
     """Return durable lifecycle metadata without exposing request secrets."""
+    _require_run_access(runtime, settings, run_id, principal, "status")
     record = runtime.durable_runs.get_run(run_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Spec-driven run not found")
@@ -427,6 +630,8 @@ def _run_with_events(runtime: SpecDrivenRuntime, run_id: str) -> RunRecord:
 @router.get("/spec-driven/runs/{run_id}/events.json")
 async def poll_smart_run_events(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
     after: int = Query(default=0, ge=0, le=_MAX_SQLITE_SEQUENCE),
     limit: int = Query(default=250, ge=1, le=1000),
@@ -448,6 +653,7 @@ async def poll_smart_run_events(
     the same reducer it feeds streamed events. ``hasMore`` says to come straight
     back, ``status``/``terminalEvent`` say when to stop.
     """
+    _require_run_access(runtime, settings, run_id, principal, "events")
     record = _run_with_events(runtime, run_id)
     # A poller is present: it holds off the abandonment cancel like a stream does.
     runtime.durable_runs.touch(run_id)
@@ -475,6 +681,8 @@ async def poll_smart_run_events(
 @router.get("/spec-driven/runs/{run_id}/events", response_class=StreamingResponse)
 async def stream_smart_run_events(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(..., pattern=r"^[a-f0-9]{32}$"),
     after: int = Query(default=0, ge=0, le=_MAX_SQLITE_SEQUENCE),
     last_event_id: Optional[str] = Header(default=None, alias="Last-Event-ID"),
@@ -485,6 +693,7 @@ async def stream_smart_run_events(
     endpoint compatible with native EventSource clients. The larger valid
     cursor wins, preventing a stale query value from replaying duplicates.
     """
+    _require_run_access(runtime, settings, run_id, principal, "events")
     _run_with_events(runtime, run_id)
 
     cursor = after
@@ -609,7 +818,9 @@ async def smart_gen_config(settings: SettingsDep) -> dict:
 
 @router.post("/spec-driven/preview", response_model=SmartPreviewResponse)
 @handle_endpoint_errors("smart_preview")
-async def smart_preview(request: SmartPreviewRequest, runtime: SpecDrivenRuntimeDep) -> dict:
+async def smart_preview(
+    request: SmartPreviewRequest, runtime: SpecDrivenRuntimeDep, settings: SettingsDep, principal: RunPrincipalDep,
+) -> dict:
     """Return the plan spec-driven generate would run, without executing it.
 
     The response lets the UI show a confirmation screen before the user
@@ -636,7 +847,10 @@ async def smart_preview(request: SmartPreviewRequest, runtime: SpecDrivenRuntime
         }
 
     Errors are mapped by ``handle_endpoint_errors`` (``ValueError`` -> 400).
+    A modify's ``base_run_id`` must belong to the request's ``X-BESSER-Principal``.
     """
+    if request.base_run_id:
+        _require_run_access(runtime, settings, request.base_run_id, principal, "preview")
     # Off the event loop: a large project takes seconds, which would stall
     # every SSE stream, heartbeat and /cancel on this process. The default
     # pool, not the runtime's: this keyless call must not take run threads.
@@ -653,6 +867,8 @@ async def smart_preview(request: SmartPreviewRequest, runtime: SpecDrivenRuntime
         mode=request.mode,
     )
     payload = plan.to_dict()
+    # An unknown override was ignored, as generate and resume ignore it: the plan says so.
+    payload["notes"] = [*request.ignored_overrides, *payload["notes"]]
     payload["model_summary"] = assembled.summary()
     # For a modify: how the model relates to the base app's, so the UI can ask
     # "update the existing app / start fresh". None = unknown, keep modifying.
@@ -684,6 +900,8 @@ async def resume_smart_gen(
     request: SmartGenerateRequest,
     runtime: SpecDrivenRuntimeDep,
     settings: SettingsDep,
+    http_request: Request,
+    principal: RunPrincipalDep,
 ) -> StreamingResponse:
     """Resume a spec-driven generate run that crashed before completion.
 
@@ -697,6 +915,10 @@ async def resume_smart_gen(
     never existed, was swept, or completed cleanly — in which case its
     checkpoint was intentionally deleted on success).
 
+    A resume refused after the stream opened (changed project or
+    instructions, unreadable checkpoint, rejected key) streams its error to
+    this caller only: the stored run keeps its status, events and outcome.
+
     The run_id path pattern matches hex[32] to keep malformed IDs out
     of the filesystem scan performed by ``_locate_run_temp_dir``.
     """
@@ -709,9 +931,38 @@ async def resume_smart_gen(
     # Rebuilt from its parsed value: the id reaches file names, and static
     # analysis does not read the pattern above as path validation.
     run_id = uuid.UUID(hex=run_id).hex
+    _require_run_access(runtime, settings, run_id, principal, "resume")
 
-    temp_dir = _locate_run_temp_dir(run_id)
-    if temp_dir is None:
+    if runtime.durable_runs.stopping:
+        raise _server_stopping_error()
+    # The operator's kill switch, read at every resume, before anything is held.
+    shell_switched_off = _refuse_switched_off_tier(request, settings)
+
+    # Atomically reserve the checkpoint/run ID before the global slot.
+    # This prevents the original run and a resume (or two resumes) from
+    # sharing one workspace and checkpoint.
+    cancel_event = await runtime.active_runs.reserve(run_id)
+    if cancel_event is None and runtime.active_runs.is_cleaning_up(run_id):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The previous attempt of this run is still finishing its clean-up. "
+                "Retry in a few seconds."
+            ),
+            headers={"Retry-After": str(_CLEAN_UP_RETRY_AFTER_SECONDS)},
+        )
+    if cancel_event is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This spec-driven generation run is already active or being resumed."
+            ),
+        )
+
+    # Checked while holding the run id: nothing else writes the workspace now,
+    # so the stream's own checks find the checkpoint this one found.
+    if _locate_run_temp_dir(run_id) is None:
+        await runtime.active_runs.release(run_id, cancel_event)
         raise HTTPException(
             status_code=404,
             detail=(
@@ -721,21 +972,15 @@ async def resume_smart_gen(
             ),
         )
 
-    # Atomically reserve the checkpoint/run ID before the global slot.
-    # This prevents the original run and a resume (or two resumes) from
-    # sharing one workspace and checkpoint.
-    cancel_event = await runtime.active_runs.reserve(run_id)
-    if cancel_event is None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "This spec-driven generation run is already active or being resumed."
-            ),
-        )
-
     # Same concurrency gate as /spec-driven/generate - a resumed run consumes
     # the same resources as a fresh one.
+    try:
+        client = _acquire_client_slot(runtime, http_request)
+    except HTTPException:
+        await runtime.active_runs.release(run_id, cancel_event)
+        raise
     if not runtime.slots.try_acquire():
+        runtime.client_slots.release(client)
         await runtime.active_runs.release(run_id, cancel_event)
         raise HTTPException(
             status_code=429,
@@ -750,17 +995,46 @@ async def resume_smart_gen(
         runtime=runtime,
         resume_run_id=run_id,
         reserved_cancel_event=cancel_event,
+        shell_switched_off=shell_switched_off,
     )
     source = _stream_with_slot_release(
         runner.generate_and_stream(),
         runtime,
         run_reservation=(run_id, cancel_event),
         after_release=runner.release_disk,
+        client=client,
     )
+    # The stored run (status, frames, its ``done``) is replaced only once the
+    # runner has accepted the checkpoint. Until then its frames are held here.
+    held: list[bytes] = []
+    try:
+        async for frame in source:
+            held.append(frame)
+            if runner.resume_accepted:
+                break
+    except BaseException:
+        cancel_event.set()
+        await source.aclose()
+        raise
+    if not runner.resume_accepted:
+        # Refused (checkpoint, project, key or request): the previous attempt
+        # stays as it was, and only this caller is told why.
+        logger.info("Run %s: resume refused; the stored run is unchanged", run_id)
+        return _held_stream_response(held, run_id)
+
+    async def _held_then_live() -> AsyncIterator[bytes]:
+        try:
+            for frame in held:
+                yield frame
+            async for frame in source:
+                yield frame
+        finally:
+            await source.aclose()
+
     try:
         await runtime.durable_runs.start(
             run_id,
-            source,
+            _held_then_live(),
             resume=True,
             cancel=cancel_event.set,
             on_abandoned=(
@@ -769,12 +1043,24 @@ async def resume_smart_gen(
             resume_available=lambda: _locate_run_temp_dir(run_id) is not None,
             disconnect_grace_seconds=settings.llm_disconnected_grace_seconds,
         )
-    except Exception:
-        await runtime.active_runs.release(run_id, cancel_event)
-        runtime.slots.release()
+    except BaseException as exc:
+        # Closing the runner stops its worker and frees the slot and run id.
+        cancel_event.set()
+        await source.aclose()
+        if isinstance(exc, ServerStopping):  # the shutdown began after the check above
+            raise _server_stopping_error() from None
         raise
+    return _run_stream_response(runtime.durable_runs, run_id)
+
+
+def _held_stream_response(frames: list[bytes], run_id: str) -> StreamingResponse:
+    """Stream frames that were not stored (a refused resume) to this caller only."""
+    async def _frames() -> AsyncIterator[bytes]:
+        for frame in frames:
+            yield frame
+
     return StreamingResponse(
-        runtime.durable_runs.subscribe(run_id),
+        _frames(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -794,6 +1080,8 @@ async def resume_smart_gen(
 @handle_endpoint_errors("cancel_smart_gen")
 async def cancel_smart_gen(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -813,6 +1101,7 @@ async def cancel_smart_gen(
     closing so the frontend can show a definite "stopped by user"
     state instead of waiting for ``done``.
     """
+    _require_run_access(runtime, settings, run_id, principal, "cancel")
     cancelled = await runtime.active_runs.request_cancellation(run_id)
     return {"status": "cancelled" if cancelled else "not_found", "runId": run_id}
 
@@ -826,6 +1115,8 @@ async def cancel_smart_gen(
 @handle_endpoint_errors("finish_smart_gen")
 async def finish_smart_gen(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -841,6 +1132,7 @@ async def finish_smart_gen(
     Returns ``{"status": "finishing"}`` when a live run was found and asked,
     ``{"status": "not_found"}`` when none is live under that ID.
     """
+    _require_run_access(runtime, settings, run_id, principal, "finish")
     asked = await runtime.active_runs.request_finish(run_id)
     return {"status": "finishing" if asked else "not_found", "runId": run_id}
 
@@ -854,6 +1146,8 @@ async def finish_smart_gen(
 @handle_endpoint_errors("download_smart")
 async def download_smart(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -869,6 +1163,7 @@ async def download_smart(
     entirely by ``SmartRunRegistry.periodic_sweep``; this endpoint no
     longer deletes anything.
     """
+    _require_run_access(runtime, settings, run_id, principal, "download")
     entry = await runtime.registry.get(run_id)
     if entry is None:
         raise HTTPException(
@@ -923,6 +1218,8 @@ async def download_smart(
 @handle_endpoint_errors("download_smart_model")
 async def download_smart_model(
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     run_id: str = Path(
         ...,
         pattern=r"^[a-f0-9]{32}$",
@@ -934,11 +1231,42 @@ async def download_smart_model(
     The same export the GitHub push writes for the run, kept as long as its
     download. 404 when the run is unknown or expired, or changed no model.
     """
+    _require_run_access(runtime, settings, run_id, principal, "download")
     entry = await runtime.registry.get(run_id)
     export = await asyncio.to_thread(run_updated_project_export, entry) if entry is not None else None
     if export is None:
         raise HTTPException(status_code=404, detail="This run changed no model, or it has expired")
     return {"run_id": run_id, "project_export": export}
+
+
+# ---------------------------------------------------------------------
+# POST /besser_api/run-principal
+# ---------------------------------------------------------------------
+
+
+@router.post("/run-principal", response_model=RunPrincipalResponse)
+async def mint_run_principal(
+    github_sessions: GitHubSessionsDep,
+    settings: SettingsDep,
+    github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
+) -> RunPrincipalResponse:
+    """Mint the principal a client sends as ``X-BESSER-Principal`` on its spec-driven requests.
+
+    Signed in to GitHub (``X-GitHub-Session``): the GitHub user's principal,
+    the same for every session of that user. Otherwise a new random one, which
+    the client keeps. A run belongs to the principal that started or imported
+    it. Outside ``/spec-driven/`` on purpose: the backend serves it, since it
+    holds the GitHub sessions and the key; the worker only compares hashes.
+    """
+    session = github_sessions.user_tokens.get(github_session) if github_session else None
+    user_id = session.get("user_id") if isinstance(session, dict) else None
+    oauth_secret = settings.github_client_secret.get_secret_value()
+    if isinstance(user_id, int) and oauth_secret:
+        return RunPrincipalResponse(principal=run_access.github_principal(user_id, oauth_secret), kind="github")
+    if session is not None:
+        logger.info("Signed-in session given an anonymous principal: %s",
+                    "GITHUB_CLIENT_SECRET is unset" if user_id is not None else "the session has no GitHub user id")
+    return RunPrincipalResponse(principal=run_access.mint_anonymous_principal(), kind="anonymous")
 
 
 # ---------------------------------------------------------------------
@@ -951,6 +1279,8 @@ async def push_spec_driven_to_github(
     github_sessions: GitHubSessionsDep,
     req: PushSmartToGitHubRequest,
     runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ) -> PushSmartToGitHubResponse:
     """Push a finished spec-driven generation run to a GitHub repository.
@@ -973,6 +1303,9 @@ async def push_spec_driven_to_github(
       6. Commit what the run changed relative to the commit it started from:
          files the run never held (build output, ``*.db``, symlinks, secret
          files) stay as they are in the repo.
+
+    The run must belong to the request's ``X-BESSER-Principal``; a run the
+    push creates for merged commits (``base_run_id``) belongs to it too.
     """
     # ---- 1. GitHub auth gate ----
     if not github_session:
@@ -987,6 +1320,8 @@ async def push_spec_driven_to_github(
             detail="GitHub session expired. Please sign in again.",
         )
 
+    _require_run_access(runtime, settings, req.run_id, principal, "push")
+
     # ---- 2. Resolve the stored run (non-destructive; None if swept) ----
     entry = await runtime.registry.get(req.run_id)
     if entry is None or not entry.temp_dir or not os.path.isdir(entry.temp_dir):
@@ -998,7 +1333,7 @@ async def push_spec_driven_to_github(
     repo_name = _sanitize_repo_name(deploy_config.repo_name)
 
     try:
-        return await push_run_to_github(entry, req, access_token, repo_name, runtime.registry)
+        pushed = await push_run_to_github(entry, req, access_token, repo_name, runtime.registry)
     except UpstreamError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -1009,6 +1344,9 @@ async def push_spec_driven_to_github(
             status_code=500,
             detail="An internal error occurred during GitHub push.",
         )
+    if pushed.base_run_id:
+        run_access.record_owner(pushed.base_run_id, principal)
+    return pushed
 
 
 # ---------------------------------------------------------------------
@@ -1020,6 +1358,7 @@ async def push_spec_driven_to_github(
 async def import_generated_code_run(
     github_sessions: GitHubSessionsDep,
     runtime: SpecDrivenRuntimeDep,
+    principal: RunPrincipalDep,
     file: UploadFile = File(...),
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ) -> ImportGeneratedCodeResponse:
@@ -1030,7 +1369,7 @@ async def import_generated_code_run(
     ``/spec-driven/push-to-github`` to push. The editor uploads the file it
     received; the returned ``run_id`` is then pushed like any other run.
     Only a session signed in to GitHub, the one thing the run is for, may
-    store one.
+    store one. The run belongs to the request's ``X-BESSER-Principal``.
     """
     if not github_session:
         raise HTTPException(
@@ -1067,6 +1406,7 @@ async def import_generated_code_run(
         )
     finally:
         runtime.slots.release()
+    run_access.record_owner(run_id, principal)
     return ImportGeneratedCodeResponse(run_id=run_id)
 
 
@@ -1080,6 +1420,7 @@ async def import_github_run(
     github_sessions: GitHubSessionsDep,
     req: ImportGitHubRunRequest,
     runtime: SpecDrivenRuntimeDep,
+    principal: RunPrincipalDep,
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ) -> ImportGitHubRunResponse:
     """Import an existing BESSER-created GitHub repo as a modify seed.
@@ -1098,7 +1439,8 @@ async def import_github_run(
       4. Register that code tree as a run in the run registry under a
          fresh ``run_id``. A later ``/spec-driven/generate`` with
          ``mode="modify"`` and ``base_run_id=run_id`` seeds its workspace from
-         exactly this tree, in whichever container runs it.
+         exactly this tree, in whichever container runs it. The run belongs
+         to the request's ``X-BESSER-Principal``.
       5. Read ``buml/diagrams.json`` (the re-importable model) if present.
 
     Returns ``{ run_id, project, has_model, owner, repo, branch, commit_sha,
@@ -1128,7 +1470,7 @@ async def import_github_run(
             detail="Too many imports and generation runs are in flight right now. Retry in a moment.",
         )
     try:
-        return await import_run_from_github(req, access_token, runtime.registry)
+        imported = await import_run_from_github(req, access_token, runtime.registry)
     except UpstreamError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -1144,3 +1486,5 @@ async def import_github_run(
         )
     finally:
         runtime.slots.release()
+    run_access.record_owner(imported.run_id, principal)
+    return imported

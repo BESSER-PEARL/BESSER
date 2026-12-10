@@ -148,6 +148,14 @@ daily quota doesn't end the run. It is ordered cloud-first:
    ``_MODEL`` / ``_TOKEN``) — a single shared box that serves one request at a
    time, so it is a genuine last resort rather than a peer.
 
+When a model answers that the account's plan limit or prepaid balance is spent
+(not a quota of that model), the rest of the run skips every other billed model
+on the same base URL and token: they would answer the same. So it does when two
+models on that base URL and token are refused with the same 429 in words the
+client does not know as a quota, as long as the message neither names a model
+nor says "model" (digits, such as a reset time, may differ). Models marked
+``:free`` / ``-free`` are still tried.
+
 The switch is sticky for the rest of the run and is surfaced to the client as a
 ``model_update`` SSE event, so the run card shows the model actually serving it
 rather than the one the run started with. Only the server-configured tiers
@@ -156,10 +164,35 @@ models behind your back. The ``sponsored`` tier's chain is the self-hosted
 fallback endpoint alone, and a free-tier run that explicitly chose the
 fallback model has no chain: its outage is reported, not switched away from.
 
+.. _spec-driven-route-memory:
+
+What one run learns of the chain, the next runs of the same server process
+use. A model that answered with a spent quota is skipped until the reset time
+its message names ("Your limit resets at 2026-12-10T17:10:31Z"), at most a
+week, or for ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (30 minutes) when it names
+none (a ``Retry-After`` header alone counts for at most that long); a spent plan of the account skips its billed models the same way. A
+model whose call failed twice within that time with a gateway timeout status
+(408, 504, 522, 524) or as an unknown model (a 400, 403 or 404 that says so;
+a 503 worded "not available" is an outage that passes) is skipped for that long. Only a
+real failure of a call marks a model; a skip does not renew a mark, and an
+answer from the model clears it. A route is the model on one endpoint with
+one token, so a user's own key is never skipped for the server's. The last
+step of the chain is always asked, and so is a model a run is pinned to (it
+has no chain). Each skip is a ``skipped_known_quota`` or
+``skipped_known_unavailable`` entry in the recipe's ``model_hops``. Each
+worker process keeps its own memory, and a restart clears it.
+
 Because the switch is sticky, a brief failure does not trigger it: a connection
 that fails within seconds (refused or reset) is retried on the same model with
-the usual backoff, and the chain moves on only when the model stays unavailable
-through its retries. A planning call on the cheaper model (see
+the usual backoff (exponential from 0.5 s, spread by +/-20% so runs throttled
+together do not retry together, and never above its cap; a server's
+``Retry-After`` is honoured as sent, up to 30 s), and the chain moves on only when the model stays unavailable
+through its retries. A 429 whose ``Retry-After`` asks for more than 60 s is
+taken as a spent quota when the chain has a next step: no retry, the chain
+moves on at once, and later runs skip the model for that long, at most
+``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (see
+:ref:`memory across runs <spec-driven-route-memory>`). Without a chain (a
+BYOK run, a pinned model) it is retried as before. A planning call on the cheaper model (see
 `The planning model`_) never moves the chain: when it fails, the call is
 repeated on the run's main model, which switches only if it fails itself.
 
@@ -270,6 +303,16 @@ a request shaped for them, which the client does automatically:
      - ``temperature=0.7`` and ``top_p=0.8`` only; no ``extra_body``, since
        those endpoints are not verified to accept it.
 
+On an OpenAI-compatible route, a model that refuses a ``tool_choice`` naming a
+tool (a 400 or 422 whose message names ``tool_choice``: GLM, DeepSeek in
+thinking mode, and on the free tier's gateway Muse Spark 1.3) gets that forced
+call again as ``tool_choice: auto`` with the same instruction, asked once more
+if the reply skips the tool, and every later forced call of the run on that
+model goes the same way. A warning in the log names the model. Before, the
+refusal left the run without its checklist, its requirements ledger or its
+generator choice. A model that also refuses the tools still fails the run with
+the message asking for a tool-capable model.
+
 Rows match a lowercased substring of the model id, longest marker first.
 Every ``gpt-5`` or later model (and ``o1`` / ``o3`` / ``o4``) gets
 ``max_completion_tokens`` instead of ``max_tokens``, not only the ids listed.
@@ -295,15 +338,39 @@ holds Command Code's), then from a rate the catalog sets on a vendor model,
 then from a vendored copy of litellm's published price table.
 A route to a paid vendor API (Anthropic, the official OpenAI endpoint,
 Mistral, Nebius) is always billed: the name-based open-weight test that prices
-self-hosted models at zero is skipped there. A paid model id found in no table
-is billed at the ``gpt-4o`` rate, a deliberately middle-tier fallback. After a
-fallback-chain switch, tokens from then on are billed at the fallback model's
-rate; spend so far is kept.
+self-hosted models at zero is skipped there. A route the server pays a gateway
+for (the ``free`` and ``sponsored`` tiers' cloud endpoints and a catalog
+gateway such as ``pia``) prices a model at zero only when its id carries an
+explicit ``:free`` / ``-free`` marker: a tagless family name such as
+``devstral`` there is a billed call, not a local checkout. Only a custom or
+local base URL (and the free tier's self-hosted fallback) keeps the name-based
+test. The usage's ``pricing`` records which of the three it was priced for as
+``route_kind`` (``vendor``, ``server_paid_gateway`` or ``self_hosted``). A paid
+model id found in no table is billed at the ``gpt-4o`` rate, a deliberately
+middle-tier fallback. After a fallback-chain switch, tokens from then on are
+billed at the fallback model's rate; spend so far is kept.
 
-A call that waited out the provider timeout is not retried at length: when the
+A call that waited out the provider timeout, or that a gateway answered with a
+timeout status (408, 504, 522, 524) after waiting, is not retried at length: when the
 tier has a fallback chain the run switches to the next model at once, and
 without one it is retried twice before the run fails. A connection that fails
 within seconds gets the normal retries.
+
+On an OpenAI-compatible route other than a vendor's own API (the ``free``
+tier, the ``sponsored`` tier unless it points at ``api.openai.com``, a catalog
+gateway such as ``pia``, a self-hosted server) every call is
+read as a stream, also those whose reply is not shown as it is written: the
+Phase 3 repair turns, the planning calls and the forced tool calls. The reply
+is assembled into the same text, tool calls and usage as before. A proxy such
+as Cloudflare answers 524 when no byte reaches it for about 125 s, so a reply
+that a slow or self-hosted model needs minutes to write could not arrive as
+one plain response; a stream sends bytes from the first token. A queued
+request on a self-hosted server that serves one request at a time still sends
+no byte until its turn comes. An error the endpoint sends inside the stream
+(``{"error": {"code": 502, ...}}``) is handled as the same error sent as an
+HTTP status: its numeric code is the status, so it is retried or moves the
+chain on, and a context-length error is a context overflow. OpenAI's own API,
+Mistral and Nebius keep plain requests.
 
 The planning model
 ------------------

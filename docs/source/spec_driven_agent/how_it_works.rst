@@ -121,7 +121,10 @@ The three phases
    request as the request, and the modeling agent's "Assistant's notes" in a
    separate block labelled as context that is not the user's words and adds no
    task the request does not name (the requirements ledger reads the request
-   the same way). It is also told what is being built, from the routing
+   the same way). In a modify run, the requirements the previous run delivered
+   are listed as delivered, not as work (see
+   :ref:`requirements of a modify run <spec-driven-modify-requirements>`).
+   It is also told what is being built, from the routing
    answer: for a web app, that people use it through screens and that the
    harness already adds the item that builds a missing frontend. An HTTP path the request names (``GET
    /stats``, "a /health/live endpoint") that the FastAPI scaffold does not
@@ -178,7 +181,8 @@ The three phases
    holds the generated typed client (``src/api/generated/client.ts``, from the
    web app generator), the section leads with it instead: where it is, that
    frontend code calls the backend only through it (``apiRequest`` for a route
-   the agent adds), and its functions per class, read from the
+   the agent adds; the write tools refuse to edit the generated client), and its
+   functions per class, read from the
    ``api_contract.json`` it was rendered from and capped at 4,000 characters,
    then its ``apiSystem`` functions for the contract's system routes. Only the
    served routes the client does not cover are then listed as raw
@@ -326,10 +330,40 @@ reading a trace and wondering why a run did what it did.
        overflowing; a hosted model with a known large window gets 80% of
        that difference, capped at ``BESSER_LLM_MAX_COMPACT_THRESHOLD``. A
        provider catalog's window only ever lowers the threshold. When
-       history eviction is turned on (``BESSER_LLM_HISTORY_EVICTION``, off
-       by default, see :doc:`configuration`), stale file bodies are stubbed
-       in batches before any of this, which keeps most runs below the
-       threshold.
+       history eviction is on (``BESSER_LLM_HISTORY_EVICTION``, on by
+       default except on Anthropic's API, see :doc:`configuration`), stale
+       file bodies and old check results are stubbed in batches from the
+       20th loop call, and every stale one at the threshold, before any of
+       this.
+   * - Context-window fit
+     - On a known served window every gap-analysis, customization, repair,
+       requirement-extraction and requirements-judge request is checked before
+       it is sent (the judge's code digest is also sized to the window, see
+       :doc:`validation`): the system prompt, tool schemas
+       and history (measured as compaction measures them, plus 12 tokens of
+       framing per message block), the reply and a margin of 5% (at least
+       1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
+       is left; where the prefix leaves too little, history and reply share
+       it, the reply getting half. Before its first request, a customization
+       prompt whose whole domain model would leave too little room for history
+       carries the model recap and ``read_model`` instead (see :doc:`tools`).
+       When less than 4,096 tokens would remain
+       for the reply, the request is not sent. Customization then stops with
+       the ``context_window`` stop reason, naming the window, the size of the
+       instructions and tool definitions, and what to change (a model with a
+       larger window, a smaller diagram or request); a repair attempt ends the
+       same way. A history that can shrink gets the one recovery inference
+       first. A request the provider refuses as too long gets the same one
+       recovery; refused again, or with no history to shrink, customization
+       stops with ``context_window`` too, not as a provider error; a repair attempt
+       refused that way ends the repair with the same sentence ("the provider refused the
+       request as longer than the model's context window ..."), not as a provider
+       failure. In repair that recovery, and any compaction, keeps the
+       attempt's instructions, findings, edit scope and toolchain commands,
+       and replaces the pasted file bodies and workspace listings with
+       references the model can re-read. When even the newest exchange holds
+       more than the rejected request could, the recovery summarizes it too.
+       An unknown window keeps the configured ``max_tokens``.
    * - Truncation recovery
      - When a response is cut off at the output-token limit, the partial turn
        is discarded rather than executed — nothing lands half-written on disk —
@@ -347,6 +381,16 @@ reading a trace and wondering why a run did what it did.
        Successful edits do not count; it fires once per path. A
        ``read_file`` of that same file does not break the streak; any other
        tool, or a read of another file, does.
+   * - Tool call written as text
+     - A reply that ends the turn with a tool call written into its text
+       (``<invoke name="...">`` markup) instead of a real call is sent back:
+       the call did not run, and the model is asked to send it as a tool call.
+       Three times per run, in Phase 2, the fix cycle and the Phase 3 fix loop;
+       after that such a reply ends the turn like any text. The markup is not
+       parsed into a call (the recorded samples are malformed), it never
+       reaches the streamed run text, and each resend is a ``text_tool_call``
+       event in the run log. The resend spends no checklist nudge and runs no
+       ``validate_app``.
    * - Checklist gate
      - The run does not finish while ``task_list`` items are open: an
        ``end_turn`` with open items is sent back with the list, twice — four
@@ -377,7 +421,12 @@ reading a trace and wondering why a run did what it did.
        than marked done. In Phase 3 only an item whose check fails is a
        blocker; an item nothing closed is listed in the run report as not
        confirmed, and so, in one line with their count and ids, are the items
-       closed with no check and no evidence.
+       closed with no check and no evidence. An item the agent closed on source
+       its own ``validate_app`` or ``test_api`` had just passed, or that such a
+       check passed after it closed, is verified and not in that line, unless
+       the agent edited the source afterwards and no check passed again.
+       The items the model added itself with ``add`` get a line of their own,
+       apart from the planned changes.
    * - Per-write diagnostics
      - Every file the model writes is parsed immediately — ``ast`` plus
        pyflakes' undefined-name checks for Python, a structural scanner for
@@ -396,11 +445,15 @@ reading a trace and wondering why a run did what it did.
        after every tool-use turn and again when Phase 3 starts and as its
        repair progresses. It is deleted only when Phase 2 ended cleanly,
        Phase 3 was not interrupted and no blocker or not-confirmed finding
-       remains. A run cut short by an error, a cap, or
+       remains, sources nothing compiled aside (a resume cannot install a
+       compiler). A run cut short by an error, a cap, or
        a cancellation, or one that ends with open findings, therefore leaves
        one behind for :ref:`resume <spec-driven-durable-runs>`, which refuses to
        resume against a project whose fingerprint has changed and seeds the
        already-spent cost so a crash-and-resume cycle cannot double the bill.
+       It also carries the loop's stall, nudge and truncation counters and the
+       blocker sets a repair reached (schema 3; a schema 2 checkpoint still
+       loads, with fresh counters), so a resume does not start fresh allowances.
        Because the file's *absence* is what marks a clean finish, a write that
        fails would otherwise be indistinguishable from one: such a run is not
        resumable, and an ``error`` record naming the reason is appended to the
@@ -412,16 +465,24 @@ reading a trace and wondering why a run did what it did.
        decision (a ``target`` record with ``kind`` null and the description
        ``target undecided`` when the routing calls gave none), snapshot, rollback, regeneration and validation finding is
        appended to ``.besser_trace.jsonl`` in the workspace (events
-       ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start``,
-       ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
+       ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start`` /
+       ``turn_end``, ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
        ``checkpoint``, ``error``, ``target``, ``snapshot``, ``rollback``, ``regeneration``,
-       ``validation_issue``, ``requirement_cited``, ``run_end``). ``run_start`` holds the start of
+       ``validation_issue``, ``requirement_cited``, ``prompt_prefix``, ``run_end``). ``run_start`` holds the start of
        the user's own request, not the modeling agent's notes. The Phase 2
        ``phase_enter`` holds the ``compact_threshold`` the run's model
-       resolved to. Every Phase 2
+       resolved to, and its ``prompt_prefix`` what the fixed prefix every
+       Phase 2 call resends is made of: characters per system prompt section
+       (``sections``: rules, models, inventory, endpoint manifest,
+       requirements, ...) and per tool schema (``tools``), their totals,
+       ``recap_model`` and the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
-       with the cumulative token counters. Each paid call outside those loops
+       with the cumulative token counters; its ``turn_end`` names the
+       ``model`` that served the turn's call (the provider's name for it when
+       it sent one), its ``stop_reason``, the provider's ``finish_reason``
+       (OpenAI-compatible routes) and its ``seconds``, recovery and a fallback
+       switch included. Each paid call outside those loops
        writes one ``llm_call`` with its ``purpose`` (``routing``,
        ``routing_target``, ``model_deltas`` (a modify run's model sync; a
        modify run writes it and its ``routing`` record before its
@@ -430,8 +491,10 @@ reading a trace and wondering why a run did what it did.
        calls, tokens and ``cost_usd`` it added, and for a judge the verdict
        count per status, how many "implemented" citations the check verified
        (``citations``) and why each other failed (``failures``, by requirement
-       id). Each also names ``model`` (and ``planning_model``, which gap analysis
-       and the judge try first). A ``compaction`` record (the history's
+       id), and for a modify run's gap analysis the ids of the requirements handed
+       over as delivered by the previous run (``delivered_requirements``). Each
+       also names ``model`` (and ``planning_model``, which gap analysis and the
+       judge try first). A ``compaction`` record (the history's
        estimated ``tokens_before`` and ``tokens_after``) or an ``eviction``
        record (how many stale file bodies were ``stubbed``, the ``reason``:
        ``superseded`` for a batch, ``threshold`` at the compaction
@@ -535,7 +598,10 @@ links or markup.
 
 Every output says how to run it. When the output has no README at its root,
 packaging writes one from the files delivered: for a FastAPI backend beside a
-Vite frontend, the Dockerfiles, compose file and README of the scaffold repair;
+Vite frontend, the Dockerfiles, nginx config, compose file and README of the scaffold repair
+(the frontend image serves the build with nginx, which forwards the paths of the Vite config's
+``server.proxy`` to the backend, so an app that calls its API on its own address works once
+deployed; the screen check of :doc:`validation` serves the build the same way);
 for an app started by one compose file, ``docker compose up --build`` in its
 folder and the ports it publishes; for a FastAPI backend on its own, the virtual
 environment, ``pip install -r requirements.txt``, the start command of its entry

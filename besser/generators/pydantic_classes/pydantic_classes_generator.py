@@ -14,7 +14,8 @@ from besser.generators.structural_utils import (
     is_shadowed_by_association_end,
 )
 from besser.generators.pydantic_classes.ocl_utils import (
-    build_constraints_map, format_enforced_at_commit_comment, skip_rules_on_server_owned_attributes,
+    ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
+    format_enforced_at_commit_comment, skip_rules_on_server_owned_attributes,
 )
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
@@ -51,15 +52,20 @@ class PydanticGenerator(GeneratorInterface):
         self.nested_creations = nested_creations
 
     def _note_rules_checked_at_commit(self, constraints_map: dict) -> None:
-        """Replace the TODO of each skipped rule the backend's database.py checks before a commit."""
+        """Replace the TODO of each skipped rule the backend's database.py checks before a commit,
+        or a unique column of its tables enforces."""
         # Imported here: the backend package imports this generator.
         from besser.generators.backend.ocl_invariants import collect_invariants
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
         checked = {inv["name"] for inv in collect_invariants(self.domain_model)}
+        unique = {constraint.name for constraint, _ in SQLAlchemyGenerator(self.domain_model).get_unique_invariants()}
         for entries in constraints_map.values():
             for entry in entries:
-                if entry.get("skipped") and not entry.get("server_owned") and entry.get("constraint_name") in checked:
+                name = entry.get("constraint_name")
+                if entry.get("skipped") and not entry.get("server_owned") and name in checked | unique:
                     entry["comment_lines"] = format_enforced_at_commit_comment(
-                        entry["constraint_name"], " ".join(entry["constraint"].expression.split()))
+                        name, " ".join(entry["constraint"].expression.split()),
+                        ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE if name in unique else ENFORCED_AT_COMMIT_TEMPLATE)
 
     @property
     def domain_model(self) -> DomainModel:

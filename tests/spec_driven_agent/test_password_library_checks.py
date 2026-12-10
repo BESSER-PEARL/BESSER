@@ -152,3 +152,35 @@ def test_the_validation_run_reports_both_as_warnings(tmp_path, simple_library_bo
 
     assert [issue.message.split(":")[0] for issue in ours] == ["possibly missing module", "weak password hash"]
     assert {issue.severity for issue in ours} == {"warning"}
+
+
+def test_a_reset_token_hashed_with_sha256_is_not_a_weak_password_hash(tmp_path):
+    """Review of 2026-12-10 (N4): any password word in the function's name counted, so hashing a reset token
+    was reported. A password function hashing a token is not either; hashing the password itself still is."""
+    app = _app(tmp_path, {"auth.py": '''
+        import hashlib
+        import secrets
+
+
+        def hash_password_token(token):
+            return hashlib.sha256(token.encode()).hexdigest()
+
+
+        def create_password_reset(user, database):
+            token = secrets.token_urlsafe(32)
+            user.reset_token_hash = hashlib.sha256(token.encode()).hexdigest()
+            return token
+
+
+        def reset_password(token, new_password, database):
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            return database.query(digest)
+
+
+        def verify_password(plain, stored):
+            if stored.startswith("sha256$"):  # a legacy hash: still a password checked with a fast digest
+                return hashlib.sha256(plain.encode()).hexdigest() == stored[7:]
+            return False
+        '''})
+    [finding] = _weak_password_hashes(app)
+    assert finding.startswith("weak password hash: backend/auth.py line 23 ")

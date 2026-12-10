@@ -79,9 +79,12 @@ that was already broken is never refused, so it can be repaired.
   is not checked.
 - Weak password hashes — a fast digest (``hashlib.sha256``, ``md5``,
   ``hashlib.new("sha1", ...)``) applied to a value named like a password, or
-  called in a function named for one (``hash_password``), is a
+  called in a function whose name says password (``hash_password``,
+  ``verify_password``, also on a legacy ``sha256$`` branch), is a
   ``weak password hash:`` warning. A digest fed into bcrypt, ``pbkdf2_hmac``,
-  ``scrypt`` or argon2 (a pre-hash) and an HMAC's ``digestmod`` are not.
+  ``scrypt`` or argon2 (a pre-hash) and an HMAC's ``digestmod`` are not, nor is
+  a digest of a token, code or key (``hash_password_token``,
+  ``reset_password(token, ...)``), as a reset token is commonly stored.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
   submit handler is a no-op (cannot save).

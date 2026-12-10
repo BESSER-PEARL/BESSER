@@ -24,7 +24,7 @@ import tomllib
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from besser.generators.structural_utils import NAME_WORDS_PATTERN, PASSWORD_WORD_PATTERN, is_password_name
+from besser.generators.structural_utils import NAME_WORDS_PATTERN, is_password_name
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
@@ -546,7 +546,9 @@ _FAST_DIGESTS = frozenset({"md5", "sha1", "sha224", "sha256", "sha384", "sha512"
 # Calls that stretch what they are given: a fast digest fed into one is a pre-hash, not the stored hash.
 _SLOW_HASH_CALLS = frozenset({"hashpw", "checkpw", "pbkdf2_hmac", "scrypt", "hash", "verify"})
 _NAME_WORDS = _re.compile(NAME_WORDS_PATTERN)
-_PASSWORD_WORD = _re.compile(PASSWORD_WORD_PATTERN)
+# The last word of a digest's input that makes it no password, even in a function named for one: hashing a
+# reset token (``reset_password(token, new_password)``) with sha256 is standard practice.
+_NOT_PASSWORD_INPUTS = frozenset({"token", "code", "key", "otp", "nonce", "seed"})
 
 
 def _call_name(node: _ast.AST) -> str | None:
@@ -554,9 +556,10 @@ def _call_name(node: _ast.AST) -> str | None:
     return func.attr if isinstance(func, _ast.Attribute) else func.id if isinstance(func, _ast.Name) else None
 
 
-def _says_password(name: str) -> bool:
-    """``hash_password``, ``verify_password``: a word of the name is a password word."""
-    return any(_PASSWORD_WORD.fullmatch(word.lower()) for word in _NAME_WORDS.findall(name))
+def _names_no_password(name: str) -> bool:
+    """``token``, ``reset_code``, ``api_key``: an input whose last word is in ``_NOT_PASSWORD_INPUTS``."""
+    words = _NAME_WORDS.findall(name)
+    return bool(words) and words[-1].lower() in _NOT_PASSWORD_INPUTS
 
 
 def _fast_digest_calls(tree: _ast.AST) -> list[_ast.Call]:
@@ -583,10 +586,13 @@ def _fast_digest_calls(tree: _ast.AST) -> list[_ast.Call]:
 def _weak_password_hashes(output_dir: str) -> list[str]:
     """``weak password hash:`` per file that hashes a password with a fast digest.
 
-    A digest counts when its input names a password (``user.password``, ``password_hash``) or it
-    sits in a function named for one (``hash_password(plain)``, b16-a4's ``auth_utils.py``). Not
-    counted: a digest as HMAC's ``digestmod`` (a reference, not a call), and a pre-hash fed into
-    bcrypt, ``pbkdf2_hmac``, ``scrypt`` or argon2, directly or through a variable."""
+    A digest counts when its input names a password (``user.password``, ``password_hash``), or it
+    sits in a function whose name says password (``hash_password(plain)``, ``verify_password``,
+    b16-a4's ``auth_utils.py``) and its input names no token, code or key. Not counted: a digest in
+    a function that only mentions a password (``hash_password_token``, ``create_password_reset``), of
+    a token in a password function (``reset_password(token, ...)``), as HMAC's ``digestmod`` (a
+    reference, not a call), and a pre-hash fed into bcrypt, ``pbkdf2_hmac``, ``scrypt`` or argon2,
+    directly or through a variable."""
     problems: list[str] = []
     for path in _python_files(output_dir):
         try:
@@ -607,7 +613,8 @@ def _weak_password_hashes(output_dir: str) -> list[str]:
                 continue
             names = [n.id if isinstance(n, _ast.Name) else n.attr for argument in call.args for n in _ast.walk(argument)
                      if isinstance(n, (_ast.Name, _ast.Attribute))]
-            if not (any(is_password_name(name) for name in names) or (function and _says_password(function.name))):
+            if not (any(is_password_name(name) for name in names)
+                    or (function and is_password_name(function.name) and not any(map(_names_no_password, names)))):
                 continue
             # ``digest = sha256(password)...`` then ``bcrypt.hashpw(digest, ...)``: a pre-hash.
             assigned = parents.get(call)

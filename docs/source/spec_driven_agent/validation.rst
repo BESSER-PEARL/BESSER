@@ -623,9 +623,12 @@ its hash returned to other callers, and a write that took the records' own body
 from a caller who is not logged in where another such write of those records
 refused that caller. The repair is told to require the app's login and
 ownership on the route and to keep the route. Its attempt is kept or rolled back
-like any other; a finding the check could not look for again (it did not run,
-or two accounts could not be opened) is not counted as repaired, and one that
-survives the repair stays a warning.
+like any other, comparing blockers with blockers: these findings decide only
+between two trees with as many blockers, so closing one never pays for a blocker
+added, and a blocker fixed is kept even when the record it lets the check create
+shows more findings. A finding the check could not look for again (it did not
+run, or two accounts could not be opened) is not counted as repaired, and one
+that survives the repair stays a warning.
 
 Account A creates one record of every entity it can, through the entity's plain
 create route. Account B then sends every update method (``PUT`` and ``PATCH``)

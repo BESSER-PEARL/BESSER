@@ -989,7 +989,8 @@ class Phase3RepairMixin:
         family that could not run before (``hidden``): fixing the front failure
         of a layer shows what it hid; (3) the blocker count, leaving out the
         added findings of those families, is no higher, a requirement whose
-        status fell counting as one more; (4) a tree that started still starts;
+        status fell counting as one more; at an equal blocker count, the same
+        holds for the authorization warnings sent to repair counted with them; (4) a tree that started still starts;
         (5) where runtime checks ran before, no more entities fail to be created,
         and no more actions fail, leaving out those of entities the probe could
         not create before (``_newly_reachable``).
@@ -1013,28 +1014,33 @@ class Phase3RepairMixin:
                  and _finding_key(i.message) not in observed_before]
         if added:
             return f"it added an observed failure: {added[0][:300]}"
-        new_keys = Counter(self._blocker_key(i) for i in after) - Counter(self._blocker_key(i) for i in before)
-        newly_visible = 0
-        for issue in after:
-            key = self._blocker_key(issue)
-            if new_keys[key] > 0 and excused(issue.message):
-                new_keys[key] -= 1
-                newly_visible += 1
-        statuses = {r[0]: r[1] for r in map(requirement_status, (i.message for i in before)) if r}
-        fell = sum(1 for r in map(requirement_status, (i.message for i in after))
-                   if r and r[0] in statuses and r[1] < statuses[r[0]])
-        count = len(after) - newly_visible + fell
-        if count > len(before):
-            return f"it left more blockers ({len(before)} -> {count})"
-        # An authorization warning it closed never pays for a blocker it added (``_repair_targets``).
+        def count_after(before_items: list[ValidationIssue], after_items: list[ValidationIssue]) -> int:
+            new_keys = (Counter(self._blocker_key(i) for i in after_items)
+                        - Counter(self._blocker_key(i) for i in before_items))
+            newly_visible = 0
+            for issue in after_items:
+                key = self._blocker_key(issue)
+                if new_keys[key] > 0 and excused(issue.message):
+                    new_keys[key] -= 1
+                    newly_visible += 1
+            statuses = {r[0]: r[1] for r in map(requirement_status, (i.message for i in before_items)) if r}
+            fell = sum(1 for r in map(requirement_status, (i.message for i in after_items))
+                       if r and r[0] in statuses and r[1] < statuses[r[0]])
+            return len(after_items) - newly_visible + fell
+
+        # Blockers are compared with blockers. The authorization warnings ``_repair_targets`` adds only
+        # break a tie: closing one never pays for a blocker added, and a blocker fixed is kept even when
+        # the record it now creates lets the authorization check report more (b06-a4: 1 + 5 -> 0 + 9).
         real_before = [i for i in before if i.severity == "blocker"]
         real_after = [i for i in after if i.severity == "blocker"]
-        real_keys = {self._blocker_key(i) for i in real_before}
-        real_count = len(real_after) - sum(1 for i in real_after
-                                           if self._blocker_key(i) not in real_keys and excused(i.message))
-        if len(real_after) != len(after) or len(real_before) != len(before):
-            if real_count > len(real_before):
-                return f"it left more blockers ({len(real_before)} -> {real_count})"
+        real_count = count_after(real_before, real_after)
+        if real_count > len(real_before):
+            return f"it left more blockers ({len(real_before)} -> {real_count})"
+        if real_count == len(real_before):
+            count = count_after(before, after)
+            if count > len(before):
+                return (f"it left more blockers ({len(before)} -> {count})" if len(real_after) == len(after)
+                        else f"it left more findings to repair ({len(before)} -> {count})")
         if booted_before and not booted_after:
             return "the application no longer starts"
         failing_actions = score_after[3] if not after_facts else sum(

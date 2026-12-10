@@ -192,3 +192,100 @@ def test_the_fix_attempt_is_told_the_check_is_not_validate_apps(simple_library_b
     assert "validate_app reporting no blocker does not settle them" in prompt
     assert "this is not inventing authentication" in prompt
     assert "and the routes the authorization findings name are changed as said above, end this attempt" in prompt
+
+
+# The authorization check on b06-a4's delivered tree with one seeded defect (POST /listing/ answers 500), then on
+# the intact tree (review of 2026-12-10, S1). Messages verbatim but for the create's long input, cut.
+_B06_LISTING_BROKEN = [
+    "create contract: backend: POST /listing/ - observed a server/persistence failure creating Listing (500: "
+    "{\"error\":\"seeded defect\"}). This is one observed failure, not proof that every valid request fails. Fix "
+    "site: create_listing in backend/routers/listing.py line 250. Dependent create probes for Favourite, Message, "
+    "Offer could not run without a Listing id",
+    SENT[1],
+    _B06 + "another account could delete a User account through DELETE /user/{user_id}/",
+    _B06 + "a caller who is not logged in could successfully send POST /listing/bulk/, where POST /listing/ refused "
+           "such a caller",
+    _B06 + "GET /user/, GET /user/paginated/, GET /user/search/, GET /user/{user_id}/ returned an account's "
+           "`passwordHash` to other callers",
+    SENT[3],
+    "authorization coverage: backend: records of Favourite (POST /favourite/ needs a record that could not be "
+    "created); Listing (POST /listing/ answered 500); Message (POST /message/ needs a record that could not be "
+    "created); Offer (POST /offer/ needs a record that could not be created) could not be set up for the check, so "
+    "what other accounts can do to them was not checked",
+]
+_B06_LISTING_FIXED = [
+    _B06 + "another account could change Listing.category_id through POST /category/; PUT /listing/{listing_id}/ "
+           "refused that account",
+    _B06 + "another account could change Listing.category_id through PUT /category/{category_id}/; "
+           "PUT /listing/{listing_id}/ refused that account",
+    _B06 + "another account could change Listing.locations_id through POST /location/; PUT /listing/{listing_id}/ "
+           "refused that account",
+    _B06 + "another account could change Listing.locations_id through PUT /location/{location_id}/; "
+           "PUT /listing/{listing_id}/ refused that account",
+    SENT[0],
+    SENT[1],
+    _B06 + "a caller who is not logged in could successfully send POST /listing/bulk/, POST /message/bulk/, "
+           "POST /offer/bulk/, PUT /offer/{offer_id}/, where POST /listing/, POST /message/, POST /offer/, "
+           "PUT /listing/{listing_id}/ refused such a caller",
+    SENT[2],
+    SENT[3],
+    "authorization coverage: backend: records of Favourite (its record cannot be read back by id) could not be set "
+    "up for the check, so what other accounts can do to them was not checked",
+]
+
+
+def test_fixing_the_only_blocker_is_kept_when_the_check_then_sees_more(orch):  # noqa: F811
+    """Creating a Listing again lets the authorization check test Listing, Offer and Message records, so the
+    findings sent to repair go from 1 blocker + 5 to 0 + 9. The attempt fixed the only blocker: it is kept."""
+    from besser.spec_driven_agent.pipeline.phase3_repair import _repair_targets
+
+    before_all = [_classify_issue(message) for message in _B06_LISTING_BROKEN]
+    after_all = [_classify_issue(message) for message in _B06_LISTING_FIXED]
+    before, after = _repair_targets(before_all), _repair_targets(after_all)
+    assert [len(before), len([i for i in before if i.severity == "blocker"]), len(after)] == [6, 1, 9]
+    score = (0, 0, 0, 0, 0)
+    assert orch._attempt_not_kept(before, after, set(), True, True, True, score, score,
+                                  after_issues=after_all) is None
+
+
+def test_the_fix_cycle_ships_the_blocker_fix_whatever_the_check_then_sees(orch):  # noqa: F811
+    """The whole loop on those findings: every attempt leaves the tree with the Listing create fixed, a snapshot
+    and its restore are modelled. Before the fix both attempts were rolled back (`it left more blockers (6 -> 9)`)
+    and the run shipped the create blocker."""
+    first = [_classify_issue(message) for message in _B06_LISTING_BROKEN]
+    fixed = [_classify_issue(message) for message in _B06_LISTING_FIXED]
+    tree = {"now": first, "snapshot": first}
+
+    def snapshot(*_args, **_kwargs):
+        tree["snapshot"] = tree["now"]
+        return True
+
+    def restore(*_args, **_kwargs):
+        tree["now"] = tree["snapshot"]
+        return True
+
+    def attempt(*_args, **_kwargs):
+        tree["now"] = fixed
+        return 1
+
+    revisions = iter(f"rev{n}" for n in range(100))
+    with patch.object(orch, "_collect_validation_issues", side_effect=lambda: list(tree["now"])), \
+            patch.object(orch, "_create_snapshot", side_effect=snapshot), \
+            patch.object(orch, "_restore_snapshot", side_effect=restore), \
+            patch.object(orch, "_workspace_revision", side_effect=lambda: next(revisions)), \
+            patch.object(orch, "_repair_obligations_revision", return_value="obl"), \
+            patch.object(orch, "_invoke_phase3_fix_loop", side_effect=attempt):
+        orch._run_phase3_repair_cycle()
+    assert not [issue for issue in orch._validation_issues if issue.severity == "blocker"], orch._phase3_exit_reason
+    assert "attempt 1 was rolled back" not in " ".join(issue.message for issue in orch._validation_issues)
+
+
+def test_at_an_equal_blocker_count_more_authorization_findings_are_not_kept(orch):  # noqa: F811
+    """Warnings break a tie: an attempt that leaves the blocker as it was and adds a finding is rolled back."""
+    blocker = ValidationIssue("blocker", "api scenario: listing-flow failed: expected HTTP 200, got 500")
+    before = [blocker, _classify_issue(SENT[3])]
+    after = [ValidationIssue("blocker", "api scenario: listing-flow failed: expected HTTP 200, got 422"),
+             _classify_issue(SENT[3]), _classify_issue(SENT[6])]
+    score = (0, 0, 0, 0, 2)
+    assert orch._attempt_not_kept(before, after, set(), True, True, True, score, score,
+                                  after_issues=after) == "it left more findings to repair (2 -> 3)"

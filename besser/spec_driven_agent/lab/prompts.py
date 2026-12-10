@@ -172,6 +172,9 @@ _SUBMIT_PLAN_SCHEMA: dict[str, Any] = {
                               "description": "The steps of the plan this part does, each naming its files."},
                     "repos": {"type": "array", "items": {"type": "string", "enum": list(REPO_ORDER)}},
                 }}},
+            "split_accepted": {"type": "boolean", "description": (
+                "True only with parts, when the user's message asks to split the change along them: the lab then "
+                "opens one GitHub issue per part and this change goes on with Part 1.")},
             "model_spec": MODEL_SPEC_SCHEMA,
         },
         "required": ["kind", "title", "summary", "steps", "repos"],
@@ -213,11 +216,11 @@ numbered in this order and may answer by number.
 extension, its converters, a generator and the editor) and whose parts can each be merged on their own. \
 List them in the order to do them: each part builds on the ones before, and the first is the one to start \
 with. The user may accept the split (each part becomes a GitHub issue, and this change continues with the \
-first) or build the plan as one change. You cannot make the split yourself, and it is not an open question: \
-when the user asks for it in a message, keep `parts`, keep every step in the plan, and say in summary that \
-the plan card's "Split into issues" button does it and that "Build this plan" builds everything as one \
-change. The user sees the parts as "Part 1", "Part 2"; the numbers alone name the open questions. Do not split a change that is one piece of work, and do \
-not split again a request that already is one part of a split.
+first) or build the plan as one change. The split is not an open question. When the user's message asks for \
+it (for example "split it in three parts"), keep `parts` and every step, and set `split_accepted`: the lab then \
+opens the issues and this change goes on with Part 1. Never set it on your own initiative. The user sees \
+the parts as "Part 1", "Part 2"; the numbers alone name the open questions. Do not split a change that is \
+one piece of work, and do not split again a request that already is one part of a split.
 - model_spec: required for a metamodel or diagram_type change: the class diagram of the extension, with \
 the new classes, their attributes, associations and generalizations, and the existing metaclasses they \
 extend. The user reviews and edits it in the editor before the build.
@@ -646,6 +649,11 @@ def _parse_plan(arguments: Mapping[str, Any]) -> tuple[Optional[Plan], list[str]
                  if isinstance(q, str) and q.strip()]
 
     parts = _parse_parts(arguments.get("parts"), repos, errors)
+    split_accepted = arguments.get("split_accepted", False)
+    if not isinstance(split_accepted, bool):
+        errors.append("split_accepted: true or false.")
+    elif split_accepted and not parts:
+        errors.append("split_accepted: only with parts, the split the user accepted.")
 
     model_spec = None
     if arguments.get("model_spec") is not None:
@@ -657,7 +665,7 @@ def _parse_plan(arguments: Mapping[str, Any]) -> tuple[Optional[Plan], list[str]
         return None, errors
     return Plan(kind=kind, title=title, summary=summary, steps=steps,
                 repos=[r for r in REPO_ORDER if r in repos], questions=questions, parts=parts,
-                model_spec=model_spec), []
+                split_accepted=split_accepted is True, model_spec=model_spec), []
 
 
 def submit_plan_tool(on_plan: Callable[[Plan], None]) -> ExtraTool:

@@ -284,7 +284,10 @@ How a message is handled
    two to six parts in the order to do them, each with a title, a summary, its
    steps and its repositories. The plan card lists them, the first marked
    :guilabel:`Start here`, and offers :guilabel:`Split into N issues` next to
-   :guilabel:`Build this plan`. Accepting (``POST /lab/change/split``,
+   :guilabel:`Build all N parts as one change`. A user who accepts the split
+   in a message ("split it in three parts") gets the same: the lab agent sets
+   ``split_accepted`` on the plan, and the editor that follows the run opens
+   the issues as the button does. Accepting (``POST /lab/change/split``,
    ``services/lab/issue_split.py``) opens one GitHub issue per part with the
    user's token, in the repository of the issue the change started from
    (BESSER without one); each issue names its place in the split, its steps
@@ -293,6 +296,11 @@ How a message is handled
    issue, so the change goes on with that part alone; the other issues are
    started from the home later. A change is split once (asked again, the
    route answers the issues already made), and not after its build started.
+   When the change's pull requests open, the lab says what the split leaves
+   for later, in the change's thread and under *Parts left* in the pull
+   request's lab block: for a split change, that it is Part 1 and which issues
+   come next; for a plan built as one change, each part with a repository that
+   has no pull request yet.
 2. **Build.** When the user builds the plan (the plan card's
    :guilabel:`Build this plan` sends ``action: "build"``), when they send a
    message to a change whose plan is approved, or for a review task (see
@@ -1042,8 +1050,8 @@ checks that ran. ``done`` has ``mode: "modify"``, empty ``downloadUrl`` and
    }
 
 A plan step carries ``plan`` (``kind``, ``title``, ``summary``, ``steps``,
-``repos``, ``questions`` and ``parts``, the proposed split, empty for one
-change) and, for a metamodel or diagram-type change,
+``repos``, ``questions``, ``parts``, the proposed split, empty for one
+change, and ``splitAccepted``, true when the user's message accepted it) and, for a metamodel or diagram-type change,
 ``modelProposal`` (``title``, ``diagramType: "ClassDiagram"`` and the editor's
 class diagram JSON). A checklist item's ``done`` is ``null`` when it could not
 be judged. ``cost`` is the change's so far, ``issues`` the GitHub issues it

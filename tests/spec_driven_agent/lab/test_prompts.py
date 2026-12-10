@@ -302,10 +302,26 @@ def test_a_split_that_is_not_one_is_refused():
             assert line in str(raised.value)
 
 
+def test_a_split_the_user_accepted_in_words_is_marked_for_the_editor_to_open():
+    # Jordi on bootstrapped (2026-12-06): "Split in the three parts and start building" left no issues, and on
+    # 2026-12-10 his pull request went out with Part 3 forgotten.
+    _, [accepted] = _submit(_plan_arguments(parts=_parts(), split_accepted=True))
+    _, [proposed] = _submit(_plan_arguments(parts=_parts()))
+
+    assert (accepted.split_accepted, proposed.split_accepted) == (True, False)
+    for arguments, expected in ((_plan_arguments(split_accepted=True), "split_accepted: only with parts"),
+                                (_plan_arguments(parts=_parts(), split_accepted="yes"), "split_accepted: true or false")):
+        with pytest.raises(ValueError) as raised:
+            _submit(arguments)
+        assert expected in str(raised.value)
+
+
 def test_the_plan_step_says_when_to_split(repos):
     schema = submit_plan_tool(lambda plan: None).schema["input_schema"]["properties"]["parts"]
     assert (schema["minItems"], schema["maxItems"]) == (2, 6)
     assert "parts" not in submit_plan_tool(lambda plan: None).schema["input_schema"]["required"]
+    accepted = submit_plan_tool(lambda plan: None).schema["input_schema"]["properties"]["split_accepted"]
+    assert accepted["type"] == "boolean" and "user's message asks" in accepted["description"]
 
 
 def test_plan_without_model_spec_for_a_generator():

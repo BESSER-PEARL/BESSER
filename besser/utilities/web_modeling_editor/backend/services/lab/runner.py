@@ -127,7 +127,7 @@ def lab_done(outcome: SessionOutcome, *, run_id: str, cost: LabChangeCost,
         title=title,
         kind=kind,
         plan=LabPlan(kind=plan.kind, title=plan.title, summary=plan.summary, steps=plan.steps, repos=plan.repos,
-                     questions=plan.questions,
+                     questions=plan.questions, splitAccepted=plan.split_accepted,
                      parts=[LabPlanPart(title=part.title, summary=part.summary, steps=part.steps, repos=part.repos)
                             for part in plan.parts]) if plan is not None else None,
         modelProposal=LabModelProposal(**proposal) if proposal is not None else None,

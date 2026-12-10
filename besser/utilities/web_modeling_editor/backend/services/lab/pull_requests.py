@@ -27,7 +27,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
-from typing import Callable, Iterator, Optional, Sequence
+from typing import Callable, Collection, Iterator, Optional, Sequence
 
 import httpx
 
@@ -46,7 +46,7 @@ from besser.spec_driven_agent.lab.contracts import (
 from besser.spec_driven_agent.lab.workspace import LabWorkspace, LabWorkspaceError, parse_upstream
 from besser.utilities.secret_redaction import redact_text, scrub_secret_files
 from besser.utilities.web_modeling_editor.backend.constants.constants import TEMP_DIR_PREFIX
-from besser.utilities.web_modeling_editor.backend.models.lab import LabChangeView, LabPlan
+from besser.utilities.web_modeling_editor.backend.models.lab import LabChangeView, LabPlan, LabSplitResponse
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
 
 logger = logging.getLogger(__name__)
@@ -183,6 +183,7 @@ async def open_pull_requests(
     last: Optional[LabChangeView] = None,
     model: str = "",
     requested_by: Sequence[str] = (),
+    split: Optional[LabSplitResponse] = None,
 ) -> tuple[list[PullRequestInfo], str]:
     """Push the change's lab branches and open, or update, a draft pull request in each repository it touched.
 
@@ -200,6 +201,7 @@ async def open_pull_requests(
         last: The change's last run (checks, report), for the lab block and the checks note.
         model: The model that built the change, named in the lab block.
         requested_by: Logins that asked for the change's steps, first request first.
+        split: The issues the plan was split into, for the parts the lab block says are left.
 
     Returns:
         The pull requests in merge order (editor, BESSER, modeling agent), and the note on the
@@ -236,8 +238,10 @@ async def open_pull_requests(
     # Each pull request's body as GitHub has it now, to skip an update that changes nothing.
     current: dict[str, str] = {}
 
+    left = parts_left(plan, split, repos_with_changes | set(change.pull_requests))
+
     def block(this: PullRequestInfo) -> str:
-        return compose_lab_block(change, plan, last, opened, model, requested_by, this=this)
+        return compose_lab_block(change, plan, last, opened, model, requested_by, this=this, parts=left)
 
     try:
         for repo_change in changes:
@@ -286,11 +290,11 @@ def sync_from_github(workspace: LabWorkspace, change: LabChange, repo: str, *, a
 
 def compose_lab_block(change: LabChange, plan: Optional[LabPlan], last: Optional[LabChangeView],
                       opened: Sequence[PullRequestInfo], model: str, requested_by: Sequence[str], *,
-                      this: Optional[PullRequestInfo] = None) -> str:
+                      this: Optional[PullRequestInfo] = None, parts: Sequence[str] = ()) -> str:
     """The lab-owned part of a pull request body, markers included.
 
     It holds the agent's account of the last build (its report, or its closing text when it
-    gave none), the plan, the checks run in the lab, the issues (``Closes`` for the ticked
+    gave none), the plan, the parts of its split left for later (``parts_left``), the checks run in the lab, the issues (``Closes`` for the ticked
     ones), the related pull requests in merge order (``this`` one marked) and who asked and
     which model built it. Never the cost: the repositories are public.
     """
@@ -308,6 +312,8 @@ def compose_lab_block(change: LabChange, plan: Optional[LabPlan], last: Optional
         lines += ["### Plan", "", plan.summary.strip(), ""]
         lines += [f"{position}. {step}" for position, step in enumerate(plan.steps, start=1)]
         lines += [""] if plan.steps else []
+    if parts:
+        lines += ["### Parts left", "", *(f"- {part}" for part in parts), ""]
     lines += ["### Checks in the lab", "", *_checks_lines(last), ""]
     lines += _issues_section(change)
     if len(opened) > 1:
@@ -319,6 +325,28 @@ def compose_lab_block(change: LabChange, plan: Optional[LabPlan], last: Optional
     who = ", ".join(f"@{login}" for login in requested_by) or f"@{change.owner}"
     lines += [f"Requested in BESSER Bootstrapped by {who}" + (f", built by {model}." if model else "."), LAB_BLOCK_END]
     return "\n".join(lines)
+
+
+def parts_left(plan: Optional[LabPlan], split: Optional[LabSplitResponse], pushed: Collection[str]) -> list[str]:
+    """The parts of the plan's split that a push of the change leaves for later, one sentence each.
+
+    With a split, the change is Part 1 and the other parts are issues of their own. Without one, a plan built as one
+    change names each part with a repository that has no pull request (``pushed``) yet. Empty when nothing is left.
+    """
+    if split is not None and split.issues:
+        first, *later = split.issues
+        lines = [f"This change is Part 1 of {len(split.issues)}: #{first.number} {first.title}."]
+        if later:
+            lines.append("Still to do, each as a change of its own once this one is merged: "
+                         + "; ".join(f"Part {index} #{issue.number} {issue.title}"
+                                     for index, issue in enumerate(later, start=2)) + ".")
+        return lines
+    if plan is None:
+        return []
+    return [f'Part {index} "{part.title}" of the plan is not in these pull requests: nothing is pushed in '
+            f"{', '.join(missing)} yet."
+            for index, part in enumerate(plan.parts, start=1)
+            if (missing := [repo for repo in part.repos if repo not in pushed])]
 
 
 def with_lab_block(body: str, block: str) -> str:

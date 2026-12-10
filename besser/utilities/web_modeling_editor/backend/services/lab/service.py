@@ -536,14 +536,17 @@ class LabService:
         self._require_open(change, "open pull requests")
         with self._holding(change_id, user.login, "pull requests", change.title):
             plan, last, records, requested_by = await asyncio.to_thread(self._pull_request_inputs, change)
+            split = await asyncio.to_thread(self._read_model, change_id, _SPLIT_FILENAME, LabSplitResponse)
             builds = [record for record in records if record.step == "build"]
             opened, note = await pull_requests.open_pull_requests(
                 self.workspace, change, login=user.login, access_token=user.access_token, title=title, body=body,
                 closes_issues=[IssueRef(issue.repo, issue.number) for issue in closes_issues] or None,
-                plan=plan, last=last, model=builds[-1].model if builds else "", requested_by=requested_by)
+                plan=plan, last=last, model=builds[-1].model if builds else "", requested_by=requested_by,
+                split=split)
             views = [LabPullRequest(repo=info.repo, number=info.number, url=info.url, branch=info.branch,
                                     base=info.base) for info in opened]
-            await asyncio.to_thread(self._after_pull_requests, user, change_id, views, note)
+            left = pull_requests.parts_left(plan, split, set(change.pull_requests))
+            await asyncio.to_thread(self._after_pull_requests, user, change_id, views, note, left)
         return views, note
 
     async def split_change(self, user: LabUser, change_id: str) -> LabSplitResponse:
@@ -817,8 +820,12 @@ class LabService:
         self.thread(change_id).add_notice(user.login, result.message)
         self._audit(user.login, "base_updated", change_id=change_id, detail=f"{result.repo}: {result.outcome}")
 
-    def _after_pull_requests(self, user: LabUser, change_id: str, views: list[LabPullRequest], note: str) -> None:
+    def _after_pull_requests(self, user: LabUser, change_id: str, views: list[LabPullRequest], note: str,
+                             parts_left: Sequence[str]) -> None:
         self.thread(change_id).add_pull_requests(user.login, views, note)
+        if parts_left:
+            # Said where the user looks after pushing, so a split is not forgotten once one part is out.
+            self.thread(change_id).add_notice(user.login, " ".join(parts_left))
         self._audit(user.login, "pull_requests_opened", change_id=change_id,
                     detail=", ".join(f"{view.repo} #{view.number}" for view in views))
 

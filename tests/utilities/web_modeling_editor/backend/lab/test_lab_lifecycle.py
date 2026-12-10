@@ -164,6 +164,52 @@ def test_accepting_a_split_makes_one_issue_per_part_in_order_and_tells_the_paren
     assert len(besser.issues) == 3 and len(besser.issue_comments) == 1
 
 
+def _pull_body(lab, repo: str) -> str:  # noqa: ANN001
+    return lab.remote(repo).pulls[-1]["body"]
+
+
+def test_a_plan_built_as_one_change_names_the_parts_its_pull_requests_leave_out(lab, lab_env):  # noqa: F811
+    # Jordi's change f3f460510377 (2026-12-10): parts 1 and 2 were pushed as BESSER #904; Part 3, in the editor,
+    # was in no pull request and nothing said so.
+    service = make_service(lab.workspace)
+    change_id = _planned(service, lab, _split_plan())
+    lab.write(REPO_BESSER, "besser/note.py", "NOTE = 1\n")
+
+    _open(service, change_id)
+
+    left = 'Part 3 "Add the Call API action to the editor" of the plan is not in these pull requests: ' \
+           "nothing is pushed in frontend yet."
+    assert service.change_detail(change_id).thread[-1].text == left
+    body = _pull_body(lab, REPO_BESSER)
+    assert f"### Parts left\n\n- {left}" in body and "Part 1" not in body.split("### Parts left")[1]
+
+
+def test_a_split_change_says_at_its_pull_request_which_parts_come_next(lab, lab_env):  # noqa: F811
+    service = make_service(lab.workspace)
+    change_id = _planned(service, lab, _split_plan())
+    asyncio.run(service.split_change(JORDI, change_id))
+    lab.write(REPO_BESSER, "besser/note.py", "NOTE = 1\n")
+
+    _open(service, change_id)
+
+    notice = service.change_detail(change_id).thread[-1].text
+    assert notice == ("This change is Part 1 of 3: #101 Add ExternalEndpoint to the GUI metamodel. Still to do, each "
+                      "as a change of its own once this one is merged: Part 2 #102 Generate the Call API button; "
+                      "Part 3 #103 Add the Call API action to the editor.")
+    assert "- This change is Part 1 of 3: #101" in _pull_body(lab, REPO_BESSER)
+
+
+def test_a_plan_without_parts_adds_no_reminder(lab, lab_env):  # noqa: F811
+    service = make_service(lab.workspace)
+    change_id = _planned(service, lab, _split_plan().model_copy(update={"parts": []}))
+    lab.write(REPO_BESSER, "besser/note.py", "NOTE = 1\n")
+
+    _open(service, change_id)
+
+    assert service.change_detail(change_id).thread[-1].type == "pull_requests"
+    assert "### Parts left" not in _pull_body(lab, REPO_BESSER)
+
+
 def test_a_split_without_a_parent_issue_goes_to_besser_and_names_the_plan(lab, lab_env):  # noqa: F811
     service = make_service(lab.workspace)
     change_id = _planned(service, lab, _split_plan(), issue=None)

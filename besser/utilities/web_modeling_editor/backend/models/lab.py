@@ -255,6 +255,8 @@ class LabPlan(ResponseModel):
     #: The split the lab agent proposes, in the order to do the parts; empty when the plan is one change.
     #: ``POST /lab/change/split`` makes each part a GitHub issue.
     parts: list[LabPlanPart] = Field(default_factory=list)
+    #: The user accepted ``parts`` in a message: the editor opens the issues as the split button does.
+    splitAccepted: bool = False
 
 
 class LabModelProposal(ResponseModel):

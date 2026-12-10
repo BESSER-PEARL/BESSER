@@ -31,11 +31,13 @@ from besser.spec_driven_agent.lab.contracts import (
     LoopResult,
     NoteDraft,
     Plan,
+    PlanPart,
     RepoChange,
     SessionOutcome,
 )
 from besser.spec_driven_agent.lab.workspace import LabWorkspaceError
 from besser.utilities.web_modeling_editor.backend.models.lab import (
+    LabChangeCost,
     LabCheckRun,
     LabMessageRequest,
     LabPullRequestStatus,
@@ -47,7 +49,7 @@ from besser.utilities.web_modeling_editor.backend.services.lab import service as
 from besser.utilities.web_modeling_editor.backend.services.lab.access import LabUser
 from besser.utilities.web_modeling_editor.backend.services.lab.github_reader import LabGitHubReader
 from besser.utilities.web_modeling_editor.backend.services.lab.model_proposal import proposal_from_plan
-from besser.utilities.web_modeling_editor.backend.services.lab.runner import LabRunner
+from besser.utilities.web_modeling_editor.backend.services.lab.runner import LabRunner, lab_done
 from tests.spec_driven_agent.lab.conftest import lab_layout, lab_layout_template, write  # noqa: F401
 from tests.utilities.web_modeling_editor.backend.lab.test_lab_service import ALLOWED, ADMIN, lab_env, make_service  # noqa: F401
 
@@ -68,6 +70,20 @@ def plan_outcome(change) -> SessionOutcome:
                 questions=["Should notes have a colour?"], model_spec=MODEL_SPEC)
     return SessionOutcome(step="plan", change=change, plan=plan, cost_usd=0.05)
 
+
+
+def test_a_split_the_user_accepted_reaches_the_editor_with_the_plan(draft):
+    # The editor opens the issues when the plan says the user's message accepted the split.
+    outcome = plan_outcome(draft)
+    parts = [PlanPart(title="Metamodel", summary="s", steps=["Add the Note metaclass"], repos=["besser"]),
+             PlanPart(title="Editor", summary="s", steps=["Convert it both ways"], repos=["frontend"])]
+    outcome.plan.parts, outcome.plan.split_accepted = parts, True
+
+    lab = lab_done(outcome, run_id="r", cost=LabChangeCost(usd=0.05, turns=1, elapsedSeconds=1.0, runs=1))
+
+    assert lab.plan.splitAccepted is True and [part.title for part in lab.plan.parts] == ["Metamodel", "Editor"]
+    assert lab_done(plan_outcome(draft), run_id="r",
+                    cost=LabChangeCost(usd=0.05, turns=1, elapsedSeconds=1.0, runs=1)).plan.splitAccepted is False
 
 def build_outcome(change, stop_reason: str = "completed") -> SessionOutcome:
     build = BuildOutcome(

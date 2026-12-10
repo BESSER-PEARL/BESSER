@@ -300,6 +300,8 @@ class Plan:
     questions: list[str] = field(default_factory=list)
     #: The split the lab agent proposes, in the order to do the parts; empty when the plan is one change.
     parts: list[PlanPart] = field(default_factory=list)
+    #: The user's message accepted ``parts``: the editor then opens one GitHub issue per part.
+    split_accepted: bool = False
     #: A class diagram of the extension, or None. See ``prompts.MODEL_SPEC_SCHEMA``.
     model_spec: Optional[dict[str, Any]] = None
 

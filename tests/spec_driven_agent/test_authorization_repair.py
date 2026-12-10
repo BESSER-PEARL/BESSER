@@ -1,0 +1,113 @@
+"""The authorization findings that show their effect go to Phase 3's repair, and stay warnings.
+
+Campaign 2026-12-09 (U1): both marketplace builds that asked for login, b06-a4
+(worker run ad74edd8d1ca42e1bba6000ce4da3acb) and b16-a4
+(aababdf8caad4ad98259ee2e59794bdb), and the modify runs m06, m20, m25 and m27
+on them, let a caller who is not logged in reset any account's password and
+forge records through the bulk routes. The check reported most of it, but every
+authorization finding was a warning that never reached repair, so each run
+ended ``completed`` with the holes in it. Whether a finding that survives repair
+should also block is the user's decision: it stays a warning here.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+
+from besser.spec_driven_agent.pipeline.orchestrator import ValidationIssue
+from besser.spec_driven_agent.validation.issues import _classify_issue, is_completion_issue
+from tests.spec_driven_agent.test_phase3_findings_report import _cycle, orch  # noqa: F401
+
+# Verbatim from b06-a4's recipe, plus the two findings this change adds.
+_B06 = "authorization: backend: "
+SENT = [
+    _B06 + "another account could change Listing.owner_id through POST /user/; PUT /listing/{listing_id}/ refused "
+           "that account",
+    _B06 + "another account could change User.email, User.username through PUT /user/{user_id}/; User.email, "
+           "User.username identify the account",
+    _B06 + "GET /listing/, GET /listing/{listing_id}/favouritedBy/, GET /message/, GET /offer/, GET /user/, "
+           "GET /user/paginated/ (+2 more) returned an account's `passwordHash` to other callers",
+    _B06 + "a caller who is not logged in could set an account's password through PUT /user/{user_id}/, and that "
+           "account then logged in with the password sent",
+    _B06 + "a caller who is not logged in could successfully send POST /listing/bulk/, POST /message/bulk/, where "
+           "POST /listing/, POST /message/ refused such a caller",
+    _B06 + "after another account's request through PUT /user/{user_id}/ was accepted, the account could no longer "
+           "read its own record",
+    _B06 + "another account could delete a User account through DELETE /user/{user_id}/",
+]
+NOT_SENT = [
+    # Only a status was seen, on records the app refuses no caller on: possibly the app's design.
+    _B06 + "a caller who is not logged in could successfully send POST /category/, POST /category/bulk/",
+    _B06 + "a caller who is not logged in could read an account's email and phone through GET /listing/, GET /user/",
+    _B06 + "GET /member/ returned an account's `apiToken` to other callers",
+    _B06 + "POST /project/, POST /task/ still accepted the token of an account that had deleted itself and could no "
+           "longer log in",
+    "authorization coverage: backend: records of Favourite (its record cannot be read back by id) could not be set "
+    "up for the check, so what other accounts can do to them was not checked",
+    "open account writes: backend: PUT /user/{user_id}/, DELETE /user/{user_id}/ changed a User record for a request "
+    "with no credentials, in an app with its own login (POST /login/)",
+]
+
+
+@pytest.mark.parametrize("message, sent", [(m, True) for m in SENT] + [(m, False) for m in NOT_SENT])
+def test_what_goes_to_repair_is_what_shows_its_effect(message, sent):
+    from besser.spec_driven_agent.pipeline.phase3_repair import _repair_targets
+
+    issue = _classify_issue(message)
+    assert issue.severity == "warning" and not is_completion_issue(issue)
+    assert _repair_targets([issue]) == ([issue] if sent else [])
+
+
+def test_an_authorization_finding_is_repaired_and_survives_as_a_warning(orch):  # noqa: F811
+    """b06-a4's first check: no blocker, the password reset and a note. The fix loop now runs on the
+    reset alone; it survives the attempt, and the run still ends with no blocker and no rollback note."""
+    reset, note = (_classify_issue(SENT[3]), _classify_issue(NOT_SENT[0]))
+    with patch.object(orch, "_complete_repair_if_verified") as completed:
+        _cycle(orch, [[reset, note], [reset, note], [reset, note]])
+    assert orch.reported[0] == (0, [reset.message, note.message], False)
+    assert len(orch.reported) > 1, "the fix loop never ran"
+    assert completed.called
+    assert all(issue.severity == "warning" for issue in orch._validation_issues if "authorization" in issue.message)
+    assert not [issue for issue in orch._validation_issues if is_completion_issue(issue)]
+
+
+def test_a_note_alone_never_starts_the_fix_loop(orch):  # noqa: F811
+    note = _classify_issue(NOT_SENT[0])
+    with patch.object(orch, "_invoke_phase3_fix_loop") as fix:
+        _cycle(orch, [[note]])
+        fix.assert_not_called()
+    assert orch._phase3_exit_reason == "no blocker-class issues"
+
+
+@pytest.mark.parametrize("after", [
+    ["authorization coverage: backend: two accounts could not be registered and logged in through the app's own "
+     "routes (POST /register/ answered 500); what one account can do to another's records was not checked"],
+    ["authorization coverage: backend: the check did not run (the app did not start: ImportError: x); what one "
+     "account can do to another's records was not checked"],
+    ["application startup: backend: ImportError: x"],
+])
+def test_a_finding_the_check_could_not_look_for_again_is_not_retired(orch, after):  # noqa: F811
+    """Breaking registration, or the app, makes every authorization finding disappear: that is no repair."""
+    before = [_classify_issue(SENT[3])]
+    after_issues = [_classify_issue(message) for message in after]
+    assert orch._retired(before, [], after_issues=after_issues) == []
+
+
+def test_closing_one_route_of_several_is_progress(orch):  # noqa: F811
+    """A finding names every route it saw; an attempt that closes one rewrites it, and is kept."""
+    before = [_classify_issue(SENT[4])]
+    after = [_classify_issue(_B06 + "a caller who is not logged in could successfully send POST /message/bulk/, "
+                                    "where POST /message/ refused such a caller")]
+    score = (0, 0, 0, 0, 1)
+    assert orch._attempt_not_kept(before, after, set(), True, True, True, score, score, after_issues=after) is None
+
+
+def test_the_run_card_does_not_call_them_blockers():
+    from besser.spec_driven_agent.pipeline.phase3_repair import _fixing_blockers
+
+    reset = _classify_issue(SENT[3])
+    assert _fixing_blockers([reset], [reset]) == "fixing 1 authorization finding"
+    blocker = ValidationIssue("blocker", "Syntax error in backend/models.py line 3: invalid syntax")
+    assert _fixing_blockers([blocker, reset], [blocker, reset]) == "fixing 1 blocker and 1 authorization finding"

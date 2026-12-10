@@ -180,6 +180,8 @@ FINDING_FAMILIES = (
     ("frontend build [", ("toolchain", "build")),
     ("ruff:", ("file",)),
     ("python contract:", ("file",)),
+    # authorization_probe.py runs on the backend the probe booted, after it registered two accounts.
+    ("authorization:", ("runtime", "authorization")),
 )
 HIDDEN_BY = (
     ("missing module:", "runtime"),
@@ -194,6 +196,9 @@ HIDDEN_BY = (
     ("tsc [", "build"),
     ("syntax error in ", "file"),
 )
+# An authorization check that did not run, opened no two accounts, or stopped at its limits.
+_AUTHORIZATION_NOT_RUN = _re.compile(r"^authorization coverage: [^:]*: .*(?:what one account can do to another's "
+                                     r"records was not checked|the check stopped early)")
 _PROJECT_RE = _re.compile(r"\[([^\]]+)\]")
 # The first path a finding names with a line: ``x.py:3``, ``x.py line 3``, ``x.tsx(3,5)``.
 _FILE_RE = _re.compile(r"([\w./\-]+\.\w+)(?::\d| line \d|\(\d)")
@@ -228,6 +233,8 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
             key = _family_key(family, message) if lower.startswith(prefix) else None
             if key:
                 hidden.add(key)
+        if _AUTHORIZATION_NOT_RUN.match(message):
+            hidden.add(("authorization", ""))
     return hidden
 
 

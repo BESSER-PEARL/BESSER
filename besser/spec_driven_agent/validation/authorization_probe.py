@@ -1,9 +1,14 @@
 """Phase 3: once an app has accounts, what can one account do to another's records?
 
-Every finding here is a warning for the run's report: it is never a blocker,
-never sent to repair and never ranks a tree. It states what was observed; a
-designed feature (a shared workspace, a role, a link the request asks for) can
-look the same from outside, and the user decides.
+Every finding here is a warning for the run's report: it is never a blocker and
+never withholds verified completion. It states what was observed; a designed
+feature (a shared workspace, a role, a link the request asks for) can look the
+same from outside, and the user decides. Only the findings that show the effect
+itself in an app with accounts also go to Phase 3's repair (``sent_to_repair``):
+a record of one account changed, deleted or locked by another, a password set
+and then logged in with, a password returned to other callers, and a write a
+caller who is not logged in got through where the app refused such a caller on
+the same records' other routes. One that survives repair stays a warning.
 
 The constructibility probe logs in and creates records; it never asks what a
 second account may do to them. This check does, for a backend with a
@@ -92,6 +97,12 @@ _PUBLIC = r"(?:public|publicly|visible to (?:everyone|anyone|all|visitors)|shown
 # A request that makes account data public: its contact data and its share tokens are then no finding.
 _PUBLIC_CONTACT_RE = re.compile(
     rf"\b{_PUBLIC}\b[^.\n]{{0,60}}\b{_CONTACT}\b|\b{_CONTACT}\b[^.\n]{{0,60}}\b{_PUBLIC}\b", re.I)
+# The findings of ``_findings`` that show the effect itself (see the module docstring).
+_SENT_TO_REPAIR = re.compile(
+    r"^authorization: [^:]*: (?:another account could |after another account's request "
+    r"|a caller who is not logged in could set an account's password "
+    r"|a caller who is not logged in could successfully send .*, where .* refused such a caller$"
+    r"|.* returned an account's .*`[^`]*(?:passw|passphrase|pwd)[^`]*`)", re.I | re.S)
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +136,11 @@ def authorization_issues(output_dir: str, backends: list[dict], request_text: st
             logger.warning("Authorization check crashed; cross-account access not checked", exc_info=True)
             issues.extend(_findings({"boot": "error", "error": f"it crashed: {type(exc).__name__}: {exc}"}, rel))
     return issues
+
+
+def sent_to_repair(message: str) -> bool:
+    """Whether a finding of this check goes to Phase 3's repair, as a warning (module docstring)."""
+    return bool(_SENT_TO_REPAIR.match(" ".join(str(message).split())))
 
 
 def _declares_registration(folder: str) -> bool:
@@ -206,6 +222,11 @@ def _effect_text(effect: dict, rule: dict | None, account: bool) -> str:
     return text + (f"; {rule['route']} refused that account" if rule else "")
 
 
+def _records_of(route: str) -> str:
+    """The records a route acts on, by its first path segment: ``POST /listing/bulk/`` -> ``listing``."""
+    return route.split(" ", 1)[-1].strip("/").split("/", 1)[0].lower()
+
+
 def _findings(report: dict, rel: str, request: str = "", *, upstream=(), walled: bool = True) -> list[str]:
     """What the child observed, worded for the user: what other callers could do, then what was not covered."""
     if report.get("boot") != "ok" or report.get("skipped"):
@@ -232,9 +253,21 @@ def _findings(report: dict, rel: str, request: str = "", *, upstream=(), walled:
         if (rule or own_account) and not (own_account and route in taken_reported):
             issues.append(f"{PREFIX} {rel}: {_effect_text(effect, rule, own_account)}")
 
-    open_routes = [entry["route"] for entry in report.get("anonymous") or [] if entry["route"] not in anonymous_reported]
-    if open_routes:
-        issues.append(f"{PREFIX} {rel}: a caller who is not logged in could successfully send {_listed(open_routes)}")
+    anonymous = [entry for entry in report.get("anonymous") or [] if entry["route"] not in anonymous_reported]
+    open_routes = [entry["route"] for entry in anonymous]
+    # A write of records with their own body where another such write of them refused a caller who is not
+    # logged in: past the app's own rule. An action with a body of its own (a view, a vote) is not one.
+    guarded: dict = {}
+    for route in report.get("guarded") or []:
+        guarded.setdefault(_records_of(route), []).append(route)
+    past = [entry["route"] for entry in anonymous if entry.get("own") and _records_of(entry["route"]) in guarded]
+    rest = [route for route in open_routes if route not in past]
+    if rest:
+        issues.append(f"{PREFIX} {rel}: a caller who is not logged in could successfully send {_listed(rest)}")
+    if past:
+        refused = sorted({route for open_route in past for route in guarded[_records_of(open_route)]})
+        issues.append(f"{PREFIX} {rel}: a caller who is not logged in could successfully send {_listed(past)}, "
+                      f"where {_listed(refused)} refused such a caller")
 
     exposed = report.get("exposed") or []
     # A share token of a record the request makes public is meant to be seen; a password never is.
@@ -526,7 +559,8 @@ class _Check:
         self.report: dict = {"boot": "ok", "account_entity": None,
                              "creates": {entity: path for entity, (path, _) in sorted(self.creates.items())},
                              "created": self.created, "uncovered": {}, "entities": {}, "effects": [],
-                             "anonymous": [], "exposed": [], "stale_token": [], "password_reset": []}
+                             "anonymous": [], "guarded": [], "exposed": [], "stale_token": [],
+                             "password_reset": []}
 
     # ------------------------------------------------------------ requests
 
@@ -907,6 +941,8 @@ class _Check:
         """A caller who is not logged in sends every write route of ``methods`` a valid request.
 
         Only the status is seen here, so an accepted request is a note for the reader, never a defect.
+        A route that takes its records' own create or update body is also noted as ``own`` in
+        ``guarded`` when it refused that caller, and in ``anonymous`` when it accepted it.
         """
         public = {path for path, _ in self.auth_routes.values()}
         account_create = (self.routes.get(self.account_entity) or {}).get("collection")
@@ -927,10 +963,13 @@ class _Check:
                     continue
                 status, _ = await self.api.call(
                     "anonymous", method.upper(), url, **({} if body is None else {"json": body}))
+                own = entity is not None and re.sub(r"(Create|Update|Patch)$", "", self.body_schema(op)[1]) == entity
                 if 200 <= status < 300:
-                    self.report["anonymous"].append({"route": f"{method.upper()} {path}", "status": status})
+                    self.report["anonymous"].append({"route": f"{method.upper()} {path}", "status": status, "own": own})
                 elif status in _REFUSED:
                     self.guarded.add(f"{method.upper()} {path}")
+                    if own:
+                        self.report["guarded"].append(f"{method.upper()} {path}")
 
     async def password_reset(self) -> None:
         """A caller who is not logged in, then account B, sends a new password for a third account

@@ -1,6 +1,7 @@
 """Phase 3: validate the delivered tree, repair it, and keep only repairs that help.
 
-Each fix attempt targets the editable blockers (``severity == "blocker"``) and
+Each fix attempt targets the editable blockers (``severity == "blocker"``), and
+the authorization warnings that show their effect (``_repair_targets``), and
 may edit only the files they name, their neighbours and new files
 (``repair_scope``). No tool is forced. An attempt that edits nothing ends the
 loop; one that edits is kept only if it retires a blocker it faced without
@@ -89,6 +90,7 @@ from besser.spec_driven_agent.state.tracing import (
     EVENT_VALIDATION_ISSUE,
 )
 from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
+from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
 from besser.spec_driven_agent.validation.issues import (
     OPEN_SINCE_PREVIOUS,
     PHASE3_SKIPPED,
@@ -152,6 +154,23 @@ _MODEL_RECAP_NOTE = (
     "enumeration, association with its multiplicities and generalization. read_model with a class "
     "name returns its attributes and types, methods, association ends and constraints; the fix "
     "request details the classes its findings name.")
+
+
+def _repair_targets(issues: list[ValidationIssue]) -> list[ValidationIssue]:
+    """What a fix attempt repairs: the blockers, and the warnings the authorization check
+    sends to repair (``sent_to_repair``). Those stay warnings: whether the run ends with
+    blockers, and whether it is complete, is decided by the blockers alone."""
+    return [issue for issue in issues if issue.severity == "blocker"
+            or (issue.severity == "warning" and sent_to_repair(issue.message))]
+
+
+# What a fix attempt facing authorization findings is told: the check is not one validate_app runs.
+_AUTHORIZATION_REPAIR_NOTE = (
+    "Findings that start with `authorization:` come from a check of the running app that validate_app does not "
+    "run; the harness runs it again when this attempt ends. The app has its own accounts and login: make the route "
+    "named require that login and act only on the caller's own records (or, for an account record, only on the "
+    "caller's own account); keep the route and what it does for its owner. A password changes only through a "
+    "route that checks the current one, and no response returns a password or its hash.")
 
 
 def clip_finding(text: str) -> str:
@@ -280,11 +299,16 @@ def _fixing_blockers(blockers: list[ValidationIssue], round_issues: list[Validat
     not run; no edit settles those, so the attempt says it leaves them.
     """
     not_run = sum(1 for issue in round_issues if issue.severity != "blocker" and is_completion_issue(issue))
+    # The authorization warnings ``_repair_targets`` adds are no blockers, and are not called ones.
+    authorization = sum(1 for issue in blockers if issue.severity != "blocker")
+    blockers = [issue for issue in blockers if issue.severity == "blocker"]
     about_requirements = sum(1 for issue in blockers if issue.message.startswith("requirement "))
     notes = ([f"{about_requirements} about requirements"] if about_requirements else []) + (
         [f"{not_run} {'is a check' if not_run == 1 else 'are checks'} that could not run"] if not_run else [])
     head = (f"fixing {len(blockers)} of {counted(len(blockers) + not_run, 'blocker')}" if not_run
             else f"fixing {counted(len(blockers), 'blocker')}")
+    if authorization:
+        head = (f"{head} and " if blockers or not_run else "fixing ") + counted(authorization, "authorization finding")
     return head + (f" ({'; '.join(notes)})" if notes else "")
 
 
@@ -499,6 +523,7 @@ class Phase3RepairMixin:
         # Always record everything in the recipe — severity decides what
         # gets fixed automatically.
         blockers_before = [i for i in issues if i.severity == "blocker"]
+        targets_before = _repair_targets(issues)
         warnings_before = [i for i in issues if i.severity == "warning"]
         styles_before = [i for i in issues if i.severity == "style"]
         logger.warning(
@@ -535,10 +560,10 @@ class Phase3RepairMixin:
             self._phase3_exit_reason = FINISH_NOW_DETAIL
             return
 
-        # Auto-fix only consumes BLOCKER issues. Style notes (truncation
-        # counts) and soft warnings (tsc type hints) are
-        # left as-is; they don't justify burning LLM turns.
-        if not blockers_before:
+        # Auto-fix only consumes BLOCKER issues and the authorization warnings
+        # ``_repair_targets`` adds. Style notes (truncation counts) and soft
+        # warnings (tsc type hints) are left as-is; they don't justify burning LLM turns.
+        if not targets_before:
             self._phase3_exit_reason = "no blocker-class issues"
             logger.info(
                 "Phase 3: auto_fix_issues=True but no blocker-class issues — "
@@ -560,10 +585,10 @@ class Phase3RepairMixin:
         # attempt that edits nothing continues the loop only if its evidence
         # retired a blocker, or once after every write it tried was refused.
         current_issues = list(issues)
-        current_blockers = blockers_before
-        current_score = self._phase3_tree_score(blockers_before, issues)
+        current_blockers = targets_before
+        current_score = self._phase3_tree_score(targets_before, issues)
         # A resumed repair keeps the blocker sets it reached before it was cut.
-        seen = {self._blocker_state_key(blockers_before), *self._repair_progress.get("seen_states", [])}
+        seen = {self._blocker_state_key(targets_before), *self._repair_progress.get("seen_states", [])}
         # Set when the tree an attempt left was replaced: an interrupted
         # attempt's unvalidated edits, or an attempt that was not kept.
         restored = False
@@ -674,7 +699,7 @@ class Phase3RepairMixin:
             # the repair actually compiles.
             self._begin_validation_round(f"Re-check after fix attempt {attempts_run}")
             issues_after = self._collect_validation_issues()
-            blockers_after = [i for i in issues_after if i.severity == "blocker"]
+            blockers_after = _repair_targets(issues_after)
             if (self._phase3_tree_score(blockers_after, issues_after)[1] > current_score[1]
                     and not self._phase3_stop_requested(check_turn_budget=False)):
                 # One probe that did not run can be a slow machine, not a hung
@@ -683,7 +708,7 @@ class Phase3RepairMixin:
                                "measured before; measuring the same tree again.", attempts_run)
                 self._runtime_probe_cache = None
                 issues_after = self._collect_validation_issues()
-                blockers_after = [i for i in issues_after if i.severity == "blocker"]
+                blockers_after = _repair_targets(issues_after)
             score_after = self._phase3_tree_score(blockers_after, issues_after)
             self._trace.write(
                 EVENT_PHASE_EXIT,
@@ -731,13 +756,14 @@ class Phase3RepairMixin:
             last_issues = issues_after
             self._validation_issues = self._with_model_contract(issues_after) + rollback_notes
             self._report_findings(attempts_run, issues_after)
+            if not any(issue.severity == "blocker" for issue in blockers_after):
+                self._complete_repair_if_verified()
             if not blockers_after:
                 logger.info(
                     "Phase 3: All blockers fixed after %d attempt(s) "
                     "(%d non-blocker remain).",
                     attempts_run, len(issues_after),
                 )
-                self._complete_repair_if_verified()
                 checkpoint_progress()
                 self._phase3_exit_reason = "all blockers fixed"
                 return
@@ -977,11 +1003,12 @@ class Phase3RepairMixin:
             return f"the probe no longer finds what it tested before: {', '.join(removed)[:300]}"
         if not self._retired(before, after, judged_after, after_issues=after_issues) and not self._still_failing(before, after):
             return f"it retired none of the {counted(len(before), 'blocker')} it faced"
-        # A requirement verdict is a judgment, never an observed failure.
+        # A requirement verdict is a judgment, never an observed failure. An authorization warning
+        # names every route it saw, so closing one route rewrites it: the count below weighs those.
         observed_before = Counter(_finding_key(i.message) for i in unresolved_defects(before)
                                   if not requirement_status(i.message))
         added = [i.message for i in unresolved_defects(after)
-                 if not requirement_status(i.message) and not excused(i.message)
+                 if not requirement_status(i.message) and not excused(i.message) and i.severity == "blocker"
                  and _finding_key(i.message) not in observed_before]
         if added:
             return f"it added an observed failure: {added[0][:300]}"
@@ -1483,6 +1510,8 @@ class Phase3RepairMixin:
         )
         prompt_parts.extend(_fix_prompt_blocker_lines(
             sorted(blockers, key=self._repair_priority), requirements, named))
+        if any(issue.severity == "warning" for issue in blockers):
+            prompt_parts.extend(["", _AUTHORIZATION_REPAIR_NOTE])
 
         # A fresh conversation: nothing read in an earlier round is in it.
         self.executor.forget_shown_results()

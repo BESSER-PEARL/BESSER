@@ -6,8 +6,8 @@ entity still accepts, on every other router of the scaffold, a relationship
 list that re-parents that entity's records.
 
 Every finding is a warning in the run's report, worded as what was observed:
-it never blocks, never reaches repair, never ranks a tree or withholds
-verified completion. The observation logic is tested against a fake HTTP
+it never blocks or withholds verified completion. The ones that show their
+effect also go to repair (test_authorization_repair.py). The observation logic is tested against a fake HTTP
 layer; the generated-app tests boot the repository's own scaffold with a
 hand-written login beside it.
 """
@@ -305,6 +305,20 @@ def test_a_write_route_open_to_visitors_is_named(monkeypatch, tmp_path):
 
 _EXPOSED = [{"route": "GET /member/", "fields": ["email", "phone"], "credentials": []},
             {"route": "GET /book/", "fields": ["email"], "credentials": []}]
+
+
+def test_a_write_that_gets_past_the_apps_own_refusal_is_named_apart(monkeypatch, tmp_path):
+    """b06-a4 (worker run ad74edd8d1ca42e1bba6000ce4da3acb): POST /listing/ refused a caller who was not
+    logged in, and the generated POST /listing/bulk/ beside it created the listing anyway."""
+    report = _report(anonymous=[{"route": "POST /category/", "status": 200, "own": True},
+                                {"route": "POST /listing/bulk/", "status": 200, "own": True},
+                                {"route": "POST /listing/{listing_id}/view/", "status": 200, "own": False}],
+                     guarded=["POST /listing/", "PUT /listing/{listing_id}/"])
+    assert _said(monkeypatch, tmp_path, report) == [
+        f"{PREFIX} backend: a caller who is not logged in could successfully send POST /category/, "
+        "POST /listing/{listing_id}/view/",
+        f"{PREFIX} backend: a caller who is not logged in could successfully send POST /listing/bulk/, where "
+        "POST /listing/, PUT /listing/{listing_id}/ refused such a caller"]
 
 
 def test_contact_data_shown_to_visitors_is_named_unless_the_request_makes_it_public(monkeypatch, tmp_path):

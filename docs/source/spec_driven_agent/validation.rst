@@ -590,11 +590,19 @@ B, through the app's own routes, over https so that a login kept in a
 never opens the database.
 
 Every finding is a **warning** in the run's report, stated as what was observed.
-None is a blocker: none is sent to repair, ranks a tree, counts for rollback or
-withholds verified completion, and the check runs only in the Phase 3 sweep, so
-the agent's ``validate_app`` never shows them. From outside, a designed feature
-(a shared workspace, a role, a link the request asks for) can look like a hole;
-the user decides.
+None is a blocker: none withholds verified completion, and the check runs only
+in the Phase 3 sweep, so the agent's ``validate_app`` never shows them. From
+outside, a designed feature (a shared workspace, a role, a link the request asks
+for) can look like a hole; the user decides. The findings that show their effect
+also go to Phase 3's repair, beside the blockers: a record of A's changed,
+deleted or locked by B, a password set and then logged in with, a password or
+its hash returned to other callers, and a write that took the records' own body
+from a caller who is not logged in where another such write of those records
+refused that caller. The repair is told to require the app's login and
+ownership on the route and to keep the route. Its attempt is kept or rolled back
+like any other; a finding the check could not look for again (it did not run,
+or two accounts could not be opened) is not counted as repaired, and one that
+survives the repair stays a warning.
 
 Account A creates one record of every entity it can, through the entity's plain
 create route. Account B then sends every update method (``PUT`` and ``PATCH``)
@@ -649,7 +657,13 @@ its old token again.
      - ``a caller who is not logged in could set an account's password
        through PUT /user/{user_id}/, and that account then logged in with the
        password sent``
-   * - A write route answers a caller who is not logged in with success
+   * - A write route that takes its records' own create or update body
+       answers a caller who is not logged in with success, where another such
+       route of those records refused that caller (a generated bulk create
+       beside a single create that requires login)
+     - ``a caller who is not logged in could successfully send POST
+       /listing/bulk/, where POST /listing/ refused such a caller``
+   * - Any other write route answers a caller who is not logged in with success
        (register, login, session routes and the account entity's own create
        are left out, and so are the account routes the probe already reports)
      - ``a caller who is not logged in could successfully send ...``; only

@@ -45,9 +45,13 @@ def _captured_kwargs(provider) -> dict:
     choice.message.tool_calls = None
     choice.finish_reason = "stop"
     response.choices = [choice]
+    # A gateway's reply is read as a stream even by chat().
+    chunk = SimpleNamespace(usage=None, model=provider.model, choices=[SimpleNamespace(
+        delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])
 
     provider._client = MagicMock()
-    provider._client.chat.completions.create.return_value = response
+    provider._client.chat.completions.create.side_effect = (
+        lambda **kw: iter([chunk]) if kw.get("stream") else response)
     provider.chat(system="s", messages=[{"role": "user", "content": "u"}], tools=[])
     return provider._client.chat.completions.create.call_args.kwargs
 

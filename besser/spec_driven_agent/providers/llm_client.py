@@ -40,9 +40,12 @@ from besser.llm.pricing import (
     resolve_route_kind,
 )
 from besser.llm.retry import (
+    asks_long_wait as _asks_long_wait,
     backoff_seconds as _backoff_seconds,
     is_account_quota_exhausted as _is_account_quota_exhausted,
     is_quota_exhausted as _is_quota_exhausted,
+    named_reset_seconds as _named_reset_seconds,
+    quota_reset_seconds as _quota_reset_seconds,
     is_rate_limit as _is_rate_limit,  # noqa: F401 - imported from here by tests
     is_retryable_status as _is_retryable_status,
     status_code as _status_code,
@@ -60,6 +63,7 @@ from besser.spec_driven_agent.execution.deadline import (
     OUT_OF_TIME,
     current_deadline,
 )
+from besser.spec_driven_agent.providers import route_health
 from besser.spec_driven_agent.providers.model_settings import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     forced_tool_choice_supported,
@@ -163,13 +167,18 @@ class UsageTracker:
         self._billing_model = model
         # Per billed model: counters, cost and rate; summed, plus the seed, they give estimated_cost.
         self._by_model: dict[str, dict[str, Any]] = {}
-        # Fallback switches, in order: {"model", "reason", "from_api_call"}.
+        # Fallback switches, in order: {"model", "reason", "from_api_call"}, and "seconds" on a switch:
+        # how long the call spent on the model it left. Skipped steps add {"model", "reason", "from_api_call"}.
         self.model_hops: list[dict[str, Any]] = []
         # A cost the provider's response itself reported (an aggregator's ``usage.cost``).
         self.provider_reported_cost_usd = 0.0
         self.provider_reported_calls = 0
         # Calls the endpoint sent no usage for: their tokens are guessed from a character count.
         self.estimated_token_calls = 0
+        # Characters of reasoning text the replies carried, and the calls whose reply carried any:
+        # whether a route returns its reasoning at all. Its tokens are already in output_tokens.
+        self.reasoning_chars = 0
+        self.reasoning_api_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.cache_creation_tokens = 0
@@ -267,6 +276,12 @@ class UsageTracker:
         logger.debug("API call #%d: in=%d out=%d cache_w=%d cache_r=%d",
                      self.api_calls, inp, out, cw, cr)
 
+    def record_reasoning(self, chars: int) -> None:
+        """Count a reply's reasoning text (``chars`` characters; none when 0)."""
+        if chars > 0:
+            self.reasoning_chars += chars
+            self.reasoning_api_calls += 1
+
     def seed_cost(self, usd: float) -> None:
         """Add already-spent cost (e.g. from a checkpoint on resume).
 
@@ -279,8 +294,9 @@ class UsageTracker:
             self.seeded_cost_usd += float(usd)
 
     def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None,
-                route_kind: "str | None" = None) -> None:
-        """Bill tokens recorded from now on at ``model``'s rate; ``reason`` is why the run switched to it.
+                route_kind: "str | None" = None, seconds: "float | None" = None) -> None:
+        """Bill tokens recorded from now on at ``model``'s rate; ``reason`` is why the run switched to it,
+        ``seconds`` how long the call spent on the model it left.
 
         Spend so far is kept: the counters are cumulative, so the difference
         between the old and new rate over them moves into the correction.
@@ -293,7 +309,10 @@ class UsageTracker:
         self.pricing = rates
         self._price = _price_record(rates, source, self.route_kind)
         self._billing_model = model
-        self.model_hops.append({"model": model, "reason": reason, "from_api_call": self.api_calls + 1})
+        hop: dict[str, Any] = {"model": model, "reason": reason, "from_api_call": self.api_calls + 1}
+        if seconds is not None:
+            hop["seconds"] = seconds
+        self.model_hops.append(hop)
         self._extra_cost_usd += before - self.estimated_cost
 
     @property
@@ -327,8 +346,9 @@ class UsageTracker:
 
         ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
         ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
-        ``provider_reported_cost_usd`` (responses that carried a cost) and ``estimated_token_api_calls``
-        (calls whose tokens were guessed: the endpoint reported none).
+        ``provider_reported_cost_usd`` (responses that carried a cost), ``estimated_token_api_calls``
+        (calls whose tokens were guessed: the endpoint reported none) and ``reasoning_chars`` with
+        ``reasoning_api_calls`` (replies that carried reasoning text).
         """
         summary = {
             "api_calls": self.api_calls,
@@ -359,6 +379,9 @@ class UsageTracker:
             summary["provider_reported_api_calls"] = self.provider_reported_calls
         if self.estimated_token_calls:
             summary["estimated_token_api_calls"] = self.estimated_token_calls
+        if self.reasoning_api_calls:
+            summary["reasoning_chars"] = self.reasoning_chars
+            summary["reasoning_api_calls"] = self.reasoning_api_calls
         return summary
 
     def __str__(self) -> str:
@@ -703,6 +726,52 @@ def _guarded(items, stream):
         raise
 
 
+# The idle watchdog waits in real time (``Event.wait``), so it reads the real clock as well.
+_monotonic = time.monotonic
+
+
+class _StreamIdle(TimeoutError):
+    """A stream that sent no data for the call's timeout. Retried, or moves the
+    fallback chain on, like any timeout."""
+
+
+def _idle_limited(items, stream, seconds: float):
+    """Iterate ``items`` (the data events read from ``stream``), stopping the stream
+    when none arrives for ``seconds``.
+
+    The SDK's read timeout restarts on every byte and its SSE reader drops comment
+    lines, so a server or proxy that sends only keep-alive lines would hold the call
+    until the run's deadline. The stop shuts the socket down as :class:`_StreamGuard`
+    does and is raised as :class:`_StreamIdle`."""
+    guard = _StreamGuard(stream, None)
+    last = _monotonic()
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(max(0.0, last + seconds - _monotonic())):
+            if _monotonic() - last >= seconds:
+                guard.stop("idle")
+                return
+
+    threading.Thread(target=watch, name="llm-stream-idle", daemon=True).start()
+    idle = f"the stream sent no data for {seconds:.0f}s"
+    try:
+        for item in items:
+            last = _monotonic()
+            yield item
+    except DeadlineReached:
+        raise
+    except Exception:
+        if guard.reason:
+            raise _StreamIdle(idle) from None
+        raise
+    finally:
+        done.set()
+        guard.finish()
+    if guard.reason:  # the stop ended the body cleanly
+        raise _StreamIdle(idle)
+
+
 # The guard of the request this thread is making inside ``_guarded_request``.
 _requests = threading.local()
 
@@ -862,6 +931,8 @@ _FAST_TRANSPORT_FAILURE_SECONDS = 10.0
 # A gateway that gave up waiting for the model (Cloudflare's 524 comes after ~125 s):
 # a slow one cost what a timeout costs.
 _TIMEOUT_STATUSES = {408, 504, 522, 524}
+# The longest a spent quota is remembered across runs, whatever reset time the provider names.
+_MAX_QUOTA_MEMORY_SECONDS = 7 * 24 * 3600
 
 
 def _is_transport_error(error: Exception) -> bool:
@@ -901,19 +972,25 @@ def _is_retryable(error: Exception) -> bool:
     ))
 
 
+# Lower-case words of a refusal of an over-long request, matched anywhere in the error
+# and its body: a text body or a gateway's wrapped upstream error counts too. The
+# provider-neutral list of OpenHands (sdk/llm/exceptions/classifier.py) plus our two codes.
+_CONTEXT_OVERFLOW_PHRASES = (
+    "context_length_exceeded", "context_window_exceeded", "contextwindowexceedederror",
+    "prompt is too long", "maximum context length",
+    "input length and `max_tokens` exceed context limit", "please reduce the length of",
+    "exceeds the available context size", "context length exceeded",
+    "input exceeds the context window", "context window exceeds limit",
+)
+
+
 def _context_overflow(error: Exception) -> bool:
-    if _status_code(error) not in (400, 413, 422):
+    # No status: an error sent inside a stream, whose code is a word ("context_length_exceeded").
+    if _status_code(error) not in (None, 400, 413, 422):
         return False
     body = getattr(error, "body", None)
-    if not isinstance(body, dict):
-        return False
-    detail = body.get("error", body)
-    if not isinstance(detail, dict):
-        return False
-    return (detail.get("code") in ("context_length_exceeded", "context_window_exceeded")
-            or str(detail.get("message", "")).lower().startswith(("prompt is too long", "maximum context length",
-                                                                 "this model's maximum context length",
-                                                                 "input length and `max_tokens` exceed context limit")))
+    text = f"{error} {'' if body is None else body}".lower()
+    return any(phrase in text for phrase in _CONTEXT_OVERFLOW_PHRASES)
 
 
 def _call_failed(message: str, error: Exception) -> UpstreamLLMError:
@@ -1007,6 +1084,13 @@ def _is_tools_unsupported_error(error: Exception) -> bool:
     )
 
 
+def _rejects_forced_tool_choice(error: Exception) -> bool:
+    """A refusal of a ``tool_choice`` naming a tool, from an endpoint that allows only
+    ``auto`` (GLM, DeepSeek in thinking mode, Muse Spark on the free tier's gateway)."""
+    return "tool_choice" in str(error).lower() and (
+        _status_code(error) in (400, 422) or _is_tools_unsupported_error(error))
+
+
 def _tools_unsupported_message(model: str) -> str:
     """Actionable guidance when a model can't use the code-generation tools.
 
@@ -1082,6 +1166,8 @@ class ClaudeLLMClient(LLMProvider):
                 output_tokens=len(str(content)) // _CHARS_PER_TOKEN,
             )
         self.usage.record(usage, model=model)
+        self.usage.record_reasoning(sum(len(getattr(block, "thinking", None) or "") for block in content or ()
+                                        if getattr(block, "type", None) == "thinking"))
 
     @property
     def model(self) -> str:
@@ -1113,17 +1199,19 @@ class ClaudeLLMClient(LLMProvider):
         force_tool: str | None = None,
         model_override: str | None = None,
         cache_messages: bool = False,
+        cache_system: bool = False,
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         effective_model = model_override or self._model
         # A forced call on a single message is a one-shot planning call
         # (routing, gap analysis): its prompt is unique, so a cache write
-        # is a 25% surcharge nothing reads back unless the caller opts in
-        # (``cache_messages=True`` for the judge's code digest across retries/batches).
-        cache_prefix = cache_messages or not (force_tool and len(messages) == 1)
+        # is a 25% surcharge nothing reads back unless the caller opts in.
+        # ``cache_system``: only the tools and system prompt, which later calls repeat (the judge's).
+        cache_prefix = cache_system or cache_messages or not (force_tool and len(messages) == 1)
         if force_tool and not forced_tool_choice_supported(effective_model):
             return self._chat_forced_via_auto(
-                system, messages, tools, force_tool, model_override, cache_prefix)
+                system, messages, tools, force_tool, model_override, cache_prefix,
+                cache_history=cache_messages or len(messages) != 1)
         extra: dict[str, Any] = {}
         if force_tool:
             extra["tool_choice"] = {"type": "tool", "name": force_tool}
@@ -1145,6 +1233,7 @@ class ClaudeLLMClient(LLMProvider):
         force_tool: str,
         model_override: str | None,
         cache_prefix: bool = True,
+        cache_history: bool = True,
     ) -> dict[str, Any]:
         """A forced call on a model that 400s on tool_choice tool/any.
 
@@ -1167,7 +1256,7 @@ class ClaudeLLMClient(LLMProvider):
         # sends it. Mark the last block of the real history as well: a
         # breakpoint only on the instruction caches a prefix nothing reads
         # back, and the whole conversation is then written twice.
-        history = _with_message_cache(messages) if cache_prefix else messages
+        history = _with_message_cache(messages) if cache_prefix and cache_history else messages
         for text in (instruction,
                      instruction + " Your previous reply did not call it."):
             request_messages = _with_trailing_instruction(history, text)
@@ -1894,6 +1983,82 @@ def _openai_response_to_common(response, tools: list[dict] | None = None) -> dic
             "provider_finish_reason": finish_reason}
 
 
+# Fields an OpenAI-compatible message or stream delta carries reasoning text in (``reasoning_content``:
+# DeepSeek, vLLM; ``reasoning``: Ollama, OpenRouter). Gateways may mirror one in another: the first counts.
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
+
+
+def _reasoning_chars(message) -> int:
+    """The length of the reasoning text an OpenAI-compatible message or delta carries (0 for none)."""
+    for field in _REASONING_FIELDS:
+        value = getattr(message, field, None)
+        if isinstance(value, str) and value:
+            return len(value)
+    return 0
+
+
+class _StreamedReply:
+    """A streamed chat completion, gathered chunk by chunk: its text, tool calls, finish reason and usage."""
+
+    def __init__(self):
+        self.text = ""
+        # One slot per call, in arrival order; a delta goes to the slot of its index
+        # unless it starts another call: a new id AND a name (a gateway that omits
+        # the index or sends index 0 for every call). A new id alone is the same
+        # call (a gateway that re-mints the id on every argument chunk).
+        self.calls: list[dict] = []
+        self._slot_by_index: dict[Any, dict] = {}
+        self.finish_reason: str | None = None
+        self.usage = None
+        self.reasoning_chars = 0
+
+    @property
+    def arguments(self) -> str:
+        return "".join(call["arguments"] for call in self.calls)
+
+    def add(self, chunk) -> str:
+        """Take one chunk; returns its text delta (``""`` when it has none)."""
+        # Gateways differ: a final usage-only chunk, usage on the last content chunk,
+        # or a running total on every chunk. The last one seen is the call's total in all three.
+        if getattr(chunk, "usage", None):
+            self.usage = chunk.usage
+        if not chunk.choices:
+            return ""
+        delta = chunk.choices[0].delta
+        if chunk.choices[0].finish_reason:
+            self.finish_reason = chunk.choices[0].finish_reason
+        for tc_delta in (delta.tool_calls if delta else None) or []:
+            idx = getattr(tc_delta, "index", None)
+            slot = self._slot_by_index.get(idx)
+            starts_call = bool(tc_delta.function and tc_delta.function.name)
+            if slot is None or (starts_call and tc_delta.id and slot["id"] and tc_delta.id != slot["id"]):
+                slot = {"id": "", "name": "", "arguments": ""}
+                self.calls.append(slot)
+                self._slot_by_index[idx] = slot
+            if tc_delta.id:
+                slot["id"] = tc_delta.id
+            if tc_delta.function:
+                if tc_delta.function.name:
+                    slot["name"] = tc_delta.function.name
+                if tc_delta.function.arguments:
+                    slot["arguments"] += tc_delta.function.arguments
+        if delta:
+            self.reasoning_chars += _reasoning_chars(delta)
+        text = (delta.content if delta else None) or ""
+        self.text += text
+        return text
+
+    def result(self, tools: list[dict] | None) -> dict[str, Any]:
+        """The reply in the common format, as ``_openai_response_to_common`` gives a plain one."""
+        content: list[Any] = [_TextBlock(text=self.text)] if self.text else []
+        tool_index = _tool_name_index(tools)
+        content.extend(_openai_tool_use_block(call["id"], call["name"], call["arguments"], tool_index)
+                       for call in self.calls)
+        return {"stop_reason": _openai_stop_reason(self.finish_reason, bool(self.calls)),
+                "content": _replayable_blocks(content, tools),
+                "provider_finish_reason": self.finish_reason}
+
+
 # ======================================================================
 # OpenAI provider
 # ======================================================================
@@ -2036,9 +2201,18 @@ class OpenAIProvider(LLMProvider):
         auth = (default_headers or {}).get("Authorization", "")
         self._bearer = auth.removeprefix("Bearer ") if auth else api_key
         self._spent_accounts: set[tuple[str | None, str]] = set()
+        # Per (base URL, bearer): the model last refused with a 429 there, and its wording.
+        self._quota_answers: dict[tuple[str | None, str], tuple[str, str]] = {}
+        # Whether the first call looked up what earlier runs learned of the primary (route_health).
+        self._route_memory_read = False
+        # When the current call started on the current model: a switch records the time it cost.
+        self._call_started = time.monotonic()
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
+        # Models that refused a tool_choice naming a tool: their forced calls go through
+        # _chat_forced_via_auto for the rest of the run.
+        self._auto_tool_choice_models: set[str] = set()
         # One client per run: OpenAI keeps requests with one key on one prompt cache.
         self._prompt_cache_key = uuid.uuid4().hex
 
@@ -2087,12 +2261,128 @@ class OpenAIProvider(LLMProvider):
     def _has_fallback(self) -> bool:
         return self._fallback_step < len(self._fallback_chain)
 
-    def _activate_fallback(self, error: Exception, past_endpoint: str | None = None) -> bool:
+    def _is_spent(self, error: Exception) -> bool:
+        """A quota no retry on this model fixes: a known spent-quota answer or, when the chain
+        has a next step, a 429 asking for more than a minute."""
+        return _is_quota_exhausted(error) or (self._has_fallback() and _asks_long_wait(error))
+
+    def _repeats_quota_answer(self, error: Exception) -> bool:
+        """True when the current model was refused with the same 429 as another model on the
+        same endpoint and bearer before it: the account's limit, though in words
+        ``besser.llm.retry`` does not know. A message that names or speaks of a model is
+        that model's own (the model ids differ, or it says "model")."""
+        body = getattr(error, "body", None)
+        detail = body.get("error", body) if isinstance(body, dict) else None
+        message = str(detail.get("message", "")) if isinstance(detail, dict) else str(error)
+        if _status_code(error) != 429 or "model" in message.lower():
+            return False
+        wording = re.sub(r"\d+", "#", message.lower())
+        account = (self._base_url, self._bearer)
+        previous = self._quota_answers.get(account)
+        self._quota_answers[account] = (self._model, wording)
+        return previous is not None and previous[0] != self._model and previous[1] == wording
+
+    def _remember_failure(self, error: Exception, account_spent: bool = False) -> None:
+        """Tell later runs (``route_health``) that the current model failed a call with ``error``;
+        ``account_spent``: the failure spent its whole account."""
+        seconds = AgentSettings().llm_route_memory_seconds
+        if seconds <= 0:
+            return
+        if _is_quota_exhausted(error) or _asks_long_wait(error):
+            named = _named_reset_seconds(error)
+            # A Retry-After header alone is kept no longer than the memory's own time.
+            until = (min(named, _MAX_QUOTA_MEMORY_SECONDS) if named is not None
+                     else min(_quota_reset_seconds(error) or seconds, seconds))
+            route_health.mark_spent(self._base_url, self._bearer, self._model, until)
+            if account_spent:
+                # An account only inferred from a repeated answer gets the default time, not a reset.
+                route_health.mark_spent(self._base_url, self._bearer, None,
+                                        until if _is_account_quota_exhausted(error) else min(until, seconds))
+        elif _status_code(error) in _TIMEOUT_STATUSES or (
+                # "is not available" also words a passing 503.
+                _status_code(error) in (400, 403, 404) and _is_model_unavailable(error)):
+            route_health.strike_unavailable(self._base_url, self._bearer, self._model, seconds)
+
+    def _remember_success(self) -> None:
+        """The current model answered: a mark an earlier run left on it no longer holds."""
+        route_health.clear(self._base_url, self._bearer, self._model,
+                           account=not has_free_marker(self._model.lower()))
+
+    def _skip_known_down_primary(self) -> None:
+        """Before a client's first call: start past a primary that an earlier run found spent or
+        down, when the chain has a step after it. A client without a chain (a run pinned to its
+        model) always asks its model."""
+        if self._route_memory_read:
+            return
+        self._route_memory_read = True
+        if self._on_fallback or not self._has_fallback():
+            return
+        known = route_health.known_down(self._base_url, self._bearer, self._model,
+                                        account=not has_free_marker(self._model.lower()))
+        if known:
+            self._usage.model_hops.append({"model": self._model, "reason": f"skipped_known_{known}",
+                                           "from_api_call": self._usage.api_calls + 1})
+            logger.warning("Model %s is skipped: an earlier run found it %s", self._model,
+                           "spent" if known == route_health.QUOTA else "unavailable")
+            self._activate_fallback(UpstreamLLMError(f"skipped: known {known}"), known=known)
+
+    def _stream_chunks(self, kwargs: dict[str, Any]):
+        """Send ``kwargs`` as a streamed request and yield its chunks, under the run's deadline."""
+        kwargs = {**kwargs, "stream": True,
+                  # Without it, OpenAI sends no usage on a stream and the call escapes the cost cap.
+                  "stream_options": {"include_usage": True}}
+        with _guarded_request():  # returns once the response headers are in
+            stream = self._client.chat.completions.create(**kwargs)
+        try:
+            # No data for as long as the SDK would wait on a silent socket: keep-alive lines do not count.
+            yield from _idle_limited(_guarded(stream, stream), stream, kwargs.get("timeout") or self._timeout)
+        finally:
+            # Release the HTTP connection even when reading raised.
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    def _check_whole(self, reply: _StreamedReply, attempt: int, started: float) -> None:
+        """Raise :class:`_IncompleteReply` when a stream that ended without a finish_reason may be cut.
+
+        A proxy may cut a stream mid-answer, but some gateways and local servers never
+        send a finish_reason, so a reply whose every call is whole (named, arguments a JSON
+        object) is still a turn; text alone cannot be told from a cut and is retried, then
+        taken on this endpoint's last attempt. A partial call is never taken."""
+        if reply.finish_reason is not None:
+            return
+        if _streamed_calls_are_whole(reply.calls):
+            logger.info("Stream ended without a finish_reason; its %d whole tool call(s) are the turn",
+                        len(reply.calls))
+        elif reply.calls or not reply.text or not (
+                attempt >= self._max_retries or _stop_retrying_transport(
+                    _IncompleteReply(), attempt, self._has_fallback(), time.monotonic() - started)):
+            raise _IncompleteReply("the stream ended before its finish_reason")
+        else:
+            logger.warning("Stream ended without a finish_reason on the last of %d attempts; "
+                           "its text is taken as the reply (it may be cut short)", attempt + 1)
+
+    def _streams_internally(self) -> bool:
+        """Whether ``chat()`` reads its reply as a stream: on every route but a vendor's own API.
+
+        A gateway or a self-hosted server may sit behind a proxy that answers 524 when no
+        byte arrives for about 125 s (Cloudflare), and a reply that takes longer than the
+        SDK read timeout to write fails too; a stream sends bytes from the first token."""
+        return self._route_kind(self._base_url) != "vendor"
+
+    def _activate_fallback(self, error: Exception, past_endpoint: str | None = None,
+                           known: str | None = None) -> bool:
         """Switch to the configured fallback endpoint, if any.
 
         ``past_endpoint``: skip the chain entries on this base URL. A rejected
         key is rejected for every model behind it, so only another endpoint
         (with its own credentials) can serve the call.
+
+        ``known``: the current model was not asked, because an earlier run
+        found it in this state (``route_health``); nothing new is learned.
 
         Returns True when the switch happened (caller should retry the
         call), False when no fallback is configured or it is already
@@ -2107,18 +2397,30 @@ class OpenAIProvider(LLMProvider):
             if _is_auth_error(error) and self._has_fallback():
                 raise deadline.reached(reason)
             return False
+        account_spent = known is None and (_is_account_quota_exhausted(error)
+                                           or self._repeats_quota_answer(error))
+        if known is None:
+            self._remember_failure(error, account_spent)
         if past_endpoint is not None:
             while (self._fallback_step < len(self._fallback_chain)
                    and self._fallback_chain[self._fallback_step][0] == past_endpoint):
                 self._fallback_step += 1
         # A spent plan refuses every billed model on its account; a ``:free`` id may still serve.
-        if _is_account_quota_exhausted(error):
+        if account_spent:
             self._spent_accounts.add((self._base_url, self._bearer))
         while self._fallback_step < len(self._fallback_chain):
             url, token, skipped = self._fallback_chain[self._fallback_step]
-            if (url, token or "fallback") not in self._spent_accounts or has_free_marker(skipped.lower()):
-                break
-            self._usage.model_hops.append({"model": skipped, "reason": "skipped_same_gateway_quota",
+            free = has_free_marker(skipped.lower())
+            if (url, token or "fallback") in self._spent_accounts and not free:
+                reason = "skipped_same_gateway_quota"
+            elif self._fallback_step == len(self._fallback_chain) - 1:
+                break  # the last resort is always asked
+            else:
+                state = route_health.known_down(url, token or "fallback", skipped, account=not free)
+                if state is None:
+                    break
+                reason = f"skipped_known_{state}"
+            self._usage.model_hops.append({"model": skipped, "reason": reason,
                                            "from_api_call": self._usage.api_calls + 1})
             self._fallback_step += 1
         if self._fallback_step >= len(self._fallback_chain):
@@ -2148,12 +2450,14 @@ class OpenAIProvider(LLMProvider):
         # instead of a generic "primary unavailable" (the daily quota is the
         # common cause on the free tier).
         self.fallback_reason = (
-            "quota_exhausted" if _is_quota_exhausted(error)
+            "quota_exhausted" if (known == route_health.QUOTA or _is_quota_exhausted(error)
+                                  or _asks_long_wait(error))
             else "key_rejected" if past_endpoint is not None
             else "unavailable"
         )
         route_kind = self._route_kind(base_url)
-        self._usage.reprice(fb_model, route_kind == "vendor", base_url, self.fallback_reason, route_kind=route_kind)
+        self._usage.reprice(fb_model, route_kind == "vendor", base_url, self.fallback_reason, route_kind=route_kind,
+                            seconds=round(time.monotonic() - self._call_started, 1))
         self._on_fallback = True
         return True
 
@@ -2196,9 +2500,14 @@ class OpenAIProvider(LLMProvider):
     ) -> dict[str, Any]:
         """Send a message with tools. Retries on transient errors."""
         last_error = None
+        self._call_started = time.monotonic()
+        if not model_override:
+            self._skip_known_down_primary()
+        effective_model = model_override or self._model
+        if force_tool and effective_model in self._auto_tool_choice_models:
+            return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
         api_messages = _openai_messages_to_api(system, messages)
         openai_tools = _anthropic_tools_to_openai(tools) if tools else None
-        effective_model = model_override or self._model
 
         for attempt in range(self._max_retries + 1):
             options = _request_options(self._timeout)
@@ -2234,6 +2543,20 @@ class OpenAIProvider(LLMProvider):
                             effective_model
                         )
 
+                if self._streams_internally():
+                    reply = _StreamedReply()
+                    for chunk in self._stream_chunks(kwargs):
+                        if not model_override:
+                            self._usage.set_served_model(getattr(chunk, "model", None))
+                        reply.add(chunk)
+                    self._record_usage(reply.usage, api_messages, reply.text, reply.arguments,
+                                       model=model_override)
+                    self._usage.record_reasoning(reply.reasoning_chars)
+                    self._check_whole(reply, attempt, started)
+                    if not model_override:
+                        self._remember_success()
+                    return reply.result(tools)
+
                 with _guarded_request():
                     response = self._client.chat.completions.create(**kwargs)
 
@@ -2252,6 +2575,7 @@ class OpenAIProvider(LLMProvider):
                             for call in getattr(reply, "tool_calls", None) or []),
                     model=model_override,
                 )
+                self._usage.record_reasoning(_reasoning_chars(reply))
                 if not model_override:
                     self._usage.set_served_model(getattr(response, "model", None))
                 if not response.choices:
@@ -2261,6 +2585,8 @@ class OpenAIProvider(LLMProvider):
                         f": {redact_text(str(error), env_style=False, secrets=self._secrets)[0][:500]}"
                         if error else ""))
 
+                if not model_override:
+                    self._remember_success()
                 return _openai_response_to_common(response, tools)
 
             except Exception as e:
@@ -2270,7 +2596,7 @@ class OpenAIProvider(LLMProvider):
                 # requests for today") cannot recover inside the retry window;
                 # 5 retries just burn ~15-40s of backoff per call. Skip straight
                 # to the fallback check below instead.
-                if _is_quota_exhausted(e):
+                if self._is_spent(e):
                     logger.warning(
                         "OpenAI API call hit a daily quota limit — not retrying: %s",
                         last_error[:200],
@@ -2299,6 +2625,14 @@ class OpenAIProvider(LLMProvider):
                             force_tool=force_tool, model_override=model_override,
                         )
                     raise InvalidApiKeyError(f"OpenAI API rejected the key: {last_error}") from None
+                if force_tool and _rejects_forced_tool_choice(e):
+                    # Without this the planning callers took the refusal as "no checklist",
+                    # "no ledger", "no generator choice", and the run card said nothing.
+                    logger.warning("Model %s refused tool_choice naming %s; asking with tool_choice auto "
+                                   "and an instruction for the rest of the run: %s",
+                                   effective_model, force_tool, last_error[:200])
+                    self._auto_tool_choice_models.add(effective_model)
+                    return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
                 if _is_tools_unsupported_error(e):
                     raise RequestRejectedError(_tools_unsupported_message(effective_model)) from None
                 if (not model_override
@@ -2311,6 +2645,31 @@ class OpenAIProvider(LLMProvider):
                 raise _call_failed(f"OpenAI API call failed: {last_error}", e) from None
 
         raise UpstreamLLMError(f"OpenAI API call failed after {self._max_retries + 1} attempts: {last_error}") from None
+
+    def _chat_forced_via_auto(
+        self,
+        system: str,
+        messages: list[dict],
+        tools: list[dict],
+        force_tool: str,
+        model_override: str | None,
+    ) -> dict[str, Any]:
+        """A forced call on a model that refuses a ``tool_choice`` naming a tool.
+
+        As :meth:`ClaudeLLMClient._chat_forced_via_auto`: no ``tool_choice`` (``auto``) and
+        an instruction naming the tool at the end of the last user turn, asked once more if
+        the reply skipped it. A reply in prose still reaches the callers' text fallbacks."""
+        instruction = f"Respond by calling the `{force_tool}` tool. Do not answer in plain text."
+        result: dict[str, Any] = {}
+        for text in (instruction, instruction + " Your previous reply did not call it."):
+            result = self.chat(system, _with_trailing_instruction(messages, text), tools,
+                               model_override=model_override)
+            if result["stop_reason"] == "refusal" or any(
+                    getattr(b, "type", None) == "tool_use" and getattr(b, "name", None) == force_tool
+                    for b in result["content"]):
+                break
+            logger.info("Model answered without calling %s under tool_choice=auto", force_tool)
+        return result
 
     def chat_stream(
         self,
@@ -2325,6 +2684,8 @@ class OpenAIProvider(LLMProvider):
         ``shown_text`` is the text this call already streamed before a switch
         to the fallback endpoint, which must not be streamed again."""
         last_error = None
+        self._call_started = time.monotonic()
+        self._skip_known_down_primary()
         api_messages = _openai_messages_to_api(system, messages)
         openai_tools = _anthropic_tools_to_openai(tools) if tools else None
         shown = shown_text or _StreamedText()
@@ -2340,16 +2701,6 @@ class OpenAIProvider(LLMProvider):
                     tok_key: self._max_tokens,
                     "messages": api_messages,
                     **options,
-                    "stream": True,
-                    # OpenAI omits the usage object from streaming
-                    # responses by default. Without this flag, every
-                    # chunk has ``chunk.usage is None`` and the
-                    # ``UsageTracker.record(...)`` call below is never
-                    # reached — cost stays frozen at whatever the
-                    # non-streaming Phase 1 / gap-analyzer calls
-                    # already recorded. Requesting the usage chunk
-                    # restores per-turn cost tracking.
-                    "stream_options": {"include_usage": True},
                 }
                 # Per-model sampling; empty for models not in the registry.
                 kwargs.update(sampling_kwargs(self._model))
@@ -2364,112 +2715,22 @@ class OpenAIProvider(LLMProvider):
                             self._model
                         )
 
-                collected_text = ""
-                # One slot per call, in arrival order; a delta goes to the slot of its index
-                # unless it starts another call: a new id AND a name (a gateway that omits
-                # the index or sends index 0 for every call). A new id alone is the same
-                # call (a gateway that re-mints the id on every argument chunk).
-                tool_calls_accum: list[dict] = []
-                slot_by_index: dict[Any, dict] = {}
-                finish_reason = None
-                stream_usage = None
-
-                with _guarded_request():  # returns once the response headers are in
-                    stream = self._client.chat.completions.create(**kwargs)
-                try:
-                    for chunk in _guarded(stream, stream):
-                        # The served model name appears on every chunk
-                        # in a stream; capture once.
+                reply = _StreamedReply()
+                # Closed at once when the caller stops reading this generator, not when it is collected.
+                with contextlib.closing(self._stream_chunks(kwargs)) as chunks:
+                    for chunk in chunks:
+                        # The served model name appears on every chunk in a stream.
                         self._usage.set_served_model(getattr(chunk, "model", None))
-                        # Gateways differ: a final usage-only chunk, usage on the
-                        # last content chunk, or a running total on every chunk.
-                        # The last one seen is the call's total in all three.
-                        if getattr(chunk, "usage", None):
-                            stream_usage = chunk.usage
-                        if not chunk.choices:
-                            continue
+                        text = reply.add(chunk)
+                        visible = shown.delta(text) if text else ""
+                        if visible:
+                            yield {"type": "text_delta", "text": visible}
 
-                        delta = chunk.choices[0].delta
-                        fr = chunk.choices[0].finish_reason
-
-                        if fr:
-                            finish_reason = fr
-
-                        # Text content
-                        if delta and delta.content:
-                            collected_text += delta.content
-                            visible = shown.delta(delta.content)
-                            if visible:
-                                yield {"type": "text_delta", "text": visible}
-
-                        # Accumulate tool calls across chunks
-                        if delta and delta.tool_calls:
-                            for tc_delta in delta.tool_calls:
-                                idx = getattr(tc_delta, "index", None)
-                                slot = slot_by_index.get(idx)
-                                starts_call = bool(tc_delta.function and tc_delta.function.name)
-                                if slot is None or (starts_call and tc_delta.id and slot["id"]
-                                                    and tc_delta.id != slot["id"]):
-                                    slot = {"id": "", "name": "", "arguments": ""}
-                                    tool_calls_accum.append(slot)
-                                    slot_by_index[idx] = slot
-                                if tc_delta.id:
-                                    slot["id"] = tc_delta.id
-                                if tc_delta.function:
-                                    if tc_delta.function.name:
-                                        slot["name"] = tc_delta.function.name
-                                    if tc_delta.function.arguments:
-                                        slot["arguments"] += tc_delta.function.arguments
-                finally:
-                    # Ensure the underlying HTTP connection is released even
-                    # if iteration raises. The OpenAI SDK stream object
-                    # exposes ``close()``; fall back silently if missing.
-                    close_fn = getattr(stream, "close", None)
-                    if callable(close_fn):
-                        try:
-                            close_fn()
-                        except Exception:
-                            pass
-
-                self._record_usage(
-                    stream_usage, api_messages, collected_text,
-                    "".join(call["arguments"] for call in tool_calls_accum),
-                )
-                if finish_reason is None:
-                    # No finish_reason: a proxy may have cut the stream mid-answer. Some
-                    # gateways and local servers never send one, so a reply whose every
-                    # call is whole (named, arguments a JSON object) is still a turn;
-                    # text alone cannot be told from a cut and is retried, then taken on
-                    # this endpoint's last attempt. A partial call is never taken.
-                    if _streamed_calls_are_whole(tool_calls_accum):
-                        logger.info("Stream ended without a finish_reason; its %d whole tool call(s) are the turn",
-                                    len(tool_calls_accum))
-                    elif tool_calls_accum or not collected_text or not (
-                            attempt >= self._max_retries or _stop_retrying_transport(
-                                _IncompleteReply(), attempt, self._has_fallback(), time.monotonic() - started)):
-                        raise _IncompleteReply("the stream ended before its finish_reason")
-                    else:
-                        logger.warning("Stream ended without a finish_reason on the last of %d attempts; "
-                                       "its text is taken as the reply (it may be cut short)", attempt + 1)
-
-                # Build final content blocks
-                content: list[Any] = []
-                if collected_text:
-                    content.append(_TextBlock(text=collected_text))
-                tool_index = _tool_name_index(tools)
-                for tc_data in tool_calls_accum:
-                    content.append(_openai_tool_use_block(
-                        tc_data["id"], tc_data["name"], tc_data["arguments"], tool_index))
-
-                # Map finish_reason
-                stop_reason = _openai_stop_reason(finish_reason, bool(tool_calls_accum))
-
-                yield {
-                    "type": "message_done",
-                    "stop_reason": stop_reason,
-                    "content": _replayable_blocks(content, tools),
-                    "provider_finish_reason": finish_reason,
-                }
+                self._record_usage(reply.usage, api_messages, reply.text, reply.arguments)
+                self._usage.record_reasoning(reply.reasoning_chars)
+                self._check_whole(reply, attempt, started)
+                self._remember_success()
+                yield {"type": "message_done", **reply.result(tools)}
                 return  # Success — exit retry loop
 
             except Exception as e:
@@ -2477,7 +2738,7 @@ class OpenAIProvider(LLMProvider):
                 last_error = self._redacted(e)
                 # Daily-quota exhaustion won't recover within the retry window —
                 # skip the backoff and go straight to the fallback check below.
-                if _is_quota_exhausted(e):
+                if self._is_spent(e):
                     logger.warning(
                         "OpenAI stream hit a daily quota limit — not retrying: %s",
                         last_error[:200],

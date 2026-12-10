@@ -98,9 +98,14 @@ ROWS = [
     ("llm_max_compact_threshold", "BESSER_LLM_MAX_COMPACT_THRESHOLD", 200_000,
      lambda: int(_get("BESSER_LLM_MAX_COMPACT_THRESHOLD", "200000") or 200_000),
      lambda s: s.llm_max_compact_threshold),
-    ("llm_history_eviction", "BESSER_LLM_HISTORY_EVICTION", False,
-     lambda: _get("BESSER_LLM_HISTORY_EVICTION", "0").strip().lower() not in ("0", "false", "no"),
+    # Unset or auto: None, the orchestrator decides per provider (eviction_enabled).
+    ("llm_history_eviction", "BESSER_LLM_HISTORY_EVICTION", None,
+     lambda: None if _get("BESSER_LLM_HISTORY_EVICTION", "auto").strip().lower() == "auto"
+     else _get("BESSER_LLM_HISTORY_EVICTION").strip().lower() not in ("0", "false", "no"),
      lambda s: s.llm_history_eviction),
+    ("llm_history_eviction_after_calls", "BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS", 20,
+     lambda: int(_get("BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS", "20") or 20),
+     lambda s: s.llm_history_eviction_after_calls),
     ("llm_inline_scaffold", "BESSER_LLM_INLINE_SCAFFOLD", False,
      lambda: _get("BESSER_LLM_INLINE_SCAFFOLD", "0").lower() in ("1", "true"), lambda s: s.llm_inline_scaffold),
     ("llm_shell_sandbox", "BESSER_LLM_SHELL_SANDBOX", None,
@@ -118,6 +123,10 @@ ROWS = [
     ("llm_shell_session_max", "BESSER_LLM_SHELL_SESSION_MAX", 10,
      lambda: _old_env_int("BESSER_LLM_SHELL_SESSION_MAX", 10),
      lambda s: s.llm_shell_session_max),
+    # Added with the route memory (9 December 2026): "before" is the same reading.
+    ("llm_route_memory_seconds", "BESSER_LLM_ROUTE_MEMORY_SECONDS", 1800,
+     lambda: _old_env_int("BESSER_LLM_ROUTE_MEMORY_SECONDS", 1800),
+     lambda s: s.llm_route_memory_seconds),
     ("llm_screen_check", "BESSER_LLM_SCREEN_CHECK", True,
      lambda: _get("BESSER_LLM_SCREEN_CHECK", "1").strip().lower() not in ("0", "false", "no"),
      lambda s: s.llm_screen_check),
@@ -137,6 +146,7 @@ IMPORT_TIME_NUMBERS = {
     "BESSER_LLM_MODIFY_MAX_TOKENS": "besser.spec_driven_agent.providers.llm_client",
     "BESSER_LLM_COMPACT_THRESHOLD": "besser.spec_driven_agent.agent.compaction",
     "BESSER_LLM_MAX_COMPACT_THRESHOLD": "besser.spec_driven_agent.agent.compaction",
+    "BESSER_LLM_HISTORY_EVICTION_AFTER_CALLS": "besser.spec_driven_agent.pipeline.orchestrator",
 }
 
 
@@ -215,6 +225,7 @@ def test_a_malformed_import_time_number_still_fails_the_import(variable):
 @pytest.mark.parametrize("field, variable, default", [
     ("llm_shell_session_idle_seconds", "BESSER_LLM_SHELL_SESSION_IDLE_SECONDS", 900),
     ("llm_shell_session_max", "BESSER_LLM_SHELL_SESSION_MAX", 10),
+    ("llm_route_memory_seconds", "BESSER_LLM_ROUTE_MEMORY_SECONDS", 1800),
 ])
 def test_a_malformed_shell_session_number_warns_and_gives_the_default(clean_env, caplog, field, variable, default):
     clean_env.setenv(variable, "abc")

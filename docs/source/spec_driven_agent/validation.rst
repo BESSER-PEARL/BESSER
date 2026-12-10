@@ -68,6 +68,7 @@ that was already broken is never refused, so it can be repaired.
   declared in the app's manifest satisfies its import name, matched
   case-insensitively and, for names that differ (``python-socketio`` /
   ``socketio``), by name prefix, unless the app ships a module of that name.
+  An extra counts as declared too: ``celery[redis]`` declares ``redis``.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
   submit handler is a no-op (cannot save).
@@ -318,8 +319,8 @@ no-network sandbox it first creates records through the app's own API with the
 create probe described above, into a scratch SQLite database, then boots the
 generated FastAPI backend on that database (on every local port the built
 bundle calls), serves the build output under its base path (``vite build --base
-/app/`` included; ``index.html`` for page loads, the backend for any other path
-the build does not hold) and opens each screen in a fresh tab: ``/``, every path
+/app/`` included) the way the delivered app's server serves it, and opens each
+screen in a fresh tab: ``/``, every path
 the router declares (``<Route path>``, nested relative routes,
 ``createBrowserRouter`` objects and their ``children``, the scaffold's
 ``ui_components.json``), then same-origin links found on the opened pages that
@@ -337,8 +338,70 @@ fewer than 30 means the earlier steps (creating records, booting the backend)
 had left the check less.
 Nothing is clicked or typed, so forms and buttons are not exercised.
 
-Every finding is a ``screen warning:``; nothing from this check blocks, counts
-as a blocker or is sent to repair, on a fix run too. A finding names the route
+The delivered server is read from the output
+(``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
+``server.proxy`` only ``npm run dev`` applies:
+
+- BESSER's frontend image (the scaffold repair's ``frontend/Dockerfile``, or the
+  one the next sweep writes) serves the build with nginx and forwards the paths
+  of ``server.proxy`` in the Vite config to the backend service
+  (``frontend/nginx.conf``). A key forwards its own path and everything below
+  it, never a string prefix as in Vite, so an API path ``/note`` does not take
+  a ``/notes`` screen; a ``rewrite`` that removes the key (``path.replace(/^\/api/,
+  '')``) removes it in nginx too. Only ``server.proxy`` is read, never
+  ``preview.proxy`` or a commented-out one; a ``ws: true`` entry also passes
+  the WebSocket upgrade, and request bodies up to 25 MB pass (nginx's default
+  is 1 MB). An entry nginx cannot forward the same way (a
+  RegExp key, a key that is not a plain path, another rewrite, a target other
+  than the local backend, a ``server.proxy`` that is not an object literal)
+  gets no location and a ``screen warning:`` naming it. The ``nginx.conf`` is rewritten
+  from the Vite config while its first line is BESSER's marker; without it the
+  file is the user's, and the check reads it.
+- A frontend ``Dockerfile`` of the author's own is read too: the nginx config
+  it copies (prefix and exact ``proxy_pass`` locations), or nothing forwarded
+  when it serves plain files (``serve``, ``http-server``; the web app
+  generator's image is one, and its bundle calls the API by ``VITE_API_URL``).
+  A ``COPY`` source is read from the build context (the compose
+  ``build.context`` when a compose file builds the image), and a ``COPY
+  --from=<stage>`` copies from a build stage, which the check does not read.
+- The delivery is unknown when the check cannot fully read the nginx config
+  (BESSER's ``nginx.conf`` without its marker included): a ``proxy_pass`` (or
+  another ``*_pass``) outside a plain prefix or exact location (a regex or
+  named location, a variable, a block such as ``if`` inside the location), a
+  ``rewrite``, an environment-variable template (``${...}``), or a source that
+  is a folder or not in the build context. It is unknown too when the app
+  reads ``VITE_API_URL`` and the image build gets a value for it (BESSER's
+  compose file passes ``http://localhost:8000``): the check's own build had
+  none, so its calls are not the delivered app's.
+- Any other path the build does not hold gets ``index.html`` (``GET``) or 405
+  (another method), as nginx's ``try_files $uri /index.html`` does. When the
+  delivery is unknown (no image and none the scaffold repair writes, or one of
+  the cases above), the check answers page loads with ``index.html`` and other
+  paths from the backend, as before, and says so in one ``not checked:``
+  warning naming the data requests it sent that way and why. An unchanged
+  ``serve -s`` image of an earlier run counts as BESSER's (the sweep replaces
+  it) only while the compose file is BESSER's too: nginx needs its ``backend``
+  service to start.
+
+Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
+fallback give them) reach the backend directly, as the compose file publishes it.
+
+Every finding but two is a ``screen warning:``: it does not block, count as a
+blocker or go to repair, on a fix run too. The first exception is ``screen
+crash:``, a blocker: every screen the check opened, when it opened all it meant
+to, threw an uncaught error while loading and showed nothing, for a reason of
+the app's own (not a backend or an external script the check could not reach),
+so the app is a blank page wherever it is opened (an ``AuthProvider`` never
+mounted, a ``<BrowserRouter>`` inside another). It names the error, the routes
+and their page files. One failing screen among working ones stays a warning. A
+repair that leaves the screens unchecked (the build fails, the check does not
+run or stops early) does not count as retiring it. The second is ``screen api
+route:``, a blocker: the delivered server answered the screens' data requests
+(fetch, XHR, EventSource) with ``index.html`` and none of them reached the
+backend, so once deployed no screen gets data. It names the requests and the
+server, and says to list the paths in ``server.proxy`` (BESSER's image) or
+forward them in the author's server, or read the API address from
+``VITE_API_URL``. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
@@ -350,6 +413,8 @@ and, when the router names it, the page's source file:
 - a 5xx from the app's backend, a 4xx, a request to a local address nothing
   answers, and a page that did not settle (a request still open, or a fetch
   loop);
+- a data request the delivered server answered with ``index.html`` instead of
+  forwarding it to the backend;
 - a created record that the API lists but whose text is not found in the page
   text or form fields (input and textarea values, select options) of any opened
   screen, naming the screens that load its list route, or saying that none
@@ -365,9 +430,10 @@ refused or needs a record it could not create first, the record has no text
 field, its list route needs a parent record, or the API lists it only to a
 signed-in user).
 
-A screen that threw and showed nothing is also written to the trace, under the
-``screen_blocker_candidates`` key of the ``phase3_screens`` phase's exit, so the
-precision of that rule can be measured on real runs before it blocks anything.
+A screen that threw and showed nothing, for a reason of the app's own, is also
+written to the trace, under the ``screen_blocker_candidates`` key of the
+``phase3_screens`` phase's exit, so the precision of a per-screen rule can be
+measured on real runs before one screen blocks anything.
 ``screens: not run (reason)`` -- no browser, no Node.js, no sandbox, no build
 output, or the check turned off -- is a note that does not withhold verified
 completion.
@@ -534,11 +600,22 @@ B, through the app's own routes, over https so that a login kept in a
 never opens the database.
 
 Every finding is a **warning** in the run's report, stated as what was observed.
-None is a blocker: none is sent to repair, ranks a tree, counts for rollback or
-withholds verified completion, and the check runs only in the Phase 3 sweep, so
-the agent's ``validate_app`` never shows them. From outside, a designed feature
-(a shared workspace, a role, a link the request asks for) can look like a hole;
-the user decides.
+None is a blocker: none withholds verified completion, and the check runs only
+in the Phase 3 sweep, so the agent's ``validate_app`` never shows them. From
+outside, a designed feature (a shared workspace, a role, a link the request asks
+for) can look like a hole; the user decides. The findings that show their effect
+also go to Phase 3's repair, beside the blockers: a record of A's changed,
+deleted or locked by B, a password set and then logged in with, a password or
+its hash returned to other callers, and a write that took the records' own body
+from a caller who is not logged in where another such write of those records
+refused that caller. The repair is told to require the app's login and
+ownership on the route and to keep the route. Its attempt is kept or rolled back
+like any other, comparing blockers with blockers: these findings decide only
+between two trees with as many blockers, so closing one never pays for a blocker
+added, and a blocker fixed is kept even when the record it lets the check create
+shows more findings. A finding the check could not look for again (it did not
+run, or two accounts could not be opened) is not counted as repaired, and one
+that survives the repair stays a warning.
 
 Account A creates one record of every entity it can, through the entity's plain
 create route. Account B then sends every update method (``PUT`` and ``PATCH``)
@@ -558,8 +635,13 @@ rule too. A reads its record back after each request, and that read-back is the
 result: a request counts only when a field now holds the value B sent under
 that name, a link now points at B's record, the record is gone, or A is refused
 its own record right after B's request was accepted. A timestamp, counter or
-derived value that moved on its own does not count. A's own account record is
-tested last. A caller who is not logged in sends every write route a valid
+derived value that moved on its own does not count. A password is stored
+hashed, so it never reads back as sent: it is judged by its effect. A caller who
+is not logged in, then B, sends a new password for a third account through the
+account record's update routes, keeping that account's other values, and the
+account then logs in with it through the app's own login route; it counts only
+when that login was refused just before the request and accepted after it. A's
+own account record is tested last. A caller who is not logged in sends every write route a valid
 request and reads every ``GET`` route, and an account that deleted itself sends
 its old token again.
 
@@ -583,7 +665,18 @@ its old token again.
        itself
    * - B changed or deleted a record on which the app refused B nowhere
      - nothing: shared data, or a record locked for everyone
-   * - A write route answers a caller who is not logged in with success
+   * - A caller who is not logged in, or B, set another account's password
+       and that account then logged in with it
+     - ``a caller who is not logged in could set an account's password
+       through PUT /user/{user_id}/, and that account then logged in with the
+       password sent``
+   * - A write route that takes its records' own create or update body
+       answers a caller who is not logged in with success, where another such
+       route of those records refused that caller (a generated bulk create
+       beside a single create that requires login)
+     - ``a caller who is not logged in could successfully send POST
+       /listing/bulk/, where POST /listing/ refused such a caller``
+   * - Any other write route answers a caller who is not logged in with success
        (register, login, session routes and the account entity's own create
        are left out, and so are the account routes the probe already reports)
      - ``a caller who is not logged in could successfully send ...``; only
@@ -938,7 +1031,8 @@ unverified:``, ``validation unverified:``, ``task unverified:`` and the screen
 check's findings (``screen:``, ``screen warning:``, ``screens: not run``) are never
 promoted and never hold that gate (one tuple, ``_NEVER_PROMOTED`` in
 ``modify_run.py``). Leaving the screen check out is a policy choice: its findings
-stay warnings until it is calibrated.
+stay warnings until it is calibrated. ``screen api route:`` is a blocker of its
+own and needs no promotion.
 
 .. _spec-driven-not-verified:
 
@@ -995,9 +1089,20 @@ A class the server has switched off (the requirements ledger, the startup check,
 the build check or shell tools) has no evidence on any run there. It is reported
 apart, as ``configured_off`` in the run record and in the ``done`` event's
 ``checksOff``, and never makes a run "not verified". When the judge did not run on
-the delivered tree, the recipe keeps the last verdicts as ``unverified`` with the
+the delivered tree (including when it was deferred until the app starts and
+saves data), the recipe keeps the last verdicts as ``unverified`` with the
 note "not judged on the delivered version of the app", so the report never says a
-requirement was found in code nobody judged.
+requirement was found in code nobody judged. When no judgment of the run completed,
+the recipe records each requirement the judge would have been asked about as
+``unverified`` with the note "not judged: <why>" (a deferred judge: "not judged: the
+app must start and save data first") and ``never_judged: true`` (and no
+``last_judged_in_run``), so the report and the next edit keep the list. In a modify
+run, a requirement carried from the previous run keeps that run's verdict as it was
+(an implemented one with its citation): this run has nothing to replace it with. When
+this run changed the files that verdict rests on, it is marked
+``kept_from_previous_run`` and the report lists it as not confirmed ("not checked on
+this version"), never as found in the delivered code. A requirement no judge
+answered in this run either keeps ``never_judged``.
 
 One Python defect is one finding: a file that does not parse is reported as
 ``Syntax error in``, without the python contract's and ``ruff``'s copies of the
@@ -1230,12 +1335,16 @@ counted as repair progress merely because a judge's blocker count changed.
 
 Requirement judgments are cached by source/configuration revision. After an
 edit, a verified requirement keeps its verdict without being judged again only
-while every file its citation names is byte-identical to the version it was
-verified against (a verdict with no recorded file hashes is judged again). An
-edit to a cited file re-judges it, even when the cited line survives; an edit
-to an uncited file does not, so a change elsewhere that stops the cited code
-from running (``main.py`` no longer including the cited router) keeps the
-verdict. A single bounded citation-repair
+while every file its citation names, and every file those rest on, is
+byte-identical to the version it was verified against (a verdict with no
+recorded file hashes is judged again). A cited file rests on its direct local
+imports (a stylesheet is not one) and on the files that import it and are
+imported by no judged file, such as the ``main.py`` that includes a cited
+router; one level only. An edit to any of these re-judges it, even when the
+cited line survives. An edit further away does not: when the cited router is
+included by a module that ``main.py`` imports, neither that module nor
+``main.py`` is among them, so a change there that stops the cited code from
+running keeps the verdict. A single bounded citation-repair
 judgment per revision, right after the judgment or on a later pass, may revisit
 only unverified entries without a code change. Evidence must name a real application source file and quote an
 executable line; traces, recipes and unrelated files cannot validate a claim.
@@ -1280,7 +1389,10 @@ The previous verdicts are taken as of the tree the run starts from: an
 stays "implemented" but is judged again), and every verdict records the hashes of
 the files it cites or names and of the files they rest on; a verdict that names no
 file records none and is judged again. A verdict whose files this run leaves
-byte-identical is not judged again, whether it was met or not. A recipe whose
+byte-identical is not judged again, whether it was met or not. When the judge is
+asked about the others, its ``llm_call`` trace record lists under ``carried`` the
+ids whose earlier verdict (the previous run's, or an earlier check of this run)
+stood this way. A recipe whose
 verdicts cannot be read is ignored, and the whole request is judged. Then:
 
 - a requirement that was implemented and is no longer is a blocker, and its
@@ -1288,6 +1400,13 @@ verdicts cannot be read is ignored, and the whole request is judged. Then:
 - a requirement of the new messages that is not implemented is a blocker;
 - a requirement the previous run had left partial, missing or unverified that
   is still so is a warning, ``requirement still open from the previous run:``.
+  One the previous run never judged (``never_judged``) was not known to be unmet:
+  judged missing or partial with a named file (an inspection path or a citation)
+  that this run changed, or a file that one rests on, it is a blocker, since this
+  run may have broken it; otherwise it is a warning, ``requirement the previous run
+  did not judge, not tied to a file this edit changed:``. A missing verdict
+  rarely names a file, so a requirement this run broke without the judge naming
+  where is reported by that warning.
   It does not drive the fix loop and does not make the run incomplete; the
   report lists it with "open since the previous run". When the new messages only
   ask to retry or finish earlier work, these requirements are this run's own
@@ -1360,7 +1479,7 @@ Each verdict in the recipe's ``requirements`` has a ``status``: ``implemented``,
 ``partial``, ``missing``, ``unverified`` (the judge could not confirm it),
 ``not_provable`` (see below) or ``out_of_scope``. A non-implemented verdict may carry
 the judge's ``counterexample`` (above).
-``open_since_previous_run`` and
+``open_since_previous_run``, ``not_judged_by_previous_run`` and
 ``changed_by_newer_message`` mark an unmet one as described above
 (``changed_by_earlier_message`` too for one retired earlier), and
 ``verification`` says what checked an implemented one (below). Its life cycle,
@@ -1419,8 +1538,12 @@ FastAPI backend and a web app's backend and typed client have; without one,
 routers come first. The files that fit are shown in an order no edit changes
 (cited files, schemas, routers, other Python, pages and components, the rest,
 each by path), after the original request and before the previous round's
-feedback and the requirements, so a repeated judge call can reuse the cached
-prompt up to the first file that changed. When the whole app does not
+feedback and the requirements, so on a provider that caches any repeated prefix
+(OpenAI-compatible endpoints, vLLM, Ollama) a repeated judge call can reuse the
+prompt up to the first file that changed. Anthropic caches only up to a marked
+block: the judge's tool and instructions, the same in every judge and re-judge
+call, are marked; the prompt is not, since no later call sends it again and
+writing it costs a quarter more than sending it. When the whole app does not
 fit, a generator file the agent edited in under half of its lines is shown as
 its edits with three lines of context; the unchanged generator lines left out,
 and the places where generator lines were removed, are marked. A file over 1,500

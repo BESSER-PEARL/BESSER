@@ -83,7 +83,7 @@ def test_claude_chat_caches_messages_on_forced_call_when_opted_in(model):
     assert count_cache_breakpoints(request) <= ANTHROPIC_MAX_CACHE_BREAKPOINTS
 
 
-def test_judge_coverage_passes_cache_messages_true_and_logs_unknown_keys(caplog):
+def test_judge_coverage_caches_only_the_shared_prefix_and_logs_unknown_keys(caplog):
     seen_kwargs = []
 
     class _CachingClient:
@@ -91,8 +91,10 @@ def test_judge_coverage_passes_cache_messages_true_and_logs_unknown_keys(caplog)
         planning_model = None
         _client = object()
 
-        def chat(self, system, messages, tools, *, force_tool=None, model_override=None, cache_messages=False):
-            seen_kwargs.append({"force_tool": force_tool, "cache_messages": cache_messages})
+        def chat(self, system, messages, tools, *, force_tool=None, model_override=None, cache_messages=False,
+                 cache_system=False):
+            seen_kwargs.append({"force_tool": force_tool, "cache_messages": cache_messages,
+                                "cache_system": cache_system})
             return {
                 "stop_reason": "tool_use",
                 "content": [
@@ -120,7 +122,8 @@ def test_judge_coverage_passes_cache_messages_true_and_logs_unknown_keys(caplog)
         verdicts = requirements_ledger.judge_coverage(reqs, "### app.py\nx = 1\n", _CachingClient())
 
     assert verdicts and verdicts[0]["status"] == "implemented"
-    assert seen_kwargs == [{"force_tool": "submit_verdicts", "cache_messages": True}]
+    # The prompt is unique to the call (test_judge_cache_and_carry.py): only tools and system are cached.
+    assert seen_kwargs == [{"force_tool": "submit_verdicts", "cache_messages": False, "cache_system": True}]
     assert "status_override" in caplog.text
 
 

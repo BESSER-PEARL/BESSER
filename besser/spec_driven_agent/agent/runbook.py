@@ -29,12 +29,15 @@ traceback.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import inspect
 import json
 import logging
 import os
+import posixpath
 import re
+import shlex
 import stat
 from dataclasses import dataclass
 from typing import Iterable
@@ -63,6 +66,15 @@ _MAX_RUNTIME_RECORD_ENTRIES = 2000
 _MAX_SCRATCH_SCAN_BYTES = 1_000_000
 # Shell scripts at the workspace root are the only files the run-folder cleanup may delete.
 _HELPER_SCRIPT_SUFFIXES = (".sh", ".ps1", ".bat", ".cmd")
+# A root-level script that runs the probe may also be Python; its request bodies are data.
+_PROBE_SCRIPT_SUFFIXES = (".py",) + _HELPER_SCRIPT_SUFFIXES
+_PROBE_FIXTURE_SUFFIXES = (".json", ".csv", ".xml")
+# Calls through which a Python script loads or runs the probe: the import machinery and exec, and
+# a subprocess or os call (only as such: ``asyncio.run`` runs no probe).
+_PROBE_LOAD_CALLS = frozenset({"spec_from_file_location", "SourceFileLoader", "run_path", "exec"})
+_PROCESS_MODULES = frozenset({"subprocess", "os"})
+_PROCESS_CALLS = frozenset({"system", "popen", "run", "Popen", "call", "check_call", "check_output"})
+_SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&", ";;"})
 
 # Environment kill switch (BESSER_LLM_SHELL_RUNBOOK). Default on whenever
 # shell tools are enabled; ``0`` gives the shell without the procedure (an
@@ -164,6 +176,11 @@ _NOT_DATA_SUFFIXES = frozenset({
 _GENERATED_NAME_RE = re.compile(
     r"(?<![0-9a-f])(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f])",
     re.I)
+# Content a program generated as a key: one random token, hex or base64(url), or a PEM
+# private key, in a file no larger than a key (run 9828e6ec: ``backend/.token_secret``).
+_HEX_KEY_RE = re.compile(r"[0-9a-f]{32,}|[0-9A-F]{32,}")
+_BASE64_KEY_RE = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
+_MAX_KEY_FILE_BYTES = 8192
 
 
 # Bounds on the listing around a shell command: past the first, nothing is recorded for that command.
@@ -226,25 +243,95 @@ def _named_by(root: str, name: str, referrers: list[str]) -> bool:
     return any(name in (_text_file(root, rel) or "") for rel in referrers)
 
 
+def _holds_generated_key(root: str, rel: str, size: int) -> bool:
+    """Whether a file's whole content is a generated key: a PEM private key, or one token of
+    hex holding a digit and a letter, or of base64 holding a digit and both cases (a word or
+    a slug is no key)."""
+    if size > _MAX_KEY_FILE_BYTES:
+        return False
+    text = (_text_file(root, rel) or "").strip()
+    if text.startswith("-----BEGIN") and "PRIVATE KEY-----" in text.split("\n", 1)[0]:
+        return True
+    kinds = (str.isdigit, str.isalpha) if _HEX_KEY_RE.fullmatch(text) else (
+        str.isdigit, str.isupper, str.islower) if _BASE64_KEY_RE.fullmatch(text) else ()
+    return bool(kinds) and all(any(kind(c) for c in text) for kind in kinds)
+
+
+# A word of a script's text: what lies between spaces, quotes and shell or make punctuation.
+_SCRIPT_WORD_SPLIT_RE = re.compile(r"[\s'\"`;&|()<>=,:$]+")
+_MAKEFILES = ("GNUmakefile", "makefile", "Makefile")
+
+
+def _scripts_run_by(words: list[str], folders: list[str], root: str) -> list[str]:
+    """The workspace files ``words`` run, resolved from each of ``folders``: a file named as a
+    word (``python scripts/make_key.py``, ``bash setup.sh``), the module of ``python -m``
+    (``tools/genkey.py`` or ``tools/genkey/__main__.py``) and the makefile ``make`` reads
+    (in the folder ``make -C`` names, if any)."""
+    names = list(words)
+    for word, nxt in zip(words, words[1:]):
+        if word == "-m" and re.fullmatch(r"[\w.]+", nxt):
+            module = nxt.replace(".", "/")
+            names += [f"{module}.py", f"{module}/__main__.py"]
+    for index, word in enumerate(words):
+        if posixpath.basename(word) in ("make", "gmake"):
+            rest = words[index + 1:]
+            folder = next((nxt for flag, nxt in zip(rest, rest[1:]) if flag == "-C"), "")
+            names += [posixpath.join(folder, makefile) for makefile in _MAKEFILES]
+    found = []
+    for folder in dict.fromkeys(folders):
+        for name in dict.fromkeys(names):
+            rel = posixpath.normpath(posixpath.join(folder, name))
+            if is_plain_relpath(rel) and os.path.isfile(os.path.join(root, *rel.split("/"))):
+                found.append(rel)
+    return list(dict.fromkeys(found))
+
+
+def _files_named_in(command: str, root: str, cwd: str) -> list[str]:
+    """The workspace files a command runs (``_scripts_run_by``), resolved from its start folder
+    ``cwd`` (workspace-relative) and from each folder it ``cd``s into, and the files those
+    scripts run in turn, one step on (``make keys`` reads the Makefile, which runs
+    ``tools/genkey.py``; ``bash setup.sh`` runs ``gen_key.py``), also resolved from the
+    script's own folder. Only a makefile or a shell script is read for that step: neither a
+    Python file's words nor its imports are followed."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    cwd = cwd.replace("\\", "/")
+    folders = [cwd] + [posixpath.join(cwd, nxt) for word, nxt in zip(words, words[1:]) if word == "cd"]
+    scripts = _scripts_run_by(words, folders, root)[:_MAX_REFERRERS]
+    found = list(scripts)
+    for script in scripts:
+        if not (script.endswith((".sh", ".bash")) or posixpath.basename(script) in _MAKEFILES):
+            continue  # a Python file's words are its code, not commands
+        script_words = [word for word in _SCRIPT_WORD_SPLIT_RE.split(_text_file(root, script) or "") if word]
+        found += _scripts_run_by(script_words, [posixpath.dirname(script) or ".", *folders], root)
+    return list(dict.fromkeys(found))[:_MAX_REFERRERS]
+
+
 def files_the_app_wrote(before: dict[str, list[int]] | None, after: dict[str, list[int]] | None,
-                        command: str, root: str) -> dict[str, list[int]]:
+                        command: str, root: str, cwd: str = ".") -> dict[str, list[int]]:
     """The files a shell command left under the backend that the running app wrote there:
-    new since ``before``, of a data kind (not code, configuration or docs), named by a
-    generated id (``_GENERATED_NAME_RE``), named nowhere in ``command`` and in no other file
-    the command created or changed (a script writing an image and the manifest naming it).
-    A file the command itself creates (``> seed.json``, ``cp``, a migration) is not one of them."""
+    new since ``before``, named nowhere in ``command``, in no other file the command
+    created or changed (a script writing an image and the manifest naming it) and in no
+    file it names (a script it runs), and either of a data kind (not code, configuration or
+    docs) named by a generated id (``_GENERATED_NAME_RE``), or holding a generated key under
+    any name (``_holds_generated_key``). A file the command itself creates (``> seed.json``,
+    ``cp``, a migration, ``python make_key.py``) is not one of them."""
     if before is None or after is None:
         return {}
     text = command or ""
     candidates = {rel: seen for rel, seen in after.items()
                   if rel not in before
-                  and os.path.splitext(rel)[1].lower() not in _NOT_DATA_SUFFIXES
-                  and _GENERATED_NAME_RE.search(rel.rsplit("/", 1)[-1])
-                  and rel not in text and rel.rsplit("/", 1)[-1] not in text}
+                  and rel not in text and rel.rsplit("/", 1)[-1] not in text
+                  and ((os.path.splitext(rel)[1].lower() not in _NOT_DATA_SUFFIXES
+                        and _GENERATED_NAME_RE.search(rel.rsplit("/", 1)[-1]))
+                       or _holds_generated_key(root, rel, seen[0]))}
     if not candidates:
         return {}
     referrers = sorted(rel for rel, seen in after.items()
                        if rel not in candidates and before.get(rel) != seen)[:_MAX_REFERRERS]
+    referrers += [rel for rel in _files_named_in(text, root, cwd) if rel not in candidates]
     return {rel: seen for rel, seen in candidates.items()
             if not _named_by(root, rel.rsplit("/", 1)[-1], referrers)}
 
@@ -368,15 +455,137 @@ def _is_referenced(root: str, rel: str) -> bool:
     return False
 
 
-def remove_run_folder_bound_files(output_dir: str, written: Iterable[str],
-                                  removable: Iterable[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def probe_input_files(command: str, cwd: str) -> set[str]:
+    """Workspace-relative paths a ``.besser_probe.py`` command sends as a request body (a whole
+    ``@body.json`` argument of the probe call); ``cwd`` is the command's start folder relative to
+    the workspace. An upload (``-F "file=@x"``) may be the app's own data and is not one."""
+    if PROBE_FILENAME not in command:
+        return set()
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return set()
+    found = set()
+    in_probe = False
+    for token in tokens:
+        if token in _SHELL_OPERATORS:
+            in_probe = False
+        elif token.endswith(PROBE_FILENAME):
+            in_probe = True
+        elif in_probe and token.startswith("@") and len(token) > 1:
+            rel = posixpath.normpath(posixpath.join(cwd.replace("\\", "/"), token[1:]))
+            if is_plain_relpath(rel):
+                found.add(rel)
+    return found
+
+
+def _names_module(root: str, rel: str) -> bool:
+    """Whether another workspace file names ``rel`` or, for Python, its module (``import rel``)."""
+    stem, suffix = os.path.splitext(rel)
+    if suffix != ".py":
+        return _is_referenced(root, rel)
+    word = re.compile(r"(?<![\w.])" + re.escape(stem) + r"(?!\w)")
+    for folder, dirs, files in walk_plain(root):
+        dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS and not d.startswith(".")]
+        for other in files:
+            other_rel = os.path.relpath(os.path.join(folder, other), root).replace("\\", "/")
+            if other.startswith(".besser_") or other_rel == rel:
+                continue
+            text = _read_small_text(root, other_rel)
+            if text and word.search(text):
+                return True
+    return False
+
+
+def _python_runs_probe(text: str) -> bool:
+    """A Python script that loads or runs ``.besser_probe.py``: the name in a string outside a
+    docstring, and an import-machinery, exec or subprocess call. Unparsable: not known to."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
+                  and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)}
+    names = any(isinstance(node, ast.Constant) and isinstance(node.value, str) and PROBE_FILENAME in node.value
+                and id(node) not in docstrings for node in ast.walk(tree))
+    modules = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+               for alias in node.names if alias.name in _PROCESS_MODULES}
+    imported = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                and node.module in _PROCESS_MODULES for alias in node.names if alias.name in _PROCESS_CALLS}
+
+    def loads(func: ast.expr) -> bool:
+        if isinstance(func, ast.Attribute):
+            return func.attr in _PROBE_LOAD_CALLS or (
+                func.attr in _PROCESS_CALLS and isinstance(func.value, ast.Name) and func.value.id in modules)
+        return isinstance(func, ast.Name) and (func.id in _PROBE_LOAD_CALLS or func.id in imported)
+
+    return names and any(isinstance(node, ast.Call) and loads(node.func) for node in ast.walk(tree))
+
+
+def _script_runs_probe(rel: str, text: str) -> bool:
+    """Whether a root-level script runs ``.besser_probe.py``, not only mentions it in a comment,
+    a docstring or an ``echo``."""
+    if rel.lower().endswith(".py"):
+        return _python_runs_probe(text)
+    for line in text.splitlines():
+        line = line.strip()
+        if line.lower().startswith(("#", "rem ", "::", "echo", "printf", "write-host", "write-output")):
+            continue
+        if PROBE_FILENAME in line.split(" #", 1)[0]:
+            return True
+    return False
+
+
+def _remove_probe_bound_files(root: str, removable: set[str], probe_inputs: set[str]) -> list[str]:
+    """Delete the agent's root-level scripts that run ``.besser_probe.py``, then the data files
+    only such a script named and the bodies (``@body.json``) only probe commands sent, when a
+    probe script went too. The probe is not delivered, so none of them works outside this run.
+    A file another file names is the app's, and is kept; so is any file in doubt."""
+    removed: list[str] = []
+    named: set[str] = set()
+    for rel in sorted(removable):
+        if (not is_plain_relpath(rel) or "/" in rel or not rel.lower().endswith(_PROBE_SCRIPT_SUFFIXES)
+                or rel.startswith(".")):
+            continue
+        text = _read_small_text(root, rel)
+        if not text or not _script_runs_probe(rel, text) or _names_module(root, rel):
+            continue
+        try:
+            remove_plain(os.path.join(root, rel), root=root)
+        except OSError as exc:
+            logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
+            continue
+        removed.append(rel)
+        named |= {other for other in removable if "/" not in other
+                  and re.search(r"(?<![\w.-])" + re.escape(other) + r"(?![\w.-])", text)}
+    # A body only the probe was sent is scratch when the run also wrote a script around the probe
+    # (run 2a886baa: drive_workflow.py and probe_upload.json); without one it may be the app's data.
+    sent = {rel for rel in probe_inputs if rel.lower().endswith(".json")} if removed else set()
+    for rel in sorted((named | sent) & removable):
+        if ("/" in rel or not rel.lower().endswith(_PROBE_FIXTURE_SUFFIXES) or rel in _INSTALL_FILES
+                or rel.startswith(".") or _is_referenced(root, rel)):
+            continue
+        try:
+            remove_plain(os.path.join(root, rel), root=root)
+            removed.append(rel)
+        except OSError as exc:
+            logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
+    return removed
+
+
+def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], removable: Iterable[str],
+                                  probe_inputs: Iterable[str] = ()) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Sort the files in ``written`` that name the run's temporary workspace path.
 
     The folder is removed after the run, so such a file works only in this
     run's sandbox. One of ``removable`` (the agent's own writes) that is a
     shell script at the workspace root no other file names is deleted. Every other such
-    file is part of the app or used by it, and is kept. Returns ``(removed,
-    kept)``. Never raises.
+    file is part of the app or used by it, and is kept. The agent's scripts that run
+    ``.besser_probe.py``, and the data only they or probe commands sent it (``probe_inputs``),
+    are deleted too: see ``_remove_probe_bound_files``. Returns ``(removed, kept)``.
+    Never raises.
     """
     root = os.path.realpath(output_dir)
     if not os.path.basename(root).startswith(RUN_DIR_PREFIX):
@@ -404,7 +613,8 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str],
             except OSError as exc:
                 logger.warning("runbook: could not remove %s: %s", rel, exc.strerror or type(exc).__name__)
         kept.append(rel)
-    return tuple(removed), tuple(kept)
+    probe_bound = _remove_probe_bound_files(root, removable - set(removed), set(probe_inputs))
+    return tuple(removed + probe_bound), tuple(rel for rel in kept if rel not in probe_bound)
 
 
 # Changed by an install, whoever runs it: never reported as a source edit.

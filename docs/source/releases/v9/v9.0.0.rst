@@ -155,6 +155,22 @@ More in this release
      blocked, and the requirements judge must cite the code it relies on.
    * A tool call the model writes as reply text (MiniMax markup) is sent back
      to it as a tool call instead of being shown on the run card (#901).
+   * **A frontend that calls its API on its own address works once deployed.**
+     Its image serves the build with nginx, which forwards the paths of the
+     Vite config's ``server.proxy`` to the backend (an earlier run's ``serve``
+     image is replaced), and the screen check serves the build the same way: a
+     data request answered with the web page is reported, and is a blocker when
+     no screen's request reaches the backend. A server configuration the check
+     cannot fully read is reported as not checked, never as a blocker. An app
+     whose every screen throws and shows nothing on load is repaired, and is a
+     blocker if it still does.
+   * **The authorization check finds a password reset by its effect.** A
+     password stored hashed never reads back as sent, so a route that let
+     anyone set another account's password went unreported: the check now
+     sends a new password and logs in with it. Its findings that show their
+     effect (another account's change, a password reset, a password hash
+     shown to others, a bulk route open past a login the single route
+     requires) now go to repair; one that survives it stays a warning.
    * **Finish now.** The running run card stops the run without a repair turn
      and keeps what it has; a stopped run that wrote files keeps its result as
      the base of the next edit.
@@ -194,6 +210,12 @@ More in this release
      Python or BAL body is no longer pasted into Java (the method throws
      ``UnsupportedOperationException`` with a TODO); a Java body is kept.
      What could not be translated is listed in ``GENERATION_WARNINGS.md``.
+   * **The FastAPI backend never returns a password.** No answer carries a
+     field named like a password or its hash (``passwordHash``,
+     ``hashed_password``), including the login answers a coding agent adds,
+     and ``PUT`` never replaces a stored password: it may be left out of the
+     body and is ignored. Change one through a route of your own. See
+     :doc:`../../generators/backend`.
 
 .. admonition:: Modeling assistant and agents
    :collapsible:

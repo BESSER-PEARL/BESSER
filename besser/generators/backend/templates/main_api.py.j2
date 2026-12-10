@@ -1,5 +1,6 @@
 import time as time_module
 import logging
+import re
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -18,10 +19,59 @@ from routers import {{ class.name | lower }} as {{ class.name | lower }}_router
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# No answer of this API carries a password or its hash, whichever route builds it: a field whose
+# name says password (passwordHash, hashed_password, password_digest, ...) is dropped at any depth,
+# unless its value is a flag or a number (mustChangePassword: true).
+_NAME_WORDS = re.compile(r"{{ name_words_pattern }}")
+_PASSWORD_WORD = re.compile(r"{{ password_word_pattern }}")
+_PASSWORD_TRAILING_WORDS = {{ password_trailing_words | list }}
+
+
+def _is_password_key(key) -> bool:
+    if not isinstance(key, str):
+        return False
+    words = [word.lower() for word in _NAME_WORDS.findall(key)]
+    if len(words) > 1 and words[-1] in _PASSWORD_TRAILING_WORDS:
+        words = words[:-1]
+    return bool(words) and words[0] not in ("is", "has") and _PASSWORD_WORD.fullmatch(words[-1]) is not None
+
+
+def _without_passwords(value):
+    if isinstance(value, dict):
+        return {key: _without_passwords(item) for key, item in value.items()
+                if isinstance(item, (bool, int, float)) or not _is_password_key(key)}
+    if isinstance(value, list):
+        return [_without_passwords(item) for item in value]
+    return value
+{% if model_names %}
+
+
+# sql_alchemy.py maps these columns under another name (SQLAlchemy's declarative base reserves
+# the model's); every answer carries the model's name, as the schemas and the client do.
+_MODEL_NAMES = {{ model_names }}
+
+
+def _with_model_names(value):
+    if isinstance(value, dict):
+        return {_MODEL_NAMES.get(key, key): _with_model_names(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_with_model_names(item) for item in value]
+    return value
+{% endif %}
+
+
+class PasswordFreeJSONResponse(JSONResponse):
+    """The default answer of every route. A route that returns a Response itself bypasses it."""
+
+    def render(self, content) -> bytes:
+        return super().render(_without_passwords({% if model_names %}_with_model_names(content){% else %}content{% endif %}))
+
+
 app = FastAPI(
     title={{ api_title }},
     description={{ api_description }},
     version={{ api_version }},
+    default_response_class=PasswordFreeJSONResponse,
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_tags=[

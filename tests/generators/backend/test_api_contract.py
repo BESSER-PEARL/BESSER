@@ -17,6 +17,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.backend.api_contract import build_api_contract
+from besser.generators.structural_utils import is_password_name
 
 _DUMP = """
 import pydantic_classes
@@ -133,7 +134,7 @@ _MODELS = {
 }
 _FIXTURES = ("library_book_author_model", "employee_self_assoc_model", "library_model_with_enum",
              "library_model_with_inheritance", "custom_role_name_model", "non_navigable_assoc_model",
-             "self_assoc_non_navigable_model", "no_attrib_list_assoc_model")
+             "self_assoc_non_navigable_model", "no_attrib_list_assoc_model", "marketplace_user_model")
 
 
 def _model(request, name):
@@ -154,7 +155,9 @@ def test_contract_matches_the_generated_app(request, run_generated_backend, tmp_
     for entity in contract["entities"]:
         name = entity["name"]
         assert {field["name"]: field["required"] for field in entity["write"]} == served["create"][name], name
-        assert sorted(field["name"] for field in entity["read"]) == served["columns"][name], name
+        # A password column is stored but never returned.
+        returned = [column for column in served["columns"][name] if not is_password_name(column)]
+        assert sorted(field["name"] for field in entity["read"]) == returned, name
 
 
 _TASK_RESPONSES = """

@@ -139,6 +139,9 @@ _SIMPLE = (
     ("form json textarea:", "A form in the user interface asks for raw data instead of fields."),
     ("form field type:", "A form field does not match the type of value it collects."),
     ("screen warning:", "A screen of the app reported a problem when it was opened in a browser."),
+    ("screen crash:", "Every screen of the app is blank, because each one fails with an error as it opens."),
+    ("screen api route:", "Once deployed, the app's screens get its web page instead of data: its web server "
+                          "does not forward their requests to the backend."),
     ("api call:", "A screen sends a request, or reads its answer, in a shape the backend does not use."),
     ("endpoint coherence:", "A screen calls an API route or client function the backend does not have."),
     ("data contract", "The code does not match the class diagram (an identifier or a field type)."),

@@ -36,6 +36,8 @@ from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener
 from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
 from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
+from besser.generators.structural_utils import is_shadowed_by_association_end
+from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +95,7 @@ def translate_invariant(constraint, model: DomainModel) -> Optional[str]:
     root = _parse(constraint, model)
     if root is None:
         return None
-    translator = _Translator(constraint.context)
+    translator = _Translator(constraint.context, orm_attribute_names(model))
     try:
         python, kind, _ = translator.expr(root)
     except _Unsupported as reason:
@@ -140,8 +142,9 @@ class _Translator:
     class is the class of the records a navigation yields, for ``isUnique``'s key.
     """
 
-    def __init__(self, context: Class):
+    def __init__(self, context: Class, orm_names: Dict[str, str]):
         self.context = context
+        self.orm_names = orm_names  # model name -> mapped name of an attribute (see orm_attribute_names)
         self.ops = set()
         self.part_ends = set()
 
@@ -184,7 +187,7 @@ class _Translator:
         attribute = next((a for a in owner.all_attributes() if a.name == prop.name), None)
         if attribute is None:
             raise _Unsupported(f"{prop.name} is not a feature of {owner.name}")
-        return f"_nav({base}, {attribute.name!r})", _PRIMITIVE_KINDS.get(attribute.type.name, "other"), None
+        return f"_nav({base}, {self.orm_names.get(attribute.name, attribute.name)!r})", _PRIMITIVE_KINDS.get(attribute.type.name, "other"), None
 
     def _operation(self, node: OperationCallExpression):
         op = str(node.operation).lower()
@@ -244,6 +247,8 @@ class _Translator:
                             | {e.name for e in element.all_association_ends() if e.multiplicity.max == 1})
             if name not in features:
                 raise _Unsupported("isUnique key")
+            if any(a.name == name and not is_shadowed_by_association_end(a) for a in element.all_attributes()):
+                name = self.orm_names.get(name, name)
             return f"_is_unique({items}, {name!r})", "bool", None
         value, _, _ = self.expr(args[0])
         return f"({value} {'in' if op == 'includes' else 'not in'} {items})", "bool", None

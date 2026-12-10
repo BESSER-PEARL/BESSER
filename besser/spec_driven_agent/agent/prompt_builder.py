@@ -27,6 +27,7 @@ from besser.spec_driven_agent.model_serializer import (
 )
 from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.agent.runbook import runbook_section
+from besser.spec_driven_agent.agent.tools import DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER
 from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
@@ -71,6 +72,21 @@ MODEL_RECAP_NOTE = (
     "generalization. read_model with a class name returns its attributes and types, methods, "
     "association ends and constraints: call it before you write code for that class."
 )
+# Closes the route counts of a recapped endpoint section (``build_endpoint_manifest(recap=True)``).
+ENDPOINT_RECAP_NOTE = (
+    "  Routes are counted per path group to fit this model's context window. Search the backend "
+    "for a group's path (search_in_files, e.g. \"/<group>/\") for its exact routes and handlers "
+    "before you call or test them."
+)
+# Heads the file list of a recapped inventory (``recap_inventory``).
+INVENTORY_RECAP_NOTE = (
+    "File list recapped to directories to fit this model's context window; files the checklist or the "
+    "issues name keep their top-level symbols with line numbers. list_files and search_in_files show "
+    "the rest."
+)
+_INVENTORY_FILE_LINE = re.compile(r"^  - (?P<path>\S.*?) \([\d,]+ bytes\)(?::.*)?$")
+# File names listed per directory in a recapped inventory.
+_RECAP_NAMES_PER_DIRECTORY = 30
 # In place of the runtime runbook in a modify run whose tasks are all frontend work.
 RUNBOOK_POINTER = (
     "\n\nvalidate_app checks the app: call it after your edits. Boot the app yourself "
@@ -105,6 +121,7 @@ def build_system_prompt(
     scaffold_family: str | None = None,
     runbook_in_scope: bool = True,
     recap_model: bool = False,
+    recap_sections: bool = False,
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -169,6 +186,11 @@ def build_system_prompt(
             The orchestrator sets it only when, on a known served window, the
             prompt with the whole model leaves too little room for history and
             the model is past the repair prompt's share of the window.
+        recap_sections: Recap the inventory to directories (``recap_inventory``);
+            the files the checklist or the issues name keep their whole line.
+            The orchestrator also builds ``endpoint_manifest`` with
+            ``recap=True``. Set only on a known served window whose history
+            budget beside the whole prefix is small.
 
     Returns:
         The full system prompt string.
@@ -229,9 +251,10 @@ def build_system_prompt(
                 "incomplete. Treat it as a LOOSE HINT for which screens and "
                 "fields matter, NOT a spec to reproduce literally. Screens the "
                 "request names come first; then the domain "
-                "model and good UX take priority: freely restructure, merge, "
-                "add, drop, or relayout screens and components to produce a "
-                "clean app. Do NOT degrade the result just to mirror this "
+                "model and good UX take priority: restructure, merge, drop or "
+                "relayout its screens and components to produce a clean app; "
+                "add a screen only for what the request or the domain model "
+                "needs. Do NOT degrade the result just to mirror this "
                 "sketch, and don't treat its omissions as restrictions."
             )
         model_sections.extend([
@@ -355,6 +378,10 @@ def build_system_prompt(
 
     # Build inventory section
     inventory_section = ""
+    if inventory and recap_sections:
+        inventory = recap_inventory(inventory, "\n".join(
+            [task.get("text", "") if isinstance(task, dict) else str(task) for task in gap_tasks or []]
+            + [str(issue) for issue in scoped_issues or []]))
     if inventory:
         inventory_section = f"\n## What was already generated\n\n{inventory}\n"
 
@@ -487,10 +514,7 @@ def build_system_prompt(
     # With a GUI design the pages are styled by design.css: a rewrite loses the
     # design, and a new stylesheet or theme competes with it.
     if design_system:
-        write_back = (
-            "   file, then `write_file` it back with your change applied (a designed page:\n"
-            "   `replace_file_lines` on the block instead). Never\n"
-        )
+        write_back = f"   {DESIGNED_PAGE_EXCEPTION}\n"
         rewrite_scope = "   in full, except a designed page (see Design system). Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER - through the design\n"
@@ -507,7 +531,7 @@ def build_system_prompt(
             "      no second stylesheet, no unstyled browser-default HTML."
         )
     else:
-        write_back = "   file, then `write_file` it back with your change applied. Never\n"
+        write_back = ""
         rewrite_scope = "   in full. Do not rewrite a file\n"
         styling_rule = (
             "13. **Styling/theme requests must actually RENDER.** When the user names\n"
@@ -706,8 +730,8 @@ Keep the plan short (a few lines), then proceed with surgical edits.
    long as every `old_text` comes from your most recent read of that file. Once an
    edit is refused, go back to one edit per turn until one lands: a batch built on
    a stale view fails as a batch.
-   After two refused edits on one file, switch strategy: `read_file` the WHOLE
-{write_back}   repeat a rejected edit or treat a refused edit as done.
+   {EDIT_RECOVERY_LADDER}
+{write_back}   Never repeat a rejected edit or treat a refused edit as done.
    Use `write_file` for new files, and to replace any file you have just read
 {rewrite_scope}   you have not read this run.
 3. **The user's original specification is the behavior authority.** The models
@@ -815,6 +839,49 @@ _TS_TYPES = {
     "date": "string (ISO)",
     "time": "string (ISO)",
 }
+
+
+# Section headings in the order build_system_prompt emits them; each section
+# runs from its heading to the next heading present in the prompt.
+PROMPT_SECTION_MARKERS = (
+    ("rules", "\n## Rules\n"),
+    # The cached block shared across runs ends here (llm_client.SYSTEM_CACHE_SPLIT).
+    ("tail_header", "\n## Variable context"),
+    ("models", ("\n## Domain Model", "\n## GUI Model", "\n## Agent Model", "\n## Object Model",
+                "\n## State Machines", "\n## Quantum Circuit", "\n## BPMN Process Model",
+                "\n## Neural Network Model")),
+    ("data_contract", "\n## Data contract"),
+    ("inventory", "\n## What was already generated"),
+    ("endpoint_manifest", "\n## Backend REST API"),
+    ("requirements", "\n## Requirements the user stated"),
+    ("request", "\n## User request"),
+    ("checklist", "\n### Focused checklist"),
+    ("phase1_issues", "\n## Issues to fix from Phase 1 validation"),
+    # The paragraph _run_phase2 appends after build_system_prompt's last line.
+    ("phase2_appendix", "briefly summarize what you changed.\n"),
+)
+
+
+def tool_chars(tool: dict) -> int:
+    """A tool schema's size as compact JSON, the form a provider request carries it in."""
+    return len(json.dumps(tool, ensure_ascii=False, separators=(",", ":")))
+
+
+def prompt_sections(system: str) -> dict[str, str]:
+    """Split the system prompt at its section headings; the parts concatenate back to it."""
+    cuts = [("role_plan", 0)]
+    position = 0
+    for name, markers in PROMPT_SECTION_MARKERS:
+        hits = [system.find(m, position) for m in ((markers,) if isinstance(markers, str) else markers)]
+        hits = [h for h in hits if h >= 0]
+        if not hits:
+            continue
+        position = min(hits)
+        if name == "phase2_appendix":
+            position += len(markers)
+        cuts.append((name, position))
+    bounds = [pos for _, pos in cuts[1:]] + [len(system)]
+    return {name: system[start:end] for (name, start), end in zip(cuts, bounds)}
 
 
 def _data_contract_section(domain_model) -> str:
@@ -1029,7 +1096,7 @@ def _norm_path(*parts: str) -> str:
 
 def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
                             response_model=None, mutation_coverage: bool = True,
-                            use_client: bool = False) -> str:
+                            use_client: bool = False, recap: bool = False) -> str:
     """List the EXACT HTTP routes the generated backend serves.
 
     The LLM-authored frontend otherwise reconstructs each URL from the router
@@ -1048,6 +1115,9 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     ``use_client``: with a generated typed client in the workspace, the section
     leads with its functions (``api_client_section``) and lists only the
     routes they do not cover; the checks that parse the routes leave it off.
+    ``recap``: for a small context window, routes counted per path group
+    (``ENDPOINT_RECAP_NOTE``) and the mutation inventory cut to its request
+    shapes, each only where that is shorter.
     """
     port = None
     app_prefix_by_module: dict[str, str] = {}
@@ -1152,8 +1222,17 @@ def build_endpoint_manifest(output_dir: str, max_routes: int = 250, *,
     body = "\n".join(lines)
     if truncated:
         body += f"\n\n  ... and {truncated} more routes (same conventions)."
+    if recap:
+        counts: dict[str, int] = {}
+        for path, methods in methods_by_path.items():
+            counts[_group_key(path)] = counts.get(_group_key(path), 0) + len(methods)
+        counted = "\n".join([f"  {group}: {count} route{'s' if count != 1 else ''}"
+                             for group, count in sorted(counts.items())] + ["", ENDPOINT_RECAP_NOTE])
+        body = min(body, counted, key=len)
     shapes = _response_shape_note(response_model) if response_model is not None else ""
     mutations = build_mutation_manifest(output_dir, coverage=mutation_coverage)
+    if recap and mutation_coverage and mutations:
+        mutations = min(mutations, build_mutation_manifest(output_dir, coverage=False), key=len)
     return "\n\n".join(part for part in (header, body, shapes, mutations) if part)
 
 
@@ -1506,6 +1585,37 @@ def _props_cards(text: str) -> list[str]:
         names = [name + optional for spaces, name, optional in fields if len(spaces) == indent]
         cards.append(f"{match.group(1)}{{{', '.join(names)}}}")
     return cards
+
+
+def recap_inventory(inventory: str, named: str) -> str:
+    """``inventory`` (``build_inventory``'s text and the notes appended to it) with its
+    file lines grouped per directory, names only. A file whose path or name ``named``
+    mentions keeps its line (size and symbols). Every other line is kept as it is."""
+    out: list[str] = []
+    directories: dict[str, list[str]] = {}
+    kept: list[str] = []
+    anchor = None
+    for line in inventory.split("\n"):
+        match = _INVENTORY_FILE_LINE.match(line)
+        if not match:
+            out.append(line)
+            continue
+        if anchor is None:
+            anchor = len(out)
+        path = match.group("path")
+        directory, _, name = path.rpartition("/")
+        if path in named or re.search(rf"(?<![\w./-]){re.escape(name)}(?!\w)", named):
+            kept.append(line)
+        else:
+            directories.setdefault(directory, []).append(name)
+    if anchor is None:
+        return inventory
+    grouped = []
+    for directory, names in directories.items():
+        shown = ", ".join(names[:_RECAP_NAMES_PER_DIRECTORY])
+        more = f" (+{len(names) - _RECAP_NAMES_PER_DIRECTORY} more)" if len(names) > _RECAP_NAMES_PER_DIRECTORY else ""
+        grouped.append(f"  - {directory or '.'}/ ({len(names)} file{'s' if len(names) != 1 else ''}): {shown}{more}")
+    return "\n".join(out[:anchor] + [INVENTORY_RECAP_NOTE] + grouped + kept + out[anchor:])
 
 
 def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:

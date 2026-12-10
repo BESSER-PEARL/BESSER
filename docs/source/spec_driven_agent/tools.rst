@@ -85,12 +85,19 @@ workspace file through a symbolic link or special file. A ``generate_*`` tool is
 before it writes anything, when its output folder or a folder above it is a symbolic link, or
 when the folder already holds a link that leads outside the workspace, directly or through
 a link to another workspace folder (the interpreter links of a virtualenv, ``.venv/bin/python3``,
-are the exception), or holds a folder that cannot be listed. A call with a missing required argument, or
+are the exception), or holds a folder that cannot be listed. A call naming a tool
+the run does not offer is read as the offered tool it plainly means (another
+spelling such as ``WriteFile``, or a name other agents use: ``bash`` or ``shell``
+for ``run_command``, ``write`` for ``write_file``, ``edit`` or ``str_replace`` for
+``modify_file``), and only when that tool is offered; otherwise it is refused
+with the names of the tools the run can call. A call with a missing required argument, or
 arguments that are not valid JSON, returns a tool error naming the problem
 instead of running. Each argument is also checked against the type its tool's
 schema declares: a null optional argument counts as omitted, ``"12"`` or ``12.0``
 is accepted for an integer, ``"true"``/``"false"`` for a boolean and a single value
-for an array; any other mismatch (a boolean or ``1.5`` for an integer, ``inf``, an
+for an array, and an edit body (``content``, ``old_text``, ``new_text``) the model
+split into an array of strings (MiniMax does this) is joined back, inside ``edits``
+too; any other mismatch (a boolean or ``1.5`` for an integer, ``inf``, an
 object for a string, a value outside an ``enum``) is refused with an error naming
 the argument, the expected type and the type received. An argument the tool
 does not declare (``old_text`` on a range edit, a ``path`` scope on
@@ -99,11 +106,13 @@ does not declare (``old_text`` on a range edit, a ``path`` scope on
 
 A refused edit carries one next step (``edit_recovery``), the same in
 customization and validation repair. When a ``modify_file`` miss brackets one
-region, or a range edit's ``read_id`` is stale, the result holds that span as a
-``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
+region, or a range edit on an existing file is refused for its ``read_id`` (stale,
+unknown, or not showing the selected lines), the result holds that span as it reads
+now as a ``located_range`` with a fresh ``read_id`` for ``replace_file_lines``. From the
 second refused edit on a file (with no landed edit between), the step is to read
 the whole file and ``write_file`` it back. The orchestrator's reminders repeat
-that step. No tool call is forced: the step is in the result, and the model
+that step, and the customization and repair prompts state both steps in this
+order, in the same words. No tool call is forced: the step is in the result, and the model
 chooses its next call, in Phase 2 as in a repair attempt.
 
 A rewrite of a file this run did not create must keep its code when the file
@@ -157,6 +166,24 @@ import of a deleted module inside a package that still exists (``from services
 import billing``) is not listed; the build and startup checks catch it, and any
 import the model leaves.
 
+A ``read_file`` without ``offset`` and ``limit`` of a Python or TS/JS file over
+16,000 characters (``WHOLE_READ_MAX_CHARS``) returns the file's first 60 lines
+(``READ_WINDOW_LINES``) and an outline: one ``start-end | first line`` row per
+declaration, from the same parsers the rewrite rule uses (``ast`` for Python, the
+top-level declaration pattern for TS/JS plus indented functions, shown by their
+first line only). A decorated Python function shows its decorators and its ``def``
+line, a class its members. The result is marked truncated, its ``read_id`` covers
+only the lines shown, and its hint says how to read a span (``offset`` = start - 1).
+Repeating the same call right after, any ``limit``, or the edit-recovery ladder's
+whole-file read returns the whole file, which ``write_file`` of an existing file
+still needs. Other file types, files that do not parse, and outlines with fewer than
+three declarations or longer than 40% of the file are read whole as before. The bound
+is the same for every model; on a known served window the read is still clipped to
+its share of the window, and an outline longer than half that share is dropped for
+the clipped read. In the 2026-12-09 campaign, whole-file reads were 46% of all
+tool-result characters; replayed on the end-of-run files, 99 of the 887 reads get an
+outline and the characters returned fall by 24%.
+
 ``read_file`` returns a ``read_id`` tied to the resolved path, whole-file content
 hash, and actually displayed lines. ``replace_file_lines`` accepts that ID,
 1-based inclusive ``start_line``/``end_line``, and complete ``new_text``. It does
@@ -192,7 +219,13 @@ fields (``exit_code``, ``error``, paths) and carries a ``<field>_clipped`` note
 saying how much it shows and how to get the rest.
 
 Every tool result reaches the model as JSON with non-ASCII text kept literal
-(``é``, not ``\u00e9``). ``list_files`` returns one ``<path> <size>`` line per
+(``é``, not ``\u00e9``), except a ``read_file`` result that shows lines: it is
+plain text, a header line such as ``[app.py lines 51-80 of 200, read_id 3:7]``
+(``, truncated`` when the read stops early) followed by the numbered lines, the
+outline under an ``[outline of all N lines]`` line when there is one, and
+a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
+backslash and line break of the file was escaped, about 12% more tokens on
+generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
 file, skipping installed dependencies, build output and any directory holding
 a ``pyvenv.cfg`` (a virtualenv, whatever its name; it is named under
 ``not_listed``). Past 300 files it lists source files first and ends with a
@@ -203,7 +236,9 @@ match and how to narrow the search when the cap is hit; it skips lock files
 ``Cargo.lock``), minified bundles, source maps and binaries unless
 ``file_glob`` names the file exactly, and says so under ``not_searched``.
 ``file_glob`` matches file names only; one containing a path separator is
-refused with an error rather than returning no matches.
+refused with an error rather than returning no matches. A ``context_lines``
+above 5 is clamped to 5 and the result's ``note`` says so; a negative or
+non-integer value is refused.
 
 ``task_list`` takes one shape with four optional fields, any combination in
 one call: ``done`` (item ids), ``add`` (item texts), ``drop`` and ``blocked``
@@ -291,7 +326,9 @@ only, not a second one before finishing.
 one generated FastAPI backend and a fresh SQLite database. It is offered, and the
 prompts name it, only while the workspace holds such a backend (``main_api.py``
 next to ``sql_alchemy.py``), decided when Phase 2 and Phase 3 start, so the tool
-list does not change within a phase. Requests share state
+list does not change within a phase. ``requests`` sent as a string that is not
+valid JSON is refused before anything runs, with the parse error, its position
+and the text around it. Requests share state
 within a scenario; later requests may reference response JSON using
 ``{{0.room.id}}``. When the path is missing from a response that wraps the record
 under exactly one key (``{"todolist": {"id": 1}, "items_ids": []}``), ``{{0.id}}``
@@ -342,6 +379,14 @@ scenario's last run (same method and route no longer present) is refused: such
 checks stay in the corrected scenario or go under their own ``scenario_id``.
 Model-authored scenarios are supplemental checks, not an
 independent proof of specification coverage.
+
+A ``run`` that passed returns counts and ids, not the response bodies: the
+report's status fields, ``requests_passed``, one ``answers`` line per request
+(``1 POST /book/ -> 201 id=1``: index, method, path, HTTP status and the ``id`` of
+a JSON body that has one) and any reference ``notes``. The retained report keeps
+every response, and ``action="get"`` shows it. A run with a failure is returned in
+full. On the 87 passing reports the campaign recipes retain, the result is 79%
+shorter.
 
 Use ``test_api(action="list")`` to discover retained workflows and
 ``test_api(action="get", scenario_id="...")`` to inspect their exact inputs,
@@ -551,6 +596,11 @@ What it does:
   ``HOME``, locale, temp dirs, a few Python/Node variables) with anything
   name-matching a secret removed, so provider API keys, OAuth secrets and SMTP
   credentials are not visible to a command or to a build backend it triggers.
+  It also sets ``PAGER=cat``, ``GIT_PAGER=cat``, ``NO_COLOR=1``,
+  ``TQDM_DISABLE=1``, ``PIP_PROGRESS_BAR=off`` and ``npm_config_progress=false``,
+  so no command waits on a pager and the captured output holds no progress bars
+  or colour codes. ``FORCE_COLOR=0`` is not set (pytest and rich read any value
+  as "on"), nor is ``CI``, which changes what a generated app's own tools do.
 - **A denylist** for the obvious catastrophes: ``sudo``, ``rm -rf /``,
   curl-pipe-shell, fork bombs, reads of ``~/.ssh`` and ``~/.aws``.
 - **A bounded amount of output** in the model's context: 15,000 characters
@@ -690,12 +740,21 @@ The worker also lists the backend's files before and after every
 ``run_command`` call, and records a file the call
 left as written by the running app (a request sent with ``curl``, a test
 client, a script importing the app) only when all of these hold: it is new
-under the backend folder, outside dot-folders; it is a data file (``.json``,
-``.pdf``, an image), not code, configuration or docs (``.py``, ``.ts``,
-``.toml``, ``.txt``, ``.yaml``, ``.sql``, ``.html`` ...); its name holds a
-generated id, 32 hex digits or a UUID, as an app names a stored upload; and the
-command names neither its path nor its name, nor does another file the same
-command created or changed (a script writing an image under a generated name
+under the backend folder, outside dot-folders; it is either a data file
+(``.json``, ``.pdf``, an image), not code, configuration or docs (``.py``,
+``.ts``, ``.toml``, ``.txt``, ``.yaml``, ``.sql``, ``.html`` ...), whose name
+holds a generated id, 32 hex digits or a UUID, as an app names a stored upload,
+or a file of any name up to 8 KB whose whole content is a generated key: one
+token of at least 32 hex digits (a digit and a letter among them) or base64
+characters (a digit and both cases), or a PEM private key, as an app writes the
+signing key it creates on its first login (``backend/.token_secret``); and the
+command names neither its path nor its name, nor does a file the command runs
+(a script it names, as ``python make_key.py``, also after a ``cd``; the module of
+``python -m tools.genkey``; the makefile ``make`` reads; and, one step on, a file
+a makefile or shell script it runs names, as ``make keys`` running
+``tools/genkey.py`` or ``bash setup.sh`` running ``gen_key.py``; a Python file's
+own words and imports are not followed) or another
+file the same command created or changed (a script writing an image under a generated name
 and the manifest naming it; UTF-8 text files up to 1 MB, at most 50, never a
 database, log or other file the output leaves out by name, so the app's database
 storing an upload's path does not keep the upload). Those
@@ -713,8 +772,9 @@ Only the name-based exclusions (databases, logs, caches) apply, and a generated
 key or upload is delivered with the app, when the file is:
 
 - written while the app was started some other way than the probe and not
-  matching the rule above: a key under a plain name (``signing.key``), an
-  upload kept under the name it was sent with;
+  matching the rule above: a key in another form (binary bytes, a JSON key
+  set, a line such as ``SECRET=...``), an upload kept under the name it was
+  sent with;
 - written by the running server between two shell commands, for example by a
   background task;
 - written anywhere when the backend is the workspace root: the probe then
@@ -729,8 +789,22 @@ at the workspace root that a write tool of this run wrote and no other file
 names, such as a check script that ``cd``s into that folder, is deleted; the
 recipe lists those under ``scratch_files_removed``. Every other such file (any
 Python file, a script in a folder, a README, a test) is kept and listed under
-``temporary_path_files``. ``BESSER_GENERATION.md`` names both. A workspace
-folder the caller chose (a :doc:`Python library run <usage>` with its own
+``temporary_path_files``. ``BESSER_GENERATION.md`` names both. The probe
+(``.besser_probe.py``) is not delivered either, so a script at the workspace root
+that a write tool of this run wrote, that runs the probe and that no other file
+names or imports (Python included) is deleted too. Running it means loading or
+executing it: a Python script names the probe in a string that is not a docstring
+and calls the import machinery, ``exec``, or a ``subprocess`` or ``os`` function; a
+shell script names it
+on a line that is not a comment or an ``echo``. A script that only mentions the
+probe, or that does not parse, is kept. With such a script go the data files
+(``.json``, ``.csv``, ``.xml``; never a manifest) at the root, written this run,
+that only it named, and the ``.json`` bodies a probe command sent as a whole
+``@body.json`` argument; a body goes only when a probe script was removed too,
+and never an upload (``-F "file=@x"``), which may be data the user asked for. A
+file another file names (code, README, compose file, Dockerfile, manifest) is
+kept. Removed files are listed under ``scratch_files_removed``, and
+``BESSER_GENERATION.md`` names them. A workspace folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
 
 Two more lists are advisory, never a blocker, and change nothing in the output.

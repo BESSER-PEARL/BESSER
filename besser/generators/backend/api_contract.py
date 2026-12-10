@@ -26,6 +26,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
+    is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -192,10 +193,11 @@ class _ContractBuilder:
         return columns
 
     def _attribute_columns(self, cls: Class) -> List[dict]:
+        # A password column is stored but never returned: main_api.py's response class drops it.
         return [
             _field(attribute.name, attribute.type.name, nullable=attribute.is_optional and not attribute.is_id)
             for attribute in sorted(cls.attributes, key=lambda a: a.name)
-            if not is_shadowed_by_association_end(attribute)
+            if not is_shadowed_by_association_end(attribute) and not is_password_field(attribute.name, attribute.type.name)
         ]
 
     def read_fields(self, cls: Class) -> List[dict]:
@@ -381,7 +383,11 @@ class _ContractBuilder:
         if cls.is_read_only:
             return routes
         if "PUT" in self.http_methods:
-            add("update", "PUT", record_path, write_response, path_params=key_params, request=body)
+            # With a password, PUT takes <Class>Update: the Create keys, the password ignored (see router.py.j2).
+            unchanged = [field["name"] for field in self.write_fields(cls)
+                         if is_password_field(field["name"], field["type"])]
+            update_body = {"kind": "update", "entity": name, "unchanged": unchanged} if unchanged else body
+            add("update", "PUT", record_path, write_response, path_params=key_params, request=update_body)
         if "DELETE" in self.http_methods:
             add("delete", "DELETE", record_path, flat, path_params=key_params)
         own_id = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
@@ -606,6 +612,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
     kind = body["kind"]
     if kind == "create":
         return f"body `{body['entity']}Create`"
+    if kind == "update":
+        return f"body `{body['entity']}Update`"
     if kind == "create_list":
         return f"body `{body['entity']}Create[]` (a JSON array)"
     if kind == "id_list":
@@ -662,8 +670,11 @@ def render_api_markdown(contract: dict) -> str:
         lines.append(f"- Primary key `{entity['primary_key']}` ({entity['id_type']}); path parameter {key}."
                      + (f" {'; '.join(notes).capitalize()}." if notes else ""))
         lines.append(f"- Record (what reads return): {_record_keys(entity['read'], enums)}")
-        lines.append(f"- `{name}Create` (POST and PUT body; PUT replaces every field): "
-                     f"{_body_keys(entity['write'], enums)}")
+        kept = ", ".join(f"`{field['name']}`" for field in entity["write"] if is_password_field(field["name"], field["type"]))
+        put = (f"POST body; PUT takes `{name}Update`, the same keys but {kept}, which it may leave out and never "
+               f"changes; PUT replaces every other attribute" if kept else "POST and PUT body; PUT replaces every attribute")
+        lines.append(f"- `{name}Create` ({put} and each to-one relation whose key the record holds, and keeps any other "
+                     f"relation it leaves out): {_body_keys(entity['write'], enums)}")
         if entity["detailed"]:
             lines.append(f"- `?detailed=true` adds: {_record_keys(entity['detailed'], enums)}")
         lines.append("")

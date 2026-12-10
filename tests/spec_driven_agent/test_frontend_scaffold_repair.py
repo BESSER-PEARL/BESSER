@@ -162,9 +162,11 @@ def test_writes_compose_dockerfiles_and_readme(tmp_path):
 
     assert 'CMD ["python", "main_api.py"]' in (
         tmp_path / "backend" / "Dockerfile").read_text(encoding="utf-8")
-    # -s serves index.html for unknown paths, which client-side routes need.
-    assert 'CMD ["serve", "-s", "dist", "-l", "3000"]' in (
+    # nginx serves the build, index.html for unknown paths (client-side routes need it), and forwards
+    # the dev proxy's API paths (test_frontend_delivery_serving.py).
+    assert "COPY --from=build /app/dist /usr/share/nginx/html" in (
         frontend / "Dockerfile").read_text(encoding="utf-8")
+    assert "try_files $uri /index.html;" in (frontend / "nginx.conf").read_text(encoding="utf-8")
     assert "docker compose up --build" in (
         tmp_path / "README.md").read_text(encoding="utf-8")
 
@@ -514,4 +516,4 @@ def test_frontend_dockerfile_builds_on_node_22(tmp_path):
     ensure_frontend_scaffold(str(tmp_path))
 
     first = (frontend / "Dockerfile").read_text(encoding="utf-8").splitlines()[0]
-    assert first == "FROM node:22-alpine"
+    assert first == "FROM node:22-alpine AS build"

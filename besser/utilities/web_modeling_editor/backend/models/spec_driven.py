@@ -441,7 +441,7 @@ class RecapRun(ResponseModel):
 class RecapOpenItem(ResponseModel):
     """Something the last run left open."""
 
-    kind: Literal["rolled_back", "missing", "not_checked", "left_out"]
+    kind: Literal["rolled_back", "missing", "failing", "seen", "not_checked", "left_out"]
     text: str
 
 

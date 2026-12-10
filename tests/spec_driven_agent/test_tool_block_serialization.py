@@ -20,6 +20,7 @@ from besser.BUML.metamodel.structural import (
     Class, DomainModel, PrimitiveDataType, Property,
 )
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.agent.tools import parse_tool_result
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from tests.spec_driven_agent.scripts.trace_metrics import load_runs
@@ -281,7 +282,7 @@ def test_read_between_edits_sees_the_first_edit_and_precedes_the_next(simple_mod
     ], turn=0)
 
     assert [r["tool_use_id"] for r in results] == ["edit", "observe", "edit2"]
-    assert "value = 2" in json.loads(results[1]["content"])["content"]
+    assert "value = 2" in parse_tool_result(results[1]["content"])["content"]
     assert _read(tmp_path, "app.py") == "value = 3\n"
 
 
@@ -346,7 +347,7 @@ def test_bundled_generator_omitted_from_the_menu_cannot_run(simple_model, tmp_pa
     assert [r["tool_use_id"] for r in results] == ["gen", "files"]
     assert "not available" in json.loads(results[0]["content"])["error"]
     assert not (tmp_path / "pydantic").exists()
-    assert "error" not in json.loads(results[1]["content"])
+    assert "error" not in parse_tool_result(results[1]["content"])
 
 
 @pytest.mark.parametrize("remaining", [0, 1, 2])

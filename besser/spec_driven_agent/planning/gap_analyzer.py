@@ -980,15 +980,19 @@ def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
                 missing.append(norm)
         if missing:
             notes = []
+            offered = False
             for path in missing:
                 nearest = _nearest_existing(path, sorted(real))
+                offered = offered or bool(nearest)
                 notes.append(
                     f"{path} does not exist in the workspace"
                     + (f" (nearest existing: {', '.join(nearest)})" if nearest else "")
                 )
+            # Creating comes first: the task may be the one that adds the file.
             text = f"{text.rstrip().rstrip('.')}. NOTE: " + "; ".join(notes) + (
-                ". Do not search for it — edit the nearest existing file, or "
-                "create the file if the task genuinely needs a new one."
+                ". Create a missing file if this task adds it"
+                + ("; otherwise make the change in the nearest existing file named above" if offered else "")
+                + ". Do not search for it."
             )
             logger.info(
                 "Gap sanitizer flagged unresolved path(s) %s in task: %r",
@@ -1409,9 +1413,8 @@ _SYSTEM_PROMPT = (
     "model's structure, basic CRUD endpoints/screens, and any explicit method "
     "bodies supplied in the model. "
     "If, and only if, the user's own words asked for one of the following, "
-    "check whether it is missing from the scaffold — emit concrete tasks for "
-    "missing behavior and do NOT "
-    "return an empty array: authentication, login/registration, "
+    "check whether it is missing from the scaffold and emit a concrete task "
+    "for each missing one: authentication, login/registration, "
     "JWT/session/token handling, authorization, roles/permissions, security, "
     "payments, email, file upload, custom business logic, custom UI "
     "styling/theming/colours, third-party integrations. Never propose one "
@@ -1428,7 +1431,9 @@ _SYSTEM_PROMPT = (
     "them.\n"
     "  * Return an EMPTY array ONLY when the scaffold genuinely and fully "
     "covers the request — i.e. a plain CRUD API/UI over exactly the model "
-    "with no extra features requested. When in doubt, emit tasks.\n"
+    "with no extra features requested. An empty array skips the coding "
+    "pass, so if you cannot tell whether the scaffold already does "
+    "something the request names, add a task for it.\n"
     f"  * Hard cap: {_MAX_TASKS} tasks. Prioritise correctness over completeness.\n\n"
     "Call the submit_tasks tool with your final list. If tool calling is "
     "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ...} "
@@ -1503,8 +1508,9 @@ def _build_user_prompt(
         "PASS 2 — DOMAIN MODEL vs FILE INVENTORY. What the model does carry "
         "but the scaffold did not implement, plus anything the request asks "
         "for that the deterministic generator never emits.\n\n"
-        "Then submit the combined list as a JSON array of short task strings "
-        f"(max {_MAX_TASKS}), Pass-1 gaps FIRST — they are invisible "
+        f"Then submit the combined list as at most {_MAX_TASKS} "
+        '{"task", "kind"} objects (kind: change, removes_scaffold or '
+        "switches_framework), Pass-1 gaps FIRST — they are invisible "
         "everywhere else. Tie every task to either a specific model element "
         "or a specific line of the user's request. Submit an empty array "
         "only if the scaffold "

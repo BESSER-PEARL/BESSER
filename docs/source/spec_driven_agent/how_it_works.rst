@@ -330,10 +330,11 @@ reading a trace and wondering why a run did what it did.
        overflowing; a hosted model with a known large window gets 80% of
        that difference, capped at ``BESSER_LLM_MAX_COMPACT_THRESHOLD``. A
        provider catalog's window only ever lowers the threshold. When
-       history eviction is turned on (``BESSER_LLM_HISTORY_EVICTION``, off
-       by default, see :doc:`configuration`), stale file bodies are stubbed
-       in batches before any of this, which keeps most runs below the
-       threshold.
+       history eviction is on (``BESSER_LLM_HISTORY_EVICTION``, on by
+       default except on Anthropic's API, see :doc:`configuration`), stale
+       file bodies and old check results are stubbed in batches from the
+       20th loop call, and every stale one at the threshold, before any of
+       this.
    * - Context-window fit
      - On a known served window every gap-analysis, customization, repair,
        requirement-extraction and requirements-judge request is checked before
@@ -342,10 +343,19 @@ reading a trace and wondering why a run did what it did.
        and history (measured as compaction measures them, plus 12 tokens of
        framing per message block), the reply and a margin of 5% (at least
        1,024 tokens) must fit. The reply's ``max_tokens`` is lowered to what
-       is left; where the prefix leaves too little, history and reply share
-       it, the reply getting half. Before its first request, a customization
+       is left; where the prefix leaves too little for the requested reply,
+       the reply is reserved half of what the prefix leaves, at most 12,000
+       tokens, and the history the rest. Before its first request, a customization
        prompt whose whole domain model would leave too little room for history
        carries the model recap and ``read_model`` instead (see :doc:`tools`).
+       Where the history budget beside the whole customization prompt would be
+       under 40,000 tokens (a 60,000-token window, never a 128k one under a
+       ~55k-token prompt), the prompt also recaps its file inventory to
+       directories and file names (files the checklist or the issues name keep
+       their symbols) and its backend routes to counts per path group, and
+       cuts the relationship write catalog to the request shapes, each only
+       where that is shorter; ``search_in_files`` and ``list_files`` show the
+       rest. Other windows get the prompt byte for byte unchanged.
        When less than 4,096 tokens would remain
        for the reply, the request is not sent. Customization then stops with
        the ``context_window`` stop reason, naming the window, the size of the
@@ -464,16 +474,25 @@ reading a trace and wondering why a run did what it did.
        decision (a ``target`` record with ``kind`` null and the description
        ``target undecided`` when the routing calls gave none), snapshot, rollback, regeneration and validation finding is
        appended to ``.besser_trace.jsonl`` in the workspace (events
-       ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start``,
-       ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
+       ``run_start``, ``phase_enter`` / ``phase_exit``, ``turn_start`` /
+       ``turn_end``, ``tool_call``, ``cost_update``, ``llm_call``, ``compaction``, ``eviction``,
        ``checkpoint``, ``error``, ``target``, ``snapshot``, ``rollback``, ``regeneration``,
-       ``validation_issue``, ``requirement_cited``, ``run_end``). ``run_start`` holds the start of
+       ``validation_issue``, ``requirement_cited``, ``prompt_prefix``, ``run_end``). ``run_start`` holds the start of
        the user's own request, not the modeling agent's notes. The Phase 2
        ``phase_enter`` holds the ``compact_threshold`` the run's model
-       resolved to. Every Phase 2
+       resolved to, and its ``prompt_prefix`` what the fixed prefix every
+       Phase 2 call resends is made of: characters per system prompt section
+       (``sections``: rules, models, inventory, endpoint manifest,
+       requirements, ...) and per tool schema (``tools``), their totals,
+       ``recap_model``, ``recap_sections`` (inventory and routes recapped) and
+       the estimated ``prefix_tokens``. Every Phase 2
        turn, the closing reply included, and every Phase 3 fix turn
        (``phase: "phase3_fix"``) writes a ``turn_start`` and a ``cost_update``
-       with the cumulative token counters. Each paid call outside those loops
+       with the cumulative token counters; its ``turn_end`` names the
+       ``model`` that served the turn's call (the provider's name for it when
+       it sent one), its ``stop_reason``, the provider's ``finish_reason``
+       (OpenAI-compatible routes) and its ``seconds``, recovery and a fallback
+       switch included. Each paid call outside those loops
        writes one ``llm_call`` with its ``purpose`` (``routing``,
        ``routing_target``, ``model_deltas`` (a modify run's model sync; a
        modify run writes it and its ``routing`` record before its
@@ -589,7 +608,10 @@ links or markup.
 
 Every output says how to run it. When the output has no README at its root,
 packaging writes one from the files delivered: for a FastAPI backend beside a
-Vite frontend, the Dockerfiles, compose file and README of the scaffold repair;
+Vite frontend, the Dockerfiles, nginx config, compose file and README of the scaffold repair
+(the frontend image serves the build with nginx, which forwards the paths of the Vite config's
+``server.proxy`` to the backend, so an app that calls its API on its own address works once
+deployed; the screen check of :doc:`validation` serves the build the same way);
 for an app started by one compose file, ``docker compose up --build`` in its
 folder and the ports it publishes; for a FastAPI backend on its own, the virtual
 environment, ``pip install -r requirements.txt``, the start command of its entry

@@ -10,6 +10,7 @@ Five categories:
 """
 
 import json
+import re
 from typing import Any
 
 from besser.generators.registry import agent_tools
@@ -26,6 +27,17 @@ GENERATOR_TOOLS: list[dict[str, Any]] = [tool.schema() for tool in agent_tools()
 # ======================================================================
 # File tools
 # ======================================================================
+
+# The edit-recovery ladder, in the order ToolExecutor._note_edit_outcome applies
+# it. Rule 2 and the Phase 3 fix prompt quote the ladder; rewrite_step quotes its
+# top rung. One wording, so no voice names a different next step.
+REWRITE_ACTION = ("call read_file on the WHOLE file (no offset/limit), then write_file the "
+                  "complete file back with your change applied")
+EDIT_RECOVERY_LADDER = ("When a refused edit returns a located_range, call replace_file_lines with "
+                        "its read_id instead of quoting old_text again; after two refused edits on "
+                        f"one file, {REWRITE_ACTION}.")
+# A designed page is never written over (see design_system.py); stated after the ladder.
+DESIGNED_PAGE_EXCEPTION = "A designed page is the exception: replace_file_lines on the block instead."
 
 # The write tools' argument for a file outside a fix attempt's files. Offered only
 # while an attempt's edits are limited (``with_scope_widening``), not on every turn.
@@ -72,11 +84,13 @@ FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "read_file",
         "description": (
-            "Read a workspace file; without offset and limit, the whole file. Every line "
+            "Read a workspace file; without offset and limit, the whole file (a Python or "
+            "TS/JS file over 16,000 chars: an outline of its declarations with line spans, and "
+            "its first 60 lines). Every line "
             "comes back as 'N| code' with N its 1-based line number (quote the code without "
             "the prefix). offset is a 0-based skip: offset=50, limit=30 shows lines 51-80. "
-            "Returns start_line, end_line and a read_id for replace_file_lines on the lines "
-            "shown."
+            "The first line names the lines shown and their read_id for replace_file_lines, "
+            "e.g. [app.py lines 51-80 of 200, read_id 3:7]."
         ),
         "input_schema": {
             "type": "object",
@@ -88,8 +102,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max lines to read. Default: all remaining lines, which is "
-                                   "usually what you want",
+                    "description": "Max lines to read. Default: all remaining lines",
                 },
             },
             "required": ["path"],
@@ -272,28 +285,23 @@ EXECUTION_TOOLS: list[dict[str, Any]] = [
     {
         "name": "run_command",
         "description": (
-            "Run a shell command in this run's shell and return stdout + stderr. Use it to "
-            "test code, run linters and verify builds. Every command starts in the workspace "
-            "root, or in working_dir: a `cd` lasts for its own command only. The shell is one "
-            "session for the whole run: exported variables (`export X=1`, "
-            "`source .venv/bin/activate`) carry over to the next command, and a process "
-            "started in the background (`python app.py > app.log 2>&1 &`) keeps running "
-            "after its command returns, so a server started in one command can be tested "
-            "with curl in the next. What a background process prints after its command "
-            "returned is discarded: redirect it to a file. Each command has a 120-second "
-            "timeout unless it sets `timeout`; a command still running then is killed with everything it started, "
-            "while the session and earlier background processes keep running, so a server "
-            "started in the foreground blocks for the full timeout: start servers in the "
-            "background instead. When a result's notes "
-            "say the session was restarted or the command ran in a one-off sandbox, earlier "
-            "background processes are gone. A result's note says when exit_code is only that of the "
-            "last of several commands joined with ';' and an earlier one failed. Destructive or exfiltrating commands "
-            "are refused with an error. stdout/stderr are truncated (~15k chars total); "
-            "when cut, full_output_path names a file holding the complete log. A command "
-            "whose runtime is not installed returns success=false, missing_command=true: "
-            "treat its check as failed, not as passing. git is not installed and the workspace is "
-            "not a git repository. Several run_command calls in one turn run "
-            "one after another in the order given."
+            "Run a shell command and return stdout + stderr, to test code, run linters and "
+            "verify builds. Each command starts in the workspace root, or in working_dir: a "
+            "`cd` lasts for its own command only. One shell session serves the whole run: "
+            "exported variables (`export X=1`, `source .venv/bin/activate`) carry over, and a "
+            "background process (`python app.py > app.log 2>&1 &`) keeps running after its "
+            "command returns, so a server started in one command can be tested with curl in "
+            "the next; what it prints later is discarded, so redirect it to a file. A command "
+            "still running at its 120-second timeout (or the `timeout` it sets) is killed with "
+            "everything it started; the session and earlier background processes survive, so "
+            "start servers in the background. A note that the session was restarted or the command "
+            "ran in a one-off sandbox means earlier background processes are gone. For "
+            "commands joined with ';', a note says when exit_code is the last one's and an "
+            "earlier one failed. Destructive or exfiltrating commands are refused. Output is "
+            "cut at ~15k chars; full_output_path then holds all of it. A runtime that is not "
+            "installed gives success=false, missing_command=true: the check failed, not "
+            "passed. git is not installed and the workspace is not a git repository. Several "
+            "run_command calls in one turn run one after another, in the order given."
         ),
         "input_schema": {
             "type": "object",
@@ -333,34 +341,32 @@ VALIDATION_TOOLS: list[dict[str, Any]] = [
         "name": "test_api",
         "description": (
             "Exercise a real generated FastAPI workflow in an isolated copy with a fresh SQLite "
-            "database. Submit up to 20 requests; state is shared within this call only. "
-            "Use prior response JSON via {{n.path}}, e.g. {{0.room.id}}, in later JSON values, paths, "
-            "header values or expected_fields values, also inside lists; a list item is a path "
-            "part, e.g. {{2.items.0.id}}. "
-            "To test a protected API, register and log in within the same scenario and pass the "
-            "token as a header on each later request, e.g. headers={\"Authorization\": "
-            "\"Bearer {{1.access_token}}\"} when request 1 was the login (use the token field the "
+            "database: up to 20 requests, state shared within this call only. Later JSON values, "
+            "paths, header values and expected_fields values, also inside lists, can use earlier "
+            "responses as {{n.path}}, e.g. {{0.room.id}}; a list item is a path part, e.g. "
+            "{{2.items.0.id}}. For a protected API, register and log in within the scenario and "
+            "send the token on each later request, e.g. headers={\"Authorization\": "
+            "\"Bearer {{1.access_token}}\"} when request 1 logged in (use the token field the "
             "login response really has). Allowed headers: Authorization, Accept, Content-Type, "
-            "Accept-Language, If-Match, If-None-Match, Idempotency-Key and X-* API headers such as "
-            "X-API-Key; cookies set by a response are kept for the rest of the scenario. "
-            "Credential header values are redacted from results. "
-            "A request body is json, or form (urlencoded fields) and/or files (multipart, text content). "
-            "Omitted expected_status means 2xx. Assert business results with expected_fields "
-            "(dotted JSON path -> expected value). Test happy paths AND invalid input/state transitions "
-            "from the original specification. Valid scenarios (at most 10) are retained and rerun after "
-            "code changes; failures block completion. Give each workflow a scenario_id; to correct "
-            "a mistaken test payload/assertion reuse that ID with correction_reason and resubmit "
-            "the whole scenario: a correction that leaves out a request which passed is refused, so "
-            "put unrelated checks under their own scenario_id. Never "
-            "weaken the specification to make broken code pass. Derive expected values from the "
-            "original specification, not the current implementation. action='list' lists retained "
-            "scenarios (in an edit run, the previous version's too); action='get' with scenario_id reads "
-            "its exact requests, expectations and last report without executing it. action='run' (default) with just scenario_id replays "
-            "the saved definition. Inspect failed tests before changing either code or expectations. "
-            "action='retire' with scenario_id and correction_reason drops a scenario another one replaced; "
-            "it no longer runs and is reported as retired. "
-            "No shell or external URLs. "
-            "Passing proves only the submitted scenario, not every requirement."
+            "Accept-Language, If-Match, If-None-Match, Idempotency-Key and X-* such as X-API-Key; "
+            "response cookies are kept for the scenario; credential values are redacted from "
+            "results. A body is json, or form (urlencoded) and/or files (multipart, text "
+            "content). No expected_status means 2xx; assert business results with expected_fields "
+            "(dotted JSON path -> value). "
+            "Test happy paths AND invalid input/state transitions from the original specification. "
+            "Valid scenarios (at most 10) are kept and rerun after code changes; failures block "
+            "completion. Give each workflow a scenario_id; to fix a mistaken payload or assertion, "
+            "resubmit the whole scenario under that ID with correction_reason (a correction that "
+            "leaves out a request which passed is refused: give unrelated checks their own "
+            "scenario_id). Never weaken the specification to make broken code pass. Derive "
+            "expected values from the original specification, not the current implementation. "
+            "Inspect failed tests before changing either code or expectations. action: "
+            "'run' (default; with only scenario_id it replays the saved scenario), 'list' (kept "
+            "scenarios; in an edit run the previous version's too), 'get' (a scenario's requests, "
+            "expectations and last report, without executing it), 'retire' (with scenario_id and "
+            "correction_reason, drops a scenario another one replaced; reported as retired). "
+            "No shell or external URLs. Passing proves only the submitted scenario, not every "
+            "requirement."
         ),
         "input_schema": {
             "type": "object",
@@ -517,6 +523,75 @@ def dumps_for_model(value: Any) -> str:
     """
     text = json.dumps(value, default=str, ensure_ascii=False)
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+# A read_file result as the model reads it: a header line, the numbered lines, then a
+# ``[name: text]`` line per note. Plain text: inside a JSON string every quote,
+# backslash and line break of the file is escaped (about 12% more tokens on generated code).
+_READ_FIELDS = ("content", "read_id", "start_line", "end_line", "total_lines", "truncated", "lines_read", "outline")
+_READ_NOTES = ("hint", "ignored_arguments")
+# A large file's outline (read_file without a range) follows the lines, under this line.
+_READ_OUTLINE_HEAD = re.compile(r"\[outline of all \d+ lines\]")
+_READ_HEADER = re.compile(
+    r"\[(?P<path>.*) lines (?P<start_line>\d+)-(?P<end_line>\d+)(?: of (?P<total_lines>\d+))?"
+    r"(?P<truncated>, truncated)?(?:, read_id (?P<read_id>[^\s\]]+))?\]")
+_READ_NOTE = re.compile(r"\[(?P<name>" + "|".join(_READ_NOTES) + r"): (?P<text>.*)\]")
+
+
+def tool_result_text(tool_name: str, path: str, payload: dict[str, Any]) -> str:
+    """A tool result as the model reads it: a read_file result that shows lines as plain
+    text (see ``parse_tool_result``), anything else as JSON."""
+    if (tool_name != "read_file" or not isinstance(payload.get("content"), str)
+            or not set(payload) <= {*_READ_FIELDS, *_READ_NOTES}
+            or not all(isinstance(payload.get(note, ""), str) for note in (*_READ_NOTES, "outline"))
+            or (payload.get("outline") and not isinstance(payload.get("total_lines"), int))):
+        return dumps_for_model(payload)
+    header = f"[{path.replace(chr(10), ' ')} lines {payload.get('start_line')}-{payload.get('end_line')}"
+    if "total_lines" in payload:
+        header += f" of {payload['total_lines']}"
+    if payload.get("truncated"):
+        header += ", truncated"
+    if payload.get("read_id"):
+        header += f", read_id {payload['read_id']}"
+    notes = [f"[{note}: {payload[note].replace(chr(10), ' ')}]" for note in _READ_NOTES if payload.get(note)]
+    outline = [f"[outline of all {payload['total_lines']} lines]", payload["outline"]] if payload.get("outline") else []
+    return "\n".join([header + "]", payload["content"], *outline, *notes])
+
+
+def parse_tool_result(text: Any) -> dict[str, Any] | None:
+    """The fields of a tool result as the model was sent it (``tool_result_text``): a JSON
+    object, or a plain-text read_file result read back into its fields plus ``path``.
+    None for anything else."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if isinstance(value, dict):
+        return value
+    first, _, rest = text.partition("\n")
+    header = _READ_HEADER.fullmatch(first)
+    if header is None:
+        return None
+    lines = rest.split("\n")
+    notes: dict[str, str] = {}
+    while lines and (note := _READ_NOTE.fullmatch(lines[-1])) and note["name"] not in notes:
+        notes[note["name"]] = note["text"]
+        lines.pop()
+    outline = next((index for index in range(len(lines) - 1, -1, -1) if _READ_OUTLINE_HEAD.fullmatch(lines[index])), None)
+    if outline is not None:
+        notes["outline"] = "\n".join(lines[outline + 1:])
+        del lines[outline:]
+    result: dict[str, Any] = {"path": header["path"], "content": "\n".join(lines),
+                              "start_line": int(header["start_line"]), "end_line": int(header["end_line"])}
+    if header["total_lines"]:
+        result["total_lines"] = int(header["total_lines"])
+    if header["truncated"]:
+        result["truncated"] = True
+    if header["read_id"]:
+        result["read_id"] = header["read_id"]
+    return {**result, **dict(reversed(notes.items()))}
 
 
 def get_tools_for(

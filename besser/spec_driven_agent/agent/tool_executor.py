@@ -17,6 +17,7 @@ import copy
 import fnmatch
 import functools
 import hashlib
+import json
 import logging
 import os
 import posixpath
@@ -45,11 +46,12 @@ from besser.utilities.provenance import get_besser_version
 # dispatch gate can never disagree about which tools are shell tools.
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
 from besser.spec_driven_agent.agent.model_inspection import inspect_model
-from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote
+from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote, probe_input_files
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
 from besser.spec_driven_agent.agent.tools import (
     INVALID_ARGUMENTS_KEY,
+    REWRITE_ACTION,
     get_all_tools_including_generators,
 )
 from besser.spec_driven_agent.execution.deadline import OUT_OF_TIME
@@ -83,6 +85,7 @@ from besser.spec_driven_agent.agent.edit_apply import (
     locate_anchored_span,
     locate_chunk,
     occurrence_locations,
+    replacement_spans,
     stray_gutter_line,
     strip_read_display,
 )
@@ -252,6 +255,21 @@ def _coerce_argument(value, declared: str):
     if declared == "object":
         return value if isinstance(value, dict) else _NOT_COERCIBLE
     return value
+
+
+def _requests_text_error(requests) -> str | None:
+    """Why test_api's ``requests`` is unusable when it arrived as text that is not
+    valid JSON (wrapped as ``[text]`` by ``_coerce_argument``), else None."""
+    if not (isinstance(requests, list) and len(requests) == 1 and isinstance(requests[0], str)):
+        return None
+    try:
+        json.loads(requests[0], strict=False)
+    except json.JSONDecodeError as exc:
+        near = exc.doc[max(0, exc.pos - 30):exc.pos + 30]
+        return (f"test_api was not run: requests arrived as a string, not an array, and the string is "
+                f"not valid JSON ({exc.msg} at line {exc.lineno} column {exc.colno}, char {exc.pos}, "
+                f"near {near!r}). Resend requests as a JSON array of request objects.")
+    return None
 
 
 def _normalize_arguments(
@@ -452,6 +470,8 @@ _UNDEFINED_FIELD_SCHEMA_RE = re.compile(r"\bbut (\w+) does not define\b")
 _LIST_FILES_MAX = 300
 # search_in_files caps files_with_matches and count outputs at the same ceiling.
 _SEARCH_FILES_MAX = _LIST_FILES_MAX
+# Most context lines search_in_files shows around a match; more is clamped to this.
+_SEARCH_CONTEXT_MAX = 5
 # Directories named in a capped listing's "more files" line; the rest are counted.
 _LIST_FILES_MAX_DIRS = 20
 
@@ -460,6 +480,14 @@ _LIST_FILES_MAX_DIRS = 20
 # generated file with headroom and costs ~15k tokens against an 80k
 # compaction threshold.
 MAX_FILE_READ = 60_000
+# A read_file without offset and limit of a Python or TS/JS file over this many
+# characters returns an outline of its declarations with their line spans and
+# its first READ_WINDOW_LINES lines instead of the whole file (SWE-agent's filemap
+# view starts at 16,000; Claude Code's Read stops at 2,000 lines). Whole-file reads
+# were 46% of all tool-result characters in the 2026-12-09 campaign. The same for
+# every model; on a known served window ``result_chars_cap`` still shrinks a read.
+WHOLE_READ_MAX_CHARS = 16_000
+READ_WINDOW_LINES = 60
 
 
 # Run records live at the workspace root: every ``.besser_*`` file or
@@ -745,6 +773,116 @@ def _outline(rel_path: str, code: str) -> _Outline | None:
             "<Route> elements": len(_ROUTE_ELEMENT_RE.findall(code)),
             "re-exports": len(_REEXPORT_RE.findall(code))})
     return None
+
+
+# An indented TS/JS function: `function name(` or `const name = (...) =>` / `= function`.
+_NESTED_FUNCTION_RE = re.compile(
+    r"^[ \t]+(?:export\s+)?(?:async\s+)?(?:function\*?\s+[A-Za-z_$][\w$]*\s*\("
+    r"|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=\n]+)?=\s*(?:async\s+)?"
+    r"(?:function\b|(?:\([^()\n]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=>))",
+    re.MULTILINE,
+)
+_IMPORT_LINE_RE = re.compile(r"^import\b", re.MULTILINE)
+# A read outline with fewer declarations than this, or longer than this share of the
+# file, saves nothing over the whole file: read_file returns the file instead.
+_READ_OUTLINE_MIN_ENTRIES = 3
+_READ_OUTLINE_MAX_SHARE = 0.4
+_READ_OUTLINE_LINE_CHARS = 160
+
+
+def _read_outline(rel_path: str, code: str) -> str | None:
+    """Python or TS/JS source as ``start-end | first line`` per declaration, for read_file's
+    view of a large file; None for other files, unparsable Python, or an outline that
+    would not save much. Parsed as ``_outline`` parses (``ast``, ``_TOP_LEVEL_DECL_RE``)."""
+    # (first line, last line or None, header lines to show), in source order
+    entries: list[tuple[int, int | None, list[int]]] = []
+    if rel_path.lower().endswith(".py"):
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError):
+            return None
+
+        def declaration(node) -> tuple[int, int | None, list[int]]:
+            heads = [decorator.lineno for decorator in node.decorator_list] + [node.lineno]
+            return heads[0], node.end_lineno, heads
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                entries.append(declaration(node))
+                for member in node.body if isinstance(node, ast.ClassDef) else ():
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        entries.append(declaration(member))
+                    elif isinstance(member, (ast.Assign, ast.AnnAssign)):
+                        entries.append((member.lineno, member.end_lineno, [member.lineno]))
+            elif (isinstance(node, (ast.Import, ast.ImportFrom)) and entries
+                    and entries[-1][2] == [-1]):
+                entries[-1] = (entries[-1][0], node.end_lineno, [-1])  # one entry per import block
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                entries.append((node.lineno, node.end_lineno, [-1]))
+            else:
+                entries.append((node.lineno, node.end_lineno, [node.lineno]))
+    elif frontend_source.supports(rel_path):
+        stripped = _strip_comments(code, rel_path)
+        last_line = stripped.count("\n") + 1
+
+        def line_of(match) -> int:
+            return stripped.count("\n", 0, match.start()) + 1
+
+        imports = {line_of(m) for m in _IMPORT_LINE_RE.finditer(stripped)}
+        tops = sorted(imports | {line_of(m) for regex in (_TOP_LEVEL_DECL_RE, _EXPORT_DEFAULT_RE, _REEXPORT_RE)
+                                 for m in regex.finditer(stripped)})
+        nested = {line_of(m) for m in _NESTED_FUNCTION_RE.finditer(stripped)}
+        source_lines = code.split("\n")
+        for index, first in enumerate(tops):
+            if first in imports and entries and entries[-1][2] == [-1]:
+                continue  # one entry per import block; its span runs to the next declaration
+            last = (tops[index + 1] - 1 if index + 1 < len(tops) else last_line)
+            while last > first and not source_lines[last - 1].strip():
+                last -= 1
+            entries.append((first, last, [-1] if first in imports else [first]))
+            entries.extend((line, None, [line]) for line in sorted(nested) if first < line <= last)
+        for position, (first, last, heads) in enumerate(entries):
+            if heads == [-1]:  # an import block runs to the next entry
+                following = entries[position + 1][0] - 1 if position + 1 < len(entries) else last
+                while following > first and not source_lines[following - 1].strip():
+                    following -= 1
+                entries[position] = (first, following, heads)
+    else:
+        return None
+    if sum(heads != [-1] for _, _, heads in entries) < _READ_OUTLINE_MIN_ENTRIES:
+        return None
+    source = code.split("\n")
+    rows = []
+    for first, last, heads in entries:
+        for number in heads:
+            shown = first if number == -1 else number
+            label = (f"{first}-{last}" if last and last > first else str(first)) if number == heads[0] else str(number)
+            rows.append((label, source[shown - 1].rstrip()[:_READ_OUTLINE_LINE_CHARS]))
+    width = max(len(label) for label, _ in rows)
+    outline = "\n".join(f"{label:>{width}} | {text}" for label, text in rows)
+    return outline if len(outline) <= _READ_OUTLINE_MAX_SHARE * len(code) else None
+
+
+def _passing_run_summary(report: dict) -> dict:
+    """A passing test_api run as counts and ids: each request's method, path, HTTP status and
+    the ``id`` its JSON body carries, plus any reference notes. Response bodies stay in the
+    retained report (``action=get``); a failing run is returned in full. A new dict: the
+    orchestrator keeps ``report`` itself."""
+    responses = [item for item in report.get("responses") or [] if isinstance(item, dict)]
+    answers, notes = [], []
+    for item in responses:
+        body = item.get("json")
+        record_id = body.get("id") if isinstance(body, dict) else None
+        answers.append(f"{item.get('index')} {item.get('method')} {item.get('path')} -> {item.get('status')}"
+                       + (f" id={record_id}" if isinstance(record_id, (int, str)) else ""))
+        notes.extend(f"{item.get('index')}: {note}" for note in item.get("notes") or ())
+    summary = {key: value for key, value in report.items() if key not in ("responses", "assertion_failures")}
+    summary.update(requests_passed=len(responses), answers=answers,
+                   responses_omitted="Every request passed; response bodies omitted. test_api action=get "
+                                     "with this scenario_id shows them.")
+    if notes:
+        summary["notes"] = notes
+    return summary
 
 
 def _non_blank_lines(text: str) -> int:
@@ -1062,6 +1200,8 @@ class ToolExecutor:
         # Files the running app wrote under the backend during a shell command
         # (runbook.files_the_app_wrote): {path: [size, mtime_ns]}, left out of the output.
         self.command_app_files: dict[str, list[int]] = {}
+        # Files a ``.besser_probe.py`` command read as a request body or upload (``@body.json``).
+        self.probe_inputs: set[str] = set()
         # Delivered files a shell command changed by hand (reported, never a blocker).
         self.shell_edits = ShellEdits(workspace)
         # Called with each generator call's files and traced regions (the run
@@ -1164,6 +1304,8 @@ class ToolExecutor:
         # read call answered with a stub. See _read_file_once; forget_shown_results.
         self._shown_reads: dict[tuple, tuple[str, str, int, int]] = {}
         self._last_stubbed_read: tuple | None = None
+        # The request the last read call answered with an outline (see _read_file).
+        self._last_outlined_read: tuple | None = None
         # Characters of a read_file body the conversation has room for now, set
         # by the orchestrator per batch on a known served window (None: MAX_FILE_READ).
         self.result_chars_cap: int | None = None
@@ -1204,6 +1346,7 @@ class ToolExecutor:
         eviction, a fresh repair conversation, a resume): show them in full."""
         self._shown_reads.clear()
         self._last_stubbed_read = None
+        self._last_outlined_read = None
         self._reported_findings.clear()
 
     def forget_full_views(self, paths) -> None:
@@ -2087,8 +2230,15 @@ class ToolExecutor:
 
         handler = self._handlers.get(tool_name)
         if not handler:
-            payload = {"error": f"Unknown tool: {tool_name}"}
-            return ToolExecutionResult("error", payload)
+            if offered_tools is not None:
+                callable_names = [tool["name"] for tool in offered_tools]
+            else:
+                callable_names = sorted(
+                    name for name in self._handlers if name not in self._locked_generators
+                    and (self.allow_shell or name not in _SHELL_TOOL_NAMES))
+            return ToolExecutionResult("error", {"error": (
+                f"Unknown tool: {tool_name}. Available tools: {', '.join(callable_names)}. "
+                "Call one of these by its exact name.")})
         if offered_tools is not None and not any(tool["name"] == tool_name for tool in offered_tools):
             return ToolExecutionResult("error", {"error": (
                 f"{tool_name} is not available in this phase. Choose a tool from the current menu."
@@ -2438,7 +2588,7 @@ class ToolExecutor:
             "or create a new router file and register it with include_router() in main_api.py. "
             "A str column is Text, which MySQL, SQL Server and Oracle cannot index: change it to "
             "String_(255) before adding index=True or unique=True to it. "
-            "NEVER rewrite these files — use modify_file for surgical edits."
+            "Change these files with modify_file; never replace one with a from-scratch rewrite."
         ),
         "generate_django": (
             "To add DRF: create a NEW serializers.py and viewsets.py, then modify urls.py to add router. "
@@ -2739,6 +2889,8 @@ class ToolExecutor:
         """
         key = (self._rel_key(args["path"]), args.get("offset") or 0, args.get("limit"))
         insisted, self._last_stubbed_read = key == self._last_stubbed_read, None
+        # The same request again right after an outline: the model wants the whole file.
+        whole, self._last_outlined_read = key == self._last_outlined_read, None
         # A frozen path is not editable, so the stub's read_id would be no use.
         covering = None if insisted or self._frozen(key[0]) else self._covering_read(key)
         if covering:
@@ -2753,7 +2905,9 @@ class ToolExecutor:
                     "again anyway, repeat this exact call next."
                 ),
             }
-        result = self._read_file(args)
+        result = self._read_file(args, whole=whole)
+        if "outline" in result:
+            self._last_outlined_read = key
         view = self._read_views.get(result.get("read_id"))
         if view is not None:
             with self._bookkeeping_lock:
@@ -2788,13 +2942,15 @@ class ToolExecutor:
         return next(((read_id, first, last, (start, end)) for seen, read_id, first, last in reversed(shown)
                      if seen == digest and read_id in live and first <= start and end <= last), None)
 
-    def _read_file(self, args: dict) -> dict:
+    def _read_file(self, args: dict, whole: bool = False) -> dict:
         """
         Read a file with optional line-based pagination, numbered ``7| code``.
 
         Supports offset (start line, 0-indexed) and limit (number of lines)
         for reading specific sections of large files without dumping
-        everything into context.
+        everything into context. Without either, a Python or TS/JS file over
+        ``WHOLE_READ_MAX_CHARS`` comes back as an outline and its first lines,
+        unless ``whole`` or the edit-recovery ladder asks for the whole file.
         """
         path = self._safe_path(args["path"])
         if not os.path.isfile(path):
@@ -2814,6 +2970,20 @@ class ToolExecutor:
                 or (limit is not None and (type(limit) is not int or limit < 1))):
             return {"error": "offset must be a non-negative integer and limit a positive integer."}
 
+        cap = MAX_FILE_READ if self.result_chars_cap is None else min(MAX_FILE_READ, self.result_chars_cap)
+        # A large file read without a range: its declarations with their line spans and
+        # its first lines, no read_id for the rest. A rewrite needs the whole file, so the
+        # ladder's own step ("read the WHOLE file, then write_file") still gets it.
+        outline = None
+        if (not offset and limit is None and not whole and len(content) > WHOLE_READ_MAX_CHARS
+                and self.rewrite_step(args["path"]) is None):
+            outline = _read_outline(args["path"], content)
+            if outline is not None and len(outline) > cap // 2:
+                outline = None  # leave room for the first lines; the read is clipped as before
+            if outline is not None:
+                limit = READ_WINDOW_LINES
+                cap -= len(outline)
+
         # Apply line-based slicing if offset or limit specified
         start = min(offset, total_lines)
         end = total_lines
@@ -2831,7 +3001,6 @@ class ToolExecutor:
         # Only complete, actually displayed lines are eligible for a range
         # edit. Never authorize the unseen tail of a truncated read. On a known
         # served window the cap is also what the conversation has room for.
-        cap = MAX_FILE_READ if self.result_chars_cap is None else min(MAX_FILE_READ, self.result_chars_cap)
         requested_chars = len(selected)
         truncated = requested_chars > cap
         clipped = False
@@ -2867,6 +3036,14 @@ class ToolExecutor:
                 + (" (what the model's context window has room for now)" if cap < MAX_FILE_READ else "")
                 + f"; read_file with offset={end} continues]")
             result["hint"] = f"Read continues at offset={end}; unseen lines cannot be edited with this read_id."
+        if outline is not None:
+            result["outline"] = outline
+            result["truncated"] = True
+            result["hint"] = (
+                f"This file has {total_lines:,} lines ({len(content):,} characters), too many to show "
+                f"whole: lines {start + 1}-{end} and the outline of its declarations, as 'start-end | "
+                "first line'. Read the lines you need with offset = start - 1 and limit (offset=62, "
+                "limit=27 shows lines 63-89); repeat this call, or set limit, to read all of it.")
         known = args["path"].replace("\\", "/").strip()
         self._known_paths.add(known)
         digest = self._content_digest(content)
@@ -2902,7 +3079,7 @@ class ToolExecutor:
         # Paging without a limit through a file larger than one read is not a crawl.
         continues = (args.get("limit") is not None and last is not None
                      and last[0] < start <= last[1] < end)
-        if (self._read_counts[rel] >= 3 and not truncated
+        if (self._read_counts[rel] >= 3 and not truncated and outline is None
                 and 0 < window and (window < 40 or continues) and total_lines > 2 * window):
             result["hint"] = (
                 f"This is read {self._read_counts[rel]} of {rel}, covering {window} "
@@ -2993,8 +3170,7 @@ class ToolExecutor:
         if (self._edit_recovery.get(path, 0) < 2 or self._frozen(path)
                 or self._unreadable_line(path)):
             return None
-        return ("Stop editing it piecemeal: call read_file on the WHOLE file (no offset/limit), "
-                "then write_file the complete file back with your change applied. Reproduce "
+        return (f"Stop editing it piecemeal: {REWRITE_ACTION}. Reproduce "
                 "every line you read - do not summarise, elide, or drop code you were not "
                 "asked to change.")
 
@@ -3009,14 +3185,16 @@ class ToolExecutor:
         if frozen:
             return frozen
         view = self._read_views.get(args.get("read_id", ""))
+        start, end = args.get("start_line"), args.get("end_line")
         if view is None or view[0] != os.path.normcase(path):
-            return {"error": "Unknown read_id for this file. Call read_file on the target region first.",
-                    "rejection_kind": "unread_range"}
+            refusal = {"error": "Unknown read_id for this file. No edit applied.",
+                       "rejection_kind": "unread_range"}
+            return self._with_current_lines(refusal, args["path"], path, start, end,
+                                            " Call read_file on the target region first.")
         if not os.path.isfile(path):
             return self._missing_file_result(args["path"])
         with open_plain(path, "r", root=self.workspace, encoding="utf-8") as source:
             before = source.read()
-        start, end = args.get("start_line"), args.get("end_line")
         if self._content_digest(before) != view[1]:
             refusal = {"error": "Stale read_id: the file changed after this read. No edit applied. "
                                 "Do not reuse old line numbers or mark the task done.",
@@ -3047,10 +3225,12 @@ class ToolExecutor:
                         "read_file's offset is a 0-based skip, while the numbers shown "
                         "beside each line are the 1-based ones to use here. Use the "
                         "start_line/end_line that read_file returned.")
-            return {"error": f"Select 1-based inclusive lines within the displayed range {view[2]}-{view[3]}."
-                             f"{hint} Unseen or truncated lines cannot be replaced; read the complete target block first.",
-                    "rejection_kind": "unread_range",
-                    "displayed_start_line": view[2], "displayed_end_line": view[3]}
+            refusal = {"error": f"Select 1-based inclusive lines within the displayed range {view[2]}-{view[3]}."
+                                f"{hint} Unseen or truncated lines cannot be replaced.",
+                       "rejection_kind": "unread_range",
+                       "displayed_start_line": view[2], "displayed_end_line": view[3]}
+            return self._with_current_lines(refusal, args["path"], path, start, end,
+                                            " Read the complete target block first.")
         replacement = args.get("new_text")
         if not isinstance(replacement, str):
             return {"error": "new_text must be a string containing the complete replacement."}
@@ -3118,6 +3298,29 @@ class ToolExecutor:
             result["auto_imports"] = auto_imports
         self._append_write_feedback(result, args["path"], after)
         return result
+
+    def _with_current_lines(self, refusal: dict, rel: str, path: str, start, end, otherwise: str) -> dict:
+        """``refusal`` plus the requested lines of the existing file as they read now, with a
+        fresh read_id (``located_range``), so the next call can be the edit; else ``otherwise``
+        appended to its error. 9 of 30 recorded range edits were refused this way and each
+        cost a read_file turn."""
+        located = None
+        if (type(start) is int and type(end) is int and 1 <= start <= end
+                and os.path.isfile(path)):
+            try:
+                with open_plain(path, "r", root=self.workspace, encoding="utf-8") as source:
+                    content = source.read()
+            except (OSError, UnicodeDecodeError):
+                content = None
+            if content is not None and start <= content.count("\n") + 1:
+                located = self._located_range(
+                    rel, path, content, start, min(end, content.count("\n") + 1),
+                    "These are the CURRENT lines of the span you selected; check them first.")
+        if located:
+            refusal["located_range"] = located
+        else:
+            refusal["error"] += otherwise
+        return refusal
 
     def _missing_file_result(self, requested: str) -> dict:
         """Suggest real workspace paths, without guessing or remapping the read."""
@@ -3727,7 +3930,7 @@ class ToolExecutor:
                 # so offsets never misalign with the untouched file.
                 disk_completed = (
                     outcome.completed_spans if buf == content
-                    else anchored_occurrences(content, new_text)
+                    else replacement_spans(content, new_text.replace("\r\n", "\n"))
                 )
                 disk_indent_shifted = outcome.indent_shifted if buf == content else (
                     outcome.matched_old_text in content
@@ -4026,8 +4229,15 @@ class ToolExecutor:
                 "such as '*.tsx', or search everything and read the 'file' of each match."
             )}
         context_lines = args.get("context_lines", 0)
-        if isinstance(context_lines, bool) or not isinstance(context_lines, int) or not (0 <= context_lines <= 5):
+        if isinstance(context_lines, bool) or not isinstance(context_lines, int) or context_lines < 0:
             return {"error": "context_lines must be an integer between 0 and 5."}
+        if context_lines > _SEARCH_CONTEXT_MAX:
+            # 16 of 19 recorded search failures asked for 6: clamp, do not cost a turn.
+            result = self._search_in_files({**args, "context_lines": _SEARCH_CONTEXT_MAX})
+            if "error" not in result:
+                result["note"] = (f"context_lines={context_lines} is over the maximum; "
+                                  f"{_SEARCH_CONTEXT_MAX} lines of context are shown.")
+            return result
         output_mode = args.get("output_mode", "content")
         if output_mode not in ("content", "files_with_matches", "count"):
             return {
@@ -4338,7 +4548,9 @@ class ToolExecutor:
 
         extra: dict = {}
         self.command_app_files.update(
-            files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace))
+            files_the_app_wrote(before, backend_files(self.workspace), command, self.workspace,
+                                os.path.relpath(start_dir, self.workspace)))
+        self.probe_inputs |= probe_input_files(command, os.path.relpath(start_dir, self.workspace))
         self.shell_edits.after_command(sources)
         self.drop_stale_check_credits()  # a command can edit the source as write_file does
         restored, not_restored = self._restore_guarded_records(records)
@@ -4508,9 +4720,13 @@ class ToolExecutor:
     def _test_api(self, args: dict) -> dict:
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
+        not_json = _requests_text_error(args.get("requests"))
+        if not_json:
+            return {"error": not_json}
         result = self.api_tester(args)
         if isinstance(result, dict) and result.get("status") == "passed" and args.get("action", "run") == "run":
             self._record_passing_check()
+            return _passing_run_summary(result)
         return result
 
     def _checked_source_revision(self) -> str | None:

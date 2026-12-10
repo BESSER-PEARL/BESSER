@@ -744,8 +744,8 @@ both while it runs and afterwards (see :doc:`../web_editor`):
   the tool calls of the fix attempt that followed, and on each re-check which
   blockers were fixed, which still fail and which are new. When a run goes
   back to a better earlier tree, the last round says so and lists what the
-  delivered app still has. A repair request is not streamed and can wait
-  minutes for the model's reply, so each later turn of a fix attempt is
+  delivered app still has. A repair reply is not shown as it is written and
+  can take minutes, so each later turn of a fix attempt is
   announced first with a ``step`` (``"Fix attempt 1: waiting for the model's
   repair reply (fix turn 2)"``); the first turn keeps the attempt's own
   ``"fixing N blockers"`` step, and a retry inside the same turn adds none.
@@ -817,7 +817,10 @@ keys, always in this order:
   aggregator's spelling such as ``vendor/m:free`` maps to the listed one), else
   the bare route name. The bare route name stays beside a named model: it stands
   for a model the route does not show.
-- ``limits`` (``time_seconds``, ``cost_usd``, ``turns``), ``stopped_by``
+- ``limits`` (``time_seconds``, ``cost_usd``, ``turns``: the turns after
+  which the loop stops, four times the request's ``max_turns``, and
+  ``tool_calls``: the run's work budget in tool calls, the same number),
+  ``stopped_by
   (``finished``, ``time limit``, ``cost limit``, ``turn limit``, ``provider
   error``, ``internal error``, ``cancelled``, ``repeated edits did not land``,
   ``output limit``, ``context window``, ``harness unavailable``, ``handed off to validation`` or
@@ -979,14 +982,23 @@ was read from: the vendored table, the catalog's rates, or the built-in table
 model), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
 ``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
-"reason", "from_api_call"}`` with ``reason`` ``quota_exhausted``,
+"reason", "from_api_call", "seconds"}`` (``seconds``: how long the call spent on
+the model it left) with ``reason`` ``quota_exhausted``,
 ``key_rejected`` or ``unavailable``, plus a ``skipped_same_gateway_quota``
 entry for each chain model passed over without a request because its gateway
-account's plan was spent; and ``provider_reported_cost_usd`` with
+account's plan was spent, and a ``skipped_known_quota`` or
+``skipped_known_unavailable`` entry for each model (the run's first included)
+passed over because an earlier run of the same process found it spent or
+down (see :ref:`memory across runs <spec-driven-route-memory>`); and ``provider_reported_cost_usd`` with
 ``provider_reported_api_calls``, the sum of the costs the provider's responses
-carried (an aggregator's ``usage.cost``); and ``estimated_token_api_calls``,
+carried (an aggregator's ``usage.cost``); ``estimated_token_api_calls``,
 the calls the endpoint reported no usage for, whose tokens were guessed from
-the characters sent and received. Model names in ``usage`` follow the
+the characters sent and received; and ``reasoning_chars`` with
+``reasoning_api_calls``, the characters of reasoning text the replies carried
+(an OpenAI-compatible ``reasoning_content`` or ``reasoning`` field, an
+Anthropic ``thinking`` block) and the calls whose reply carried any. They say
+whether a route returns its reasoning at all; its tokens are already in
+``output_tokens``. Model names in ``usage`` follow the
 ``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows

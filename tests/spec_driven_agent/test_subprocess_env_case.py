@@ -21,6 +21,7 @@ from besser.spec_driven_agent.execution.process import (
     _SECRET_SUBSTRINGS,
     _safe_subprocess_env,
 )
+from besser.utilities.subprocess_env import QUIET_ENV
 
 
 def _upper(names):
@@ -74,7 +75,7 @@ def test_nothing_outside_the_allowlist_gets_through(monkeypatch):
 
     kept = _upper(_safe_subprocess_env())
 
-    assert kept - {"PATH", "PYTHONDONTWRITEBYTECODE"} == set()
+    assert kept - {"PATH", "PYTHONDONTWRITEBYTECODE"} - _upper(QUIET_ENV) == set()
 
 
 def test_the_deny_list_is_not_dead_weight():

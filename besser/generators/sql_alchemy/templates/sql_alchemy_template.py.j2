@@ -318,7 +318,7 @@ class {{ asso_class.name }}(Base):
     read-only views over the same table. #}
     {%- for end in asso_class.association.ends|sort(attribute='name') %}
         {%- set other_end = (asso_class.association.ends | reject('equalto', end) | list)[0] %}
-        {%- set joins %}{% if pin %}, primaryjoin={{ other_end.type.name }}.{{ ids.get(other_end.type.name, 'id') }} == {{ asso_class.name }}.{{ other_end.name }}_id, secondaryjoin={{ end.type.name }}.{{ ids.get(end.type.name, 'id') }} == {{ asso_class.name }}.{{ end.name }}_id{% endif %}{% endset %}
+        {%- set joins %}{% if pin %}, primaryjoin={{ other_end.type.name }}.{{ ids.get(other_end.type.name, 'id')  | orm }} == {{ asso_class.name }}.{{ other_end.name }}_id, secondaryjoin={{ end.type.name }}.{{ ids.get(end.type.name, 'id')  | orm }} == {{ asso_class.name }}.{{ end.name }}_id{% endif %}{% endset %}
         {%- if end.multiplicity.max > 1 %}
 {{ other_end.type.name }}.{{ end.name }}: Mapped_[List_["{{ end.type.name }}"]] = relationship("{{ end.type.name }}", secondary={{ asso_class.name }}.__table__, viewonly=True{{ joins }})
         {%- else %}

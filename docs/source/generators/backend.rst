@@ -230,11 +230,36 @@ How the model shapes these endpoints:
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.
+* No response carries a **password**: ``main_api.py`` answers through
+  ``PasswordFreeJSONResponse``, which drops every key whose name says password,
+  at any depth, from every route, including routes you add that return a
+  record (``{"access_token": ..., "user": user}``). A route that builds and
+  returns a ``Response`` itself bypasses it. A name says password when its last
+  word, or the word before one trailing ``hash``, ``hashed``, ``digest``,
+  ``confirm``, ``confirmation``, ``new`` or ``old``, is ``password``,
+  ``passwd``, ``pwd``, ``passphrase`` or ``passcode``, alone or glued to
+  ``hashed`` / ``encrypted`` before or ``hash`` / ``digest`` after
+  (``passwordHash``, ``hashed_password``, ``password_digest``,
+  ``newPassword``). ``passwordChangedAt``, ``password_reset_sent_at``,
+  ``passwordHint``, ``hasPassword``, ``pass``, ``passport`` and token names
+  are returned, and so is a flag or a number under a password name
+  (``mustChangePassword: true``): the rule is about text. A credential for
+  another system (``wifiPassword``, ``db_password``) is a password too.
+  ``api_contract.json`` and ``API.md`` leave a password attribute (one whose
+  type is not ``bool``, ``int`` or ``float``) out of the record.
+* ``PUT`` replaces every attribute and each to-one relation whose foreign key
+  the record holds (one left out of the body becomes empty or its default), and
+  keeps any other relation it is not sent.
+* ``POST`` requires a password attribute like any other, but ``PUT`` never
+  changes it: it takes ``<Class>Update``, where the password may be left out
+  and whatever it holds is ignored, so a form that reads a record and sends it
+  back keeps the stored hash. ``API.md`` and ``api_contract.json`` name that
+  body (``{"kind": "update", "unchanged": [...]}`` in the contract). Change a
+  password through a route of your own that hashes it.
 * The search endpoint does not filter by an attribute whose name marks a
   stored secret, since a partial match would reveal its value one character at
-  a time, but every other endpoint stores and returns it like any other
-  attribute: an application that stores credentials must leave them out of its
-  own responses. The name of a text attribute is read as camelCase or
+  a time, but every other endpoint stores it like any other attribute and
+  returns it unless its name says password (above). The name of a text attribute is read as camelCase or
   snake_case words, and marks a stored secret when its last word, or the word
   before a last ``hash``, is ``password``, ``passwd``, ``pwd``,
   ``passphrase``, ``passcode``, ``secret`` or ``salt`` (``passwordHash``,
@@ -250,9 +275,15 @@ How the model shapes these endpoints:
 * When an attribute and an **association end share a name**, the association
   end is generated and the attribute is left out (model validation warns about
   the clash).
+* An attribute named like a name SQLAlchemy reserves (``metadata``,
+  ``registry``) is mapped as ``metadata_`` in ``sql_alchemy.py`` (see
+  :doc:`alchemy`); the schemas, the search parameter, the link bodies and
+  every answer keep the model's name, which ``PasswordFreeJSONResponse``
+  restores in each answer. A model method or a route of your own that reads
+  the record uses the mapped name.
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
-  ``PUT`` takes the same schema as ``POST``, so a record stored blank before
+  ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before
   this rule (by an app generated before 8.11.0) is updated only with the
   field filled. An optional one accepts any value. A ``str`` attribute is stored as
   long text: unbounded on PostgreSQL and SQLite, up to 64 KB on MySQL, 4000
@@ -309,6 +340,11 @@ For many-to-many relationships, additional endpoints are generated:
    * - DELETE
      - ``/{entity}/{id}/{relationship}/{related_id}/``
      - Remove a relationship
+
+When an association class carries the association, the ``POST`` body holds the link's attributes
+(``{"savedAt": "2026-12-09T10:00:00"}``). Each is parsed as the same field of
+``<AssocClass>LinkCreate``, as the create and update routes parse links: a date or time arrives as ISO
+text, and a value that does not parse is refused with ``422`` naming the attribute.
 
 
 Model Rules Across Associations

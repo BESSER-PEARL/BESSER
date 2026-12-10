@@ -67,6 +67,7 @@ from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
     evict_superseded_file_bodies,
+    eviction_enabled,
     unseen_after_eviction,
     without_thinking_blocks,
 )
@@ -125,6 +126,8 @@ from besser.spec_driven_agent.agent.prompt_builder import (
     build_inventory,
     build_endpoint_manifest,
     mutation_coverage_applies,
+    prompt_sections,
+    tool_chars,
     ROUTER_TEMPLATE_GENERATORS,
 )
 from besser.spec_driven_agent.planning.agent_wiring import (
@@ -170,7 +173,13 @@ from besser.spec_driven_agent.agent.tool_executor import (
     clip_bulk_body,
     ends_shell_session,
 )
-from besser.spec_driven_agent.agent.tools import GENERATOR_TOOLS, _SHELL_TOOLS, dumps_for_model
+from besser.spec_driven_agent.agent.tools import (
+    GENERATOR_TOOLS,
+    _SHELL_TOOLS,
+    dumps_for_model,
+    parse_tool_result,
+    tool_result_text,
+)
 from besser.spec_driven_agent.execution.deadline import CostCapReached, Deadline, fit_max_tokens, under_deadline
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
@@ -260,6 +269,7 @@ from besser.spec_driven_agent.state.tracing import (
     EVENT_ERROR,
     EVENT_COST_UPDATE,
     EVENT_EVICTION,
+    EVENT_PROMPT_PREFIX,
     EVENT_GENERATOR_OUTPUT,
     EVENT_LLM_CALL,
     EVENT_PHASE_ENTER,
@@ -283,13 +293,14 @@ from besser.spec_driven_agent.state.tracing import (
 logger = logging.getLogger(__name__)
 
 # The findings that say no requirement verdict exists for the delivered tree
-# (``verification_gaps``). The first is phase3_repair's: Phase 3 did not run at all.
+# (``verification_gaps``, and the judge's deferral). The first is phase3_repair's: Phase 3
+# did not run at all.
 _PHASE3_SKIPPED = PHASE3_SKIPPED
 _REQUIREMENTS_NOT_CHECKED = "requirement unverified: not checked,"
 _REQUIREMENTS_NOT_EXTRACTED = REQUIREMENTS_NOT_EXTRACTED
 _REQUIREMENTS_JUDGE_FAILED = "validation unverified: the requirements judge did not run"
 _REQUIREMENTS_NO_VERDICT = (_PHASE3_SKIPPED, _REQUIREMENTS_NOT_CHECKED, _REQUIREMENTS_NOT_EXTRACTED,
-                            _REQUIREMENTS_JUDGE_FAILED)
+                            _REQUIREMENTS_JUDGE_FAILED, JUDGMENT_DEFERRED)
 
 
 def _stopped_by(text: str) -> str:
@@ -366,10 +377,14 @@ from besser.spec_driven_agent.pipeline.run_progress import (
 )
 from besser.spec_driven_agent.settings import AgentSettings
 
-# History eviction (see history_eviction.py): stale file bodies are stubbed in
-# batches, and every older body at the compaction checkpoint. Off unless
-# BESSER_LLM_HISTORY_EVICTION is set (it does not lower cost on a caching provider).
+# History eviction (see history_eviction.py): stale bodies are stubbed in batches
+# once the run has made _HISTORY_EVICTION_AFTER_CALLS loop calls, and every stale
+# body at the compaction checkpoint. None (BESSER_LLM_HISTORY_EVICTION unset):
+# on except on Anthropic's API (``eviction_enabled``). Replayed on 138 traced runs,
+# batches from the first call cost more cache rewrites than they saved on runs
+# under 30 calls, which end before the smaller history pays a rewrite back.
 _HISTORY_EVICTION_ENABLED = AgentSettings().llm_history_eviction
+_HISTORY_EVICTION_AFTER_CALLS = AgentSettings().llm_history_eviction_after_calls
 
 # On a known served window each tool result enters the history clipped to its
 # share of what the served window has left (``_result_share``). Characters per
@@ -383,6 +398,12 @@ _MIN_RESULT_CHARS = 4_000
 # whole model (``_phase2_system_prompt``). Scripted on a 32,000-token window: a prefix
 # that left room for ~3.3 of them stopped Phase 2 after 10 calls, ~4.3 ran 18 of 18.
 _PHASE2_MIN_RESULTS_IN_HISTORY = 4
+# Under this history budget beside the whole customization prefix (the compaction limit
+# of a known served window), the prompt recaps its inventory and endpoint sections
+# (``_phase2_system_prompt``). 52 free qwen4 runs on a 60,000-token window had limits of
+# 18-24k and compacted 232 times, about every 6 turns. A 128k window keeps ~71k beside a
+# 24k prefix and reaches this only past a ~55k-token prefix.
+_PHASE2_ROOMY_HISTORY_TOKENS = 40_000
 
 
 def _history_budget(model: str | None, reserve: int, prefix_tokens: int) -> tuple[int, int]:
@@ -2450,6 +2471,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             else:
                 self._work_steps.flush()
 
+            call_started = time.monotonic()
             try:
                 response, messages = self._infer_with_recovery(
                     messages,
@@ -2494,7 +2516,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._phase2_api_error = str(e)
                 self._phase2_quota_exhausted = _is_quota_exhausted(e)
                 break
-            self._trace.write(EVENT_TURN_END, turn=turn + 1)
+            self._trace.write(EVENT_TURN_END, turn=turn + 1, **self._turn_call_facts(response, call_started))
 
             # The call may have switched the client to its outage
             # fallback model mid-flight — surface that to the UI.
@@ -2889,6 +2911,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Tool calls the model's turns executed in this run; Phase 1's generator run is not one."""
         return sum(1 for call in self.tool_calls_log if call.get("turn", 0) > 0)
 
+    def _turn_call_facts(self, response: dict, started: float) -> dict:
+        """What a ``turn_end`` records of the turn's model call: the model that served it (the
+        provider's name for it when known), its stop reason and the provider's finish reason,
+        and its seconds (recovery inside the turn and a fallback switch included)."""
+        usage = getattr(self.client, "usage", None)
+        return {"model": getattr(usage, "served_model", None) or getattr(self.client, "model", None),
+                "stop_reason": response.get("stop_reason"),
+                "finish_reason": response.get("provider_finish_reason"),
+                "seconds": round(time.monotonic() - started, 1)}
+
     def _call_budget(self) -> int:
         """The run's work budget in executed tool calls."""
         return self.max_turns * _CALLS_PER_TURN
@@ -3042,10 +3074,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             block = blocks.get(result.get("tool_use_id"))
             if block is None or block.name != "read_file" or not isinstance(block.input, dict):
                 continue
-            try:
-                payload = json.loads(result.get("content", ""))
-            except (TypeError, ValueError):
-                continue
+            payload = parse_tool_result(result.get("content", ""))
             if not isinstance(payload, dict) or payload.get("error") or not isinstance(payload.get("content"), str):
                 continue
             content = payload["content"]
@@ -3400,7 +3429,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         cap = getattr(self, "_result_chars_cap", None)
         if cap is not None and tool_name != "read_file":
             clip_bulk_body(execution.payload, cap)
-        result = execution.to_json()
+        result = tool_result_text(tool_name, target_path or "", execution.payload)
         success = execution.succeeded
         # A call the server could not run is no step of the model's: neither _is_stuck nor the
         # per-file streak sees it, and Phase 2 stops on a run of them instead. A read between
@@ -5368,6 +5397,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
+                if kept:
+                    call["carried"] = sorted(kept)  # earlier verdicts kept without a call: their files are unchanged
                 if verdicts:
                     checked = _requirements_ledger.verify_evidence(verdicts, self.output_dir, imports)
                     call.update(_citation_outcome(verdicts, checked))
@@ -5427,11 +5458,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             previous = [item for item in self._previous_verdicts if item["id"] in self._previous_ids]
             # A requirement the judge skipped is not a new warning while the files it cited are unchanged
             # (unless a new message changed it).
+            never_judged = {item["id"] for item in previous if item.get(_requirements_ledger.NEVER_JUDGED)}
+            # Without the seed's hashes (a resume that lost them) no change can be tied to this run.
+            touched = _requirements_ledger.rests_on_changed_files(
+                [item for item in self._requirement_verdicts if item["id"] in never_judged],
+                self.output_dir, self._seed_source_hashes) if never_judged and self._seed_source_hashes else frozenset()
             self._requirement_verdicts = _requirements_ledger.mark_inherited(
                 _requirements_ledger.keep_unanswered_implemented(
                     self._requirement_verdicts, [item for item in previous if item["id"] not in self._replaced_ids],
                     self.output_dir),
-                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids))
+                previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids),
+                touched=touched)
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)
@@ -6207,9 +6244,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         retry_note = ""
         if already_tried:
             retry_note = (
-                "\n\nA previous fix for this same error did not resolve it, which points to "
-                "an environment issue. Leave the code as is and explain what the user needs to do "
-                "in their environment (restart, rebuild, clear cache, reset database, etc.).\n"
+                "\n\nYour previous fix did not change this error. Read the file and line the error "
+                "names. If the code there is correct, it is an environment issue: leave the code and "
+                "tell the user what to do (restart, rebuild, clear cache, reset database). Otherwise "
+                "fix the code there.\n"
             )
 
         fix_prompt = (
@@ -6335,6 +6373,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         scoped_issues: list[str] | None = None,
         gap_tasks: list[str] | None = None,
         recap_model: bool = False,
+        recap_sections: bool = False,
     ) -> str:
         """Delegate to prompt_builder module.
 
@@ -6381,6 +6420,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                 else None),
                 mutation_coverage=mutation_coverage_applies(self.domain_model, known_requirements),
                 use_client=True,
+                recap=recap_sections,
             )
         except Exception:
             logger.debug("Endpoint manifest build failed", exc_info=True)
@@ -6423,19 +6463,23 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             output_dir=self.output_dir,
             runbook_in_scope=self._runbook_in_scope(gap_tasks, scoped_issues or []),
             recap_model=recap_model,
+            recap_sections=recap_sections,
         )
 
     def _phase2_system_prompt(self, instructions: str, scoped_issues: list[str] | None,
                               gap_tasks: list[str] | None, opening: list[dict]) -> tuple[str, int]:
         """Customization's system prompt and its prefix tokens (with the tool schemas).
 
-        The whole domain model goes in, unless a known served window cannot hold the
-        prefix beside a minimal reply, the ``opening`` message and
+        On a known served window whose history budget beside the whole prefix is under
+        ``_PHASE2_ROOMY_HISTORY_TOKENS``, the inventory and endpoint sections are recapped
+        (``recap_sections``). The whole domain model goes in, unless the window cannot hold
+        the prefix beside a minimal reply, the ``opening`` message and
         ``_PHASE2_MIN_RESULTS_IN_HISTORY`` tool results (such a run stops within its
         first calls) and the model is past the repair prompt's share of the window
         (``_model_section_fits``): then the prompt carries the model recap and
         ``read_model`` answers the rest. When even that prefix does not fit, the
-        pre-send check stops Phase 2 with ``context_window`` as before.
+        pre-send check stops Phase 2 with ``context_window`` as before. Unknown windows,
+        and windows with the room, get the prompt unchanged.
         """
         rules = (
             "\nAfter each coherent backend change call validate_app. It returns actual "
@@ -6448,28 +6492,53 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                "and request schemas first. " if self._test_api_offered else "")
             + "Never announce the app is functional before verification."
         )
-        system = self._build_system_prompt(
-            instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks) + rules
-        prefix_tokens = estimate_prefix_tokens(system, self.tools)
+
+        def build(**recap: bool) -> tuple[str, int]:
+            system = self._build_system_prompt(
+                instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks, **recap) + rules
+            return system, estimate_prefix_tokens(system, self.tools)
+
+        system, prefix_tokens = build()
         model = getattr(self.client, "model", None)
         window = served_window(model)
-        if window is None or self.domain_model is None:
-            return system, prefix_tokens
+        if window is None:
+            return self._traced_prefix(system, prefix_tokens, recap_model=False)
+        _, history_limit = _history_budget(model, self._compaction_reserve(), prefix_tokens)
+        recap_sections = history_limit < _PHASE2_ROOMY_HISTORY_TOKENS
+        if recap_sections:
+            whole_tokens = prefix_tokens
+            system, prefix_tokens = build(recap_sections=True)
+            logger.info(
+                "Customization prompt recaps its inventory and endpoint sections: beside the whole "
+                "~%d-token prefix %s's %d-token window leaves a %d-token history budget (under %d); "
+                "recapped ~%d", whole_tokens, model, window, history_limit, _PHASE2_ROOMY_HISTORY_TOKENS,
+                prefix_tokens)
+        if self.domain_model is None:
+            return self._traced_prefix(system, prefix_tokens, recap_model=False, recap_sections=recap_sections)
         history_room = window - prefix_tokens - _fit_margin(prefix_tokens) - MIN_OUTPUT_TOKENS
         history_needed = (_estimate_tokens(opening)
                           + _PHASE2_MIN_RESULTS_IN_HISTORY * _MIN_RESULT_CHARS // _CHARS_PER_TOKEN)
         if (history_room >= history_needed
                 or self._model_section_fits(to_prompt_json(serialize_domain_model(self.domain_model)))):
-            return system, prefix_tokens
-        system = self._build_system_prompt(
-            instructions=instructions, scoped_issues=scoped_issues, gap_tasks=gap_tasks, recap_model=True) + rules
-        recapped_tokens = estimate_prefix_tokens(system, self.tools)
+            return self._traced_prefix(system, prefix_tokens, recap_model=False, recap_sections=recap_sections)
+        system, recapped_tokens = build(recap_model=True, recap_sections=recap_sections)
         logger.warning(
             "Customization prompt carries the model recap and read_model: with the whole model its "
             "~%d-token prefix leaves %d tokens of %s's %d-token window for history (needs %d); "
             "with the recap ~%d", prefix_tokens, history_room, model, window, history_needed,
             recapped_tokens)
-        return system, recapped_tokens
+        return self._traced_prefix(system, recapped_tokens, recap_model=True, recap_sections=recap_sections)
+
+    def _traced_prefix(self, system: str, prefix_tokens: int, *, recap_model: bool,
+                       recap_sections: bool = False) -> tuple[str, int]:
+        """``(system, prefix_tokens)``, after tracing their make-up (``EVENT_PROMPT_PREFIX``)."""
+        tools = {t["name"]: tool_chars(t) for t in self.tools if isinstance(t, dict)}
+        self._trace.write(
+            EVENT_PROMPT_PREFIX, phase="phase2", system_chars=len(system),
+            sections={name: len(text) for name, text in prompt_sections(system).items()},
+            tools_chars=sum(tools.values()), tools=tools, recap_model=recap_model,
+            recap_sections=recap_sections, prefix_tokens=prefix_tokens)
+        return system, prefix_tokens
 
     def _infer_with_recovery(self, messages: list[dict], infer: Callable[[list[dict]], dict],
                              shrink: Callable[[list[dict]], list[dict]] | None = None) -> tuple[dict, list[dict]]:
@@ -6499,8 +6568,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                        prefix_tokens: int = 0, brief: str | None = None) -> list[dict]:
         """Evict stale file bodies, then delegate to the compaction module.
 
-        With history eviction on (``BESSER_LLM_HISTORY_EVICTION``), stale file
-        bodies are stubbed in batches (``evict_superseded_file_bodies``), so the
+        With history eviction on (``eviction_enabled``), stale file bodies and
+        old check results are stubbed in batches (``evict_superseded_file_bodies``)
+        once the run has made ``_HISTORY_EVICTION_AFTER_CALLS`` loop calls, so the
         cached prefix is rewritten once per batch, not every turn. At the
         compaction threshold every stale body is stubbed at once, however
         young, which often avoids the lossy summary below; the newest read of
@@ -6511,11 +6581,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         reserve, history_limit = _history_budget(model, self._compaction_reserve(), prefix_tokens)
         estimated_tokens = _estimate_tokens(messages)
         evicted = 0
-        if _HISTORY_EVICTION_ENABLED:
+        if eviction_enabled(_HISTORY_EVICTION_ENABLED, anthropic_cache=isinstance(self.client, ClaudeLLMClient)):
             original = messages
             before = estimated_tokens
-            messages, evicted = evict_superseded_file_bodies(messages)
             reason = "superseded"
+            # total_turns counts the call about to be made.
+            if max(self.total_turns - 1, 0) >= _HISTORY_EVICTION_AFTER_CALLS:
+                messages, evicted = evict_superseded_file_bodies(messages)
             if evicted:
                 estimated_tokens = _estimate_tokens(messages)
             if recover_overflow or estimated_tokens >= history_limit:
@@ -6528,7 +6600,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # write_file needs the whole file seen; a stubbed last copy is not seen.
                 self.executor.forget_full_views(unseen_after_eviction(original, messages))
                 self._eviction_count = getattr(self, "_eviction_count", 0) + 1
-                logger.info("Eviction (%s): stubbed %d file body/bodies, history ~%d -> ~%d tokens",
+                logger.info("Eviction (%s): stubbed %d stale body/bodies, history ~%d -> ~%d tokens",
                             reason, evicted, before, estimated_tokens)
                 self._trace.write(EVENT_EVICTION, turn=self.total_turns, stubbed=evicted,
                                   reason=reason, tokens_before=before, tokens_after=estimated_tokens)
@@ -6755,6 +6827,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         collected_content = []
         stop_reason = "end_turn"
         refusal_category = None
+        finish_reason = None
         shown = MarkupStreamFilter(self.on_text)
         for event in self.client.chat_stream(
             system=system, messages=messages, tools=self.tools,
@@ -6764,13 +6837,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             elif event["type"] == "message_done":
                 stop_reason = event.get("stop_reason", "end_turn")
                 refusal_category = event.get("refusal_category")
+                finish_reason = event.get("provider_finish_reason")
                 if event.get("content"):
                     collected_content = event["content"]
         shown.close()
         if shown.cut:
             logger.warning("The reply's text held tool-call markup; kept out of the streamed text")
         return {"stop_reason": stop_reason, "content": collected_content,
-                "refusal_category": refusal_category}
+                "refusal_category": refusal_category, "provider_finish_reason": finish_reason}
 
     def _resend_written_tool_call(self, response: dict, messages: list[dict], phase: str) -> bool:
         """True when an end_turn reply wrote a tool call as text and the model was
@@ -7063,11 +7137,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _recorded_verdicts(self) -> list[dict]:
         """The verdicts the recipe and the report show. When the judge did not run on the
         delivered tree (``verification_gaps``' requirements class) the last verdicts answer an
-        earlier version: none of them shows anything about this one, so each is unverified."""
+        earlier version: none of them shows anything about this one, so each is unverified.
+        When no judgment of this run completed (the verdicts are at most the previous run's,
+        seeded), the requirements are recorded as ``_unjudged_requirements`` says."""
         verdicts = self._requirement_verdicts
         messages = [issue.message for issue in self._validation_issues]
-        if not verdicts or not any(m.startswith(_REQUIREMENTS_NO_VERDICT) for m in messages):
+        if not any(m.startswith(_REQUIREMENTS_NO_VERDICT) for m in messages):
             return verdicts
+        if not verdicts or not self._requirement_verdicts_key:
+            return self._unjudged_requirements()
         try:
             if self._requirement_cache_key(self._requirements_to_judge()) == self._requirement_verdicts_key:
                 return verdicts
@@ -7078,6 +7156,31 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 | ({"status": "unverified", "note": self._NOT_JUDGED_ON_DELIVERED}
                    if verdict.get("status") in ("implemented", "missing", "partial", "unverified") else {})
                 for verdict in verdicts]
+
+    def _unjudged_requirements(self) -> list[dict]:
+        """What the judge would have answered, each unverified with why no judge did: recorded
+        (never a finding), so the report and the next edit keep the list. A requirement a modify
+        run carried keeps the previous run's verdict: this run has nothing to replace it with. On
+        files this run changed it is marked ``PREVIOUS_RUN_VERDICT``: the report does not show it
+        as this version's."""
+        if self._requirements is None:
+            return []
+        try:
+            reason = next((why for kind, why, _ in self.verification_gaps() if kind == "requirements"), "")
+            if not reason and any(issue.message.startswith(JUDGMENT_DEFERRED) for issue in self._validation_issues):
+                reason = "the app must start and save data first"
+            note = f"not judged: {reason}" if reason else "not judged"
+            carried = {item["id"]: item if self._fingerprint_unchanged(item)
+                       else {**item, _requirements_ledger.PREVIOUS_RUN_VERDICT: True}
+                       for item in self._previous_verdicts or []
+                       if item["id"] in self._previous_ids and item["id"] not in self._replaced_ids}
+            return [carried[item["id"]] if carried.get(item["id"], {}).get("text") == item["text"]
+                    else {**_requirements_ledger._verdict_identity(item["id"], item), "status": "unverified",
+                          "evidence": "", "note": note, _requirements_ledger.NEVER_JUDGED: True}
+                    for item in self._requirements_to_judge()]
+        except Exception:
+            logger.warning("Could not record the requirements no judge answered", exc_info=True)
+            return []
 
     def _settle_open_setup(self) -> None:
         """At Phase 3 exit, a ``verification setup:`` the agent left undone becomes what it now is:
@@ -7343,10 +7446,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         outcome = self._runtime_files
         written = self._written_paths() - self._files_at_start
         scratch, bound = remove_run_folder_bound_files(
-            self.output_dir, written, written - self.executor._generator_files)
+            self.output_dir, written, written - self.executor._generator_files, self.executor.probe_inputs)
         if scratch:
-            logger.warning("Removed %d helper script(s) the agent wrote that name the run folder's path; "
-                           "they work only inside this run: %s", len(scratch), ", ".join(scratch[:20]))
+            logger.warning("Removed %d helper file(s) the agent wrote that name the run folder's path or "
+                           "run .besser_probe.py, or bodies only those sent it; they work only inside this "
+                           "run: %s",
+                           len(scratch), ", ".join(scratch[:20]))
         self._scratch_files_removed += scratch
         temporary_paths = bound[:self._MAX_RECIPE_RUNTIME_FILES]
         return {
@@ -7357,7 +7462,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "runtime_files_not_removed": list(outcome.not_removed[:self._MAX_RECIPE_RUNTIME_FILES]),
             "runtime_files_not_removed_count": len(outcome.not_removed),
             "runtime_files_note": outcome.note,
-            # Written by the agent with the run folder's own path in it: works only in this run.
+            # Written by the agent with the run folder's own path in it, or for .besser_probe.py
+            # (which is not delivered): works only in this run.
             "scratch_files_removed": list(self._scratch_files_removed[:self._MAX_RECIPE_RUNTIME_FILES]),
             "scratch_files_removed_count": len(self._scratch_files_removed),
             # Kept: part of the app or used by it, but they name that temporary folder.

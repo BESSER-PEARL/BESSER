@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+from besser.spec_driven_agent.agent.tools import parse_tool_result
 from besser.spec_driven_agent.pipeline.orchestrator import (
     COMPACT_TOKEN_THRESHOLD,
     LLMOrchestrator,
@@ -189,7 +190,7 @@ def test_a_phase3_fix_round_starts_without_stubs(tmp_path):
 
     result = next(block["content"] for message in client.sent[1] if isinstance(message["content"], list)
                   for block in message["content"] if isinstance(block, dict) and block.get("type") == "tool_result")
-    assert '"content"' in result and "unchanged" not in result
+    assert "content" in parse_tool_result(result) and "unchanged" not in result
 
 
 def test_compaction_forgets_what_was_shown(tmp_path):

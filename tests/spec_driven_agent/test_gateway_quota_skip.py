@@ -91,6 +91,11 @@ def _replay(monkeypatch, quota_message=PLAN_LIMIT):
     return requested
 
 
+def _hops(p) -> list:
+    """The run's model hops without the seconds a switch took (timed in test_turn_and_hop_timing.py)."""
+    return [{k: v for k, v in hop.items() if k != "seconds"} for hop in p.usage.summary()["model_hops"]]
+
+
 def _call(p, stream):
     messages = [{"role": "user", "content": "hi"}]
     if stream:
@@ -108,8 +113,7 @@ def test_a_spent_plan_skips_the_billed_models_on_the_same_gateway(chain_env, mon
     attempts = llm_client._resolve_max_retries(None) + 1
     assert requested == [PRIMARY, *["stealth/tinsel-alpha:free"] * attempts,
                          *["recursive/flint-v1.1:free"] * attempts, LOCAL]
-    hops = p.usage.summary()["model_hops"]
-    assert hops == [
+    assert _hops(p) == [
         *({"model": m, "reason": "skipped_same_gateway_quota", "from_api_call": 1} for m in ALTS[:10]),
         {"model": "stealth/tinsel-alpha:free", "reason": "quota_exhausted", "from_api_call": 1},
         {"model": "recursive/flint-v1.1:free", "reason": "unavailable", "from_api_call": 1},
@@ -126,7 +130,7 @@ def test_a_per_model_quota_still_walks_the_whole_chain(chain_env, monkeypatch):
     _call(p, stream=False)
 
     assert [m for m in dict.fromkeys(requested)] == [PRIMARY, *ALTS, LOCAL]
-    assert p.usage.summary()["model_hops"] == RECORDED_HOPS
+    assert _hops(p) == RECORDED_HOPS
 
 
 def test_another_token_on_the_same_url_is_another_account(monkeypatch):

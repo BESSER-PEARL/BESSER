@@ -61,6 +61,16 @@ CA_BUNDLE_ENV: frozenset[str] = frozenset({
 PROXY_ENV: frozenset[str] = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
 
 
+# No pager to wait on, no progress bars or colour codes in captured output (as
+# SWE-agent sets for its shell). Not FORCE_COLOR=0: pytest and rich read any
+# FORCE_COLOR as "on". Not CI: it changes what a generated app's tools do
+# (Playwright retries, CRA warnings as errors), and this env also boots the app.
+QUIET_ENV: dict[str, str] = {
+    "PAGER": "cat", "GIT_PAGER": "cat", "TQDM_DISABLE": "1", "NO_COLOR": "1",
+    "npm_config_progress": "false", "PIP_PROGRESS_BAR": "off",
+}
+
+
 def _proxy_value_is_safe(name: str, value: str) -> bool:
     if name == "NO_PROXY":
         return True
@@ -102,6 +112,8 @@ def safe_subprocess_env() -> dict[str, str]:
     safe.setdefault("PATH", os.defpath)
     # Suppress .pyc writes.
     safe["PYTHONDONTWRITEBYTECODE"] = "1"
+    for name, value in QUIET_ENV.items():
+        safe.setdefault(name, value)
     if any(name.upper() == "JAVA_TOOL_OPTIONS" for name in os.environ):
         safe["JAVA_TOOL_OPTIONS"] = JVM_MITIGATION_TOOL_OPTIONS
     return safe

@@ -20,6 +20,8 @@
     association class are not captured by the pair route (and answered 422). #}
 {%- macro int_segment(end) -%}{% if pk_types.get(end.type_name, 'int') == 'int' %}:int{% endif %}{%- endmacro -%}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
+{#- `values`, a dict of link attributes by model name, keyed by the names the record maps them under (see the orm filter) #}
+{% macro link_record_values(assoc_class_name, values) %}{% set renamed = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | orm) != attribute.name %}{% do renamed.update({attribute.name: attribute.name | orm}) %}{% endfor %}{% if renamed %}{{ '{' }}{{ renamed }}.get(name, name): value for name, value in {{ values }}.items(){{ '}' }}{% else %}{{ values }}{% endif %}{% endmacro %}
 {# Rendered once per class. Context: class (the owning class), classes (all classes in
    the model), http_methods, nested_creations, fkeys, model, pk_types, assoc_classes,
    assoc_by_association. Mirrors the per-class block that used to live inline in the
@@ -38,6 +40,22 @@ from pydantic_classes import *
 from sql_alchemy import *
 from database import get_db, integrity_error_detail
 from bal_stdlib import *
+{# The client-supplied password fields of the class (see is_password_field): PUT takes them in
+    <Class>Update, optional and ignored, so a read-then-PUT round trip works without them. #}
+{% set put_password_fields = [] %}
+{% if class.is_read_only == False and "PUT" in http_methods %}
+{% if class.name in assoc_classes %}
+{% for attribute in assoc_classes[class.name].attributes if not attribute.is_id and is_password_field(attribute.name, attribute.type_name) %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
+{% else %}
+{% for owner in (class.all_parents() | sort(attribute='name') | list) + [class] %}
+{% for attribute in owner.attributes|sort(attribute='name') if (attribute.name | orm) != (class.name | pk) and _client_supplied(attribute) | trim == 'True' and is_password_field(attribute.name, attribute.type.name) and attribute.name not in put_password_fields %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
+{% endfor %}
+{% endif %}
+{% endif %}
+{% if put_password_fields %}
+from typing import Any
+from pydantic import field_validator
+{% endif %}
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -373,9 +391,9 @@ def search_{{ class.name | lower}}(
     {% for attribute in ns_search.attrs %}
     if {{attribute.name}} is not None:
         {% if attribute.type.name in ['str', 'string'] %}
-        query = query.filter({{ class.name }}.{{attribute.name}}.ilike(f"%{% raw %}{{% endraw %}{{attribute.name}}{% raw %}}{% endraw %}%"))
+        query = query.filter({{ class.name }}.{{attribute.name | orm}}.ilike(f"%{% raw %}{{% endraw %}{{attribute.name}}{% raw %}}{% endraw %}%"))
         {% else %}
-        query = query.filter({{ class.name }}.{{attribute.name}} == {{attribute.name}})
+        query = query.filter({{ class.name }}.{{attribute.name | orm}} == {{attribute.name}})
         {% endif %}
     {% endfor %}
 
@@ -464,7 +482,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         {{ end.name }}_id={{ end.name }}_target,
         {% endfor %}
         {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') %}
-        {{ attribute.name }}={% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower}}_data.{{ attribute.name }}{% endif %}{% if not loop.last %},{% endif %}
+        {{ attribute.name | orm }}={% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower}}_data.{{ attribute.name }}{% endif %}{% if not loop.last %},{% endif %}
         {% endfor %}
         )
 
@@ -603,9 +621,9 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% for attrparent in parent.attributes|sort(attribute='name') %}
     {% if _client_supplied(attrparent) | trim == 'True' %}
     {% if attrparent.type.__class__.__name__ == 'Enumeration' %}
-    {% do ns_args.args.append(attrparent.name ~ '=' ~ _enum_name(class.name|lower ~ '_data.' ~ attrparent.name, attrparent)) %}
+    {% do ns_args.args.append((attrparent.name | orm) ~ '=' ~ _enum_name(class.name|lower ~ '_data.' ~ attrparent.name, attrparent)) %}
     {% else %}
-    {% do ns_args.args.append(attrparent.name ~ '=' ~ class.name|lower ~ '_data.' ~ attrparent.name) %}
+    {% do ns_args.args.append((attrparent.name | orm) ~ '=' ~ class.name|lower ~ '_data.' ~ attrparent.name) %}
     {% endif %}
     {% endif %}
     {% endfor %}
@@ -613,9 +631,9 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% for attribute in class.attributes|sort(attribute='name') %}
     {% if _client_supplied(attribute) | trim == 'True' %}
     {% if attribute.type.__class__.__name__ == 'Enumeration' %}
-    {% do ns_args.args.append(attribute.name ~ '=' ~ _enum_name(class.name|lower ~ '_data.' ~ attribute.name, attribute)) %}
+    {% do ns_args.args.append((attribute.name | orm) ~ '=' ~ _enum_name(class.name|lower ~ '_data.' ~ attribute.name, attribute)) %}
     {% else %}
-    {% do ns_args.args.append(attribute.name ~ '=' ~ class.name|lower ~ '_data.' ~ attribute.name) %}
+    {% do ns_args.args.append((attribute.name | orm) ~ '=' ~ class.name|lower ~ '_data.' ~ attribute.name) %}
     {% endif %}
     {% endif %}
     {% endfor %}
@@ -710,7 +728,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
             database.add({{x[4]}}(
                 {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
                 {{x[3]}}_id=link_target(link),
-                **link_attrs(link, {{ link_attr_names(x[4]) }})
+                **{{ link_record_values(x[4], 'link_attrs(link, ' ~ link_attr_names(x[4]) ~ ')') }}
             ))
         database.flush()
     {% else %}
@@ -718,7 +736,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         database.add({{x[4]}}(
             {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
             {{x[3]}}_id=link_target({{x[3]}}_payload),
-            **link_attrs({{x[3]}}_payload, {{ link_attr_names(x[4]) }})
+            **{{ link_record_values(x[4], 'link_attrs(' ~ x[3] ~ '_payload, ' ~ link_attr_names(x[4]) ~ ')') }}
         ))
         database.flush()
     {% endif %}
@@ -750,7 +768,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
             else:
                 related_{{ mn_name[x[3]] }} = {{x[1]}}(
                     {%for attr in lk_class.attributes|sort(attribute='name')%}
-                    {{attr.name}}={% if attr.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name('x.' ~ attr.name, attr) }}{% else %}x.{{attr.name}}{% endif %}{% if not loop.last %}, {% endif %}
+                    {{attr.name | orm}}={% if attr.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name('x.' ~ attr.name, attr) }}{% else %}x.{{attr.name}}{% endif %}{% if not loop.last %}, {% endif %}
                     {%endfor%}
                 )
             database.add(related_{{ mn_name[x[3]] }})
@@ -876,9 +894,9 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
             {% for attrparent in parent.attributes|sort(attribute='name') %}
             {% if _client_supplied(attrparent) | trim == 'True' %}
             {% if attrparent.type.__class__.__name__ == 'Enumeration' %}
-            {% do ns_bulk_args.args.append(attrparent.name ~ '=' ~ _enum_name('item_data.' ~ attrparent.name, attrparent)) %}
+            {% do ns_bulk_args.args.append((attrparent.name | orm) ~ '=' ~ _enum_name('item_data.' ~ attrparent.name, attrparent)) %}
             {% else %}
-            {% do ns_bulk_args.args.append(attrparent.name ~ '=item_data.' ~ attrparent.name) %}
+            {% do ns_bulk_args.args.append((attrparent.name | orm) ~ '=item_data.' ~ attrparent.name) %}
             {% endif %}
             {% endif %}
             {% endfor %}
@@ -886,9 +904,9 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
             {% for attribute in class.attributes|sort(attribute='name') %}
             {% if _client_supplied(attribute) | trim == 'True' %}
             {% if attribute.type.__class__.__name__ == 'Enumeration' %}
-            {% do ns_bulk_args.args.append(attribute.name ~ '=' ~ _enum_name('item_data.' ~ attribute.name, attribute)) %}
+            {% do ns_bulk_args.args.append((attribute.name | orm) ~ '=' ~ _enum_name('item_data.' ~ attribute.name, attribute)) %}
             {% else %}
-            {% do ns_bulk_args.args.append(attribute.name ~ '=item_data.' ~ attribute.name) %}
+            {% do ns_bulk_args.args.append((attribute.name | orm) ~ '=item_data.' ~ attribute.name) %}
             {% endif %}
             {% endif %}
             {% endfor %}
@@ -997,10 +1015,26 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.na
 
 {% if class.is_read_only == False %}
 {% if "PUT" in http_methods %}
+{% if put_password_fields %}
+class {{ class.name }}Update({{ class.name }}Create):
+    """The PUT body. Unlike {{ class.name }}Create, a password field may be left out, and the value it
+    holds is ignored: a stored password (hash) is never replaced by the generic update."""
+{% for name in put_password_fields %}
+    {{ name }}: Any = None
+{% endfor %}
+
+    @field_validator({% for name in put_password_fields %}'{{ name }}'{{ ", " if not loop.last }}{% endfor %}, mode='wrap')
+    @classmethod
+    def ignore_password(cls, value, handler):
+        return None
+
+
+{% endif %}
+{% set put_body = class.name ~ ('Update' if put_password_fields else 'Create') %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 @router.put("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, {{ class.name | lower }}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
+async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Update the attributes of the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -1009,15 +1043,15 @@ async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.
     if db_{{ class.name | lower }} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') if not attribute.is_id %}
-    setattr(db_{{ class.name | lower }}, '{{ attribute.name }}', {% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
+    {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') if not attribute.is_id and attribute.name not in put_password_fields %}
+    setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
     {% endfor %}
     database.commit()
     database.refresh(db_{{ class.name | lower }})
     return db_{{ class.name | lower }}
 {% else %}
 @router.put("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ class.name | lower }}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_types.get(class.name, 'int') }}, {{ class.name | lower }}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
+async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_types.get(class.name, 'int') }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first()
     if db_{{ class.name | lower }} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
@@ -1032,14 +1066,14 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
        for why (not `.value`, even though every literal's value equals its name). #}
     {% for parent in all_parents %}
     {% for attribute in parent.attributes|sort(attribute='name') %}
-    {% if attribute.name != pk and _client_supplied(attribute) | trim == 'True' %}
-    setattr(db_{{ class.name | lower }}, '{{ attribute.name }}', {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
+    {% if (attribute.name | orm) != pk and _client_supplied(attribute) | trim == 'True' and attribute.name not in put_password_fields %}
+    setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
     {% endif %}
     {% endfor %}
     {% endfor %}
     {% for attribute in class.attributes|sort(attribute='name') %}
-    {% if attribute.name != pk and _client_supplied(attribute) | trim == 'True' %}
-    setattr(db_{{ class.name | lower }}, '{{ attribute.name }}', {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
+    {% if (attribute.name | orm) != pk and _client_supplied(attribute) | trim == 'True' and attribute.name not in put_password_fields %}
+    setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
     {% endif %}
     {% endfor %}
     {# Update foreign key relationships -#}
@@ -1152,10 +1186,10 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
                 database.add({{x[4]}}(
                     {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
                     {{x[3]}}_id={{x[3]}}_target,
-                    **link_attrs(link, {{ link_attr_names(x[4]) }})
+                    **{{ link_record_values(x[4], 'link_attrs(link, ' ~ link_attr_names(x[4]) ~ ')') }}
                 ))
             else:
-                for link_attr_name, link_attr_value in link_attrs(link, {{ link_attr_names(x[4], include_ids=false) }}).items():
+                for link_attr_name, link_attr_value in {{ link_record_values(x[4], 'link_attrs(link, ' ~ link_attr_names(x[4], include_ids=false) ~ ')') }}.items():
                     setattr(link_row, link_attr_name, link_attr_value)
     {% endfor %}
     {% endif %}
@@ -1455,7 +1489,7 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{
     database.add({{x[4]}}(
         {{x[2]}}_id={{ class.name | lower}}_id,
         {{x[3]}}_id={{ related_param_name }},
-        **link_attrs(link, {{ link_attr_names(x[4]) }})
+        **{{ link_record_values(x[4], 'link_body_attrs(link, ' ~ link_attr_names(x[4]) ~ ', ' ~ x[4] ~ 'LinkCreate)') }}
     ))
     database.commit()
 

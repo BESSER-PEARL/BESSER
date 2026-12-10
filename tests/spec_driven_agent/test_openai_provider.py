@@ -1031,7 +1031,7 @@ class TestReasoningEffortInRequest:
         """
         provider = _provider_with_model(
             "gpt-5.6-luna", base_url="https://api.commandcode.ai/v1")
-        _mock_chat_text(provider)
+        _mock_stream_text(provider)  # a gateway's reply is read as a stream
         provider.chat(system="sys", messages=[], tools=_ONE_TOOL)
         kw = provider._client.chat.completions.create.call_args.kwargs
         assert "reasoning_effort" not in kw

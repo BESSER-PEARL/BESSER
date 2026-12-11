@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from starlette.routing import compile_path
 from pydantic_classes import *
 from sql_alchemy import *
+import database as database_module
 from database import get_db, integrity_error_detail
 {% for class in classes %}
 from routers import {{ class.name | lower }} as {{ class.name | lower }}_router
@@ -173,7 +174,8 @@ async def sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
         content={
             "error": "Internal Server Error",
             "message": "Database operation failed",
-            "detail": "An internal database error occurred"
+            # A database made from an earlier version of the model is the likely cause: say so.
+            "detail": database_module.SCHEMA_MISMATCH or "An internal database error occurred"
         }
     )
 

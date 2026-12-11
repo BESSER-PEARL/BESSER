@@ -682,8 +682,9 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
                               "seed": [{"entity": entity, "path": record["path"], "texts": record["texts"]}
                                        for entity, record in created.items()]}
         os.makedirs(os.path.join(work, "profile"))
-        timeout = deadline - time.monotonic()
         delivered = delivered_api_routes(output_dir, project)
+        timeout = deadline - time.monotonic()
+        total_ms = int(max(timeout - _PROCESS_SLACK_SECONDS, 5) * 1000)
         config = {
             "site": os.path.join(work, "site"), "base": base,
             "prefix": routes.basename if routes.basename is not None else base.rstrip("/"),
@@ -696,7 +697,10 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             "route_patterns": [] if routes.computed else [pattern for pattern, _ in routes.declared],
             "markers": sorted({text for record in created.values() for text in record["texts"]}),
             "max_screens": MAX_SCREENS, "screen_ms": SCREEN_SECONDS * 1000,
-            "total_ms": int(max(timeout - _PROCESS_SLACK_SECONDS, 5) * 1000),
+            # The driver's time ends at a time of day set here, at its launch, not ``total_ms`` after
+            # its process starts: on a loaded server that start has come 13 to 63 s late, and the driver
+            # was then stopped from outside before it could report. ``total_ms`` is the most it takes.
+            "total_ms": total_ms, "deadline_at_ms": int(time.time() * 1000) + total_ms,
         }
         report = _run_driver(config, workspace=output_dir, work=work, env=env, timeout=timeout)
     except OSError as exc:
@@ -714,6 +718,9 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     screens = report.get("screens") or []
     if report.get("error") and not screens:
         issues.append(not_run(f"{label} {report['error']}"))
+        return result
+    if report.get("timed_out") and not screens:  # no screen opened is not a check, whoever stopped it
+        issues.append(not_run(f"{label} the time limit stopped the check before it opened a screen"))
         return result
     if backend and backend_state.get("status") != "up":
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} the backend did not start for the screen check "

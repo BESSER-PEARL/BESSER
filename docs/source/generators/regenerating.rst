@@ -24,10 +24,17 @@ It needs an explicit ``output_dir``, which also holds the record, and the option
 
 ``generate()`` is unchanged, and you never have to use ``regenerate()``.
 
+From a terminal, :ref:`besser regenerate <cli-regenerate>` does the same for a model file:
+
+.. code-block:: console
+
+    besser regenerate java library.py -o app
+
 ``regenerate()`` needs pygit2 only when a file you edited also changes in the new output;
 otherwise it writes the new output without it. To generate and start the record without pygit2,
 call ``record_output`` instead of
-``generate()``, so a later ``regenerate()`` merges into the folder without adopting it:
+``generate()``; ``besser generate`` does this for every generator that supports
+``regenerate()``, so a later ``regenerate()`` merges into the folder without adopting it:
 
 .. code-block:: python
 
@@ -100,6 +107,8 @@ your edits from then on, so a long list usually means it was the wrong model.
     JavaGenerator(library_model, output_dir="app").regenerate(adopt=True)
 
     JavaGenerator(new_library_model, output_dir="app").regenerate()
+
+On the command line this is ``besser regenerate java library.py -o app --adopt``.
 
 Limits
 ------

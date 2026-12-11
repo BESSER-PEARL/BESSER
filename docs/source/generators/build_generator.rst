@@ -66,8 +66,8 @@ need a GUI model next to the class diagram) sets ``needs_beyond_one_diagram`` to
 ``/generate-output``, which carries one diagram, then answers 400 with that text instead of running it.
 
 The entry also describes the generator's constructor, which is how
-``besser.generators.runner.run_generator`` (the function behind the editor's generation endpoints)
-builds it:
+``besser.generators.runner.run_generator`` (the function behind the editor's generation endpoints and
+the :doc:`besser generate <../cli>` command) builds it:
 
 * ``models`` (default ``("domain",)``) names the models the constructor takes, in argument order,
   before ``output_dir``: ``("domain", "gui")`` for a generator called as
@@ -78,8 +78,15 @@ builds it:
   ``description``). ``GeneratorSpec.options`` is the agent tool's ``parameters`` plus
   ``extra_options``, where the options the agent is not offered go. ``run_generator`` refuses an
   option that is not declared, so declare every one a caller may set.
-* ``label`` says in a few words what the generator produces; an entry with an agent tool uses the
-  tool's ``label``.
+* ``label`` says in a few words what the generator produces, for ``besser generators``; an entry
+  with an agent tool uses the tool's ``label``.
+
+A generator can also answer the ``besser`` command before any build, through two optional class
+methods of ``GeneratorInterface`` (both have a default, so existing generators are unaffected):
+``check_model(*models, **options)`` returns the problems of a model the generator cannot generate
+(empty by default), and ``describe_class(model, class_, **options)`` returns what it writes for one
+class (``None`` by default). The command calls them for a generator a project declares in its
+``besser.toml``: see :ref:`cli-own-generator`.
 
 ``tests/generators/test_runner.py`` checks each entry against the constructor's signature. A
 constructor that needs more than ``(*models, output_dir=..., **options)`` gets a builder in

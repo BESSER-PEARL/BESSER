@@ -7,7 +7,7 @@ not-met and not-confirmed lists and the screen and authorization findings, and a
 b09-a1 and b17-a5, b05-n1's ``frontend contract`` blocker, and m05-n1's defect open since
 the previous version, listed as "Not checked" behind seven other items.
 """
-from besser.spec_driven_agent.run_recap import agents_block, build_recap, next_run_notes
+from besser.spec_driven_agent.run_recap import build_recap, next_run_notes, records_index
 
 # b15-n1's two blockers, the build output shortened (its first line is verbatim).
 BUILD = ("frontend build [web_app/frontend]: configured npm run build failed (exit 1): m\ntransforming...\n"
@@ -43,7 +43,7 @@ def test_the_next_run_is_told_the_frontend_does_not_build():
 
 
 def test_the_user_reads_them_in_plain_words():
-    block = agents_block(build_recap(_b15_recipe()))
+    block = records_index(build_recap(_b15_recipe()))
     assert "- Failing: `The user interface does not build.`" in block
     assert "- Failing: `The user interface does not compile.`" in block
     assert "TS1382" not in block

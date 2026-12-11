@@ -108,7 +108,7 @@ _DOMAIN = frozenset({"domain"})
 _DOMAIN_GUI = frozenset({"domain", "gui"})
 _HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 # An option of the FastAPI backend, of ``backend`` and of ``web_app``'s backend. Off by default: deployed
-# apps and their clients read the historical shapes.
+# apps and their clients read the historical shapes. ``besser init`` turns it on for a new project.
 _UNIFORM_RESPONSES = {
     "type": "boolean",
     "description": (

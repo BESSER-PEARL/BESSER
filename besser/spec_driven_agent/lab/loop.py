@@ -15,7 +15,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from besser.spec_driven_agent.agent.compaction import COMPACT_RESERVE_TOKENS, maybe_compact
+from besser.spec_driven_agent.agent.compaction import COMPACT_RESERVE_TOKENS, _estimate_tokens, maybe_compact
+from besser.spec_driven_agent.agent.history_eviction import (
+    evict_superseded_file_bodies,
+    eviction_enabled,
+    unseen_after_eviction,
+)
 from besser.spec_driven_agent.errors import InvalidApiKeyError
 from besser.spec_driven_agent.lab.contracts import LabCallbacks, LabLimits, LoopResult
 from besser.spec_driven_agent.lab.tooling import READ_TOOLS, LabToolExecutor
@@ -25,12 +30,18 @@ from besser.spec_driven_agent.pipeline.constants import (
     _tool_use_blocks,
 )
 from besser.spec_driven_agent.pipeline.orchestrator import _trace_safe_input
+from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient
 
 logger = logging.getLogger(__name__)
 
 #: Output-limit retries per loop. One smaller turn usually fits; a model that is
 #: cut off three times running is not going to fit the next one either.
 MAX_TRUNCATION_RETRIES = 3
+
+#: Calls after which a route that has served no token from a prompt cache counts as having none. A real
+#: gateway (29 calls, five models, both request formats) never read its cache and billed every input token
+#: again on each call: there a stale body costs its full price on every later call, so none waits for a batch.
+_NO_CACHE_AFTER_CALLS = 3
 
 #: How ``maybe_compact`` opens its summary message.
 _SUMMARY_PREFIX = "[Earlier work summarized]"
@@ -66,6 +77,9 @@ def run_lab_loop(*, client, executor: LabToolExecutor, system: str, messages: li
     """
     started = time.monotonic() if started_at is None else started_at
     cost_before = client.usage.estimated_cost
+    logger.info("Lab loop starts: system ~%d tokens, %d tool schemas ~%d tokens, history ~%d tokens",
+                len(system) // 4, len(executor.schemas), len(str(executor.schemas)) // 4,
+                _estimate_tokens(messages))
     result = LoopResult(stop_reason="max_turns")
     # A caller that leaves on_text at its no-op default does not want text.
     on_text = None if callbacks.on_text is LabCallbacks.on_text else callbacks.on_text
@@ -87,6 +101,7 @@ def run_lab_loop(*, client, executor: LabToolExecutor, system: str, messages: li
             return finish("timeout", f"the run reached its {limits.max_runtime_seconds:.0f} s limit")
         if client.usage.estimated_cost >= limits.max_cost_usd:
             return finish("cost_cap", f"the run reached its ${limits.max_cost_usd:.2f} cost limit")
+        _evict(messages, client, executor)
         _compact(messages, client, executor, result.tool_calls, model)
         try:
             response = _call_model(client, system, messages, executor.schemas, on_text, model)
@@ -192,6 +207,32 @@ def _run_tools(blocks: list, executor: LabToolExecutor, callbacks: LabCallbacks,
         finished = finished or (name == finish_tool and not is_error)
         results.append({"type": "tool_result", "tool_use_id": block.id, "content": text, "is_error": is_error})
     return results, finished
+
+
+def _evict(messages: list[dict], client, executor: LabToolExecutor) -> None:
+    """Stub the stale file bodies and old check results of the history in place (``history_eviction``).
+
+    Not on Anthropic's own API, whose cached prefix a rewrite costs more than it saves. Elsewhere in batches,
+    and without waiting for a batch once the route has shown that it serves nothing from a prompt cache.
+    """
+    if not eviction_enabled(None, anthropic_cache=isinstance(client, ClaudeLLMClient)):
+        return
+    usage = getattr(client, "usage", None)
+    no_cache = (getattr(usage, "api_calls", 0) >= _NO_CACHE_AFTER_CALLS
+                and getattr(usage, "cache_read_tokens", 0) == 0)
+    before = list(messages)
+    after, stubbed = evict_superseded_file_bodies(
+        before, **({"batch_share": 0, "min_batch_chars": 0} if no_cache else {}))
+    if not stubbed:
+        return
+    messages[:] = after
+    # The stubbed results are gone from the conversation: a re-read must show the text again, and a file
+    # no longer in view needs a read before it is rewritten.
+    executor.forget_shown_results()
+    executor.forget_full_views(unseen_after_eviction(before, after))
+    logger.info("Lab loop stubbed %d stale result(s)%s: history ~%d -> ~%d tokens", stubbed,
+                " (the route reads no prompt cache)" if no_cache else "",
+                _estimate_tokens(before), _estimate_tokens(after))
 
 
 def _compact(messages: list[dict], client, executor: LabToolExecutor, tool_calls: list[dict],

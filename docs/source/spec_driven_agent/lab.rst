@@ -38,7 +38,12 @@ The lab agent is the Spec-Driven Agent's shape with BESSER as the target: a
 plan, a tool loop, then checks with a bounded number of fix rounds. It reuses
 the Spec-Driven Agent's provider clients, file and shell tools, context
 compaction and shell sandbox, but not its Phase 2 loop, which needs a B-UML
-model and a generated application to validate. The engine is in
+model and a generated application to validate. Like that loop it stubs
+stale file bodies and old check results in its history
+(``agent/history_eviction.py``), except on Anthropic's own API, whose prompt
+cache makes a rewrite cost more than it saves; on a route that has served
+nothing from a prompt cache after three calls (a gateway that bills every
+input token again on each call) it does not wait for a batch. The engine is in
 ``besser/spec_driven_agent/lab/``; the editor backend's part is in
 ``besser/utilities/web_modeling_editor/backend/services/lab/`` (module list in
 :doc:`../web_editor_backend`).

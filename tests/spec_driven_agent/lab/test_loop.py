@@ -9,6 +9,7 @@ import pytest
 import besser.spec_driven_agent.agent.compaction as compaction
 from besser.spec_driven_agent.errors import InvalidApiKeyError, UpstreamLLMError
 from besser.spec_driven_agent.lab.contracts import ExtraTool, LabCallbacks, LabLimits
+from besser.spec_driven_agent.lab import loop
 from besser.spec_driven_agent.lab.loop import MAX_TRUNCATION_RETRIES, TRUNCATION_PROMPT, run_lab_loop
 from besser.spec_driven_agent.lab.tooling import LabToolExecutor
 from tests.spec_driven_agent.lab.conftest import (
@@ -385,3 +386,57 @@ def test_finish_now_ends_the_loop_as_completed_at_the_next_turn(scripted_client,
     result, _ = _run(client, make_executor(),
                      callbacks=LabCallbacks(finish_requested=lambda: not turns.append(1) and len(turns) > 1))
     assert (result.stop_reason, result.turns, result.detail) == ("completed", 1, "the user asked to finish now")
+
+
+# -- history eviction -------------------------------------------------------------------------------
+
+def _a_stale_read_then_work(workspace):
+    """A 6,000-character read that a later write replaces, then enough turns to leave the working set."""
+    (workspace / "notes.txt").write_text(("stale body line\n" * 400)[:6_000])
+    return [tool_use("read_file", {"path": "notes.txt"}),
+            tool_use("write_file", {"path": "notes.txt", "content": "short\n"}),
+            *[tool_use("list_files", {"path": "."}) for _ in range(5)], end_turn()]
+
+
+def _sent_chars(call) -> int:
+    return len(str(call[1]))
+
+
+def _pairs_hold(messages) -> bool:
+    asked = {b.id if hasattr(b, "id") else b["id"] for m in messages if m["role"] == "assistant"
+             for b in m["content"] if (getattr(b, "type", None) or b.get("type")) == "tool_use"}
+    answered = {b["tool_use_id"] for m in messages if m["role"] == "user" and isinstance(m["content"], list)
+                for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result"}
+    return asked == answered
+
+
+def test_a_route_that_reads_no_prompt_cache_drops_stale_results_at_once(workspace, scripted_client, make_executor):
+    # Run b92c5d09 through a gateway that never read its cache: the history went from 33k to 119k tokens over
+    # 32 calls and every call paid for all of it again.
+    client = scripted_client(_a_stale_read_then_work(workspace))
+    client.usage.cache_read_tokens = 0
+    client.usage.api_calls = 3  # the route has been called and served nothing from a cache
+    result, messages = _run(client, make_executor())
+
+    assert result.stop_reason == "completed"
+    assert "stale body line" in str(client.calls[1][1])       # still in the working set
+    assert "stale body line" not in str(client.calls[-1][1])  # stubbed once stale
+    assert _sent_chars(client.calls[-1]) < 6_000 and _pairs_hold(messages)
+
+
+def test_a_route_with_a_prompt_cache_keeps_a_small_stale_result_for_a_batch(workspace, scripted_client,
+                                                                          make_executor):
+    client = scripted_client(_a_stale_read_then_work(workspace))
+    client.usage.cache_read_tokens = 50_000
+    client.usage.api_calls = 3
+    _run(client, make_executor())
+    assert "stale body line" in str(client.calls[-1][1])  # 6,000 characters do not start a batch
+
+
+def test_anthropics_own_api_keeps_its_history(workspace, scripted_client, make_executor, monkeypatch):
+    client = scripted_client(_a_stale_read_then_work(workspace))
+    client.usage.cache_read_tokens, client.usage.api_calls = 0, 3
+    monkeypatch.setattr(loop, "ClaudeLLMClient", type(client))  # the client is Anthropic's own
+    _run(client, make_executor())
+    assert "stale body line" in str(client.calls[-1][1])
+

@@ -125,6 +125,10 @@ class LabToolExecutor:
         """The conversation lost earlier tool results (compaction): show re-reads in full."""
         self._executor.forget_shown_results()
 
+    def forget_full_views(self, paths) -> None:
+        """The conversation no longer shows these files whole (eviction): write_file needs a read first."""
+        self._executor.forget_full_views(paths)
+
     def close(self) -> None:
         """End the shell session and every process it still holds."""
         self._executor.close()

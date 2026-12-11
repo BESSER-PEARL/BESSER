@@ -265,6 +265,8 @@ def _attr_row(attr: Property, take_id) -> dict:
         row["defaultValue"] = _json_safe_default(attr.default_value)
     if attr.unit is not None:  # written only when set
         row["unit"] = attr.unit
+    if attr.precision is not None:  # written only when set (0 is a value)
+        row["precision"] = attr.precision
     return _set_timestamp(row, attr)
 
 

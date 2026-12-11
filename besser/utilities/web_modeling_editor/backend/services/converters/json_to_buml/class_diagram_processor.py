@@ -340,6 +340,9 @@ def _process_classes(
             unit = attr.get("unit")
             if not isinstance(unit, str):
                 unit = None  # a missing or non-text unit reads as no unit; a blank one the setter drops
+            precision = attr.get("precision")
+            if isinstance(precision, bool) or not isinstance(precision, int):
+                precision = None  # a missing, bool, text or decimal precision reads as none; a negative one the setter refuses
 
             if not name:
                 continue
@@ -357,6 +360,7 @@ def _process_classes(
                     is_optional=is_optional, is_id=is_id,
                     is_external_id=is_external_id, is_derived=is_derived,
                     is_read_only=is_read_only, default_value=default_value, unit=unit,
+                    precision=precision,
                     timestamp=parse_iso_timestamp(attr.get("timestamp")),
                     id=attr.get("id"),
                 )

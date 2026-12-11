@@ -226,6 +226,7 @@ type ClassifierMember = {
   isExternalId?: boolean;
   defaultValue?: unknown;
   unit?: string;                    // attribute rows only: unit of measure, e.g. 'kg'; omitted when unset
+  precision?: number;               // attribute rows only: decimal places, a whole number >= 0; omitted when unset
   // Method rows only — structured signature (the inspector mirrors
   // returnType onto attributeType; 'any' means "no explicit return type":
   // the backend reads it as an untyped method (Method.type = None), and

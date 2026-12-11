@@ -674,6 +674,8 @@ class Property(TypedElement):
          is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
         unit (str): Optional unit of measure of the property, e.g. ``"kg"`` or ``"EUR"`` (None as default;
             a blank string counts as no unit).
+        precision (int): Optional number of decimal places of the property, a whole number >= 0, e.g. ``2``
+            (None as default).
 
     Attributes:
         name (str): Inherited from TypedElement, represents the name of the property.
@@ -692,6 +694,7 @@ class Property(TypedElement):
         metadata (Metadata): Metadata information for the property (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
         unit (str): Optional unit of measure of the property (None when unset).
+        precision (int): Optional number of decimal places of the property (None when unset).
     """
 
     def __init__(self, name: str, type: Type, owner: Type = None, multiplicity: Multiplicity = Multiplicity(1, 1),
@@ -700,7 +703,8 @@ class Property(TypedElement):
                  is_external_id: bool = False,
                  default_value: Any = None,
                  timestamp: datetime = None, metadata: Metadata = None, is_derived: bool = False,
-                 uncertainty: float = 0.0, id: str = None, unit: str = None):
+                 uncertainty: float = 0.0, id: str = None, unit: str = None,
+                 precision: int = None):
 
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.owner: Type = owner
@@ -718,6 +722,7 @@ class Property(TypedElement):
         self.is_external_id: bool = is_external_id
         self.default_value: Any = default_value
         self.unit: str = unit
+        self.precision: int = precision
 
     @property
     def owner(self) -> Type:
@@ -854,6 +859,26 @@ class Property(TypedElement):
             raise TypeError(f"The unit of a property must be a string or None, not {type(unit).__name__}.")
         self.__unit = (unit.strip() or None) if unit is not None else None
 
+    @property
+    def precision(self) -> int:
+        """int: Get the number of decimal places of the property (None when unset)."""
+        return self.__precision
+
+    @precision.setter
+    def precision(self, precision: int):
+        """int: Set the number of decimal places of the property.
+
+        Raises:
+            TypeError: if the precision is neither an int nor None (a bool is refused).
+            ValueError: if the precision is negative.
+        """
+        if precision is not None:
+            if isinstance(precision, bool) or not isinstance(precision, int):
+                raise TypeError(f"The precision of a property must be an int or None, not {type(precision).__name__}.")
+            if precision < 0:
+                raise ValueError(f"The precision of a property must be >= 0, not {precision}.")
+        self.__precision = precision
+
     def opposite_end(self) -> "Property":
         """Property: Get the opposite end of the property if it is an association end."""
         if self.owner and isinstance(self.owner, BinaryAssociation):
@@ -870,7 +895,7 @@ class Property(TypedElement):
             f'is_external_id={self.is_external_id}, '
             f'default_value={self.default_value}, '
             f'{self.timestamp}, {self.metadata}, '
-            f'is_derived={self.is_derived}, unit={self.unit})'
+            f'is_derived={self.is_derived}, unit={self.unit}, precision={self.precision})'
         )
 
 class Parameter(TypedElement):

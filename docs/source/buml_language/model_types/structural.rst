@@ -7,7 +7,9 @@ structure of a system or application. While this metamodel is rooted in the UML 
 additions have been implemented to provide additional modeling capabilities. For instance, the *is_id* attribute 
 has been introduced in the *Property* class to specify whether a property serves as an identifier for the instances of that
 class, a common need in many code generation scenarios. A *Property* may also carry an optional ``unit`` (for example
-``"kg"`` or ``"EUR"``), ``None`` by default; the unit is stripped and a blank string counts as no unit.
+``"kg"`` or ``"EUR"``), ``None`` by default; the unit is stripped and a blank string counts as no unit. It may also
+carry an optional ``precision`` (the number of decimal places, for example ``2``), a whole number >= 0, ``None`` by
+default.
 
 .. image:: ../../img/structural_mm.png
   :width: 800

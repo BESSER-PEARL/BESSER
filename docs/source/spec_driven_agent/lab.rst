@@ -578,12 +578,11 @@ of the touched areas before a push, never the full suites, and says so.
 
 **Tests on the pull request's CI.** With ``BESSER_LAB_TEST_SUITES=ci`` a build
 does not wait for the tests of the touched areas (minutes per round on a small
-host): BESSER and the modeling agent run only the test files the change added
-or modified, and a skipped result, "The other tests run on the pull request's
+host): each repository runs only the test files the change added or modified
+(for the editor, the library's and the webapp's), and a skipped result, "The other tests run on the pull request's
 CI", says so to the user and the model. The suites then run in GitHub Actions
 once the pull request is open; the review card shows their result, and its
 :guilabel:`Fix CI` action starts a build step that reads the failed job's log.
-The editor's tests are already mapped file by file and stay in the lab.
 When no file changed since the model's own ``run_checks`` call, the checks
 after the loop are not run a second time: those results stand.
 
@@ -967,7 +966,7 @@ another repository, which it pushes to.
      - ``lab``
      - Where a build's test suites run. ``lab``: the tests of the touched areas
        run in the lab before a push. ``ci``: the lab runs only the test files
-       the change added or modified (BESSER and the modeling agent), with its
+       the change added or modified, in every repository, with its
        lint, type, docs and schema checks, and says in a skipped result that
        the rest runs on the pull request's CI. Any other value reads as
        ``lab``.

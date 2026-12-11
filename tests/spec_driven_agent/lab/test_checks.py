@@ -266,6 +266,27 @@ def test_with_the_suites_in_ci_only_the_tests_the_change_wrote_run_and_a_result_
     assert "besser:tests" not in only and "besser:tests-ci" in only
 
 
+def test_with_the_suites_in_ci_the_editor_runs_only_the_test_files_the_change_wrote(tmp_path):
+    # A real build (97922ca8, 11 Dec, suites in CI): the whole library suite ran for 200 s of a 340 s round.
+    change = _change("frontend", "packages/library/lib/components/ClassEditPanel.tsx",
+                     "packages/library/tests/unit/classEditPanel.test.tsx",
+                     "packages/webapp/src/main/features/lab/LabChangeView.tsx")
+
+    in_lab = _by_id(checks_for([change], _repos(frontend=tmp_path)))
+    in_ci = _by_id(checks_for([change], _repos(frontend=tmp_path), suites_in_ci=True))
+
+    assert in_lab["frontend:library-tests"].argv == ("npm", "test", "--workspace=@besser/wme")
+    assert in_ci["frontend:library-tests"].argv == ("npx", "vitest", "run", "tests/unit/classEditPanel.test.tsx")
+    assert in_ci["frontend:library-tests"].cwd == "packages/library"
+    assert in_ci["frontend:tests-ci"].argv == () and "frontend:tests-ci" not in in_lab
+    assert "frontend:tests-missing" not in in_ci  # the webapp file's tests run on CI, which the note says
+    assert {"frontend:lint", "frontend:library-lint", "frontend:types"} <= set(in_ci)
+
+    source_only = _change("frontend", "packages/library/lib/components/ClassEditPanel.tsx")
+    only = _by_id(checks_for([source_only], _repos(frontend=tmp_path), suites_in_ci=True))
+    assert "frontend:library-tests" not in only and "frontend:tests-ci" in only
+
+
 def test_a_file_without_tests_is_reported_not_dropped(tmp_path):
     root = _besser_tree(tmp_path)
     specs = checks_for([_change("besser", "besser/spec_driven_agent/agent/tool_executor.py")], _repos(besser=root))

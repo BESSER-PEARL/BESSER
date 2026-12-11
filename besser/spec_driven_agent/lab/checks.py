@@ -168,8 +168,8 @@ def checks_for(changes: Sequence[RepoChange], repos: Mapping[str, RepoSpec], *,
                full: bool = False, suites_in_ci: bool = False) -> list[CheckSpec]:
     """The CI checks of the touched repositories, narrowed to the changed files unless ``full``.
 
-    With ``suites_in_ci`` (``BESSER_LAB_TEST_SUITES=ci``) the Python repositories run only the test files the
-    change added or modified, and a skipped result says that the rest runs on the pull request's CI.
+    With ``suites_in_ci`` (``BESSER_LAB_TEST_SUITES=ci``) each repository runs only the test files the change
+    added or modified, and a skipped result says that the rest runs on the pull request's CI.
 
     A spec with an empty ``argv`` is not run: :func:`run_checks` reports it as
     skipped, with its title as the reason (used for "No tests found for ...").
@@ -186,7 +186,7 @@ def checks_for(changes: Sequence[RepoChange], repos: Mapping[str, RepoSpec], *,
         if key == REPO_BESSER:
             specs += _full_besser(root) if full else _besser_checks(change, root, editor_schema, suites_in_ci)
         elif key == REPO_FRONTEND:
-            specs += _full_frontend() if full else _frontend_checks(change, root)
+            specs += _full_frontend() if full else _frontend_checks(change, root, suites_in_ci)
         elif key == REPO_MODELING_AGENT:
             specs += _agent_checks(change, full, root, suites_in_ci)
     # The editor's schema can change without a BESSER change; the check runs in BESSER.
@@ -677,7 +677,7 @@ def _module_name(path: str) -> str:
 # --- Editor ---------------------------------------------------------------
 
 
-def _frontend_checks(change: RepoChange, root: str) -> list[CheckSpec]:
+def _frontend_checks(change: RepoChange, root: str, suites_in_ci: bool = False) -> list[CheckSpec]:
     tests: set[str] = set()
     unmapped: list[str] = []
     for file in change.files:
@@ -686,6 +686,8 @@ def _frontend_checks(change: RepoChange, root: str) -> list[CheckSpec]:
             if _WEBAPP_TEST.search(path):
                 if file.status != _DELETED:
                     tests.add(path[len(_WEBAPP):])
+                continue
+            if suites_in_ci:
                 continue
             found = _webapp_tests(root, path)
             if found:
@@ -702,13 +704,24 @@ def _frontend_checks(change: RepoChange, root: str) -> list[CheckSpec]:
     if any(p.startswith((_WEBAPP, _LIBRARY)) and _type_checked(p) for p in paths):
         specs.append(_typecheck())
     if tests:
-        specs.append(CheckSpec(id="frontend:tests", repo=REPO_FRONTEND, title="Tests of the touched areas",
+        specs.append(CheckSpec(id="frontend:tests", repo=REPO_FRONTEND,
+                               title=_CHANGED_TESTS_TITLE if suites_in_ci else "Tests of the touched areas",
                                argv=("npx", "vitest", "run", *sorted(tests)), cwd="packages/webapp",
                                timeout_seconds=_TESTS_TIMEOUT))
     if any(p.startswith("packages/server/") for p in paths):
         specs.append(_server_tests())
-    if library:
+    if library and suites_in_ci:
+        # The whole library suite took 200 s of a real build's round (97922ca8); the pull request's CI runs it.
+        library_tests = sorted(f.path[len(_LIBRARY):] for f in change.files if f.path.startswith(_LIBRARY)
+                               and _WEBAPP_TEST.search(f.path) and f.status != _DELETED)
+        if library_tests:
+            specs.append(CheckSpec(id="frontend:library-tests", repo=REPO_FRONTEND, title=_CHANGED_TESTS_TITLE,
+                                   argv=("npx", "vitest", "run", *library_tests), cwd="packages/library",
+                                   timeout_seconds=_TESTS_TIMEOUT))
+    elif library:
         specs.append(_library_tests())
+    if suites_in_ci and (library or any(p.startswith(_WEBAPP) and p.endswith(_SCRIPT_EXTENSIONS) for p in paths)):
+        specs.append(_suites_in_ci(REPO_FRONTEND))
     if unmapped:
         specs.append(_no_tests(REPO_FRONTEND, unmapped))
     if any(p.startswith("packages/i18n/") for p in paths):

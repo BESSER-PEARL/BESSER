@@ -84,6 +84,8 @@ def _attribute_kwargs(attr) -> str:
             kwargs += f', default_value="{_escape_python_string(attr.default_value)}"'
         else:
             kwargs += f', default_value={attr.default_value}'
+    if attr.unit is not None:
+        kwargs += f', unit="{_escape_python_string(attr.unit)}"'
     return kwargs
 
 

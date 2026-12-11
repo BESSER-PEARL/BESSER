@@ -337,6 +337,9 @@ def _process_classes(
             is_derived = attr.get("isDerived", False)
             is_read_only = bool(attr.get("isReadOnly", False))
             default_value = attr.get("defaultValue")
+            unit = attr.get("unit")
+            if not isinstance(unit, str):
+                unit = None  # a missing or non-text unit reads as no unit; a blank one the setter drops
 
             if not name:
                 continue
@@ -353,7 +356,7 @@ def _process_classes(
                     name=name, type=type_obj, visibility=visibility,
                     is_optional=is_optional, is_id=is_id,
                     is_external_id=is_external_id, is_derived=is_derived,
-                    is_read_only=is_read_only, default_value=default_value,
+                    is_read_only=is_read_only, default_value=default_value, unit=unit,
                     timestamp=parse_iso_timestamp(attr.get("timestamp")),
                     id=attr.get("id"),
                 )

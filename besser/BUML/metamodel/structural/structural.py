@@ -672,6 +672,8 @@ class Property(TypedElement):
         timestamp (datetime): Object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
          is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
+        unit (str): Optional unit of measure of the property, e.g. ``"kg"`` or ``"EUR"`` (None as default;
+            a blank string counts as no unit).
 
     Attributes:
         name (str): Inherited from TypedElement, represents the name of the property.
@@ -689,6 +691,7 @@ class Property(TypedElement):
         timestamp (datetime): Inherited from NamedElement; object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
+        unit (str): Optional unit of measure of the property (None when unset).
     """
 
     def __init__(self, name: str, type: Type, owner: Type = None, multiplicity: Multiplicity = Multiplicity(1, 1),
@@ -697,7 +700,7 @@ class Property(TypedElement):
                  is_external_id: bool = False,
                  default_value: Any = None,
                  timestamp: datetime = None, metadata: Metadata = None, is_derived: bool = False,
-                 uncertainty: float = 0.0, id: str = None):
+                 uncertainty: float = 0.0, id: str = None, unit: str = None):
 
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.owner: Type = owner
@@ -714,6 +717,7 @@ class Property(TypedElement):
         self.is_optional: bool = is_optional
         self.is_external_id: bool = is_external_id
         self.default_value: Any = default_value
+        self.unit: str = unit
 
     @property
     def owner(self) -> Type:
@@ -832,6 +836,24 @@ class Property(TypedElement):
         """Any: Set the default value of the property."""
         self.__default_value = default_value
 
+    @property
+    def unit(self) -> str:
+        """str: Get the unit of measure of the property (None when unset)."""
+        return self.__unit
+
+    @unit.setter
+    def unit(self, unit: str):
+        """str: Set the unit of measure of the property.
+
+        The unit is stripped; a blank string is stored as None.
+
+        Raises:
+            TypeError: if the unit is neither a string nor None.
+        """
+        if unit is not None and not isinstance(unit, str):
+            raise TypeError(f"The unit of a property must be a string or None, not {type(unit).__name__}.")
+        self.__unit = (unit.strip() or None) if unit is not None else None
+
     def opposite_end(self) -> "Property":
         """Property: Get the opposite end of the property if it is an association end."""
         if self.owner and isinstance(self.owner, BinaryAssociation):
@@ -848,7 +870,7 @@ class Property(TypedElement):
             f'is_external_id={self.is_external_id}, '
             f'default_value={self.default_value}, '
             f'{self.timestamp}, {self.metadata}, '
-            f'is_derived={self.is_derived})'
+            f'is_derived={self.is_derived}, unit={self.unit})'
         )
 
 class Parameter(TypedElement):

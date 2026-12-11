@@ -6,7 +6,8 @@ Elements such as *Classes*, *Properties*, *Associations*, and *Generalizations* 
 structure of a system or application. While this metamodel is rooted in the UML specification, certain modifications and 
 additions have been implemented to provide additional modeling capabilities. For instance, the *is_id* attribute 
 has been introduced in the *Property* class to specify whether a property serves as an identifier for the instances of that
-class, a common need in many code generation scenarios.
+class, a common need in many code generation scenarios. A *Property* may also carry an optional ``unit`` (for example
+``"kg"`` or ``"EUR"``), ``None`` by default; the unit is stripped and a blank string counts as no unit.
 
 .. image:: ../../img/structural_mm.png
   :width: 800

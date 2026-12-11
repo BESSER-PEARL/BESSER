@@ -263,6 +263,8 @@ def _attr_row(attr: Property, take_id) -> dict:
         row["isReadOnly"] = True
     if attr.default_value is not None:
         row["defaultValue"] = _json_safe_default(attr.default_value)
+    if attr.unit is not None:  # written only when set
+        row["unit"] = attr.unit
     return _set_timestamp(row, attr)
 
 

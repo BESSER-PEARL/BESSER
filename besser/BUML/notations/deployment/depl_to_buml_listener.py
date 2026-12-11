@@ -18,6 +18,7 @@ class Deployment_BUML_Listener(deploymentListener):
     def __init__(self, output):
         self.output = output
         self.__cluster_list: list = list()
+        self.__region_names: dict = {}  # variable name -> region name as written
         text = "from besser.BUML.metamodel.deployment import *\n\n# Deployment architecture model definition\n\n"
         self.output.write(text)
 
@@ -72,7 +73,11 @@ class Deployment_BUML_Listener(deploymentListener):
         if ctx.ID_REG(0) is not None:
             name = ctx.ID_REG(0).getText()
             # Hyphens become underscores in the variable name only; the Region keeps the name as written.
-            var_name = name.replace("-", "_")
+            var_name = region_var_name(name)
+            if self.__region_names.get(var_name, name) != name:
+                raise ValueError(f"Regions '{self.__region_names[var_name]}' and '{name}' map to the same "
+                                 f"variable '{var_name}'; rename one of them.")
+            self.__region_names[var_name] = name
             text = var_name + " : Region = Region(name=\"" + name + "\", zones={})\n"
             self.output.write(text)
 
@@ -106,11 +111,11 @@ class Deployment_BUML_Listener(deploymentListener):
         self.output.write(text)
 
     def enterRegion_list(self, ctx: deploymentParser.Region_listContext):
-        region = ctx.ID_REG(0).getText().replace("-", "_")
+        region = region_var_name(ctx.ID_REG(0).getText())
         text = ", regions={" + region
         if len(ctx.ID_REG()) > 1:
             for i in range(1, len(ctx.ID_REG())):
-                text += ", " + ctx.ID_REG(i).getText().replace("-", "_")
+                text += ", " + region_var_name(ctx.ID_REG(i).getText())
         text += "}"
         self.output.write(text)
 
@@ -122,6 +127,10 @@ class Deployment_BUML_Listener(deploymentListener):
         text = "\n# Deployment architecture model definition\n"
         text += "deployment_model : DeploymentModel = DeploymentModel(name=\"deployment_model\", clusters=" + list_to_str(self.__cluster_list) + ")\n"
         self.output.write(text)
+
+def region_var_name(name: str) -> str:
+    """The Python variable a region is bound to in the generated script (``us-east1`` -> ``us_east1``)."""
+    return name.replace("-", "_")
 
 def list_to_str(elements:list):
     """

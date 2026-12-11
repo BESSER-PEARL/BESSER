@@ -444,8 +444,11 @@ def test_the_floor_warning_reads_the_history_budget_beside_the_prefix(caplog, mo
     with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
         c.effective_threshold("devstral:24b", reserve=reserve, prefix_tokens=16_900)
     assert "whole-file reads" not in caplog.text
-    # qwen4 (60,000) beside a 22,110-token prefix: 25,890 tokens, no warning.
+    # qwen4 (100,000 since Ollama 0.40.21 serves it 131,072) beside a 22,110-token prefix:
+    # 61,490 tokens, no warning; at the qwen3 row's 60,000 it is 23,490.
     with caplog.at_level(logging.WARNING, logger="besser.spec_driven_agent.agent.compaction"):
         reserve = c.output_reserve("qwen4:35b-a3b", RESERVE, 22_110)
-        assert c.effective_threshold("qwen4:35b-a3b", reserve=reserve, prefix_tokens=22_110) == 25_890
+        assert c.effective_threshold("qwen4:35b-a3b", reserve=reserve, prefix_tokens=22_110) == 61_490
+        reserve = c.output_reserve("qwen3-coder:30b", RESERVE, 22_110)
+        assert c.effective_threshold("qwen3-coder:30b", reserve=reserve, prefix_tokens=22_110) == 23_490
     assert "whole-file reads" not in caplog.text

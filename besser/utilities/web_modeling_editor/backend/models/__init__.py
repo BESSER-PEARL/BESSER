@@ -4,8 +4,6 @@ from .project import ProjectInput
 from .simulation import SimulationSessionInput
 from .responses import (
     ApiInfoResponse,
-    AppHostDeployResponse,
-    AppHostStatusResponse,
     DiagramExportResponse,
     FeedbackResponse,
     ProjectExportResponse,
@@ -30,8 +28,6 @@ __all__ = [
     'FeedbackSubmission',
     'SimulationSessionInput',
     'ApiInfoResponse',
-    'AppHostDeployResponse',
-    'AppHostStatusResponse',
     'DiagramExportResponse',
     'FeedbackResponse',
     'ProjectExportResponse',

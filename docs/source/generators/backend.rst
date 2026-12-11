@@ -84,6 +84,7 @@ the tests of the API it generates, regenerated with the model like every other f
    + ``tests/conftest.py``: a pytest fixture ``client``, a FastAPI ``TestClient`` on ``main_api.app``. It imports
      ``main_api`` once, with ``DATABASE_URL`` set to a temporary SQLite file (never the application's database),
      and drops and creates every table before each test, so each test starts from an empty database.
+     A second fixture, ``make``, creates sample objects on that client (see :ref:`backend-sample-objects`).
    + ``tests/test_generated_api.py``: one test per class that creates an object, reads it back, finds it in the
      list, updates one attribute and deletes it. The payload is derived from the model: a value of each
      attribute's type (an enumeration by literal name), the association ends the create schema requires
@@ -91,6 +92,13 @@ the tests of the API it generates, regenerated with the model like every other f
      that satisfy the OCL constraints the API enforces (comparisons, ``matches``, expressions over several
      attributes). When a related object needs at least one object of the class, the test expects the API to
      refuse the delete (409). Responses are read in both shapes, the object or ``{"<class>": object, ...}``.
+     For each read-only attribute (``is_read_only``) of type text, number, boolean or enumeration, the test
+     also sends a value: on the update, and on a second create with the first payload once the object is
+     deleted. The value is chosen when the test runs, other than the one the server holds, and the test
+     expects that it is not the value stored. It expects nothing of what is stored instead, so a status your
+     code sets or a total it computes passes.
+   + ``tests/samples.py``: valid sample objects for your own tests, and a script that fills a running backend
+     (see :ref:`backend-sample-objects`).
 
 A class no valid payload can be derived for gets a skipped test whose reason says why, never a failing one:
 an abstract class (its subclasses' tests create it), an association class, a cycle of required association
@@ -106,6 +114,54 @@ any folder above it. ``web_app`` takes the same option for the backend it writes
 
     BackendGenerator(model=library_model, output_dir="backend", tests=True).generate()
     # then: cd backend && python -m pytest -q
+
+.. _backend-sample-objects:
+
+Sample objects for your own tests
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A test of hand-written code usually needs a valid object first, and a valid object needs the objects its
+required association ends name. ``tests/samples.py`` builds them from the model, with the payloads the
+generated tests post. Put your tests in ``tests/``, in files of your own: generating again rewrites only
+``conftest.py``, ``samples.py`` and ``test_generated_api.py``.
+
+.. code-block:: python
+
+    # tests/test_bookings.py
+    def test_a_booking_can_be_cancelled(client, make):
+        booking = make("Booking")                   # makes the Room and the Guest it requires first
+        response = client.post(f"/booking/{booking['id']}/methods/cancel/")
+        assert response.status_code == 200
+
+
+    def test_a_booking_in_a_closed_room_is_refused(client, make):
+        room = make("Room", closed=True)            # your values replace the sample's
+        guest = make("Guest")
+        response = client.post("/booking/", json={"guest": guest["id"], "room": room["id"], "nights": 2})
+        assert response.status_code == 422
+
+- ``make("<Class>", **values)`` posts the object and returns it as the API answers it. The fixture is bound
+  to ``client``; outside a test, ``from samples import make`` and pass a client first:
+  ``make(client, "Booking")`` takes the ``TestClient`` or any client with ``post(path, json=...)``, such as
+  ``httpx.Client(base_url="http://localhost:8000")``.
+- A required end you pass (``room=room["id"]``) is used as given; the others are created, each with its own
+  required ends.
+- Every call uses new values: texts and numbers are numbered, dates are a day apart. An attribute that an OCL
+  constraint reads keeps the one value found to satisfy the constraint, so two objects with such an attribute
+  as a unique key need your own value for it.
+- A create that the API refuses raises ``AssertionError`` with the status, the answer and the payload sent.
+  A class without a sample (an abstract class, an association class, a class no valid payload can be
+  derived for) raises ``LookupError`` with the reason.
+
+To look at an application with data in it, start the backend and fill it with three objects of every class,
+linked to each other:
+
+.. code-block:: bash
+
+    python tests/samples.py http://localhost:8000
+
+The script needs ``httpx``. It numbers the new objects after those the database holds, so it can be run
+again, and it prints what the API refused, if anything. ``samples.seed(client)`` does the same in a test.
 
 
 .. image:: ../img/backend_generator_schema.png
@@ -130,6 +186,16 @@ loads it when it is there and calls two optional functions:
 - ``before_routers(app)``, before the generated routers are added: a route added here wins over a generated
   route with the same method and path, so it can replace one.
 - ``setup(app)``, after the generated routes: new routers, middleware, authentication, startup hooks.
+
+Routes are matched in the order they are added. A route added in ``setup`` that a route added before it
+already answers is never called: the same method and path as a generated route, the same path with another
+parameter name, or a fixed path such as ``/book/latest/`` under ``/book/{book_id}/``. The application starts
+and logs one warning for each at startup, with the route that answers instead:
+
+.. code-block:: text
+
+    WARNING:main_api:extensions.py: GET /book/latest/ is never called: GET /book/{book_id}/ was added before
+    it and answers the same requests. Add it in before_routers(app) instead of setup(app) to have it answer first.
 
 .. code-block:: python
 
@@ -165,9 +231,54 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
   ``sql_alchemy.py`` to query it.
 - **Middleware and authentication**: register them on ``app`` in ``setup`` (``app.middleware()``,
   ``app.add_middleware()``), or protect your own routes with FastAPI dependencies.
+- **Rules on a record**: listen to SQLAlchemy's ``before_insert`` and ``before_update`` events of a class of
+  ``sql_alchemy.py`` and raise ``HTTPException`` to refuse the change. The listener reads the foreign key of a
+  to-one end (``booking.room_id``) and the record it names (``booking.room``), on a create as on an update.
+
+  .. code-block:: python
+
+      # extensions.py
+      from fastapi import HTTPException
+      from sqlalchemy import event
+
+      from sql_alchemy import Booking
+
+
+      @event.listens_for(Booking, "before_insert")
+      @event.listens_for(Booking, "before_update")
+      def no_booking_in_a_closed_room(mapper, connection, booking):
+          if booking.room is not None and booking.room.closed:
+              raise HTTPException(status_code=422, detail="The room is closed")
+
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at
   run time, for example ``docker run --env-file .env ...``.
+
+The Database After a Model Change
+---------------------------------
+Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
+folder it is started from. The file keeps that name when the backend is generated again, so the data of an
+application survives a regeneration. Starting the application creates the tables that are missing and never
+alters or deletes an existing one.
+
+After the model changed, a database made from the earlier model no longer matches: a table lacks the column of
+a new attribute (every request on that class fails), or still requires the column of an attribute that was
+removed (every create fails). The application checks this at startup for every table it finds. It starts
+anyway, logs one error line, and repeats that line as the ``detail`` of the ``500`` answers to requests that
+fail in the database:
+
+.. code-block:: text
+
+    The database ./data/Library.db was created from an earlier version of the model: table book
+    lacks column pages. Existing tables are never altered: delete the file ./data/Library.db to start with an
+    empty database (its data is lost), or alter them to match sql_alchemy.py, or set DATABASE_URL to another
+    database, then start the app again.
+
+The line names the SQLite file, or for another database its name, never the host or the credentials of
+``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; for data to keep,
+alter the tables (``ALTER TABLE``, or a migration tool such as Alembic). Only missing and left-over required
+columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
+shows as one column missing and, if it was required, one left over).
 
 Docker Image Generation
 -----------------------

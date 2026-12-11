@@ -22,7 +22,6 @@ into the HTTP response. Endpoints are organized by concern:
 - **``routers/spec_driven_router.py``** -- The :doc:`Spec-Driven Agent <spec_driven_agent/index>`: SSE generation runs, preview, config, durable run status and event replay, resume, cancel, download, and GitHub push/import
 - **``routers/telemetry_router.py``** -- Opt-in run telemetry collection and reporting
 - **``routers/agent_simulator_router.py``** -- Live agent simulation (see `Agent Simulation`_)
-- **``routers/app_host_router.py``** -- Test links: a project's web app deployed to the BESSER app host (see `Test Links`_)
 - **``routers/traceability_router.py``** -- Code generation that also returns the trace of the run (see `Traceability`_)
 - **``routers/error_handler.py``** -- Centralized ``@handle_endpoint_errors`` decorator
 - **``routers/auth.py``** -- Shared GitHub-session gate (``require_github_session``, HTTP 401)
@@ -101,8 +100,6 @@ by a dependency in ``dependencies.py``:
   ``KG_CONSISTENCY_MAX_CONCURRENT`` cap on knowledge graph consistency checks;
 - ``app.state.sdmx_import_slots`` (``SdmxImportSlotsDep``) -- the
   ``BESSER_SDMX_MAX_CONCURRENT_IMPORTS`` cap on SDMX imports;
-- ``app.state.app_host_deploys`` (``AppHostDeploysDep``) -- the per-address
-  limit on test-link deploys (``services/deployment/app_host.py``);
 - ``app.state.semantic_check_slots`` (``SemanticCheckSlotsDep``) -- the
   ``BESSER_ALLOY_MAX_CONCURRENT_CHECKS`` cap on semantic checks.
 
@@ -575,8 +572,8 @@ Four middlewares wrap every request, outermost first:
   ``X-Frame-Options: DENY``, ``Referrer-Policy``, ``Permissions-Policy``,
   HSTS, and a Content-Security-Policy on every response.
 
-Per-client rate limits apply to the agent simulator (see `Agent Simulation`_)
-and to test-link deploys (see `Test Links`_). A client is its address as uvicorn
+Per-client rate limits apply to the agent simulator (see `Agent Simulation`_).
+A client is its address as uvicorn
 reports it: behind a reverse proxy, that is the proxy's address, shared by every
 user, unless ``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
 The other throughput controls are
@@ -954,80 +951,6 @@ personalization flow end-to-end:
 - The generated ``render.yaml`` declares ``OPENAI_API_KEY`` as a secret env
   var the user must fill in on Render.
 
-Test Links
-^^^^^^^^^^
-
-A test link deploys a project's web app to the BESSER app host: the one the
-web-app generator makes from the project, or the one a Spec-Driven Agent run
-wrote. The app host runs each app in a sandbox with no outbound network and serves it at
-``https://<name>.<apps domain>`` until ``BESSER_APP_HOST_LIFETIME_HOURS`` have
-passed. There is no account: one project has one app, named by the backend (12
-random lowercase letters and digits) and proven by its ``key``, the HMAC-SHA256
-of the name under ``BESSER_APP_HOST_TOKEN``. The backend stores nothing; the
-editor keeps ``name`` and ``key`` with the project. Rotating the token
-invalidates every existing key. The endpoints are under ``/besser_api/app-host``
-and answer ``503`` until ``BESSER_APP_HOST_URL`` and ``BESSER_APP_HOST_TOKEN``
-are set; ``GET /github/app/capabilities`` reports it as ``app_host``.
-
-- ``POST /apps`` -- Deploy the project under a new name. Body: the project, as
-  for ``/generate-output-from-project`` (the generator is always ``web_app``).
-  Returns ``{name, key, url, status: "deploying", lifetime_hours, warnings}``;
-  the app host builds the app after answering. ``warnings`` is empty here.
-- ``PUT /apps/{name}`` -- Deploy again under the same name, replacing the app
-  (its data is kept only when the uploaded ``backend/`` is unchanged). Same body and answer.
-- ``POST /apps/from-run/{run_id}`` -- Deploy the app the Spec-Driven Agent run
-  ``run_id`` wrote under a new name. No body; same answer as ``POST /apps``, with
-  ``warnings`` listing what may not work behind the test link (see below).
-- ``PUT /apps/{name}/from-run/{run_id}`` -- Replace the app ``name`` with that
-  run's app. No body; same answer.
-- ``GET /apps/{name}`` -- ``{name, status, url, expires, deployed_at, error}``:
-  ``status`` is ``deploying``, ``ready`` (with ``url`` and the Unix times
-  ``expires`` and ``deployed_at``), ``failed`` (with the app host's ``error``)
-  or ``not_found`` (expired, removed, or lost by an app host restart).
-- ``DELETE /apps/{name}`` -- Remove the app (``204``).
-
-``PUT``, ``GET`` and ``DELETE`` need the key in the ``X-App-Key`` header
-(``403`` without it or with a wrong one). Only a web app the app host can run is
-deployed: one with agents is refused (``400``; an agent must reach its LLM
-provider), as is a project with several personalized versions. The upload holds
-only the generated ``backend/`` and ``frontend/`` folders. Deploys are limited
-to ``APP_HOST_DEPLOYS_PER_HOUR`` (10) per client address per hour (``429``);
-status and removal are not. A client over the limit is refused before its app is
-generated or packed, and a deploy counts only once it is sent to the app host: a
-refusal (``400``, ``403``, ``404``, or a ``413`` for an archive too large to send)
-does not use up the limit. App host failures are reported as ``409`` (a deploy
-of that app is running), ``413``, ``503`` (the host is full), ``502`` (refused
-or unreachable) or ``504`` (no answer in time), with the details in the server
-log; neither the token nor a key is ever logged or returned.
-
-A run's app is read from the run's workspace in ``BESSER_LLM_RUN_WORKSPACE_ROOT``,
-found by run id as ``/spec-driven/push-to-github`` finds it; as for the run's
-download and push, the run id is the only proof that the caller may use the run.
-The files are copied as the push copies them (no build output, ``node_modules``,
-links or ``.besser_*`` files), without the agent's ``.agent-trace/``, and any
-secret the agent wrote is scrubbed (a ``.env`` that holds one is left out; a key in
-code is found by its provider's prefix). The backend and frontend are found as Go live
-finds them (at the root or under ``web_app/``; see `GitHub Integration`_) and
-uploaded as ``backend/`` and ``frontend/``. When the frontend lies inside the
-backend's folder (a ``main_api.py`` at the run's root), it is left out of
-``backend/``: the app host keeps an app's data on a redeploy only while
-``backend/`` is unchanged, so a page edit must not change it.
-
-The app host's own limits are checked first, so a run it would refuse is neither
-copied nor packed: the files copied (as above) may hold at most
-``APP_HOST_MAX_UNPACKED_BYTES`` (60 MB) in ``APP_HOST_MAX_FILES`` (5000) files and
-folders (``400``), and the packed upload at most ``APP_HOST_MAX_UPLOAD_BYTES``
-(20 MB; ``413``, as when the app host refuses it). A run the app host cannot run is refused (``400``,
-with the reason): no Vite frontend, a Vite ``outDir`` other than ``dist`` or
-``build`` (the app host publishes only those), agents, a FastAPI instance not named ``app``
-(the app host starts ``main_api:app``), several backends or frontends, or no
-FastAPI backend. A frontend whose code never reads ``VITE_API_URL`` is deployed,
-since the check is a heuristic, with a ``warnings`` entry: its pages may keep
-calling another address than the app host's ``/api``. Once the run's files are gone, ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
-(three hours by default) after the run or while they are being copied, the answer is ``404``: the agent must be run again.
-These endpoints are under ``/besser_api/app-host``, not ``/besser_api/spec-driven/``,
-because production routes the latter to the worker, which has no app-host token.
-
 GitHub Integration
 ^^^^^^^^^^^^^^^^^^
 
@@ -1047,7 +970,7 @@ testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 - ``GET /github/sync-status`` -- Commits on a branch since ``base_sha``, the commit the editor last synced. Each commit carries ``author_login`` (the GitHub account it matched, or null) and ``is_merge``. With ``pending_branch`` (a ``besser/…`` branch a conflict or pull-request push left), ``pending`` says whether that branch still exists and the state of its pull request (``open``, ``closed``, ``merged``, or none yet)
 - ``GET /github/model-history`` -- Recent commits that changed the model file, each with its class-diagram changes. When a version's class diagram cannot be read, its row and the next newer one carry one "class diagram not compared" line instead of listing changes. After a save moved the model into ``buml/diagrams.json``, the history continues with the file an older editor had saved it in
 - ``POST /github/pull-request`` -- Open a pull request, e.g. for a push GitHub could not merge. Without a ``body`` the description lists the model changes between the two branches. Asking again for a branch that already has an open pull request returns that one
-- ``GET /github/app/capabilities``, ``POST /github/app/go-live`` -- "Go live": commit Render deploy files into the project's own repository, for its real folder layout (see below). Off unless ``BESSER_DEPLOY_FROM_REPO=true``. The capabilities also report ``app_host``: whether `Test Links`_ are configured.
+- ``GET /github/app/capabilities``, ``POST /github/app/go-live`` -- "Go live": commit Render deploy files into the project's own repository, for its real folder layout (see below). Off unless ``BESSER_DEPLOY_FROM_REPO=true``.
 - ``POST /github/gist/create`` -- Share a model as a GitHub gist
 
 Every GitHub endpoint except the OAuth flow and logout reads the session from
@@ -1330,22 +1253,12 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   proxies whose ``X-Forwarded-For`` and ``X-Forwarded-Proto`` headers it trusts. A
   request from one of them is taken to come from the right-most address in
   ``X-Forwarded-For`` that is not itself trusted, so a client cannot choose its own
-  address by sending the header. The per-client limits (`Test Links`_, `Agent
-  Simulation`_) key on that address. Set it to where your proxy connects from: in
+  address by sending the header. The agent simulator's per-client limit (`Agent
+  Simulation`_) keys on that address. Set it to where your proxy connects from: in
   ``docker-compose.prod.yml`` the backend sees its proxy at an address of
   ``besser_network`` (``docker network inspect besser_network`` shows the subnet),
   plus the address of any proxy in front of that one, if it sets ``X-Forwarded-For``.
   Never ``*`` on a server the internet reaches directly.
-
-**Test links (all optional; see `Test Links`_):**
-
-- ``BESSER_APP_HOST_URL`` -- the app host's deploy service, e.g.
-  ``https://deploy-api.apps.example.org``. Unset, test links are off.
-- ``BESSER_APP_HOST_TOKEN`` -- the deploy service's bearer token, also the
-  HMAC key of every app's key. Unset, test links are off; changing it
-  invalidates the keys of existing test apps.
-- ``BESSER_APP_HOST_LIFETIME_HOURS`` (default ``168``, 7 days) -- how long a
-  test app lives; the app host accepts 1 to 720.
 
 **OCL evaluation:**
 

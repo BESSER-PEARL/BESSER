@@ -83,15 +83,20 @@ _SMALL_CONTEXT_WINDOWS: tuple = (
     # "mistral" marker, which would also match mistral-large (256k).
     ("mistral-small", 32_000),
     ("mistral-7b", 32_000),
-    # Self-hosted Ollama (single GPU): OLLAMA_CONTEXT_LENGTH advertises
-    # 131_072, but that is capability, not usable window. On qwen3-coder:30b a
-    # 128k prompt comes back truncated to ~65_536 - from the FRONT, silently
-    # dropping the system prompt. 60_000 keeps history plus the 32_768 output
-    # reserve under that ceiling. Covers every self-hosted qwen3 tag.
+    # Self-hosted Ollama (single GPU), September 2026: OLLAMA_CONTEXT_LENGTH
+    # advertised 131_072, but on qwen3-coder:30b a 128k prompt came back
+    # truncated to ~65_536 - from the FRONT, silently dropping the system
+    # prompt. 60_000 keeps history plus the reply under that ceiling. Not
+    # re-measured since; covers every self-hosted qwen3 tag.
     ("qwen3", 60_000),
-    # qwen4:35b-a3b replaced qwen3-coder on the same server (2026-12-04),
-    # loaded at the same ceiling.
-    ("qwen4", 60_000),
+    # qwen4:35b-a3b on the same server, Ollama 0.40.21 (checked 2026-12-10):
+    # loaded with n_ctx 131_072 (/api/ps, the runner's -c, the load log), no
+    # context shift. A 71,770-token prompt came back whole and others reached
+    # 84,456 untruncated; past the window this version drops the oldest
+    # non-system messages or answers 400, never cutting the system prompt.
+    # 100_000 leaves the served window ~31k for the tokenizer gap (served
+    # counts up to 1.18x the estimate) and keeps a cold prefill near a minute.
+    ("qwen4", 100_000),
 )
 
 # A history budget this close to the cost of a single tool result cannot hold a
@@ -173,11 +178,9 @@ _USABLE_WINDOW_FRACTION = 0.8
 # envelope. Below it the reply is cut off mid-call and the turn is spent on an
 # output-limit retry, so the request is not sent at all.
 MIN_OUTPUT_TOKENS = 4_096
-# Most a known served window too small for the requested reply reserves for it
-# (``output_reserve``). Replies on qwen4's 60,000-token window: p99 3,588 and at
-# most 7,470 tokens in 2,904 loop turns. The served tokenizer counts up to 1.18x
-# the estimate, so the largest input this leaves (60,000 - 12,000 estimated) is
-# ~56.6k served, still ~8.9k under the 65,536 at which Ollama cuts from the front.
+# What a known served window that cannot spare the whole requested reply reserves
+# for it at least (``output_reserve``): replies of qwen4 in 2,904 loop turns of the
+# 2026-12-09 campaign were p99 3,588 and at most 7,470 tokens.
 OUTPUT_RESERVE_CEILING = 12_000
 # Headroom between the estimated input and what the server counts: the
 # tokenizer gap, the provider's message framing and its tool-schema wrapping
@@ -326,20 +329,24 @@ def served_window(model: str | None) -> int | None:
 def output_reserve(model: str | None, requested: int, prefix_tokens: int) -> int:
     """Output tokens the history budget leaves free for the next reply.
 
-    ``requested`` (the client's ``max_tokens``) unless a known served window
-    cannot hold it beside the prefix; then the reply gets half of what the
-    prefix leaves, at most ``OUTPUT_RESERVE_CEILING`` and never under
-    ``MIN_OUTPUT_TOKENS``, and the history the rest. A 32,768 reservation on a
-    32,000-token window otherwise budgets the history at one token; half without
-    the ceiling held a 60,000-token window's history at ~19k beside a 22k prefix.
+    On a known served window the reply gets half of what the prefix leaves, at most
+    ``OUTPUT_RESERVE_CEILING`` plus the pre-send fit margin of the input beside it (so
+    the reply still has the ceiling when the history is at its limit), never under
+    ``MIN_OUTPUT_TOKENS``; it grows toward
+    ``requested`` (the client's ``max_tokens``) only with the room past a history of
+    twice ``requested``. So the history never shrinks as the window grows, and a window
+    whose prefix leaves three times ``requested`` (128k and up at usual prefixes)
+    reserves ``requested`` as before. A 32,768 reservation on a 32,000-token window
+    otherwise budgets the history at one token, and switching to the whole request at
+    twice it cut a 100,000-token window's history to ~45k beside a 22k prefix.
     """
     window = served_window(model)
     if window is None:
         return requested
-    half = (window - prefix_tokens) // 2
-    if half >= requested:
-        return requested
-    return max(MIN_OUTPUT_TOKENS, min(half, OUTPUT_RESERVE_CEILING))
+    room = window - prefix_tokens
+    ceiling = OUTPUT_RESERVE_CEILING + _fit_margin(window - OUTPUT_RESERVE_CEILING)
+    least = max(MIN_OUTPUT_TOKENS, min(room // 2, ceiling))
+    return min(requested, max(least, room - 2 * requested))
 
 
 def _from_window(window: int, reserve: int) -> int:

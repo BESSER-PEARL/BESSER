@@ -241,6 +241,9 @@ class NamedElement(Element):
         is_derived (bool): Indicates whether the element is derived (False as default).
     """
 
+    # Subclasses whose names are external identifiers (e.g. cloud region ``us-east1``) set this.
+    _NAME_ALLOWS_HYPHENS: bool = False
+
     def __init__(self, name: str, timestamp: datetime = None, metadata: Metadata = None,
                  visibility: str = "public", is_derived: bool = False, uncertainty: float = 0.0,
                  id: str = None):
@@ -261,7 +264,8 @@ class NamedElement(Element):
         str: Set the name of the named element.
 
         Raises:
-            ValueError: If the name is None, empty, whitespace-only, or contains invalid characters (spaces, hyphens, etc.).
+            ValueError: If the name is None, empty, whitespace-only, or contains spaces, or hyphens
+                unless the class sets ``_NAME_ALLOWS_HYPHENS``.
         """
         if name is None:
             raise ValueError("Name cannot be None.")
@@ -269,7 +273,7 @@ class NamedElement(Element):
             raise ValueError("Name cannot be empty or whitespace-only.")
         if ' ' in name:
             raise ValueError(f"'{name}' is invalid. Name cannot contain spaces.")
-        if '-' in name:
+        if '-' in name and not type(self)._NAME_ALLOWS_HYPHENS:
             raise ValueError(f"'{name}' is invalid. Hyphens are not allowed; use '_' instead.")
         if keyword.iskeyword(name):
             logging.warning(f"'{name}' is a Python keyword. This may cause issues in generated code.")

@@ -3,13 +3,16 @@ import os
 import time as time_module
 import logging
 import re
+import fastapi.routing
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError
+from starlette.routing import compile_path
 from pydantic_classes import *
 from sql_alchemy import *
+import database as database_module
 from database import get_db, integrity_error_detail
 {% for class in classes %}
 from routers import {{ class.name | lower }} as {{ class.name | lower }}_router
@@ -171,7 +174,8 @@ async def sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
         content={
             "error": "Internal Server Error",
             "message": "Database operation failed",
-            "detail": "An internal database error occurred"
+            # A database made from an earlier version of the model is the likely cause: say so.
+            "detail": database_module.SCHEMA_MISMATCH or "An internal database error occurred"
         }
     )
 
@@ -268,8 +272,44 @@ def get_statistics(database: Session = Depends(get_db)):
     return stats
 
 
+def _flat_routes():
+    """Every route of the app as ``(methods, path)``, in the order requests are matched against them.
+    Recent FastAPI versions keep an included router as one entry; ``iter_route_contexts`` opens it."""
+    opened = getattr(fastapi.routing, "iter_route_contexts", None)
+    routes = opened(app.router.routes) if opened else app.router.routes
+    flat = [(set(getattr(route, "methods", None) or ()), getattr(route, "path", None)) for route in routes]
+    return [(methods, path) for methods, path in flat if methods and path]
+
+
+def _shadowed_routes(routes, first_new):
+    """The routes from ``routes[first_new:]`` that no request reaches, as
+    ``(method, path, path of the route that answers)``.
+
+    An earlier route with the same method whose path matches the same requests answers first.
+    A path is tried with a number and with a word in place of each parameter, so ``/x/{name}/``
+    is not taken for ``/x/{x_id:int}/``.
+    """
+    shadowed = []
+    patterns = [compile_path(path)[0] for _, path in routes]
+    for index in range(first_new, len(routes)):
+        methods, path = set(routes[index][0]), routes[index][1]
+        samples = [re.sub(r"{[^}]*}", sample, path) for sample in ("1", "x")]
+        for earlier in range(index):
+            common = methods & routes[earlier][0]
+            if common and all(patterns[earlier].match(sample) for sample in samples):
+                shadowed.extend((method, path, routes[earlier][1]) for method in sorted(common))
+                methods -= common
+    return shadowed
+
+
 if hasattr(extensions, "setup"):
+    _generated_route_count = len(_flat_routes())
     extensions.setup(app)
+    for _method, _path, _answering in _shadowed_routes(_flat_routes(), _generated_route_count):
+        logger.warning(
+            "extensions.py: %s %s is never called: %s %s was added before it and answers the same requests. "
+            "Add it in before_routers(app) instead of setup(app) to have it answer first.",
+            _method, _path, _method, _answering)
 
 ############################################
 # Maintaining the server

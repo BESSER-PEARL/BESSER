@@ -194,7 +194,10 @@ class Environments:
         if repo.key != REPO_FRONTEND or current.mode != "installed":
             return False
         lock = os.path.join(repo.path, "package-lock.json")
-        return os.path.isfile(lock) and os.path.isdir(os.path.join(self._node_cache, _sha256_file(lock)))
+        if not os.path.isfile(lock):
+            return False
+        snapshot = os.path.join(self._node_cache, _sha256_file(lock))
+        return os.path.isdir(snapshot) and not _missing_workspaces(snapshot, repo.path)
 
     def stamp(self, repo: RepoSpec) -> Optional[EnvironmentStamp]:
         """The stamp in ``repo``'s tree, or None when there is none or it cannot be read (logged)."""
@@ -247,10 +250,15 @@ class Environments:
         lock = os.path.join(repo.path, "package-lock.json")
         snapshot = os.path.join(self._node_cache, _sha256_file(lock)) if os.path.isfile(lock) else ""
         if snapshot and os.path.isdir(snapshot):
-            self._link_node(snapshot, repo.path)
-            return "linked"
-        logger.warning("No node_modules snapshot matches the package-lock.json of %s: running npm ci in the tree",
-                       repo.path)
+            missing = _missing_workspaces(snapshot, repo.path)
+            if not missing:
+                self._link_node(snapshot, repo.path)
+                return "linked"
+            logger.warning("The node_modules snapshot of %s's lock file links workspaces the tree does not have "
+                           "(%s): running npm ci in the tree", repo.path, ", ".join(missing))
+        else:
+            logger.warning("No node_modules snapshot matches the package-lock.json of %s: running npm ci in the "
+                           "tree", repo.path)
         _run(run, _NPM_CI, repo.path)
         return "installed"
 
@@ -405,6 +413,31 @@ def _node_module_folders(root: str) -> list[str]:
             if _real_dir(os.path.join(packages, name)) and _real_dir(os.path.join(packages, name, "node_modules")):
                 folders.append(f"packages/{name}/node_modules")
     return folders
+
+
+def _missing_workspaces(snapshot: str, tree: str) -> list[str]:
+    """The workspace links of the snapshot's ``node_modules`` (npm's ``@besser/wme -> ../../packages/library``)
+    whose package folder ``tree`` does not have: the snapshot was taken from another layout of the repository,
+    and its packages would fail every lint, type check and test of the tree."""
+    modules = os.path.join(snapshot, "node_modules")
+    missing = []
+    for folder in [modules] + [os.path.join(modules, name) for name in _listdir(modules) if name.startswith("@")]:
+        for name in _listdir(folder):
+            link = os.path.join(folder, name)
+            if not os.path.islink(link):
+                continue
+            target = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
+            relative = os.path.relpath(target, snapshot)
+            # A link to another package inside node_modules comes with the snapshot itself.
+            if relative.split(os.sep)[0] in ("..", "node_modules"):
+                continue
+            if not os.path.isdir(os.path.join(tree, relative)):
+                missing.append(relative.replace(os.sep, "/"))
+    return sorted(missing)
+
+
+def _listdir(folder: str) -> list[str]:
+    return sorted(os.listdir(folder)) if _real_dir(folder) else []
 
 
 def _real_dir(path: str) -> bool:

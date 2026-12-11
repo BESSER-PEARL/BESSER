@@ -101,7 +101,10 @@ base moved to that lock file later) is linked from the snapshot the next time
 its environment is needed, so its own copy of the packages does not stay. The
 snapshot is taken at start and after each refresh of the bases, once per lock
 file, after the base editor's own ``npm ci`` for that lock file: a base that
-was fast-forwarded is installed again first.
+was fast-forwarded is installed again first. A snapshot whose workspace links
+name a package folder the change's tree does not have is not linked: the tree
+gets its own ``npm ci``. Each run's audit line says where its time went (the
+model's steps, the checks, the slowest checks by name).
 How the files are shared is the *link mode*, probed once at start and shown on
 the home and settings pages:
 

@@ -761,3 +761,16 @@ def test_the_tool_runs_its_checks_with_the_runner_it_was_given(tmp_path):
 
     assert "passed modeling_agent:tests: Test suite - 7 passed" in tool.handler({})
     assert ran == [spec.id for spec in checks_for(changes, repos)] and "modeling_agent:tests" in ran
+
+
+def test_a_failed_npm_script_is_summed_up_by_its_error_not_by_npms_trailer():
+    # Run b92c5d09: the library's lint failed with "npm error command sh -c eslint ." as its whole summary.
+    output = ("> @besser/wme@3.0.0 lint\n> eslint .\n\n"
+              "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'typescript-eslint' imported from eslint.config.js\n"
+              "    at defaultResolve (node:internal/modules/esm/resolve:989:11)\n"
+              "npm error Lifecycle script `lint` failed with error:\nnpm error code 2\n"
+              "npm error command failed\nnpm error command sh -c eslint .\n")
+    from besser.spec_driven_agent.lab import checks
+
+    assert checks._summary(1, output).startswith("Error [ERR_MODULE_NOT_FOUND]: Cannot find package")
+    assert checks._summary(1, "npm error code ENOENT\n") == "npm error code ENOENT"

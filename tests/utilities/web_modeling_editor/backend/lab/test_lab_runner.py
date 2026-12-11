@@ -847,3 +847,15 @@ def test_a_lab_run_sees_the_editors_finish_now(lab, draft, spec_driven_runtime, 
     run_lab(lab, spec_driven_runtime, lab_settings, message(draft))
 
     assert seen == [(False, True)]
+
+
+def test_a_runs_timings_name_the_models_share_and_the_slowest_checks():
+    # Jordi's 40-minute runs could not be read afterwards: a run's events are swept after a while.
+    phases = [(0.0, "build", "Building: Add a unit"), (231.0, "check", "ESLint (library) (frontend)"),
+              (233.0, "check", "Type check (no errors above the baseline) (frontend)"),
+              (266.0, "check", "Documentation build (besser)"), (322.0, "build", "Fixing failed checks (round 1 of 3)"),
+              (327.0, "check", "Documentation build (besser)")]
+    assert runner_module.phase_timings(phases, 385.0) == (
+        "model 236 s, checks 149 s (Documentation build 114 s, Type check (no errors above the baseline) 33 s, "
+        "ESLint (library) 2 s)")
+    assert runner_module.phase_timings([], 10.0) == ""

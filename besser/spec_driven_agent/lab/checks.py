@@ -155,6 +155,7 @@ _AUTODOC = re.compile(r"^\s*\.\.\s+auto(?:module|class|function|exception|data|a
                       re.MULTILINE)
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _COUNT_LINE = re.compile(r"\b(passed|failed|errors?|broken)\b", re.IGNORECASE)
+_NPM_TRAILER = ("npm error", "npm ERR!", "npm notice")
 _MISSING_MODULE = re.compile(r"No module named '?([A-Za-z_][\w]*)")
 #: Python modules that are the check tool itself: missing, the check could not run.
 _TOOL_MODULES = frozenset({"pytest", "sphinx", "sphinx_immaterial", "ruff", "importlinter"})
@@ -896,7 +897,9 @@ def _summary(code: int, output: str) -> str:
     if code == TIMED_OUT:
         return _last_line(output)
     lines = [line.strip().strip("=").strip() for line in output.splitlines()]
-    lines = [line for line in lines if line]
+    # npm's own trailer ("npm error command sh -c eslint .") names the script, not what went wrong in it.
+    lines = [line for line in lines if line and not line.startswith(_NPM_TRAILER)] or [
+        line for line in lines if line]
     for line in reversed(lines):
         if _COUNT_LINE.search(line):
             return line[:200]

@@ -158,6 +158,31 @@ def done_event(run_id: str, lab: LabDone) -> DoneEvent:
                      cancelled=lab.stopReason == "cancelled", lab=lab)
 
 
+#: The checks named in a run's timings: the slowest ones.
+_TIMED_CHECKS = 4
+
+
+def phase_timings(phases: list[tuple[float, str, str]], ended: float) -> str:
+    """Where a run's time went, as one line: the model's steps, then the checks with the slowest named.
+
+    ``phases`` are (monotonic start, phase, message) in order; each lasts until the next one starts.
+    """
+    model, checks = 0.0, {}
+    for (started, phase, message), following in zip(phases, [p[0] for p in phases[1:]] + [ended]):
+        seconds = max(following - started, 0.0)
+        if phase == "check":
+            title = message.rsplit(" (", 1)[0]
+            checks[title] = checks.get(title, 0.0) + seconds
+        else:
+            model += seconds
+    if not phases:
+        return ""
+    line = f"model {model:.0f} s, checks {sum(checks.values()):.0f} s"
+    slowest = sorted(checks.items(), key=lambda item: -item[1])[:_TIMED_CHECKS]
+    named = ", ".join(f"{title} {seconds:.0f} s" for title, seconds in slowest if seconds >= 1)
+    return f"{line} ({named})" if named else line
+
+
 class LabRunner:
     """Drive one lab run of ``request`` for ``user`` and yield its SSE frames.
 
@@ -195,6 +220,8 @@ class LabRunner:
         self._error: Optional[dict[str, str]] = None
         # Warnings that go out before ``done`` (a stop before the end, work that could not be committed).
         self._warnings: list[ErrorEvent] = []
+        # When each phase started, for the audit line: a run's events are swept, its audit line is kept.
+        self._phases: list[tuple[float, str, str]] = []
 
     async def stream(self) -> AsyncIterator[bytes]:
         """The run's SSE frames; when they end, the run's ledgers are written and the run id released."""
@@ -241,7 +268,8 @@ class LabRunner:
                               usd=totals["usd"], turns=totals["turns"], elapsedSeconds=totals["elapsedSeconds"],
                               stopReason=stop, startedAt=self.ticket.started_at)
         try:
-            self._lab.end_run(self.ticket, status=status, record=record, done=self._done, error=self._error)
+            self._lab.end_run(self.ticket, status=status, record=record, done=self._done, error=self._error,
+                              timings=phase_timings(self._phases, time.monotonic()))
         except Exception:  # the release in end_run's own finally has run; the stream must still end
             logger.exception("BESSER Lab run %s: its end could not be recorded", self.run_id)
 
@@ -428,6 +456,7 @@ class LabRunner:
             put(TextDeltaEvent(delta=delta))
 
         def on_phase(phase: str, text: str) -> None:
+            self._phases.append((time.monotonic(), phase, text))
             if phase in _STEPS:
                 self.ticket.step = phase  # the home's runs in progress and a busy refusal name it
             put(PhaseEvent(phase=phase, message=text))

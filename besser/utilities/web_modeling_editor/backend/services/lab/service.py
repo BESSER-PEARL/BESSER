@@ -322,7 +322,7 @@ class LabService:
             raise
 
     def end_run(self, ticket: LabRunTicket, *, status: str, record: LabRunRecord, done: Optional[LabDone],
-                error: Optional[dict]) -> None:
+                error: Optional[dict], timings: str = "") -> None:
         """Record how a run ended and give back what :meth:`begin_run` took.
 
         Writes the run's record (``runs.jsonl``), the thread's ``run`` line, the audit ``run`` line, then
@@ -341,7 +341,7 @@ class LabService:
             self._logged("its audit line", lambda: self.audit.append(AuditEntry(
                 at=time.time(), login=ticket.login, action="run", change_id=change_id, run_id=ticket.run_id,
                 step=record.step, cost_usd=record.usd, stop_reason=record.stopReason, model=record.model,
-                seconds=record.elapsedSeconds, own_key=ticket.own_key)))
+                seconds=record.elapsedSeconds, own_key=ticket.own_key, detail=timings)))
             if not ticket.own_key:
                 self.budget.settle(ticket.login, ticket.cost_cap_usd, record.usd)
             if done is not None:

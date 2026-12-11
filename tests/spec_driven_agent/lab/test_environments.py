@@ -347,6 +347,28 @@ def test_a_change_that_edits_its_lock_file_keeps_its_own_install(root, cache, ru
     assert (tree / "node_modules" / "own" / "index.js").is_file() and len(runner.argvs()) == 1
 
 
+def test_a_snapshot_from_another_layout_of_the_repository_is_not_linked(root, cache, runner):
+    # The lab's snapshots of 11 Dec linked @besser/wme to packages/editor, a folder the trees no longer had
+    # (it became packages/library): every change linked from them failed lint, type check and tests at once.
+    envs = Environments(cache, mode="hardlink", runner=runner)
+    base = _base_editor_with_modules(root)
+    os.makedirs(os.path.join(base.path, "packages", "legacy"))
+    os.symlink(os.path.join("..", "..", "packages", "legacy"), os.path.join(base.path, "node_modules", "@besser", "wme"),
+               target_is_directory=True)
+    os.symlink("left-pad", os.path.join(base.path, "node_modules", "alias"), target_is_directory=True)  # fits any tree
+    envs.snapshot_node(base)
+    tree = root / "changes" / "cccccccccccc" / "besser" / "frontend"
+    spec = _editor_tree(tree)  # packages/editor and packages/webapp, no packages/legacy
+
+    assert environments._missing_workspaces(os.path.join(cache, "node", environments._sha256_file(
+        os.path.join(base.path, "package-lock.json"))), spec.path) == ["packages/legacy"]
+    assert envs.ensure(spec).mode == "installed"
+    assert runner.argvs() == [["npm", "ci", "--no-audit", "--no-fund", "--loglevel=error"]]
+    # Installed, and not linked from that snapshot at the next ensure either.
+    _write(tree / "node_modules" / "own" / "index.js", "own")
+    assert envs.ensure(spec).mode == "installed" and len(runner.argvs()) == 1
+
+
 # -- Python environments ----------------------------------------------------------------------------
 
 

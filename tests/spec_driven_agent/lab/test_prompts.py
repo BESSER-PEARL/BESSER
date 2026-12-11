@@ -631,7 +631,8 @@ def test_outcome_counts_files_beyond_the_listed_ones():
 
 def _notes_of_a_long_change() -> str:
     plans = "".join(f"## Request by jordi{' (plan revised)' if n else ''}\nRevision {n}: use option {n}.\n\n"
-                    f"## Plan\nTitle: Ranges\nRepositories: besser\nSteps:\n1. Step of plan {n}. " + "x" * 2000 + "\n\n"
+                    f"## Plan\nTitle: Ranges\nKind: metamodel\nRepositories: besser\nSummary: s\nSteps:\n1. Step of plan {n}. "
+                    + "x" * 2000 + "\n\n"
                     for n in range(3))
     builds = "".join(f"## Build request by jordi\nBuild round {n}.\n\n## Build result (completed)\nResult {n}. "
                      + "y" * 2000 + f"\n\n## Build report\nReport {n}. " + "z" * 1000 + "\n\n" for n in range(4))

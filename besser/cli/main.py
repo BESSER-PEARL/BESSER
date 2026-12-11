@@ -128,6 +128,7 @@ examples:
   besser model add-page Overview --route /home --main              (a page for cards and charts)
   besser model add-card Overview "Paid" sum:Invoice.total --where "paid == true"
   besser model add-chart Overview "Invoices by status" count:Invoice --by status
+  besser model remove-card Overview "Paid"      (also remove-chart, remove-link; remove-page Overview)
   besser model batch - <<'EOF'                  (several changes, one write)
   besser model set-attribute Book.pages :int?=0 (type, ? and default in place; = drops the default)
   besser model set-multiplicity book_authors.authors "[*]"   (also Class.end)
@@ -226,6 +227,21 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--where",), {"metavar": "CONDITION", "help": "only the objects where attribute == value (also != > >= < "
                                                         "<=), several joined by 'and'"}),
     ],
+    "remove-card": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
+        (("title",), {"help": "the card's title"}),
+    ],
+    "remove-chart": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
+        (("title",), {"help": "the chart's title"}),
+    ],
+    "remove-link": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
+        (("label",), {"help": "the link's text"}),
+    ],
+    "remove-page": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
+    ],
     "set-enum": [
         (("name",), {"help": "the enumeration (created if missing)"}),
         (("literals",), {"nargs": "+", "metavar": "LITERAL", "help": "all its literals, in order"}),
@@ -242,8 +258,13 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     ],
     "set-attribute": [
         (("path",), {"metavar": "CLASS.ATTRIBUTE", "help": "the attribute"}),
-        (("spec",), {"metavar": "CHANGE", "help": "what changes, as add-attribute writes it without the name: "
-                                                  ":type, :type? (optional), =default, = (no default)"}),
+        (("spec",), {"metavar": "CHANGE", "nargs": "?",
+                     "help": "what changes, as add-attribute writes it without the name: "
+                             ":type, :type? (optional), =default, = (no default)"}),
+        (("--derived",), {"action": argparse.BooleanOptionalAction,
+                          "help": "computed by the server: clients never send it (--no-derived: no longer)"}),
+        (("--read-only",), {"action": argparse.BooleanOptionalAction,
+                            "help": "set by the server only: a sent value is ignored (--no-read-only: no longer)"}),
     ],
     "set-multiplicity": [
         (("path",), {"metavar": "END", "help": "the association end: association.end or Class.end"}),

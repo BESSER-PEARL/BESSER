@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Sequence
 
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, DomainModel
@@ -347,9 +347,13 @@ def _signature(method: Any) -> str:
     return f"{method.name}({parameters}){returns}"
 
 
-def describe_class(model: DomainModel, cls: Any) -> dict[str, Any]:
+def describe_class(model: DomainModel, cls: Any, backend: bool = True,
+                   described: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> dict[str, Any]:
     """One class as ``besser info --class`` shows it: its members, inherited ones, association ends,
-    constraints, and what the backend generator writes for it."""
+    constraints, and what is generated for it: the routes and names of BESSER's backend generator
+    (``backend``; off for a project whose generators all describe their own output), and what the
+    project's own generators say they write (``described``: generator id -> label -> texts, from
+    ``GeneratorInterface.describe_class``)."""
     from besser.generators.backend.endpoints import class_endpoints
 
     association_of = {id(end): association.name for association in model.associations for end in association.ends}
@@ -370,9 +374,12 @@ def describe_class(model: DomainModel, cls: Any) -> dict[str, Any]:
                            for parent in parents for end in sorted(parent.association_ends(), key=lambda end: end.name)],
         "constraints": [f"{constraint.name}: {invariant_body(constraint.expression)}"
                         for constraint in sorted(model.constraints, key=lambda c: c.name) if constraint.context is cls],
-        "backend_endpoints": class_endpoints(cls, model),
+        "backend_endpoints": class_endpoints(cls, model) if backend else [],
         "backend_code": [f"sql_alchemy.{cls.name} (table {cls.name.lower()})", f"pydantic_classes.{cls.name}Create",
-                         "database.get_db"],
+                         "database.get_db"] if backend else [],
+        # Only in a project with such a generator: the entry of any other project is as it was.
+        **({"generators": {generator: {label: list(texts) for label, texts in labels.items()}
+                           for generator, labels in described.items()}} if described else {}),
     }
 
 
@@ -394,6 +401,10 @@ def class_lines(entry: dict[str, Any]) -> list[str]:
         values = compact_routes(entry[key]) if key == "backend_endpoints" else entry[key]
         if values:
             lines.append(f"  {label}: {', '.join(values)}")
+    for generator, labels in entry.get("generators", {}).items():
+        for label, texts in labels.items():
+            if texts:
+                lines.append(f"  {generator} {label}: {', '.join(compact_routes(texts) if label == 'routes' else texts)}")
     lines.extend(f"  page: {page}" for page in entry.get("pages", []))
     return lines
 

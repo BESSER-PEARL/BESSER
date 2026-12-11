@@ -48,12 +48,14 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
 - `besser model add-association invoice_contact invoices:Invoice[*] contact:Contact[1]`
 - `besser model set-enum Stage LEAD WON LOST` (sets all its literals)
 - `besser model rename Customer Account`, `rename Contact.mail email`, `rename Stage.WON CLOSED`, an
-  association end as `Book.authors` or `book_authors.authors`, the model itself (`rename Library Shop`)
+  association end as `Book.authors` or `book_authors.authors`, the model itself (`rename Library Shop`).
+  Run a rename once: again, it fails (the old name is gone).
 - `besser model remove Contact.phone` (a class goes with its associations). `rename` and `remove` print
   each line of your own code that still uses the name: change those, no need to search first.
 - `besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."`
   (run on the object and saved; without `--code` its route answers 501), `add-constraint Deal "self.amount >= 0"`
 - In place: `set-attribute Book.pages :int?=0` (`=` drops the default; none on a date or time),
+  `set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it),
   `set-multiplicity Book.authors "[*]"`, `set-abstract Party true`, `remove-parent Customer Party`
 - Several changes in one call: `besser model batch - <<'EOF'` with one change per line; a line can use
   what an earlier line adds.
@@ -65,12 +67,25 @@ tests. Never `--force` or `overwrite = true`: they discard edits.
 
 Hand-written code never goes in a generated file; a build never overwrites it:
 - Backend routes, middleware and startup hooks: `extensions.py` beside `main_api.py`, with
-  `setup(app)` (added after the generated routes) or `before_routers(app)` (routes that win over them). It
-  imports `from database import get_db`, `from sql_alchemy import X` (`db.get(X, id)`; an association end
-  is a relationship of its name, a to-one end also a column `<end>_id`; an enumeration attribute holds a
-  Python `Enum` named like the enumeration: `x.stage.name == "WON"`), `from pydantic_classes import
-  XCreate`. A rule on a class: a `before_insert` and `before_update` listener that raises
-  `HTTPException(422, ...)`.
+  `setup(app)` (added after the generated routes) or `before_routers(app)` (routes that win over them):
+  ```
+  from fastapi import Depends, HTTPException
+  from database import get_db
+  from sql_alchemy import X
+  def setup(app):
+      @app.post("/x/{x_id}/archive/")
+      def archive(x_id: int, db=Depends(get_db)):
+          x = db.get(X, x_id)
+          if x is None:
+              raise HTTPException(404)
+          x.archived = True
+          db.commit()
+          return {"id": x.id}
+  ```
+  An association end is a relationship of its name, a to-one end also a column `<end>_id`; an enumeration
+  attribute holds a Python `Enum` named like the enumeration: `x.stage.name == "WON"`; the request schema
+  is `from pydantic_classes import XCreate`. A rule on a class: a `before_insert` and `before_update`
+  listener that raises `HTTPException(422, ...)`.
 - Other code lives outside the generated folders. A model `.py` file only builds the model; a GUI model
   goes in the same file as its domain model.
 - Check behaviour with tests, not by reading the output: `besser apply` runs the generated tests of every
@@ -100,7 +115,9 @@ _OWN_UI_GUIDE = '''\
   export `Extensions["routes"]`... (`import type { Extensions } from "./extensions.runtime"`): `routes`
   `[{path, element}]`, `menuLinks` `[{label, to}]`, `pageSections` `{Books: <X />}` by page; by class, `columns`
   `{Book: [{label, render}]}`, `tableLinks` `{Book: [{label, href}]}`, `rowActions` `{Book: [{label, onClick}]}`.
-  Backend's address: `API_BASE_URL` of `./api/generated/client`.
+  Call the API with `./api/generated/client`: per class `await bookApi.list()`, `.get(id)`, `.create(body)`,
+  `.update(id, body)`, `.delete(id)`; a route of yours `await apiRequest<R>("POST", "/book/3/archive/",
+  { body })`; a failure throws `ApiError`. The backend's address: `API_BASE_URL`.
 '''
 
 GUI_GUIDE = """\
@@ -115,7 +132,9 @@ Pages come from the GUI model in `model.py` (`web_app`: React in `<dir>/frontend
   page, written as given.
 - `add-page "Sales overview" [--route /home] [--main]`: a page headed "Sales overview", for `add-card /home "Paid" sum:Invoice.total
   [--where "paid == true and total > 0"]` (also `avg min max median`, `count:Invoice`) and `add-chart /home
-  "By status" count:Invoice --by status [--kind line|pie]`.
+  "By status" count:Invoice --by status [--kind line|pie]`. `remove-card /home "Paid"` (also `remove-chart`,
+  `remove-link`; `remove-page /home`) removes one: to change it, remove it and add it again. A removed
+  attribute or class takes its cards and charts along.
 - Tables follow their class and its parents: attributes added, renamed or removed are columns too; a renamed
   class renames the page titled after it and its route (not with `rename A B --keep-pages`), a removed one
   takes it along. `besser info` lists each page's route, table, cards and charts.

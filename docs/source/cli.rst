@@ -341,8 +341,8 @@ is left alone.
 ----------------
 
 Prints the guide ``new`` and ``init`` write to ``AGENTS.md`` in the current
-folder, in under 4 KB (50 lines): the :ref:`defaults for coding agents <cli-agents>`, the ``besser model``
-commands, the names ``extensions.py`` imports, that ``besser apply`` runs the
+folder, in about 5 KB (77 lines): the :ref:`defaults for coding agents <cli-agents>`, the ``besser model``
+commands, a route of ``extensions.py`` with its database imports as code to copy, that ``besser apply`` runs the
 generated tests and gives the project's own tests a ``client`` fixture, and
 what the ``backend`` generator's API answers, so that an agent needs neither
 the generated code nor this documentation. The guide follows ``besser.toml``:
@@ -351,12 +351,14 @@ the generated code nor this documentation. The guide follows ``besser.toml``:
   (``web_app/backend/extensions.py``), when the project has one such file;
 
 * an output that reads a GUI model (``web_app``, ``react``, ``flutter``) adds
-  21 lines (about 1,900 bytes) on pages: ``add-screen``, ``add-menu``,
-  ``add-column``, ``add-link``, ``add-page`` with its cards and charts, the
+  25 lines (about 2,400 bytes) on pages: ``add-screen``, ``add-menu``,
+  ``add-column``, ``add-link``, ``add-page`` with its cards and charts and
+  the commands that remove them, the
   tables that follow their class, and, for a ``web_app`` or ``react`` output,
   that anything else in the UI goes in the frontend's ``src/extensions.tsx``
   (see :doc:`generators/react`), named by its path when the project has one
-  frontend, never in a generated page;
+  frontend, never in a generated page, and how code there calls the API
+  (the generated client's ``bookApi`` objects and ``apiRequest``);
 * a ``backend`` or ``web_app`` output without ``tests = true`` gets, in place
   of the line on the generated tests, a ``tests/conftest.py`` to write with a
   ``client`` fixture;
@@ -667,6 +669,14 @@ class and its table, the Pydantic create schema, the session dependency):
      backend routes: POST|GET /book/, GET|PUT|DELETE /book/{book_id}/, POST|DELETE /book/bulk/, GET /book/count/, GET /book/paginated/, GET /book/search/
      backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db
 
+In a project whose ``besser.toml`` gives an output to :ref:`a generator of its
+own <cli-own-generator>` that describes what it writes (``describe_class``),
+``--class`` prints that generator's lines, named after it (``mine routes:``,
+``mine code:``), after those of BESSER's backend. When every output of the
+project is written by such a generator, the lines on BESSER's backend are left
+out, here and in the report of the whole model: they would name routes and
+files the project does not have.
+
 The model is not validated: a model with errors is summarised too, and the
 errors of an editor project itself (a dangling reference between its diagrams)
 are warnings here, so ``info`` exits with status 0 on them. ``besser validate``
@@ -682,7 +692,8 @@ buttons open) and, for a domain model, ``classes``
 ``enumerations``, ``associations``, ``constraints`` (``name``, ``context``,
 ``expression``) and ``backend_endpoints`` (class name -> ``"METHOD /path/"``
 for create, read, update, delete, bulk, count, paginated, search and each
-method, as the class has them); for the other kinds ``elements``, the
+method, as the class has them; empty when the project's own generators
+describe every output); for the other kinds ``elements``, the
 names of what the model holds per collection, as in ``states: created, paid``)
 and ``generators``; with ``--class``, ``classes`` (see :ref:`cli-json`).
 
@@ -828,6 +839,19 @@ name one of each).
    * - ``add-chart SCREEN TITLE VALUE --by ATTRIBUTE [--kind bar|line|pie] [--where CONDITION]``
      - A chart with one bar, point or slice per value of ``ATTRIBUTE``, each
        showing ``VALUE`` over the objects that have it; ``bar`` by default.
+   * - ``remove-card SCREEN TITLE``, ``remove-chart SCREEN TITLE``, ``remove-link SCREEN LABEL``
+     - Removes from a screen the card or chart with that title, or the link
+       with that text (the case of the title is ignored when no title matches
+       exactly). The refusal for a title the screen does not show lists those
+       it has. To change a card or a chart, remove it and add it again: it
+       then comes after what the screen shows.
+   * - ``remove-page SCREEN``
+     - Removes a screen (named by its name, title or route) with what it
+       shows, its link in the menu and the buttons that open it. A class
+       whose table it showed stays, without a page (the line gives the
+       ``add-screen`` that adds one again). When the main screen goes,
+       another becomes the main page, as for ``remove``. The only screen of
+       a GUI model is not removed.
    * - ``set-enum NAME LITERAL...``
      - Creates the enumeration, or makes these its literals. A literal that
        is an attribute's default, or that a
@@ -857,7 +881,10 @@ name one of each).
        but for case keeps all of its titles (heading, tables, buttons too), and a warning
        says so. The route of such a screen follows too when it was derived
        from its name, as does its link in a menu. With ``--keep-pages`` the
-       pages keep their titles, column labels and routes.
+       pages keep their titles, column labels and routes. A rename runs
+       once: run a second time (to add ``--keep-pages``, say) it is refused,
+       since the old name is gone, and the message says that the rename was
+       made already.
    * - ``remove PATH``
      - Removes the element. A class goes with its associations,
        generalizations and constraints; an association end with its
@@ -871,16 +898,24 @@ name one of each).
        left (by module, then name, the generator's order) becomes the main
        page, with a button to each other screen left (the line names it)
        unless a menu links them. A column that shows the removed attribute
-       through an association end goes too, in any table.
-   * - ``set-attribute CLASS.ATTRIBUTE CHANGE``
+       through an association end goes too, in any table. So do the cards
+       and charts computed from what is removed (those that count a removed
+       class, or sum, group by or filter on a removed attribute), on any
+       screen; the line names them. Their screen stays.
+   * - ``set-attribute CLASS.ATTRIBUTE [CHANGE] [--derived|--no-derived] [--read-only|--no-read-only]``
      - Changes an attribute where it is written, so the constraints, table
-       columns, objects and method code that refer to it keep doing so.
+       columns, cards, objects and method code that refer to it keep doing so.
        ``CHANGE`` is the ``add-attribute`` notation without the name, the parts
        to change only: ``:int`` (type, required), ``:int?`` (optional),
        ``=0`` (default), ``=`` (no default), or together (``:int?=0``). Refused
        when a constraint uses the attribute as a value of another kind
        (``self.pages > 0`` for a ``str``), an object holds a value of another
        type, or the kept default does not fit the new type.
+       ``--derived`` and ``--read-only`` make the attribute one the server
+       sets, as the flags of ``add-attribute`` do for a new one, and
+       ``--no-derived`` and ``--no-read-only`` undo that; they are given with
+       or without ``CHANGE`` (``set-attribute Invoice.total --derived``). A
+       flag the attribute already has, or lacks, is refused.
    * - ``set-multiplicity END MULTIPLICITY``
      - Changes the multiplicity of an association end (``association.end`` or
        ``Class.end``) where it is written: ``[1]``, ``[0..1]``, ``[*]``,
@@ -979,7 +1014,9 @@ In Git Bash on Windows, a route typed as ``/overview`` reaches the command
 rewritten as a Windows path; the command reads it as typed.
 Otherwise nothing is written: exit status 2 when a change does not apply
 (an unknown class, an existing name, a malformed argument), 1 when it would
-make the model invalid or break the file. ``--json`` adds ``model`` and
+make the model invalid or break the file, or when :ref:`a generator of the
+project <cli-own-generator>` says it cannot generate what the change adds
+(``check_model``). ``--json`` adds ``model`` and
 ``changes`` (what each operation did). Editor JSON is not edited: convert it
 to ``.py`` first.
 
@@ -1420,6 +1457,43 @@ themselves:
   guide gets those texts alone; one that mixes them with BESSER's generators
   gets BESSER's guide, then theirs.
 
+Two optional class methods let the generator answer the commands that run
+before a build. Both have a default on ``GeneratorInterface`` (no check,
+nothing to say), so a generator written without them works as before. They
+take the options of the output as keyword arguments, as the constructor does.
+
+- ``check_model(*models, **options)`` returns what the generator cannot
+  generate from the models (those its constructor takes, in order), one
+  message per problem, and an empty list when it generates all of it.
+  ``besser model`` calls it on the model a change would leave, for the
+  outputs that read the edited file: a change that adds a problem is refused
+  (exit status 1, nothing written), with the generator's message, instead of
+  being accepted and then refused by the next ``apply``. A problem the model
+  already had does not stop a change (so a command can still repair the
+  model); it is repeated as a warning. A check that raises is a warning too,
+  and the change is made.
+- ``describe_class(model, class_, **options)`` returns what the generator
+  writes for one class, for ``besser info --class``: lists of short texts by
+  label, such as ``{"routes": ["GET /book/"], "code": ["models.Book"]}``
+  (routes as ``"METHOD /path/"``), or ``None``. See ``besser info`` above for
+  how they are printed.
+
+.. code-block:: python
+
+   class ApiGenerator(GeneratorInterface):
+       ...
+
+       @classmethod
+       def check_model(cls, model, strict=False):
+           return [f"class {c.name}: methods are not generated; write the behaviour in custom/backend.py"
+                   for c in model.get_classes() if c.methods]
+
+       @classmethod
+       def describe_class(cls, model, class_, strict=False):
+           x = class_.name.lower()
+           return {"routes": [f"POST /{x}/", f"GET /{x}/", f"GET /{x}/{{id}}/"],
+                   "code": [f"models.{class_.name} (from app import models)"]}
+
 The generators are those of the ``besser.toml`` of the current directory;
 ``build`` and ``apply`` read those of ``-c FILE``. ``path`` is searched after
 the installed packages, so a module there cannot stand in for one of Python's
@@ -1715,7 +1789,9 @@ Each command adds its own:
        ``name``, ``is_abstract``, ``parents``, ``attributes``,
        ``inherited_attributes``, ``methods``, ``ends``, ``inherited_ends``,
        ``constraints``, ``backend_endpoints``, ``backend_code`` and ``pages``
-       (the screens with a table of the class).
+       (the screens with a table of the class); in a project with a
+       generator of its own that describes the class, also ``generators``
+       (generator id -> label -> texts).
    * - ``model``
      - ``model``, the file, and ``changes``: what each operation did (empty
        when nothing was written).

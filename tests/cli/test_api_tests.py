@@ -47,7 +47,7 @@ def test_init_generates_the_api_tests_and_apply_runs_them(besser, tmp_path):
     # The starter's Library, Book and Author: written by nobody but besser.
     assert applied.returncode == 0 and _passed(applied) == 3
     assert {path.name for path in (tmp_path / "backend" / "tests").glob("*.py")} == {
-        "conftest.py", "test_generated_api.py"}
+        "conftest.py", "samples.py", "test_generated_api.py"}
 
 
 def test_a_test_of_the_project_uses_the_client_fixture_with_no_setup(besser, write, tmp_path):

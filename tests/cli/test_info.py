@@ -67,7 +67,8 @@ def test_json_describes_each_model(besser, model):
         "backend_endpoints": {
             "Library": ["POST /library/", "GET /library/", "GET /library/{library_id}/", "PUT /library/{library_id}/",
                         "DELETE /library/{library_id}/", "POST /library/bulk/", "DELETE /library/bulk/",
-                        "GET /library/count/", "GET /library/paginated/", "GET /library/search/"],
+                        "GET /library/count/", "GET /library/paginated/", "GET /library/search/",
+                        "GET /library/{library_id}/books/"],
             "Book": ["POST /book/", "GET /book/", "GET /book/{book_id}/", "PUT /book/{book_id}/",
                      "DELETE /book/{book_id}/", "POST /book/bulk/", "DELETE /book/bulk/", "GET /book/count/",
                      "GET /book/paginated/", "GET /book/search/"],
@@ -222,7 +223,8 @@ stock = BinaryAssociation(name="stock", ends={
 listing = AssociationClass(name="Listing", attributes={Property(name="price", type=FloatType)}, association=stock)
 prod = Class(name="Prod", is_read_only=True, attributes={Property(name="n", type=StringType)})
 kitten = Class(name="Kitten")
-shapes = DomainModel(name="Shapes", types={cat, item, listing, prod, kitten}, associations={stock},
+solo = Class(name="Solo", attributes={Property(name="label", type=StringType)})
+shapes = DomainModel(name="Shapes", types={cat, item, listing, prod, kitten, solo}, associations={stock},
                      generalizations={Generalization(general=cat, specific=kitten)})
 '''
 
@@ -243,7 +245,13 @@ def test_class_routes_follow_association_classes_and_read_only_classes(besser, w
     assert "/item/search/" not in item and "GET /kitten/search/" in kitten
     assert "  inherited ends: items:Item[*] (stock, from Cat)\n" in kitten
     assert "    Listing routes: POST|GET /listing/, GET|PUT|DELETE /listing/{cats_id:int}/{items_id:int}/," in summary
-    assert "    Cat routes:" not in summary
+    # A class with a to-many end has its relationship routes after the plain ones; a subclass inherits them.
+    assert ("    Cat routes: POST|GET /cat/, GET|PUT|DELETE /cat/{cat_id}/, POST|DELETE /cat/bulk/, GET /cat/count/, "
+            "GET /cat/paginated/, GET /cat/search/, POST|DELETE /cat/{cat_id}/items/{item_id}/, "
+            "GET /cat/{cat_id}/items/\n") in summary
+    assert "POST|DELETE /kitten/{kitten_id}/items/{item_id}/, GET /kitten/{kitten_id}/items/\n" in kitten
+    # Only the plain routes: no line of its own.
+    assert "    Solo routes:" not in summary
 
 
 def test_a_large_model_is_summarised_by_its_names(besser, tmp_path):

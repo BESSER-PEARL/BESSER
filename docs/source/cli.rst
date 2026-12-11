@@ -630,6 +630,7 @@ The check is opt-in, since it needs those optional packages.
        association holds: library:Library[1] books:Book[*]
        constraint pages_positive on Book: self.pages > 0
        backend routes per class X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/, POST|DELETE /x/bulk/, GET /x/count/, GET /x/paginated/, GET /x/search/
+       Library routes: POST|GET /library/, GET|PUT|DELETE /library/{library_id}/, POST|DELETE /library/bulk/, GET /library/count/, GET /library/paginated/, GET /library/search/, GET /library/{library_id}/books/
    Generators that read this model: python, java, pydantic, test_case, django, spring, backend, sqlalchemy, sql, supabase, jsonschema, rdf, rest_api
 
 Each model is listed under the name the other commands call it (the variable
@@ -644,8 +645,10 @@ defined, then the routes the ``backend`` generator writes for a plain class,
 a ``X routes:`` line for each class whose routes differ (an association class
 is addressed by the ids of its two ends and has no bulk routes, a read-only
 class has no update or delete routes, a class without an own or inherited
-attribute of a primitive type has no ``/search/``), and the routes of each
-method. The relationship routes under ``/x/{x_id}/<end>/`` are not listed.
+attribute of a primitive type has no ``/search/``, a class with a to-many
+end, unless it is read-only, has the relationship routes under
+``/x/{x_id}/<end>/``: the records at that end and, for a many-to-many end,
+adding and removing a link), and the routes of each method.
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
 file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in

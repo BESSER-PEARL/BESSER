@@ -134,7 +134,7 @@ def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
         "/backend/*\n!/backend/extensions.py\n**/.besser_generated.json\n# besser:end\n")
     assert applied.returncode == 0
     # The generated API tests run (tests/cli/test_api_tests.py has the rest of that story).
-    assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 14 files in shop/backend with the "
+    assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 15 files in shop/backend with the "
                         r"'backend' generator; tests: 3 passed(, \d+ warnings?)? in [\d.]+s\n", applied.stdout), applied.stdout
     assert (tmp_path / "shop" / "backend" / "main_api.py").is_file()
 

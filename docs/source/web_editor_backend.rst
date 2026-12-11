@@ -972,7 +972,8 @@ are set; ``GET /github/app/capabilities`` reports it as ``app_host``.
 - ``POST /apps`` -- Deploy the project under a new name. Body: the project, as
   for ``/generate-output-from-project`` (the generator is always ``web_app``).
   Returns ``{name, key, url, status: "deploying", lifetime_hours, warnings}``;
-  the app host builds the app after answering. ``warnings`` is empty here.
+  the app host builds the app after answering. ``warnings`` lists what may not
+  work behind the test link: here, only an agent left out (see below).
 - ``PUT /apps/{name}`` -- Deploy again under the same name, replacing the app
   (its data is kept only when the uploaded ``backend/`` is unchanged). Same body and answer.
 - ``POST /apps/from-run/{run_id}`` -- Deploy the app the Spec-Driven Agent run
@@ -987,10 +988,13 @@ are set; ``GET /github/app/capabilities`` reports it as ``app_host``.
 - ``DELETE /apps/{name}`` -- Remove the app (``204``).
 
 ``PUT``, ``GET`` and ``DELETE`` need the key in the ``X-App-Key`` header
-(``403`` without it or with a wrong one). Only a web app the app host can run is
-deployed: one with agents is refused (``400``; an agent must reach its LLM
-provider), as is a project with several personalized versions. The upload holds
-only the generated ``backend/`` and ``frontend/`` folders. Deploys are limited
+(``403`` without it or with a wrong one). A project with several personalized
+versions is refused (``400``): a test link runs one web app. The upload holds
+only the generated ``backend/`` and ``frontend/`` folders, so a web app whose GUI
+uses an agent is deployed without the generated ``agents/`` folder, with a
+``warnings`` entry saying so: test apps have no outbound network, and an agent
+must reach its LLM provider. The backend does not import the agents, and the
+frontend's agent chat keeps trying to connect without answering. Deploys are limited
 to ``APP_HOST_DEPLOYS_PER_HOUR`` (10) per client address per hour (``429``);
 status and removal are not. A client over the limit is refused before its app is
 generated or packed, and a deploy counts only once it is sent to the app host: a
@@ -1019,9 +1023,13 @@ copied nor packed: the files copied (as above) may hold at most
 folders (``400``), and the packed upload at most ``APP_HOST_MAX_UPLOAD_BYTES``
 (20 MB; ``413``, as when the app host refuses it). A run the app host cannot run is refused (``400``,
 with the reason): no Vite frontend, a Vite ``outDir`` other than ``dist`` or
-``build`` (the app host publishes only those), agents, a FastAPI instance not named ``app``
+``build`` (the app host publishes only those), a FastAPI instance not named ``app``
 (the app host starts ``main_api:app``), several backends or frontends, or no
-FastAPI backend. A frontend whose code never reads ``VITE_API_URL`` is deployed,
+FastAPI backend. An ``agents`` folder where the web-app generator puts it, at the
+run's root or under ``web_app/`` beside the backend and frontend, is left out of
+the upload with the same ``warnings`` entry as above; an ``agents`` folder
+anywhere else (for instance inside the backend, where the app may import it) is
+refused, as Go live refuses it. A frontend whose code never reads ``VITE_API_URL`` is deployed,
 since the check is a heuristic, with a ``warnings`` entry: its pages may keep
 calling another address than the app host's ``/api``. Once the run's files are gone, ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
 (three hours by default) after the run or while they are being copied, the answer is ``404``: the agent must be run again.

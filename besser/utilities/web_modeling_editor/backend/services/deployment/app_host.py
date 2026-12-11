@@ -63,10 +63,14 @@ _APP_FOLDERS = ("backend", "frontend")
 # The app host starts every backend as ``uvicorn main_api:app``.
 _APP_INSTANCE = "app"
 
-_AGENTS_REFUSED = (
-    "This web app includes agents, which cannot run behind a test link: test apps have no "
-    "internet access, and an agent needs to reach its LLM provider."
+# Test apps have no outbound network, so an app's agent is left out of the upload and the user told so.
+_AGENT_LEFT_OUT = (
+    "The app is online without its agent: test apps have no internet access, and an agent needs to "
+    "reach its LLM provider. The agent's chat will not answer."
 )
+# Where the web-app generator puts agents: beside backend/ and frontend/, at the root or under web_app/.
+_AGENTS_DIR = "agents"
+_AGENTS_PARENTS = ("", "web_app")
 # ``render_blueprint.detect_layout``'s refusals (worded for Go live), worded for a test link.
 _RUN_LAYOUT_REFUSALS = {
     "no_requirements": "{} has no requirements.txt beside it, which BESSER needs to recognize the app's "
@@ -78,7 +82,10 @@ _RUN_LAYOUT_REFUSALS = {
                         "behind a test link. Ask the agent to remove the ones the app does not use.",
     "several_frontends": "This run holds more than one frontend ({}), so it is unclear which one to run "
                          "behind a test link. Ask the agent to remove the ones the app does not use.",
-    "agents": _AGENTS_REFUSED,
+    # An agents folder anywhere else than beside the backend and frontend (see _leave_out_agents).
+    "agents": "This run's app includes agents that BESSER cannot leave out: an agents folder belongs beside "
+              "the backend and frontend folders. Test apps run without agents, because they have no internet "
+              "access and an agent needs to reach its LLM provider.",
     "no_fastapi_app": "{} does not create a FastAPI app, so there is nothing for the app host to start.",
 }
 # ``detect_layout``'s warning for a frontend that never reads VITE_API_URL, worded for a test link
@@ -105,7 +112,7 @@ class RunFilesGone(Exception):
     """The run's workspace was removed (by the cleanup of old runs) while it was being copied."""
 
 
-class RunArchive(NamedTuple):
+class AppArchive(NamedTuple):
     content: bytes
     warnings: list[str]  # what may not work behind the test link; the app is deployed anyway
 
@@ -142,17 +149,16 @@ def deploy_rate_limiter() -> SlidingWindowRateLimiter:
     )
 
 
-def web_app_archive(generated_zip: io.BytesIO) -> bytes:
+def web_app_archive(generated_zip: io.BytesIO) -> AppArchive:
     """The upload for the app host: the generated web app's ``backend/`` and ``frontend/`` as a ``.tar.gz``.
 
-    Refuses output the app host cannot run: a web app with agents (its apps have
-    no outbound network, and an agent must reach its LLM provider), and output
-    without both folders at its root (several personalized versions).
+    Everything else is left out, including the ``agents/`` of a web app with agents
+    (test apps have no outbound network, and an agent must reach its LLM provider),
+    which a warning then reports. Refuses output without both folders at its root
+    (several personalized versions).
     """
     with zipfile.ZipFile(generated_zip) as source:
         top_folders = {name.split("/", 1)[0] for name in source.namelist() if "/" in name}
-        if "agents" in top_folders:
-            raise ValidationError(_AGENTS_REFUSED)
         if not set(_APP_FOLDERS) <= top_folders:
             raise ValidationError(
                 "A test link runs one web app; this project generates several personalized versions."
@@ -166,17 +172,22 @@ def web_app_archive(generated_zip: io.BytesIO) -> bytes:
                 info.size = entry.file_size
                 with source.open(entry) as content:
                     archive.addfile(info, content)
-    return buffer.getvalue()
+    warnings = []
+    if _AGENTS_DIR in top_folders:
+        logger.warning("Test link: the web app's agents are left out of the upload")
+        warnings.append(_AGENT_LEFT_OUT)
+    return AppArchive(buffer.getvalue(), warnings)
 
 
-def run_archive(run_dir: str) -> RunArchive:
+def run_archive(run_dir: str) -> AppArchive:
     """The upload for the app host: the app a Spec-Driven Agent run wrote, as a ``.tar.gz``.
 
     The run's files are copied as a push to GitHub copies them (no build output,
     dependencies, links or ``.besser_*`` files), without the agent's trace, and
     scrubbed of secrets. The backend and frontend are found where the agent put
     them (at the root or under ``web_app/``) and packed as ``backend/`` and
-    ``frontend/``. Refuses what the app host cannot run or would refuse, with the
+    ``frontend/``; an ``agents`` folder beside them is left out, with a warning.
+    Refuses what the app host cannot run or would refuse, with the
     reason for the user; raises :class:`RunFilesGone` when the run's folder is removed meanwhile.
     """
     with tempfile.TemporaryDirectory(prefix=TEMP_DIR_PREFIX) as workdir:
@@ -190,6 +201,7 @@ def run_archive(run_dir: str) -> RunArchive:
         scrubbed = scrub_secret_files(app_dir).removed_files
         if scrubbed:
             logger.info("Test link: left out %d secret env file(s) of the run: %s", len(scrubbed), scrubbed)
+        agents_left_out = _leave_out_agents(app_dir)
         try:
             layout = detect_layout(app_dir)
         except LayoutRefused as refused:
@@ -224,7 +236,30 @@ def run_archive(run_dir: str) -> RunArchive:
     if len(content) > APP_HOST_MAX_UPLOAD_BYTES:
         raise UpstreamError(_UPLOAD_TOO_LARGE, 413)
     warnings = [_API_URL_WARNING if "VITE_API_URL" in warning else warning for warning in layout.warnings]
-    return RunArchive(content, warnings)
+    if agents_left_out:
+        logger.warning("Test link: the run's agents are left out of the upload: %s", agents_left_out)
+        warnings.insert(0, _AGENT_LEFT_OUT)
+    return AppArchive(content, warnings)
+
+
+def _leave_out_agents(app_dir: str) -> list[str]:
+    """Remove the ``agents`` folders beside the backend and frontend from the run's copy in ``app_dir``.
+
+    Only where the web-app generator puts them (``_AGENTS_PARENTS``), and only in a folder that
+    is neither the backend nor the frontend: an ``agents`` folder inside either may be code the
+    app imports, so it stays, and ``detect_layout`` refuses it. Returns the folders removed.
+    """
+    removed = []
+    for parent in _AGENTS_PARENTS:
+        parent_dir = os.path.join(app_dir, parent)
+        if os.path.isfile(os.path.join(parent_dir, "main_api.py")) or \
+                os.path.isfile(os.path.join(parent_dir, "package.json")):
+            continue
+        agents_dir = os.path.join(parent_dir, _AGENTS_DIR)
+        if os.path.isdir(agents_dir):
+            shutil.rmtree(agents_dir)
+            removed.append(posixpath.join(parent, _AGENTS_DIR) if parent else _AGENTS_DIR)
+    return removed
 
 
 def _refuse_if_too_large(run_dir: str) -> None:
@@ -256,19 +291,20 @@ async def deploy_web_app(project: ProjectInput, name: str, settings: BackendSett
     """Generate the project's web app as ``/generate-output-from-project`` does and upload it as ``name``.
 
     ``before_upload`` runs once the app is packed and accepted, just before it is sent.
-    Returns the app host's answer: ``{"slug", "status": "deploying", "url"}``.
+    Returns the app host's answer, ``{"slug", "status": "deploying", "url"}``, plus ``warnings``:
+    what may not work behind the test link (an agent left out).
     """
     web_app = project.model_copy(update={"settings": {**(project.settings or {}), "generator": "web_app"}})
-    archive = await asyncio.to_thread(web_app_archive, (await generate_from_project(web_app)).output.content)
+    packed = await asyncio.to_thread(web_app_archive, (await generate_from_project(web_app)).output.content)
     before_upload()
-    return await _upload(archive, name, settings)
+    return {**await _upload(packed.content, name, settings), "warnings": packed.warnings}
 
 
 async def deploy_run(run_dir: str, name: str, settings: BackendSettings,
                      before_upload: Callable[[], None] = lambda: None) -> dict:
     """Upload the app of the Spec-Driven Agent run in ``run_dir`` as ``name``.
 
-    Answers as ``deploy_web_app``, plus ``warnings``: what may not work behind the test link.
+    Answers as ``deploy_web_app``.
     """
     packed = await asyncio.to_thread(run_archive, run_dir)
     before_upload()

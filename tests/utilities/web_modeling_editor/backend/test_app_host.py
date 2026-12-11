@@ -214,7 +214,7 @@ def test_capabilities_say_test_links_are_on_when_configured(client, fake):
     assert client.get("/besser_api/github/app/capabilities").json()["app_host"] is True
 
 
-def test_a_web_app_with_an_agent_is_refused(client, fake):
+def test_a_web_app_with_an_agent_is_deployed_without_it_and_warns(client, fake):
     agent_diagram = {"id": "ag1", "title": "Helper", "model": {
         "version": "4.0.0",
         "type": "AgentDiagram",
@@ -231,9 +231,14 @@ def test_a_web_app_with_an_agent_is_refused(client, fake):
 
     response = client.post(APPS, json=_project([chat], [agent_diagram]))
 
-    assert response.status_code == 400
-    assert "agents" in response.json()["detail"]
-    assert fake.requests == []
+    # Test apps have no outbound network, so the agent could not reach its LLM provider:
+    # the app goes online without it, and the user is told so.
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["warnings"]) == 1 and "online without its agent" in body["warnings"][0]
+    members = _members(fake.uploads[body["name"]])
+    assert {m.split("/", 1)[0] for m in members} == {"backend", "frontend"}
+    assert "frontend/src/components/AgentComponent.tsx" in members
 
 
 def test_deploys_are_limited_per_address(client, fake):
@@ -387,7 +392,8 @@ def test_a_populated_env_and_a_key_with_a_known_provider_prefix_in_code_are_not_
 
 @pytest.mark.parametrize("build, reason", [
     (lambda r: _agent_app(r, frontend=False), "has no frontend"),
-    (lambda r: (_agent_app(r), _write(r, "agents/helper/helper.py")), "includes agents"),
+    # An agents folder inside the backend may be code the backend imports: it is not left out.
+    (lambda r: (_agent_app(r), _write(r, "backend/agents/helper.py")), "includes agents"),
     (lambda r: _agent_app(r, main_api="from fastapi import FastAPI\napi = FastAPI()\n"),
      "names its FastAPI app 'api'"),
     (lambda r: (_agent_app(r), _agent_app(r, prefix="old/")), "more than one backend"),
@@ -402,7 +408,7 @@ def test_a_populated_env_and_a_key_with_a_known_provider_prefix_in_code_are_not_
     (lambda r: (_agent_app(r), _write(r, "admin/package.json", "{}"), _write(r, "admin/vite.config.ts")),
      "more than one frontend"),
     (lambda r: _agent_app(r, main_api="print('no app here')\n"), "does not create a FastAPI app"),
-], ids=["no-frontend", "agents", "instance-not-app", "two-backends", "no-backend", "django", "custom-outdir",
+], ids=["no-frontend", "agents-in-backend", "instance-not-app", "two-backends", "no-backend", "django", "custom-outdir",
         "no-requirements", "two-frontends", "no-fastapi-app"])
 def test_a_run_the_app_host_cannot_run_is_refused_with_the_reason(client, fake, run_dir, build, reason):
     build(run_dir)
@@ -414,6 +420,25 @@ def test_a_run_the_app_host_cannot_run_is_refused_with_the_reason(client, fake, 
     assert reason in response.json()["detail"]
     assert "Render" not in response.json()["detail"] and "Go live" not in response.json()["detail"]
     assert fake.requests == []
+
+
+@pytest.mark.parametrize("prefix", ["", "web_app/"], ids=["root", "web_app"])
+def test_a_runs_app_with_an_agent_is_deployed_without_it_and_warns(client, fake, run_dir, prefix):
+    # Where the web-app generator puts agents: beside backend/ and frontend/.
+    _agent_app(run_dir, prefix)
+    _write(run_dir, f"{prefix}agents/helper/helper.py", "print('agent')\n")
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    assert response.status_code == 200, response.text
+    warnings = response.json()["warnings"]
+    assert len(warnings) == 1 and "online without its agent" in warnings[0]
+    files = _files(fake.uploads[response.json()["name"]])
+    assert not any("agents" in path.split("/") for path in files)
+    assert "backend/main_api.py" in files and "frontend/package.json" in files
+    # Only the upload leaves the agent out: the run's workspace is left as it was.
+    assert os.path.isfile(os.path.join(run_dir, f"{prefix}agents/helper/helper.py"))
 
 
 def test_go_live_keeps_its_own_wording_for_the_same_refusal(tmp_path):

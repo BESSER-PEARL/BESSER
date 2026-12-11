@@ -85,7 +85,11 @@ async def _deploy(upload: Callable[[Callable[[], None]], Awaitable[dict]], name:
 @handle_endpoint_errors("deploy_test_app")
 async def deploy_test_app(project: ProjectInput, request: Request, limiter: AppHostDeploysDep,
                           settings: SettingsDep):
-    """Deploy the project's web app under a new name; the answer carries its ``key``."""
+    """Deploy the project's web app under a new name; the answer carries its ``key``.
+
+    ``warnings`` says what may not work behind the test link: an agent the web app uses is left
+    out, since test apps have no internet access.
+    """
     _require_configured(settings)
     name = app_host.new_app_name()
     return await _deploy(lambda count: app_host.deploy_web_app(project, name, settings, count),

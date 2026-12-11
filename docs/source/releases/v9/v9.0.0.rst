@@ -6,7 +6,7 @@ Major release with two big changes:
 * **A new diagram editor.** The canvas moves to React Flow and projects are
   stored in the **v4** ``{nodes, edges}`` format. Projects saved before are
   migrated in the browser, on their own.
-* **Try your generated app online.** *Deploy → Get a test link* puts the web
+* **Try your generated app online.** *Test and deploy → Get a test link* puts the web
   app of a project, or the app a Spec-Driven run wrote, online for testing,
   with a live preview beside the editor.
 
@@ -65,7 +65,7 @@ converts them to v4 when it loads them.
 Try your generated app online
 -----------------------------
 
-*Deploy → Get a test link* deploys the project's web app, or the app a
+*Test and deploy → Get a test link* deploys the project's web app, or the app a
 Spec-Driven run wrote, to the BESSER app host and gives a link at
 ``https://<name>.<apps domain>``, kept for a week by default. A preview panel
 beside the editor shows the running app and updates it after the next run. There
@@ -85,8 +85,9 @@ browser. Test links are for invented test data only, and the dialog says so.
      per client address per hour: behind a reverse proxy, set
      ``FORWARDED_ALLOW_IPS`` to the proxy's address so each user gets their own
      limit instead of one shared by everyone.
-   * A web app whose GUI needs an agent is refused with a clear message:
-     generated agents do not fit the app sandbox.
+   * A web app whose GUI uses an agent is deployed without the agent, and the
+     editor says so: test apps have no internet access, and an agent needs to
+     reach its LLM provider.
    * Updating an app keeps its data when only the frontend changed.
 
 Before you upgrade

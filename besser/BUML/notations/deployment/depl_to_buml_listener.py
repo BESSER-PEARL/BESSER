@@ -71,10 +71,9 @@ class Deployment_BUML_Listener(deploymentListener):
         # Try ID_REG first
         if ctx.ID_REG(0) is not None:
             name = ctx.ID_REG(0).getText()
-            # Convert hyphens to underscores for both variable name and Region name
-            # (BUML metamodel doesn't allow hyphens in names)
-            clean_name = name.replace("-", "_")
-            text = clean_name + " : Region = Region(name=\"" + clean_name + "\", zones={})\n"
+            # Hyphens become underscores in the variable name only; the Region keeps the name as written.
+            var_name = name.replace("-", "_")
+            text = var_name + " : Region = Region(name=\"" + name + "\", zones={})\n"
             self.output.write(text)
 
     def enterPublicCluster(self, ctx: deploymentParser.PublicClusterContext):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import re as _re
 import shlex
@@ -29,6 +30,8 @@ from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_pla
 from besser.spec_driven_agent.repair.dependency_pins import pin_known_incompatible
 from besser.spec_driven_agent.validation.docker_context import compose_build_args, compose_build_contexts
 from besser.spec_driven_agent.validation.frontend_resolution import import_specifiers
+
+logger = logging.getLogger(__name__)
 
 
 # The deterministic Phase-1 backend generator always writes a correct
@@ -206,16 +209,35 @@ _LOCALHOST_BASE = (
 )
 
 # Two shapes, both of which accept a parenthesised expression in place of the
-# literal. A JSX attribute (href="...") deliberately does NOT match: there
-# `(expr)` without braces is a syntax error.
+# literal: a declaration (with a TypeScript type, and the literal on the next
+# line, as formatters leave it) and an axios ``baseURL`` option. A JSX attribute
+# (href="...") deliberately does NOT match: there `(expr)` without braces is a
+# syntax error.
+# ``"..." as const`` is not: TypeScript allows ``as const`` only on a literal.
+_NOT_AS_CONST = r"(?![ \t]*as[ \t]+const\b)"
 _API_BASE_DECL_RE = _re.compile(
-    r"^(?P<lead>[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*)"
-    + _LOCALHOST_BASE,
+    r"^(?P<lead>[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*"
+    r"(?:[ \t]*:[ \t]*[A-Za-z_$][\w$.]*)?[ \t]*=\s*)"
+    + _LOCALHOST_BASE + _NOT_AS_CONST,
     _re.MULTILINE,
 )
 _API_BASE_OPTION_RE = _re.compile(
-    r"(?P<lead>\bbaseURL[ \t]*:[ \t]*)" + _LOCALHOST_BASE
+    r"(?P<lead>\bbaseURL[ \t]*:\s*)" + _LOCALHOST_BASE + _NOT_AS_CONST
 )
+# TypeScript knows ``import.meta.env`` only from Vite's types (``vite/client``).
+_TS_SOURCE_EXT = (".ts", ".tsx")
+_VITE_TYPES = "vite/client"
+# Any string literal that is a whole local backend address, interpolations
+# included: what the rewrite left is a call the deployed app cannot make.
+_LOCAL_API_LITERAL_RE = _re.compile(
+    r"""(?P<q>['"`])(?P<url>https?://(?:localhost|127\.0\.0\.1):8000(?:/[^'"`\s]*)?)(?P=q)"""
+)
+# How far back a literal's own statement is searched for VITE_API_URL (a fallback
+# written over several lines): a few lines of a declaration, never the whole file.
+_API_URL_LOOKBEHIND_CHARS = 300
+# A link or image to the backend (its /docs page) is not a call the pages make.
+_LINK_ATTRIBUTES = ("href=", "src=")
+_TEST_DIRS = {"__tests__", "tests", "test", "e2e", "cypress"}
 
 _COMPOSE_NAMES = ("docker-compose.yml", "docker-compose.yaml",
                   "compose.yml", "compose.yaml")
@@ -669,36 +691,126 @@ def _vite_out_dir(frontend_dir: str) -> str:
     return "dist"
 
 
-def _rewrite_api_base(frontend_dir: str) -> list:
+def _env_api_base(quote: str, url: str) -> str:
+    """The expression that reads the backend address from ``VITE_API_URL``, falling back to ``url``.
+
+    ``VITE_API_URL`` is the backend's root address wherever BESSER builds the frontend
+    (compose, Render, the test link's ``/api``), so a path after the port is the
+    backend's own route prefix and stays after the variable's value.
+    """
+    literal = f"{quote}{url}{quote}"
+    path = url.split(":8000", 1)[1]
+    if path in ("", "/"):
+        return f"(import.meta.env.VITE_API_URL || {literal})"
+    return f"(import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL + {quote}{path}{quote} : {literal})"
+
+
+def _rewritten_api_base(text: str) -> tuple[str, list]:
+    """``text`` with every API base it declares read from VITE_API_URL, and the addresses converted.
+
+    Idempotent: a line that already reads the env var has ``import.meta.env``
+    between ``=`` and the literal, so ``lead`` cannot match it.
+    """
+    converted = []
+
+    def _sub(match):
+        converted.append(match.group("url"))
+        return match.group("lead") + _env_api_base(match.group("q"), match.group("url"))
+
+    for pattern in (_API_BASE_DECL_RE, _API_BASE_OPTION_RE):
+        text = pattern.sub(_sub, text)
+    return text, converted
+
+
+def _frontend_sources(frontend_dir: str):
+    """(path, rel) of the frontend's own source files: not its build config or its tests."""
+    for folder, files in _iter_project_dirs(frontend_dir):
+        rel_folder = os.path.relpath(folder, frontend_dir).replace("\\", "/")
+        if _TEST_DIRS & set(rel_folder.split("/")):
+            continue
+        for fname in sorted(files):
+            if (fname.endswith(_FRONTEND_SOURCE_EXT) and not fname.startswith(_VITE_CONFIG_PREFIX)
+                    and ".test." not in fname and ".spec." not in fname):
+                path = os.path.join(folder, fname)
+                yield path, os.path.relpath(path, frontend_dir).replace("\\", "/")
+
+
+def _declares_vite_types(frontend_dir: str) -> bool:
+    """Whether the frontend's TypeScript knows ``import.meta.env``: a ``.d.ts`` or tsconfig names
+    ``vite/client``, or its code already reads ``import.meta.env`` (then a type error is not ours)."""
+    for folder, files in _iter_project_dirs(frontend_dir):
+        for fname in files:
+            declares = fname.endswith(".d.ts") or (fname.startswith("tsconfig") and fname.endswith(".json"))
+            text = _read_text(os.path.join(folder, fname)) if declares or fname.endswith(_TS_SOURCE_EXT) else ""
+            if (declares and _VITE_TYPES in text) or "import.meta.env" in text:
+                return True
+    return False
+
+
+def _api_base_sources(frontend_dir: str):
+    """(path, rel, text, rewritable) of the sources that name a local backend address.
+
+    A TypeScript file is rewritable only where Vite's types are declared: else the
+    rewrite would turn a frontend that builds into one ``tsc`` rejects.
+    """
+    vite_types = None
+    for path, rel in _frontend_sources(frontend_dir):
+        text = _read_text(path)
+        if "localhost:8000" not in text and "127.0.0.1:8000" not in text:
+            continue
+        if path.endswith(_TS_SOURCE_EXT) and vite_types is None:
+            vite_types = _declares_vite_types(frontend_dir)
+        yield path, rel, text, not path.endswith(_TS_SOURCE_EXT) or vite_types
+
+
+def rewrite_api_base(frontend_dir: str) -> dict:
     """Read the API base from VITE_API_URL, keeping the literal as fallback.
 
     A hardcoded ``http://localhost:8000`` means a busy port 8000 can only be
-    worked around by editing delivered source, and a container build has no
-    way to point the bundle anywhere else at all.
+    worked around by editing delivered source, a container build has no way to
+    point the bundle anywhere else at all, and a deployed page calls the
+    visitor's own machine. Returns the addresses converted, by file relative to
+    ``frontend_dir``.
     """
-    changed = []
-
-    def _sub(match):
-        return (f"{match.group('lead')}(import.meta.env.VITE_API_URL || "
-                f"{match.group('q')}{match.group('url')}{match.group('q')})")
-
-    for folder, files in _iter_project_dirs(frontend_dir):
-        for fname in files:
-            if not fname.endswith(_FRONTEND_SOURCE_EXT):
-                continue
-            path = os.path.join(folder, fname)
-            original = _read_text(path)
-            if "localhost:8000" not in original and "127.0.0.1:8000" not in original:
-                continue
-            updated = original
-            # Idempotent: a line that already reads the env var has
-            # `import.meta.env` between `=` and the literal, so `lead`
-            # cannot match it.
-            for pattern in (_API_BASE_DECL_RE, _API_BASE_OPTION_RE):
-                updated = pattern.sub(_sub, updated)
-            if updated != original and _write_text(path, updated):
-                changed.append(os.path.relpath(path, frontend_dir).replace("\\", "/"))
+    changed = {}
+    for path, rel, original, rewritable in _api_base_sources(frontend_dir):
+        if not rewritable:
+            logger.warning("API base in %s left as written: the frontend declares no Vite types", rel)
+            continue
+        updated, converted = _rewritten_api_base(original)
+        if updated != original and _write_text(path, updated):
+            changed[rel] = converted
     return changed
+
+
+def unconverted_api_addresses(frontend_dir: str) -> dict:
+    """The local backend addresses the frontend's code still calls once :func:`rewrite_api_base` ran.
+
+    Read from the files as that rewrite would leave them, so a shape it converts is
+    never reported. Not reported either: an address in a comment, inside prose, as a
+    link (``href``/``src``), in a statement that reads ``VITE_API_URL``, or, in a file
+    that reads it, any address without an interpolation (a fallback, however it is
+    written: a missed defect costs less than a blocker on a working app).
+    Returns ``{rel: [(line, address), ...]}``.
+    """
+    found = {}
+    for _path, rel, text, rewritable in _api_base_sources(frontend_dir):
+        code = _without_comments(_rewritten_api_base(text)[0] if rewritable else text)
+        reads_env = "VITE_API_URL" in code
+        for match in _LOCAL_API_LITERAL_RE.finditer(code):
+            before = code[max(0, match.start() - _API_URL_LOOKBEHIND_CHARS):match.start()]
+            statement = before.rsplit(";", 1)[-1]
+            fallback = reads_env and "${" not in match.group("url")
+            if fallback or "VITE_API_URL" in statement or before.rstrip().endswith(_LINK_ATTRIBUTES):
+                continue
+            found.setdefault(rel, []).append((code.count("\n", 0, match.start()) + 1, match.group("url")))
+    return found
+
+
+def find_vite_frontends(output_dir: str) -> list:
+    """The folders of every Vite frontend in ``output_dir`` (React or not)."""
+    return [folder for folder, files in _iter_project_dirs(output_dir)
+            if "package.json" in files and _uses_vite(folder, files)]
 
 
 # ----------------------------------------------------------------------
@@ -723,7 +835,8 @@ _NGINX_PASS_RE = _re.compile(r"\b(?:proxy|fastcgi|uwsgi|scgi|grpc)_pass\b")
 # A server.proxy key nginx can take as a prefix location verbatim: no space, ';', '{', '$' or quote.
 _PLAIN_PROXY_KEY_RE = _re.compile(r"/[A-Za-z0-9._~/-]*")
 # ``import.meta.env.VITE_API_URL || 'http://localhost:8000'``: the address used when it is unset.
-_API_URL_FALLBACK_RE = _re.compile(r"""VITE_API_URL\s*(?:\|\||\?\?)\s*(['"`])(https?://[^'"`\s]+)\1""")
+_API_URL_FALLBACK_RE = _re.compile(
+    r"""VITE_API_URL\s*(?:\|\||\?\?|\?[^:\n]*:)\s*(['"`])(https?://[^'"`\s]+)\1""")
 # A Dockerfile that serves the build as plain files (``serve -s``, ``http-server``).
 _STATIC_SERVER_RE = _re.compile(r"""(?im)^\s*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
 
@@ -1573,11 +1686,17 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
                 json.dumps(manifest, indent=2) + "\n"):
             repairs.extend(f"{label}package.json: {item}" for item in manifest_repairs)
 
-        for rel in _rewrite_api_base(frontend_dir):
+        for rel in rewrite_api_base(frontend_dir):
             repairs.append(f"{label}{rel}: API base reads VITE_API_URL")
 
         repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
         repairs.extend(_ensure_frontend_server(output_dir, frontend_dir, label))
+    # Any other Vite frontend (Vue, Svelte, plain) gets only the API base: the rest is React's.
+    for frontend_dir in find_vite_frontends(output_dir):
+        label = os.path.relpath(frontend_dir, output_dir).replace("\\", "/")
+        label = "" if label == "." else label + "/"
+        for rel in rewrite_api_base(frontend_dir):
+            repairs.append(f"{label}{rel}: API base reads VITE_API_URL")
     repairs.extend(_ensure_dockerignores(output_dir))
     repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name))
     return repairs

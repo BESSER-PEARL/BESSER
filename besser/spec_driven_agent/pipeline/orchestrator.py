@@ -3964,6 +3964,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.warning("Frontend form validation failed", exc_info=True)
             return [_check_did_not_run("the frontend form check", f"it crashed: {type(exc).__name__}")]
 
+    def _api_address_issues(self) -> list[str]:
+        """A frontend call to a fixed local backend address: the screen check serves the backend there."""
+        try:
+            from besser.spec_driven_agent.validation.api_address import collect_api_address_issues
+            return collect_api_address_issues(self.output_dir)
+        except Exception as exc:
+            logger.warning("API address check failed", exc_info=True)
+            return [_check_did_not_run("the API address check", f"it crashed: {type(exc).__name__}")]
+
     def _validate_app(self) -> dict:
         """The final gate's deterministic checks (:meth:`_verify_workspace`), for the agent.
 
@@ -4486,6 +4495,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         )
         raw_issues.extend(collect_frontend_resolution_issues(self.output_dir))
         raw_issues.extend(self._frontend_form_issues())
+        raw_issues.extend(self._api_address_issues())
 
         from besser.spec_driven_agent.validation.frontend_build import collect_frontend_build_issues
         build_verdicts = self._frontend_build_verdicts

@@ -632,20 +632,79 @@ def test_a_backend_at_the_runs_root_is_uploaded_without_the_frontend_and_the_age
     assert after["frontend/src/App.tsx"] != before["frontend/src/App.tsx"]
 
 
-def test_a_frontend_that_never_reads_the_api_address_is_deployed_with_a_warning(client, fake, run_dir):
+# The test link builds the frontend with VITE_API_URL=/api, its proxy strips /api and passes
+# the rest to the backend (besser-app-host: host/build/build.sh, host/apphost). A page that
+# calls http://localhost:8000 calls the visitor's own computer: test link 8n7j23palr8n's bundle
+# held ``const rS="http://localhost:8000"`` and showed no data. The upload's copy is converted.
+@pytest.mark.parametrize("source, expected, address", [
+    ('export const API = "http://localhost:8000";\n',
+     'export const API = (import.meta.env.VITE_API_URL || "http://localhost:8000");\n', "http://localhost:8000"),
+    ("export const API_BASE: string = 'http://127.0.0.1:8000/api';\n",
+     "export const API_BASE: string = (import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL + '/api' "
+     ": 'http://127.0.0.1:8000/api');\n", "http://127.0.0.1:8000/api"),
+], ids=["origin", "path-suffix"])
+def test_a_frontend_that_calls_localhost_is_uploaded_reading_the_test_links_backend(
+        client, fake, run_dir, source, expected, address):
     _agent_app(run_dir)
-    _write(run_dir, "frontend/src/api.ts", 'export const API = "http://localhost:8000";\n')
+    _write(run_dir, "frontend/src/api.ts", source)
+    _write(run_dir, "frontend/src/vite-env.d.ts", '/// <reference types="vite/client" />\n')
     _register(run_dir)
 
     first = _from_run(client)
     again = client.put(f"{APPS}/{first.json()['name']}/from-run/{RUN_ID}", headers=_key_header(first.json()["key"]))
 
     assert [first.status_code, again.status_code] == [200, 200]
-    assert len(fake.uploads) == 1 and len(fake.requests) == 2
-    warnings = first.json()["warnings"]
-    assert warnings == again.json()["warnings"] and len(warnings) == 1
+    assert first.json()["warnings"] == again.json()["warnings"] == [
+        f"The app's pages called {address}; on the test link they use the app's own backend instead."]
+    assert _files(fake.uploads[first.json()["name"]])["frontend/src/api.ts"] == expected.encode()
+    # Only the upload: the run's files are left as the agent wrote them.
+    with open(os.path.join(run_dir, "frontend", "src", "api.ts"), encoding="utf-8", newline="") as fh:
+        assert fh.read() == source
+
+
+def test_a_frontend_that_never_reads_the_api_address_and_cannot_be_converted_keeps_the_warning(
+        client, fake, run_dir):
+    _agent_app(run_dir)
+    source = "export const one = (id: string) => fetch(`http://localhost:8000/hotel/${id}`);\n"
+    _write(run_dir, "frontend/src/api.ts", source)
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    assert response.status_code == 200
+    warnings = response.json()["warnings"]
+    assert len(warnings) == 1
     assert "may not reach its backend on the test link" in warnings[0] and "VITE_API_URL" in warnings[0]
     assert "once live" not in warnings[0]
+    assert _files(fake.uploads[response.json()["name"]])["frontend/src/api.ts"] == source.encode()
+
+
+def test_a_typescript_frontend_without_vite_types_is_left_as_written_with_the_warning(client, fake, run_dir):
+    # tsc rejects import.meta.env without Vite's types: converting would stop the frontend building.
+    _agent_app(run_dir)
+    source = 'export const API_BASE: string = "http://localhost:8000";\n'
+    _write(run_dir, "frontend/src/api.ts", source)
+    _register(run_dir)
+
+    response = _from_run(client)
+
+    warnings = response.json()["warnings"]
+    assert len(warnings) == 1 and "may not reach its backend on the test link" in warnings[0]
+    assert _files(fake.uploads[response.json()["name"]])["frontend/src/api.ts"] == source.encode()
+
+
+def test_a_call_left_on_localhost_beside_a_converted_base_is_still_reported(client, fake, run_dir):
+    _agent_app(run_dir)
+    _write(run_dir, "frontend/src/api.ts", 'export const API = "http://localhost:8000";\n'
+                                           "export const docs = () => fetch(`http://localhost:8000/x/${1}`);\n")
+    _write(run_dir, "frontend/src/vite-env.d.ts", '/// <reference types="vite/client" />\n')
+    _register(run_dir)
+
+    assert _from_run(client).json()["warnings"] == [
+        "The app's pages called http://localhost:8000; on the test link they use the app's own backend instead.",
+        "Some of the app's pages call http://localhost:8000 directly, so they may not reach its backend on the "
+        "test link. Ask the agent to read the API address from VITE_API_URL.",
+    ]
 
 
 @pytest.mark.parametrize("error", ["not-found", "copy-error"])

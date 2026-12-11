@@ -1029,9 +1029,19 @@ FastAPI backend. An ``agents`` folder where the web-app generator puts it, at th
 run's root or under ``web_app/`` beside the backend and frontend, is left out of
 the upload with the same ``warnings`` entry as above; an ``agents`` folder
 anywhere else (for instance inside the backend, where the app may import it) is
-refused, as Go live refuses it. A frontend whose code never reads ``VITE_API_URL`` is deployed,
+refused, as Go live refuses it. The app host builds the frontend with
+``VITE_API_URL=/api`` and its proxy passes ``/api/<path>`` to the backend as
+``/<path>`` (its own ``host/build/build.sh`` and ``host/apphost``), so a page must
+read its backend's address from ``VITE_API_URL``. A frontend that calls
+``http://localhost:8000`` instead is converted in the upload's copy only, never in
+the run's files, by the Spec-Driven Agent's own rewrite (see :doc:`spec_driven_agent/validation`):
+``import.meta.env.VITE_API_URL || "http://localhost:8000"``, and for an address with
+a path, such as ``http://127.0.0.1:8000/api``, the variable's value followed by that
+path (``/api/api`` here). A ``warnings`` entry says what was converted. A frontend
+whose code never reads ``VITE_API_URL`` and has nothing to convert is deployed,
 since the check is a heuristic, with a ``warnings`` entry: its pages may keep
-calling another address than the app host's ``/api``. Once the run's files are gone, ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
+calling another address than the app host's ``/api``; so is one that still calls a
+local address the rewrite cannot convert. Once the run's files are gone, ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``
 (three hours by default) after the run or while they are being copied, the answer is ``404``: the agent must be run again.
 These endpoints are under ``/besser_api/app-host``, not ``/besser_api/spec-driven/``,
 because production routes the latter to the worker, which has no app-host token.

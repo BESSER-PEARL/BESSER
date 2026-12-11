@@ -517,3 +517,46 @@ def test_frontend_dockerfile_builds_on_node_22(tmp_path):
 
     first = (frontend / "Dockerfile").read_text(encoding="utf-8").splitlines()[0]
     assert first == "FROM node:22-alpine AS build"
+
+
+# The API address of an agent-written frontend: every shape the rewrite can convert
+# reads VITE_API_URL, which BESSER sets to the backend's root address everywhere it
+# builds the frontend (compose: http://localhost:8000, Render: the backend's URL, the
+# test link: /api, which its proxy strips). A path after the port is the backend's own
+# route prefix, so it stays after the variable's value.
+@pytest.mark.parametrize("source, expected", [
+    # A module-level constant with a TypeScript type, as BESSER's own generated client declares it.
+    ('export const API_BASE: string = "http://localhost:8000";\n',
+     'export const API_BASE: string = (import.meta.env.VITE_API_URL || "http://localhost:8000");\n'),
+    ("const API =\n  'http://localhost:8000';\n",
+     "const API =\n  (import.meta.env.VITE_API_URL || 'http://localhost:8000');\n"),
+    ("const BASE_URL = 'http://127.0.0.1:8000/api';\n",
+     "const BASE_URL = (import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL + '/api' "
+     ": 'http://127.0.0.1:8000/api');\n"),
+    ('export const api = axios.create({ baseURL: "http://localhost:8000/api/v1" });\n',
+     'export const api = axios.create({ baseURL: (import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL '
+     '+ "/api/v1" : "http://localhost:8000/api/v1") });\n'),
+    ("const API = 'http://localhost:8000/';\n",
+     "const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000/');\n"),
+], ids=["ts-annotation", "line-break", "path-suffix", "axios-path-suffix", "trailing-slash"])
+def test_api_base_rewrite_converts_every_declaration_shape(tmp_path, source, expected):
+    frontend = _flat_app(tmp_path, api_js=source)
+    ensure_frontend_scaffold(str(tmp_path))
+    assert (frontend / "src" / "api.js").read_text(encoding="utf-8") == expected
+    # Idempotent: a second pass changes nothing.
+    assert ensure_frontend_scaffold(str(tmp_path)) == []
+
+
+def test_api_base_rewrite_reaches_a_vite_frontend_that_is_not_react(tmp_path):
+    # A Vue or plain Vite frontend builds behind the same VITE_API_URL.
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text(
+        json.dumps({"dependencies": {"vue": "^3.4.0"}, "devDependencies": {"vite": "^5.4.8"}}), encoding="utf-8")
+    (tmp_path / "web" / "src").mkdir()
+    (tmp_path / "web" / "src" / "api.js").write_text('const API = "http://localhost:8000";\n', encoding="utf-8")
+
+    assert ensure_frontend_scaffold(str(tmp_path)) == ["web/src/api.js: API base reads VITE_API_URL"]
+    assert (tmp_path / "web" / "src" / "api.js").read_text(encoding="utf-8") == \
+        'const API = (import.meta.env.VITE_API_URL || "http://localhost:8000");\n'
+    # Only the address: the React build configuration is not written for it.
+    assert not os.path.exists(tmp_path / "web" / "vite.config.mjs")

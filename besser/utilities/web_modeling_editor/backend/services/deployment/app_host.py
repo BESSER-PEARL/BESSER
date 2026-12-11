@@ -25,6 +25,7 @@ from typing import Callable, NamedTuple, Optional
 
 import httpx
 
+from besser.spec_driven_agent.repair.scaffold_repair import rewrite_api_base, unconverted_api_addresses
 from besser.utilities.secret_redaction import scrub_secret_files
 from besser.utilities.workspace_fs import copytree_plain, walk_plain
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
@@ -93,6 +94,13 @@ _RUN_LAYOUT_REFUSALS = {
 _API_URL_WARNING = (
     "The app's pages may not reach its backend on the test link, because the frontend never reads "
     "VITE_API_URL. Ask the agent to read the API address from VITE_API_URL."
+)
+# The upload's copy of the frontend read a fixed local address that the rewrite converted.
+_API_URL_REWRITTEN = "The app's pages called {}; on the test link they use the app's own backend instead."
+# Addresses the rewrite cannot convert (inside a request URL) in a frontend that reads VITE_API_URL elsewhere.
+_API_URL_LEFT = (
+    "Some of the app's pages call {} directly, so they may not reach its backend on the test link. "
+    "Ask the agent to read the API address from VITE_API_URL."
 )
 # What a run's upload leaves out: what a push leaves out, and the agent's trace.
 _RUN_UPLOAD_EXCLUDED = (*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES, ".agent-trace")
@@ -223,6 +231,8 @@ def run_archive(run_dir: str) -> AppArchive:
                 "frontend that Vite builds to dist (its default) or build. Ask the agent to remove the outDir "
                 "setting."
             )
+        api_warnings = _read_api_address_from_env(os.path.join(app_dir, layout.frontend_dir),
+                                                  reads_api_url=not any("VITE_API_URL" in w for w in layout.warnings))
         # A backend at the run's root holds the frontend too. It is left out of backend/: the app
         # host keeps an app's data only while backend/ is unchanged, so a page edit must not change it.
         frontend_in_backend = posixpath.relpath(layout.frontend_dir, layout.backend_dir)
@@ -235,11 +245,41 @@ def run_archive(run_dir: str) -> AppArchive:
     content = buffer.getvalue()
     if len(content) > APP_HOST_MAX_UPLOAD_BYTES:
         raise UpstreamError(_UPLOAD_TOO_LARGE, 413)
-    warnings = [_API_URL_WARNING if "VITE_API_URL" in warning else warning for warning in layout.warnings]
+    warnings = [warning for warning in layout.warnings if "VITE_API_URL" not in warning]
+    warnings.extend(api_warnings)
     if agents_left_out:
         logger.warning("Test link: the run's agents are left out of the upload: %s", agents_left_out)
         warnings.insert(0, _AGENT_LEFT_OUT)
     return AppArchive(content, warnings)
+
+
+def _read_api_address_from_env(frontend_dir: str, reads_api_url: bool) -> list[str]:
+    """Make the upload's copy of the frontend read its backend address from ``VITE_API_URL``.
+
+    The app host builds the frontend with ``VITE_API_URL=/api``, its own backend on the
+    same address, so a page that calls ``http://localhost:8000`` calls the visitor's machine.
+    The Spec-Driven Agent's own rewrite converts what it can, in the copy only: the run's
+    files are left as they are. Returns the warnings for the user: what was converted, and
+    what still calls a local address (``reads_api_url``: the frontend read the variable before).
+    """
+    converted = rewrite_api_base(frontend_dir)
+    addresses = sorted({address for found in converted.values() for address in found})
+    warnings = []
+    if addresses:
+        logger.warning("Test link: the frontend's API address now reads VITE_API_URL in %s", sorted(converted))
+        warnings.append(_API_URL_REWRITTEN.format(" and ".join(addresses)))
+    left = sorted({_origin(address) for calls in unconverted_api_addresses(frontend_dir).values()
+                   for _, address in calls})
+    if not addresses and not reads_api_url:
+        warnings.append(_API_URL_WARNING)
+    elif left:
+        warnings.append(_API_URL_LEFT.format(" and ".join(left)))
+    return warnings
+
+
+def _origin(address: str) -> str:
+    """``http://localhost:8000`` of ``http://localhost:8000/order/${id}``."""
+    return "/".join(address.split("/", 3)[:3])
 
 
 def _leave_out_agents(app_dir: str) -> list[str]:

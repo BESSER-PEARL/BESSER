@@ -223,6 +223,24 @@ finding names the file, the line and the change to make:
   field-to-schema mapping is unambiguous. It is a warning because a user who
   types a valid value can still save.
 
+A Vite frontend reads its backend's address from ``VITE_API_URL``, which every
+BESSER deploy sets to the backend's root address (the compose file
+``http://localhost:8000``, Render the backend's URL, a test link ``/api``). The
+scaffold repair converts a declared base, ``const API = "http://localhost:8000"``
+(with a TypeScript type, or the literal on the next line) or an axios
+``baseURL``, to ``import.meta.env.VITE_API_URL || "http://localhost:8000"``; a
+path after the port is the backend's own prefix and stays after the variable's
+value. What it cannot convert is a finding, read from the files as the repair
+leaves them:
+
+- ``api address:`` (blocker) — a frontend source file still calls
+  ``http://localhost:8000`` or ``http://127.0.0.1:8000``, for instance inside a
+  request URL (``fetch(`http://localhost:8000/order/${id}`)``), so the deployed
+  page calls the visitor's own computer. The screen check cannot see it: it
+  serves the backend on the ports the bundle names. Not reported: an address in a
+  comment, in a statement that reads ``VITE_API_URL``, inside prose, in a link
+  (``href``, ``src``), in the Vite config or in a test.
+
 For discovered TypeScript projects and frontend applications, required checks
 that are disabled, unavailable, timed out, or only partially run are recorded as
 ``validation unverified:`` warnings: *not confirmed* (see :ref:`spec-driven-not-confirmed`).
@@ -844,7 +862,8 @@ Findings are classified into three severities:
        a method button that takes its row id from a table of another
        entity; frontend-contract and
        data-contract violations; create forms that cannot save (``api url:``,
-       ``form create target:``, ``form route:``, ``form json textarea:``); frontend calls
+       ``form create target:``, ``form route:``, ``form json textarea:``); a frontend that
+       calls a fixed local backend address (``api address:``); frontend calls
        whose body or response use contradicts the route (``api call:``); ``ruff`` **F821** / **F822** / **F823**
        (undefined name — the classic "ships green, boots dead" bug) and
        **F811** (redefinition, e.g. an ORM model shadowed by a Pydantic model
@@ -852,7 +871,7 @@ Findings are classified into three severities:
        ``cargo`` / ``kotlinc`` / ``javac`` and a failing frontend production build
        (``frontend build [...]``). By prefix, the blockers are ``Syntax error
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
-       ``frontend contract:``, ``api url:``, ``form create target:``,
+       ``frontend contract:``, ``api url:``, ``api address:``, ``form create target:``,
        ``form route:``, ``form json textarea:``, ``api call:``, ``data contract:``,
        ``model conformance:``, ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``

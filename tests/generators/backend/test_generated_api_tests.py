@@ -407,3 +407,77 @@ def test_a_class_with_two_parents_the_generator_cannot_map_is_skipped(abstract, 
     assert counts == expected, output
     if "passed" not in expected:
         assert "Student specializes Person, Worker: the backend generator maps a class onto one parent" in output
+
+
+# ── read-only attributes ────────────────────────────────────────────────────
+
+
+def _booking_model(read_only: bool) -> DomainModel:
+    """A booking whose status, total, code and paid flag are the server's to set (``read_only``), or are
+    plain attributes with the same defaults, which the API stores as sent."""
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="PENDING"),
+                                                 EnumerationLiteral(name="CONFIRMED")})
+    booking = Class(name="Booking", attributes={
+        Property(name="guest", type=StringType),
+        Property(name="nights", type=IntegerType),
+        Property(name="status", type=status, default_value="PENDING", is_read_only=read_only),
+        Property(name="total", type=IntegerType, default_value=0, is_read_only=read_only),
+        Property(name="code", type=StringType, default_value="none", is_read_only=read_only),
+        Property(name="paid", type=BooleanType, default_value=False, is_read_only=read_only),
+    })
+    return DomainModel(name="Hotel", types={booking, status})
+
+
+# Server code that sets the read-only attributes: a total computed from another attribute, on create and on
+# update, so it is never the model's default.
+_COMPUTED_TOTAL = '''
+from sqlalchemy import event
+
+from sql_alchemy import Booking
+
+
+@event.listens_for(Booking, "before_insert")
+@event.listens_for(Booking, "before_update")
+def compute(mapper, connection, booking):
+    booking.total = booking.nights * 100 + 7
+    booking.code = f"B-{booking.nights}"
+'''
+
+
+def _pytest_generated(folder: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "tests"],
+        cwd=folder, capture_output=True, text=True, timeout=300, check=False,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+
+
+def test_a_value_sent_for_a_read_only_attribute_is_checked_to_be_ignored(tmp_path):
+    (tmp_path / "extensions.py").write_text(_COMPUTED_TOTAL, encoding="utf-8")
+
+    counts, output = _run_generated_tests(_booking_model(read_only=True), tmp_path)
+
+    # The check passes on a server that computes the attributes itself: it says nothing about their value.
+    assert counts == {"passed": 1}, output
+    test = (tmp_path / "tests" / "test_generated_api.py").read_text(encoding="utf-8")
+    assert "read_only = {'code': [" in test and "'paid': [True, False]" in test and "'status': [" in test
+    # Once on an update and once on a create.
+    assert test.count("_assert_ignored(") == 3  # the helper and its two calls
+
+
+@pytest.mark.parametrize("http_methods, probe", [
+    (None, "update"),
+    (["GET", "POST", "DELETE"], "create"),
+])
+def test_the_read_only_check_fails_on_an_api_that_stores_the_sent_value(http_methods, probe, tmp_path):
+    from besser.generators.backend.api_tests import generate_api_tests
+
+    # The API of the model without the flag stores what is sent; its tests are those of the model with it.
+    BackendGenerator(_booking_model(read_only=False), output_dir=str(tmp_path), http_methods=http_methods).generate()
+    generate_api_tests(_booking_model(read_only=True), http_methods or ["GET", "POST", "PUT", "DELETE"], str(tmp_path))
+
+    process = _pytest_generated(tmp_path)
+
+    assert process.returncode == 1, process.stdout + process.stderr
+    assert "is read-only, but the value sent for it was stored" in process.stdout
+    assert ("client.put(" in (tmp_path / "tests" / "test_generated_api.py").read_text()) == (probe == "update")

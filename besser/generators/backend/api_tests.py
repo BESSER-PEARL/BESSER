@@ -18,6 +18,11 @@ B-UML model, by the rules the generated code follows:
 - deleting an object that a related object needs (a lower bound on this class's end) is refused with 409:
   the test expects that refusal.
 
+A read-only attribute (``is_read_only``) is the server's to set, so the test also sends a value for it, on
+the update and on a second create, and expects that value not to be stored. The value sent is chosen when
+the test runs, other than the one the server holds, and nothing is expected of what the server stores
+instead: a default, or what hand-written code computes.
+
 A class for which no valid payload can be derived gets a skipped test that says why, never a failing one.
 The Spec-Driven Agent's ``validation/constructibility.py`` builds payloads too, but at run time from the
 running app's OpenAPI schemas; that is a different input, so nothing is shared with it.
@@ -62,6 +67,15 @@ _BASE_DATE = date(2024, 1, 1)
 # (timedelta, any) in a database-dependent form.
 _COMPARED_TYPES = ("str", "string", "int", "integer", "float", "bool", "boolean", "date", "datetime", "time")
 _UPDATE_ORDER = ("str", "string", "int", "integer", "float", "date", "datetime", "time", "bool", "boolean")
+# Two values a test may send for a read-only attribute, by type: it sends the one the server does not hold.
+# Numbers no default or computed total is likely to equal. A date or a time is not probed: it reads back
+# in a database-dependent form, so "not the sent value" would prove nothing.
+_READ_ONLY_TEXTS = ["sent by the client", "sent by the client again"]
+_READ_ONLY_PROBES = {
+    "str": _READ_ONLY_TEXTS, "string": _READ_ONLY_TEXTS,
+    "int": [987654, 987655], "integer": [987654, 987655], "float": [987654.5, 987655.5],
+    "bool": [True, False], "boolean": [True, False],
+}
 
 
 class _Unbuildable(Exception):
@@ -91,6 +105,11 @@ class _ClassTest:
     @property
     def skip_source(self) -> str:
         return repr(self.skip)
+
+    @property
+    def probes_read_only(self) -> bool:
+        """Whether the test sends read-only attributes, so the file needs the helpers that check them."""
+        return any(line.startswith("read_only = ") for line in self.lines)
 
 
 # ── values ─────────────────────────────────────────────────────────────────
@@ -412,6 +431,22 @@ class _ApiShape:
                     found[attribute.name] = attribute
         return [found[name] for name in sorted(found)]
 
+    def read_only_probes(self, cls: Class) -> dict[str, list]:
+        """Two values to send for each read-only attribute of ``cls``, inherited ones included, by name; an
+        attribute with fewer than two possible values, or of a type that is not compared, is left out."""
+        probes = {}
+        for owner in [*sorted(cls.all_parents(), key=lambda parent: parent.name), cls]:
+            for attribute in owner.attributes:
+                if not attribute.is_read_only or attribute.is_id:
+                    continue
+                if isinstance(attribute.type, Enumeration):
+                    values = sorted(literal.name for literal in attribute.type.literals)[:2]
+                else:
+                    values = _READ_ONLY_PROBES.get(_type_name(attribute), [])
+                if len(values) == 2:
+                    probes[attribute.name] = values
+        return {name: probes[name] for name in sorted(probes)}
+
     def is_creatable(self, cls: Class) -> bool:
         return not cls.is_abstract and not isinstance(cls, AssociationClass)
 
@@ -638,8 +673,16 @@ def _test_lines(shape: _ApiShape, planner: _Planner, obj: _Object) -> list[str]:
         lines.append(f"{prerequisite.var} = _create(client, {f'/{p_cls.name.lower()}/'!r}, "
                      f"{p_cls.name.lower()!r}, {_payload_source(prerequisite)})"
                      f"[{shape.pk_names.get(p_cls.name, 'id')!r}]")
+    read_only = shape.read_only_probes(cls)
     lines.append(f"payload = {_payload_source(obj)}")
-    lines.append(f"item_id = _create(client, {path!r}, {key!r}, payload)[{pk!r}]")
+    if read_only:
+        lines += [f"created = _create(client, {path!r}, {key!r}, payload)",
+                  f"item_id = created[{pk!r}]",
+                  "# Read-only attributes, the server's to set: a value sent for one is not stored.",
+                  f"read_only = {read_only!r}",
+                  "created_with = dict(payload)"]
+    else:
+        lines.append(f"item_id = _create(client, {path!r}, {key!r}, payload)[{pk!r}]")
     if "GET" in shape.http_methods:
         lines.append(f"_assert_fields(_read(client, {path!r}, {key!r}, item_id), {_expected(shape, obj)})")
         lines += [f"listed = client.get({path!r})",
@@ -652,6 +695,11 @@ def _test_lines(shape: _ApiShape, planner: _Planner, obj: _Object) -> list[str]:
             lines.append(f"payload[{change[0]!r}] = {_json_source(change[1])}")
         lines += [f"response = client.put(_item({path!r}, item_id), json=payload)",
                   "assert response.status_code == 200, response.text"]
+        if read_only:
+            lines += [f"sent = _values_not_held(_object(response.json(), {key!r}), read_only)",
+                      f"response = client.put(_item({path!r}, item_id), json={{**payload, **sent}})",
+                      "assert response.status_code == 200, response.text",
+                      f"_assert_ignored(_object(response.json(), {key!r}), sent)"]
         if change is not None and "GET" in shape.http_methods and change[0] in _compared(shape, cls):
             lines.append(f"_assert_fields(_read(client, {path!r}, {key!r}, item_id), "
                          f"{_expected(shape, obj, {change[0]})})")
@@ -668,6 +716,12 @@ def _test_lines(shape: _ApiShape, planner: _Planner, obj: _Object) -> list[str]:
             lines.append("assert response.status_code == 200, response.text")
             if "GET" in shape.http_methods:
                 lines.append(f"assert client.get(_item({path!r}, item_id)).status_code == 404")
+            # Not when a composition is among its links: deleting it may have deleted an object the
+            # payload names.
+            if read_only and not any(end.is_composite for association, _ in obj.links for end in association.ends):
+                lines += ["# The same create again, now with the read-only attributes sent.",
+                          "sent = _values_not_held(created, read_only)",
+                          f"_assert_ignored(_create(client, {path!r}, {key!r}, {{**created_with, **sent}}), sent)"]
     return lines
 
 

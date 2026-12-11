@@ -135,7 +135,7 @@ generated tests post. Put your tests in ``tests/``, in files of your own: genera
 
 
     def test_a_booking_in_a_closed_room_is_refused(client, make):
-        room = make("Room", status="CLOSED")        # your values replace the sample's
+        room = make("Room", closed=True)            # your values replace the sample's
         guest = make("Guest")
         response = client.post("/booking/", json={"guest": guest["id"], "room": room["id"], "nights": 2})
         assert response.status_code == 422
@@ -247,7 +247,7 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
       @event.listens_for(Booking, "before_insert")
       @event.listens_for(Booking, "before_update")
       def no_booking_in_a_closed_room(mapper, connection, booking):
-          if booking.room is not None and booking.room.status == "CLOSED":
+          if booking.room is not None and booking.room.closed:
               raise HTTPException(status_code=422, detail="The room is closed")
 
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them

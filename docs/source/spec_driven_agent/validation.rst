@@ -230,16 +230,19 @@ scaffold repair converts a declared base, ``const API = "http://localhost:8000"`
 (with a TypeScript type, or the literal on the next line) or an axios
 ``baseURL``, to ``import.meta.env.VITE_API_URL || "http://localhost:8000"``; a
 path after the port is the backend's own prefix and stays after the variable's
-value. What it cannot convert is a finding, read from the files as the repair
-leaves them:
+value. A TypeScript file is left as written when the frontend declares no Vite
+types (``vite/client``; ``tsc`` would reject ``import.meta.env``) or the literal is
+``as const``. What it cannot convert is a finding, read from the files as the
+repair leaves them:
 
 - ``api address:`` (blocker) — a frontend source file still calls
   ``http://localhost:8000`` or ``http://127.0.0.1:8000``, for instance inside a
   request URL (``fetch(`http://localhost:8000/order/${id}`)``), so the deployed
   page calls the visitor's own computer. The screen check cannot see it: it
   serves the backend on the ports the bundle names. Not reported: an address in a
-  comment, in a statement that reads ``VITE_API_URL``, inside prose, in a link
-  (``href``, ``src``), in the Vite config or in a test.
+  comment, inside prose, in a link (``href``, ``src``), in the Vite config or in a
+  test, and, in a file that reads ``VITE_API_URL``, any address without an
+  interpolation (a fallback, however it is written).
 
 For discovered TypeScript projects and frontend applications, required checks
 that are disabled, unavailable, timed out, or only partially run are recorded as

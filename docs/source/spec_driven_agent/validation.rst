@@ -335,7 +335,16 @@ so a browser that is slow to start on a loaded server is used, and one that
 never opens its DevTools endpoint ends the check as ``screens: not run`` no
 later than the total. That note gives the seconds the start was waited for:
 fewer than 30 means the earlier steps (creating records, booting the backend)
-had left the check less.
+had left the check less. Those steps run one after the other on purpose. On a
+server that has too little CPU for the check within its 150 seconds, neither
+change that was tried opened more screens with a backend behind them: measured
+with 24 checks on 0.08 CPU, two at a time, the backend was up in 13 when it
+booted alone and in none when the browser started beside it, and three at a
+time a boot cut short for the browser's sake opened 1 screen where the full
+boot opened 3. A check on such a server ends as ``screens: not run`` (the
+browser note, or ``timed out after N s`` when the check's own limit stopped it:
+24 of 24 with twelve at a time) or as the warning that the time limit stopped
+it after 0 screens.
 Nothing is clicked or typed, so forms and buttons are not exercised.
 
 The delivered server is read from the output

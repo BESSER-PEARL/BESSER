@@ -333,7 +333,8 @@ def test_the_tests_are_the_same_bytes_for_the_same_model(tmp_path):
         BackendGenerator(_ocl_model(), output_dir=str(tmp_path / folder), tests=True).generate()
         BackendGenerator(_inheritance_model(), output_dir=str(tmp_path / folder / "pets"), tests=True).generate()
 
-    for name in ("tests/conftest.py", "tests/test_generated_api.py", "pets/tests/test_generated_api.py"):
+    for name in ("tests/conftest.py", "tests/samples.py", "tests/test_generated_api.py",
+                 "pets/tests/samples.py", "pets/tests/test_generated_api.py"):
         assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes(), name
 
 
@@ -344,7 +345,7 @@ def test_without_the_option_nothing_changes(tmp_path, library_book_author_model)
     plain = {p.relative_to(tmp_path / "plain") for p in (tmp_path / "plain").rglob("*") if p.is_file()}
     tested = {p.relative_to(tmp_path / "tested") for p in (tmp_path / "tested").rglob("*") if p.is_file()}
     assert not (tmp_path / "plain" / "tests").exists()
-    assert tested - plain == {Path("tests/conftest.py"), Path("tests/test_generated_api.py")}
+    assert tested - plain == {Path("tests/conftest.py"), Path("tests/samples.py"), Path("tests/test_generated_api.py")}
     for rel in plain:
         assert (tmp_path / "plain" / rel).read_bytes() == (tmp_path / "tested" / rel).read_bytes(), rel
 
@@ -481,3 +482,135 @@ def test_the_read_only_check_fails_on_an_api_that_stores_the_sent_value(http_met
     assert process.returncode == 1, process.stdout + process.stderr
     assert "is read-only, but the value sent for it was stored" in process.stdout
     assert ("client.put(" in (tmp_path / "tests" / "test_generated_api.py").read_text()) == (probe == "update")
+
+
+# ── sample objects for hand-written tests (tests/samples.py) ────────────────
+
+# A hand-written test of every model: two objects of each class samples.py can make, then seed().
+_EVERY_SAMPLE_TEST = '''
+import samples
+
+
+def test_every_class_twice(client, make):
+    assert samples.ORDER, "no class can be made"
+    for name in samples.ORDER:
+        first, second = make(name), make(name)
+        key = samples.SAMPLES[name]["id"]
+        assert first[key] != second[key]
+
+
+def test_seed(client):
+    made, refused = samples.seed(client, per_class=2)
+    assert refused == {}
+    assert sorted(made) == sorted(samples.ORDER) and all(len(objects) == 2 for objects in made.values())
+'''
+
+_STAY_TEST = '''
+import pytest
+
+from samples import make as make_on
+
+
+def test_make(client, make):
+    first, second = make("Stay"), make("stay")
+    # Each came with a Room and a Guest of its own, with fresh keys.
+    assert first["room_id"] != second["room_id"] and first["guest_id"] != second["guest_id"]
+    assert len(client.get("/room/").json()) == 2
+
+    room = make("Room", beds=4)
+    assert room["beds"] == 4
+    # Your values win, and a required end you give is not created again.
+    stay = make_on(client, "Stay", room=room["number"], nights=9)
+    assert (stay["room_id"], stay["nights"]) == (room["number"], 9)
+    assert len(client.get("/room/").json()) == 3
+
+    with pytest.raises(AssertionError, match=r"POST /stay/ answered 400.*Room not found"):
+        make("Stay", room="no such room")
+    with pytest.raises(LookupError, match="Cabin is not a class of this API.*guest, room, stay"):
+        make("Cabin")
+'''
+
+
+def _write_and_run(folder: Path, test: str, run_from: Path | None = None) -> str:
+    (folder / "tests" / "test_handwritten.py").write_text(test, encoding="utf-8")
+    process = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(folder / "tests" / "test_handwritten.py")],
+        cwd=run_from or folder, capture_output=True, text=True, timeout=300, check=False,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert process.returncode == 0, process.stdout + process.stderr
+    return process.stdout
+
+
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_samples_make_two_valid_objects_of_every_class(name, tmp_path):
+    BackendGenerator(MODELS[name][0](), output_dir=str(tmp_path), tests=True).generate()
+
+    assert "2 passed" in _write_and_run(tmp_path, _EVERY_SAMPLE_TEST)
+
+
+def test_make_creates_the_required_objects_and_takes_your_values(tmp_path):
+    backend = tmp_path / "app" / "backend"
+    BackendGenerator(_string_key_model(), output_dir=str(backend), tests=True).generate()
+
+    # From the backend folder and from a folder above it.
+    assert "1 passed" in _write_and_run(backend, _STAY_TEST)
+    assert "1 passed" in _write_and_run(backend, _STAY_TEST, run_from=tmp_path)
+
+
+def test_a_class_samples_cannot_make_says_why(tmp_path):
+    BackendGenerator(_inheritance_model(), output_dir=str(tmp_path / "pets"), tests=True).generate()
+    BackendGenerator(_association_class_model(), output_dir=str(tmp_path / "grades"), tests=True).generate()
+    BackendGenerator(_self_association_model(), output_dir=str(tmp_path / "self"), tests=True).generate()
+
+    pets = (tmp_path / "pets" / "tests" / "samples.py").read_text(encoding="utf-8")
+    assert "'animal': 'Animal is abstract: make one of its subclasses (Cat, Dog)'" in pets
+    grades = (tmp_path / "grades" / "tests" / "samples.py").read_text(encoding="utf-8")
+    assert "'grade': 'Grade is an association class:" in grades
+    cycle = (tmp_path / "self" / "tests" / "samples.py").read_text(encoding="utf-8")
+    assert "a cycle of required association ends" in cycle
+
+
+def test_samples_keep_the_values_a_constraint_needs(tmp_path):
+    BackendGenerator(_ocl_model(), output_dir=str(tmp_path), tests=True).generate()
+
+    samples = (tmp_path / "tests" / "samples.py").read_text(encoding="utf-8")
+    # An attribute no constraint reads is numbered; one a constraint reads keeps the value that satisfies it.
+    assert "'name': 'Player name ' + str(n)" in samples
+    values = re.search(r"'values': lambda n: (\{.*'age'.*\}),", samples).group(1)
+    assert int(re.search(r"'age': (\d+),", values).group(1)) >= 18
+    assert re.search(r"'code': '[A-Z]{3}-[0-9]{4}',", values)
+
+
+def test_the_samples_script_fills_a_running_backend(tmp_path):
+    """``python tests/samples.py <url>`` on a started backend, twice: the second run adds to the first."""
+    import socket
+    import time
+    import urllib.request
+
+    BackendGenerator(_string_key_model(), output_dir=str(tmp_path), tests=True).generate()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    server = subprocess.Popen([sys.executable, "main_api.py"], cwd=tmp_path, env={**os.environ, "PORT": str(port)},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"{url}/health", timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            pytest.fail("the generated backend did not start")
+        for expected in (3, 6):
+            run = subprocess.run([sys.executable, str(tmp_path / "tests" / "samples.py"), url],
+                                 capture_output=True, text=True, timeout=120, check=False)
+            assert run.returncode == 0, run.stdout + run.stderr
+            assert "stay: 3 created" in run.stdout
+            with urllib.request.urlopen(f"{url}/stay/count/", timeout=5) as answer:
+                assert f'"count":{expected}' in answer.read().decode().replace(" ", "")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)

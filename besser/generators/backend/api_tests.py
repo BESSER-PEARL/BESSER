@@ -1,5 +1,5 @@
-"""The tests the backend generator writes for its own API (option ``tests``): ``tests/conftest.py`` and
-``tests/test_generated_api.py`` in the backend folder.
+"""The tests the backend generator writes for its own API (option ``tests``): ``tests/conftest.py``,
+``tests/test_generated_api.py`` and ``tests/samples.py`` in the backend folder.
 
 For each concrete class, ``test_generated_api.py`` creates an object with a payload that is valid for the generated
 API, reads it back, finds it in the list, updates it and deletes it. The payload is built here, from the
@@ -22,6 +22,10 @@ A read-only attribute (``is_read_only``) is the server's to set, so the test als
 the update and on a second create, and expects that value not to be stored. The value sent is chosen when
 the test runs, other than the one the server holds, and nothing is expected of what the server stores
 instead: a default, or what hand-written code computes.
+
+``samples.py`` gives hand-written tests the same payloads at run time: ``make(client, "<Class>", **values)``
+posts a valid object after the objects its required ends name, each call with fresh values, and ``seed``
+fills a database with linked objects of every class.
 
 A class for which no valid payload can be derived gets a skipped test that says why, never a failing one.
 The Spec-Driven Agent's ``validation/constructibility.py`` builds payloads too, but at run time from the
@@ -91,6 +95,8 @@ class _Object:
     fields: list[tuple[str, str]]  # (field, python source of its value), in payload order
     values: dict[str, Any]  # attribute -> python value, as the API validates it
     links: list[tuple[Any, Property]] = field(default_factory=list)  # (association, far end) linked at creation
+    # Per required end: (field, shape, variables of the objects created for it, attributes of each link)
+    ends: list[tuple[str, str, list[str], list[dict]]] = field(default_factory=list)
 
 
 @dataclass
@@ -552,9 +558,11 @@ class _Planner:
         chain = (*chain, cls.name)
         fields: list[tuple[str, str]] = []
         links = []
+        ends = []
         for association, far, count, kind in self.shape.required_ends(cls):
             targets = [self._prerequisite(far, chain) for _ in range(count)]
             links.append((association, far))
+            link_values = []
             if kind == "id":
                 fields.append((far.name, targets[0]))
             elif kind == "ids":
@@ -565,16 +573,18 @@ class _Planner:
                 for target in targets:
                     ordinal = len(self.objects) + 1
                     attrs = self.values(link_class, ordinal, check_constraints=False)
+                    link_values.append(attrs)
                     link_attrs = "".join(f", {name!r}: {_json_source(value)}" for name, value in attrs.items())
                     items.append(f"{{'target': {target}{link_attrs}}}")
                 fields.append((far.name, f"[{', '.join(items)}]"))
+            ends.append((far.name, kind, targets, link_values))
         if len(self.objects) >= _MAX_OBJECTS:
             raise _Unbuildable(f"more than {_MAX_OBJECTS} objects would be created first")
         ordinal = len(self.objects) + 1
         values = self.values(cls, ordinal)
         payload = [(name, _json_source(value)) for name, value in values.items()]
         obj = _Object(var=f"{cls.name.lower()}_{ordinal}", cls=cls, fields=sorted(payload + fields),
-                      values=values, links=links)
+                      values=values, links=links, ends=ends)
         self.objects.append(obj)
         return obj
 
@@ -725,6 +735,110 @@ def _test_lines(shape: _ApiShape, planner: _Planner, obj: _Object) -> list[str]:
     return lines
 
 
+# ── sample objects ─────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Sample:
+    """How ``samples.py`` makes an object of one class: the source of its values for the ``n``-th object
+    made, and its required ends."""
+
+    cls: Class
+    pk: str
+    values: list[tuple[str, str]]  # (attribute, python source of its value, which may read ``n``)
+    ends: list[dict]  # required ends, as samples.py reads them
+
+
+def _numbered_source(cls: Class, attribute: Property) -> str | None:
+    """The source of a value of ``attribute`` that differs for each ``n``, as ``_candidates`` numbers its
+    first choice; None for a type whose values are not numbered."""
+    kind = _type_name(attribute)
+    if kind in ("str", "string"):
+        text = (f"{cls.name.lower()}-{attribute.name.lower()}-" if attribute.is_id
+                else f"{cls.name} {attribute.name} ")
+        return f"{text!r} + str(n)"
+    if kind in ("int", "integer"):
+        return "n"
+    if kind == "float":
+        return "n + 0.5"
+    if kind == "date":
+        return "_day(n)"
+    if kind == "datetime":
+        return "_day(n) + 'T09:30:00'"
+    return None
+
+
+def _sample(shape: _ApiShape, cls: Class) -> _Sample:
+    """The sample of ``cls``, from the payload its test would post. An attribute no OCL constraint reads is
+    numbered, so every object made differs; one a constraint reads keeps the value found to satisfy it."""
+    planner = _Planner(shape)
+    obj = planner.build(cls)
+    by_var = {planned.var: planned for planned in planner.objects}
+    constrained = {name for constraint in _class_constraints(cls, shape.constraints_map)
+                   for name in constraint.attributes}
+    attributes = {attribute.name: attribute for attribute in shape.attributes(cls)}
+    values = []
+    for name, value in sorted(obj.values.items()):
+        numbered = None if name in constrained else _numbered_source(cls, attributes[name])
+        values.append((name, numbered or _json_source(value)))
+    ends = []
+    for (name, kind, targets, link_values), (association, far) in zip(obj.ends, obj.links):
+        near = next(end for end in association.ends if end is not far)
+        end = {"end": name, "as": kind, "of": [by_var[target].cls.name.lower() for target in targets]}
+        if kind == "id":
+            # Several objects may name the same one: seed() links to one that exists.
+            end["shared"] = near.multiplicity.max > 1
+        if kind == "links":
+            end["with"] = [{attr: _json_value(value) for attr, value in attrs.items()} for attrs in link_values]
+        ends.append(end)
+    return _Sample(cls, shape.pk_names.get(cls.name, "id"), values, ends)
+
+
+def _json_value(value: Any) -> Any:
+    """``value`` as the JSON payload carries it (see ``_json_source``)."""
+    return ast.literal_eval(_json_source(value))
+
+
+def class_samples(model: DomainModel, http_methods: list[str]) -> tuple[list[_Sample], dict[str, str]]:
+    """The sample of each class ``samples.py`` can make, required classes first, and for every other
+    class why it cannot."""
+    shape = _ApiShape(model, http_methods)
+    samples: dict[str, _Sample] = {}
+    unavailable: dict[str, str] = {}
+    for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
+        key = cls.name.lower()
+        if cls.is_abstract:
+            subclasses = ", ".join(sub.name for sub in shape.stand_ins(cls)) or "none can be created"
+            unavailable[key] = f"{cls.name} is abstract: make one of its subclasses ({subclasses})"
+        elif isinstance(cls, AssociationClass):
+            unavailable[key] = (f"{cls.name} is an association class: its links are created with the objects "
+                                "it links")
+        elif "POST" not in shape.http_methods:
+            unavailable[key] = "the API has no POST route (http_methods), so nothing can be created"
+        elif shape.unmapped:
+            unavailable[key] = shape.unmapped
+        else:
+            try:
+                samples[key] = _sample(shape, cls)
+            except _Unbuildable as exc:
+                unavailable[key] = f"no valid {cls.name} payload: {exc}"
+    # make() creates the objects an end requires by making their class: keep the classes that can be
+    # made in an order, required classes first.
+    ordered: list[_Sample] = []
+    while True:
+        ready = [key for key, sample in samples.items() if sample not in ordered
+                 and all(target in {made.cls.name.lower() for made in ordered}
+                         for end in sample.ends for target in end["of"])]
+        if not ready:
+            break
+        ordered.append(samples[ready[0]])
+    for key, sample in samples.items():
+        if sample not in ordered:
+            unavailable[key] = (f"no valid {sample.cls.name} payload: the classes its required ends name "
+                                "cannot be made first")
+    return ordered, dict(sorted(unavailable.items()))
+
+
 # ── files ──────────────────────────────────────────────────────────────────
 
 
@@ -744,11 +858,16 @@ def class_tests(model: DomainModel, http_methods: list[str]) -> list[_ClassTest]
 
 
 def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: str) -> None:
-    """Write ``tests/conftest.py`` and ``tests/test_generated_api.py`` into the backend folder ``output_dir``."""
+    """Write ``tests/conftest.py``, ``tests/samples.py`` and ``tests/test_generated_api.py`` into the backend
+    folder ``output_dir``."""
     folder = os.path.join(output_dir, TESTS_FOLDER)
     os.makedirs(folder, exist_ok=True)
     env = _env()
     with open(os.path.join(folder, "conftest.py"), mode="w", encoding="utf-8", newline="\n") as f:
         f.write(env.get_template("tests_conftest.py.j2").render())
+    samples, unavailable = class_samples(model, http_methods)
+    with open(os.path.join(folder, "samples.py"), mode="w", encoding="utf-8", newline="\n") as f:
+        f.write(env.get_template("tests_samples.py.j2").render(model=model, samples=samples,
+                                                               unavailable=unavailable))
     with open(os.path.join(folder, "test_generated_api.py"), mode="w", encoding="utf-8", newline="\n") as f:
         f.write(env.get_template("tests_api.py.j2").render(model=model, tests=class_tests(model, http_methods)))

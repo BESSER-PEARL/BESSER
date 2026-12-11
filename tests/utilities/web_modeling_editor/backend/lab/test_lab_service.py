@@ -567,3 +567,35 @@ def test_preview_actions_without_a_preview_are_refused(lab_env):
     refused("state", service.take_preview_slot, user("ana"), change.id)
     refused("state", service.touch_preview_slot, user("ana"), 0)
     refused("not_found", service.take_preview_slot, user("ana"), "0123456789ab")
+
+
+def test_the_labs_info_lines_reach_the_server_log_once():
+    """2026-12-11, a lab container started by uvicorn: no INFO line of the lab reached ``docker logs`` ("Environment
+    of ... made in ...", "Lab loop starts: ...", "node_modules snapshot ... taken"), only its warnings: uvicorn
+    configures its own loggers, and the ``besser`` handler of ``enable_run_log`` passes WARNING and above."""
+    import inspect
+    import io
+    import logging
+
+    from besser.utilities.web_modeling_editor.backend import backend
+
+    names = ("besser.spec_driven_agent.lab", "besser.utilities.web_modeling_editor.backend.services.lab")
+    loggers = [logging.getLogger(name) for name in names]
+    before = [(list(log.handlers), log.level) for log in loggers]
+    try:
+        service_module.enable_lab_log()
+        service_module.enable_lab_log()
+        written = io.StringIO()
+        for log in loggers:
+            [handler] = [h for h in log.handlers if getattr(h, "is_lab_log", False)]
+            handler.setStream(written)
+        logging.getLogger("besser.spec_driven_agent.lab.loop").info("Lab loop starts: %d tools", 9)
+        logging.getLogger("besser.utilities.web_modeling_editor.backend.services.lab.runner").info("Run ended")
+        # Warnings already reach stderr through the ``besser`` handler; other loggers keep their level.
+        logging.getLogger("besser.spec_driven_agent.lab.environments").warning("No snapshot")
+        logging.getLogger("besser.spec_driven_agent.pipeline").info("Not a lab line")
+        assert written.getvalue().splitlines() == ["INFO:     Lab loop starts: 9 tools", "INFO:     Run ended"]
+    finally:
+        for log, (handlers, level) in zip(loggers, before):
+            log.handlers[:], log.level = handlers, level
+    assert "enable_lab_log()" in inspect.getsource(backend.lifespan)

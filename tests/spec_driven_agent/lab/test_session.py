@@ -593,6 +593,52 @@ def test_an_environment_that_cannot_be_made_is_a_failed_check_the_model_reads(ws
     assert "uv pip install failed" in last_user_text(client.calls[2][1])
 
 
+def test_checks_whose_tool_cannot_start_get_no_fix_round(ws, scripted_client, runner, caplog):
+    # Run b92c5d09 (11 Dec): the shared node_modules were of another layout, so the editor's checks failed in
+    # under a second each, and the model got three fix rounds that no edit could use.
+    change = open_change(ws, repos=("frontend",))
+    runner.results["frontend:library-lint"] = [(1, "> eslint .\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package "
+                                                   "'typescript-eslint' imported from /lab/library/eslint.config.js\n"
+                                                   "npm error command sh -c eslint .\n")]
+    runner.results["frontend:library-tests"] = [(checks.MISSING_TOOL, "> vitest run\n\nsh: 1: vitest: not found\n"
+                                                                      "npm error code 127\n")]
+    library_file = ("write_file", {"path": "besser/besser/utilities/web_modeling_editor/frontend/packages/library/"
+                                           "src/greeting.ts", "content": "export const greeting = 'hello';\n"})
+    client = scripted_client([tool_use(*library_file), end_turn("Done."), end_turn("I cannot fix that.")])
+
+    with caplog.at_level(logging.WARNING):
+        outcome = session(ws, client).handle("Build it", change_id=change.id, login="jordi")
+
+    assert {"frontend:library-lint", "frontend:library-tests"} <= set(runner.calls)
+    assert len(client.calls) == 2  # the build, and no fix round
+    broken = [c for c in outcome.build.checks if c.summary.startswith("The lab's environment is broken: ")]
+    assert {c.spec_id for c in broken} == {"frontend:library-lint", "frontend:library-tests"}
+    assert all(c.skipped and not c.passed for c in broken)
+    assert "frontend:library-lint" in caplog.text and "sh: 1: vitest: not found" in caplog.text
+    assert "The lab's environment is broken: Error [ERR_MODULE_NOT_FOUND]" in outcome.build.summary
+
+
+def test_other_failures_of_a_repository_with_a_broken_environment_get_no_fix_round_either(ws, scripted_client,
+                                                                                         runner, caplog):
+    # Run b92c5d09: beside the two checks that could not start, the type check "failed" with 2,178 errors
+    # that came from the same wrong packages; that alone would still have started three fix rounds.
+    change = open_change(ws, repos=("frontend",))
+    runner.results["frontend:library-lint"] = [(1, "> eslint .\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package "
+                                                   "'typescript-eslint' imported from /lab/library/eslint.config.js\n"
+                                                   "npm error command sh -c eslint .\n")]
+    runner.results["frontend:types"] = [(1, "::error::2178 TypeScript errors, more than the baseline of 1.\n")]
+    library_file = ("write_file", {"path": "besser/besser/utilities/web_modeling_editor/frontend/packages/library/"
+                                           "src/greeting.ts", "content": "export const greeting = 'hello';\n"})
+    client = scripted_client([tool_use(*library_file), end_turn("Done."), end_turn("I cannot fix that.")])
+
+    with caplog.at_level(logging.WARNING):
+        outcome = session(ws, client).handle("Build it", change_id=change.id, login="jordi")
+
+    assert len(client.calls) == 2  # the build, and no fix round
+    assert any(c.spec_id == "frontend:types" and not c.passed and not c.skipped for c in outcome.build.checks)
+    assert "no fix round" in caplog.text and "frontend:types" in caplog.text
+
+
 def test_build_report_is_the_last_submitted(ws, scripted_client, runner):
     change = open_change(ws)
     runner.results["modeling_agent:tests"] = [FAILED_TESTS, (0, "5 passed")]

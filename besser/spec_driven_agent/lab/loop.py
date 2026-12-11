@@ -38,11 +38,6 @@ logger = logging.getLogger(__name__)
 #: cut off three times running is not going to fit the next one either.
 MAX_TRUNCATION_RETRIES = 3
 
-#: Calls after which a route that has served no token from a prompt cache counts as having none. A real
-#: gateway (29 calls, five models, both request formats) never read its cache and billed every input token
-#: again on each call: there a stale body costs its full price on every later call, so none waits for a batch.
-_NO_CACHE_AFTER_CALLS = 3
-
 #: How ``maybe_compact`` opens its summary message.
 _SUMMARY_PREFIX = "[Earlier work summarized]"
 
@@ -210,19 +205,19 @@ def _run_tools(blocks: list, executor: LabToolExecutor, callbacks: LabCallbacks,
 
 
 def _evict(messages: list[dict], client, executor: LabToolExecutor) -> None:
-    """Stub the stale file bodies and old check results of the history in place (``history_eviction``).
+    """Stub the stale file bodies and old check results of the history in place, in batches
+    (``history_eviction``).
 
-    Not on Anthropic's own API, whose cached prefix a rewrite costs more than it saves. Elsewhere in batches,
-    and without waiting for a batch once the route has shown that it serves nothing from a prompt cache.
+    Not where the prompt cache bills its writes, since a rewrite of the cached prefix costs more there than it
+    saves: Anthropic's own API, and a gateway in front of an Anthropic model, known by the cache writes its
+    usage reports.
     """
-    if not eviction_enabled(None, anthropic_cache=isinstance(client, ClaudeLLMClient)):
-        return
     usage = getattr(client, "usage", None)
-    no_cache = (getattr(usage, "api_calls", 0) >= _NO_CACHE_AFTER_CALLS
-                and getattr(usage, "cache_read_tokens", 0) == 0)
+    billed_cache_writes = isinstance(client, ClaudeLLMClient) or getattr(usage, "cache_creation_tokens", 0) > 0
+    if not eviction_enabled(None, anthropic_cache=billed_cache_writes):
+        return
     before = list(messages)
-    after, stubbed = evict_superseded_file_bodies(
-        before, **({"batch_share": 0, "min_batch_chars": 0} if no_cache else {}))
+    after, stubbed = evict_superseded_file_bodies(before)
     if not stubbed:
         return
     messages[:] = after
@@ -230,8 +225,7 @@ def _evict(messages: list[dict], client, executor: LabToolExecutor) -> None:
     # no longer in view needs a read before it is rewritten.
     executor.forget_shown_results()
     executor.forget_full_views(unseen_after_eviction(before, after))
-    logger.info("Lab loop stubbed %d stale result(s)%s: history ~%d -> ~%d tokens", stubbed,
-                " (the route reads no prompt cache)" if no_cache else "",
+    logger.info("Lab loop stubbed %d stale result(s): history ~%d -> ~%d tokens", stubbed,
                 _estimate_tokens(before), _estimate_tokens(after))
 
 

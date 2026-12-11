@@ -40,10 +40,10 @@ the Spec-Driven Agent's provider clients, file and shell tools, context
 compaction and shell sandbox, but not its Phase 2 loop, which needs a B-UML
 model and a generated application to validate. Like that loop it stubs
 stale file bodies and old check results in its history
-(``agent/history_eviction.py``), except on Anthropic's own API, whose prompt
-cache makes a rewrite cost more than it saves; on a route that has served
-nothing from a prompt cache after three calls (a gateway that bills every
-input token again on each call) it does not wait for a batch. A change's notes
+(``agent/history_eviction.py``), in batches, except where the prompt cache
+bills its writes and a rewrite costs more than it saves: Anthropic's own API,
+and a gateway in front of an Anthropic model (known by the cache writes its
+usage reports). A change's notes
 go into every call: the prompt carries its last plan and its last two builds
 whole and each older entry as the request that started it and how it ended
 (``prompts.recent_notes``); the notes file itself keeps everything. The engine is in
@@ -596,6 +596,12 @@ once the pull request is open; the review card shows their result, and its
 :guilabel:`Fix CI` action starts a build step that reads the failed job's log.
 When no file changed since the model's own ``run_checks`` call, the checks
 after the loop are not run a second time: those results stand.
+
+A check whose tool could not start in the lab's environment (an editor check
+whose npm script finds no executable, or whose tool or config cannot load a
+package from ``node_modules``) is skipped with a summary that starts "The lab's
+environment is broken:" and the error line. It starts no fix round, since no edit of
+the change can fix it, and the skip is logged as a warning.
 
 Confinement
 -----------

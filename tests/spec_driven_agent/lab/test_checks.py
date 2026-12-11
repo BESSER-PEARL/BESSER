@@ -774,3 +774,93 @@ def test_a_failed_npm_script_is_summed_up_by_its_error_not_by_npms_trailer():
 
     assert checks._summary(1, output).startswith("Error [ERR_MODULE_NOT_FOUND]: Cannot find package")
     assert checks._summary(1, "npm error code ENOENT\n") == "npm error code ENOENT"
+
+
+_LIBRARY_LINT = CheckSpec(id="frontend:library-lint", repo="frontend", title="ESLint (library)",
+                          argv=("npm", "run", "lint", "--workspace=@besser/wme"), kind="lint")
+# Run b92c5d09 (11 Dec): the shared node_modules were of another layout; the lint failed in 0.5 s, before linting.
+_ESLINT_CONFIG_NOT_LOADED = (
+    "> @besser/wme@3.0.0 lint\n> eslint .\n\n"
+    "node:internal/modules/package_json_reader:343\n"
+    "  throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);\n        ^\n\n"
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'typescript-eslint' imported from "
+    "/lab/changes/c1/besser/besser/utilities/web_modeling_editor/frontend/packages/library/eslint.config.js\n"
+    "    at Object.getPackageJSONURL (node:internal/modules/package_json_reader:343:9)\n"
+    "    at packageResolve (node:internal/modules/esm/resolve:751:25) {\n  code: 'ERR_MODULE_NOT_FOUND'\n}\n\n"
+    "Node.js v22.12.0\n"
+    "npm error Lifecycle script `lint` failed with error:\nnpm error code 1\n"
+    "npm error path /lab/changes/c1/besser/besser/utilities/web_modeling_editor/frontend/packages/library\n"
+    "npm error workspace @besser/wme@3.0.0\n"
+    "npm error location /lab/changes/c1/besser/besser/utilities/web_modeling_editor/frontend/packages/library\n"
+    "npm error command failed\nnpm error command sh -c eslint .\n")
+
+
+def test_a_tool_that_cannot_load_its_config_is_the_labs_environment_not_the_change(tmp_path, caplog):
+    with caplog.at_level("WARNING"):
+        [result] = run_checks([_LIBRARY_LINT], _repos(frontend=tmp_path),
+                              runner=lambda spec, cwd: (1, _ESLINT_CONFIG_NOT_LOADED))
+
+    assert result.skipped and not result.passed
+    assert result.summary == (
+        "The lab's environment is broken: Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'typescript-eslint' "
+        "imported from /lab/changes/c1/besser/besser/utilities/web_modeling_editor/frontend/packages/library/"
+        "eslint.config.js")
+    assert "frontend:library-lint" in caplog.text and "Cannot find package 'typescript-eslint'" in caplog.text
+    assert "SKIPPED frontend:library-lint: ESLint (library) - The lab's environment is broken: " in format_results(
+        [result])
+
+
+@pytest.mark.parametrize("code, output, error", [
+    # npm's script shell (dash) found no executable: the package that provides it is not installed.
+    (MISSING_TOOL, "> @besser/wme@3.0.0 test\n> vitest run\n\nsh: 1: vitest: not found\n"
+                   "npm error Lifecycle script `test` failed with error:\nnpm error code 127\n",
+     "sh: 1: vitest: not found"),
+    (MISSING_TOOL, "> p@1.0.0 lint\n> eslint .\n\nsh: eslint: command not found\n", "sh: eslint: command not found"),
+    # The file npm's bin link points to is gone (output of Node 26 for `node node_modules/eslint/bin/eslint.js`).
+    (1, "node:internal/modules/cjs/loader:1607\n  throw err;\n  ^\n\n"
+        "Error: Cannot find module '/lab/editor/node_modules/eslint/bin/eslint.js'\n"
+        "    at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15) {\n"
+        "  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n",
+     "Error: Cannot find module '/lab/editor/node_modules/eslint/bin/eslint.js'"),
+    # A package of node_modules requires one that is not installed.
+    (1, "Error: Cannot find module '@eslint/eslintrc'\nRequire stack:\n"
+        "- /lab/editor/node_modules/eslint/lib/cli.js\n    at Module._resolveFilename (node:internal)\n",
+     "Error: Cannot find module '@eslint/eslintrc'"),
+])
+def test_a_node_tool_that_cannot_start_is_the_labs_environment(tmp_path, code, output, error):
+    [result] = run_checks([_LIBRARY_LINT], _repos(frontend=tmp_path), runner=lambda spec, cwd: (code, output))
+
+    assert result.skipped and not result.passed
+    assert result.summary == f"The lab's environment is broken: {error}"
+
+
+_TYPE_CHECK = CheckSpec(id="frontend:types", repo="frontend", title="Type check", argv=("npm", "run", "typecheck"),
+                        kind="types")
+_LIBRARY_TESTS = CheckSpec(id="frontend:library-tests", repo="frontend", title="Library test suite",
+                           argv=("npm", "test", "--workspace=@besser/wme"))
+
+
+@pytest.mark.parametrize("spec, output", [
+    # A test of the change fails on its assertion.
+    (_LIBRARY_TESTS, " FAIL  tests/unit/greeting.test.ts > greets\nAssertionError: expected 'hi' to be 'hello'\n"
+                     " Tests  1 failed | 40 passed (41)\n"),
+    # A test of the change imports a package nobody installed: the importer is the change's own file.
+    (_LIBRARY_TESTS, "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'left-pad' imported from "
+                     "/lab/editor/packages/library/tests/unit/greeting.test.ts\n Tests  1 failed (1)\n"),
+    # The change requires a file of its own that does not exist.
+    (_LIBRARY_TESTS, "Error: Cannot find module './greeting'\nRequire stack:\n"
+                     "- /lab/editor/packages/library/src/index.js\n"),
+    # The change imports a file of its own that does not exist (TS2307 also reads "Cannot find module").
+    (_TYPE_CHECK, "src/main/app.ts(3,24): error TS2307: Cannot find module './greeting' or its corresponding "
+                  "type declarations.\n2 TypeScript errors, more than the baseline of 1\n"),
+    # A Python test of the change imports a module of its own that does not exist.
+    (_spec(), "E   ModuleNotFoundError: No module named 'besser_typo'\n1 error in 0.1s\n"),
+    # pytest echoes the lab's own test source: the signature is not the tool's output there.
+    (_spec(), "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'typescript-eslint' imported from "
+              "/x/node_modules/eslint/lib/cli.js\nsh: 1: eslint: not found\n1 failed, 3 passed in 0.5s\n"),
+])
+def test_a_failure_of_the_changes_own_code_stays_an_ordinary_failure(tmp_path, spec, output):
+    [result] = run_checks([spec], _repos(besser=tmp_path, frontend=tmp_path), runner=lambda s, cwd: (1, output))
+
+    assert not result.passed and not result.skipped
+    assert not result.summary.startswith("The lab's environment is broken")

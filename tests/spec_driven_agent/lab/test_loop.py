@@ -391,15 +391,11 @@ def test_finish_now_ends_the_loop_as_completed_at_the_next_turn(scripted_client,
 # -- history eviction -------------------------------------------------------------------------------
 
 def _a_stale_read_then_work(workspace):
-    """A 6,000-character read that a later write replaces, then enough turns to leave the working set."""
-    (workspace / "notes.txt").write_text(("stale body line\n" * 400)[:6_000])
+    """A 40,000-character read that a later write replaces, then enough turns to leave the working set."""
+    (workspace / "notes.txt").write_text(("stale body line\n" * 3000)[:40_000])
     return [tool_use("read_file", {"path": "notes.txt"}),
             tool_use("write_file", {"path": "notes.txt", "content": "short\n"}),
             *[tool_use("list_files", {"path": "."}) for _ in range(5)], end_turn()]
-
-
-def _sent_chars(call) -> int:
-    return len(str(call[1]))
 
 
 def _pairs_hold(messages) -> bool:
@@ -410,33 +406,28 @@ def _pairs_hold(messages) -> bool:
     return asked == answered
 
 
-def test_a_route_that_reads_no_prompt_cache_drops_stale_results_at_once(workspace, scripted_client, make_executor):
-    # Run b92c5d09 through a gateway that never read its cache: the history went from 33k to 119k tokens over
-    # 32 calls and every call paid for all of it again.
+def test_stale_results_are_stubbed_in_the_history(workspace, scripted_client, make_executor):
+    # Run b92c5d09: the lab loop never evicted, and its history went from 33k to 119k tokens over 32 calls.
     client = scripted_client(_a_stale_read_then_work(workspace))
-    client.usage.cache_read_tokens = 0
-    client.usage.api_calls = 3  # the route has been called and served nothing from a cache
     result, messages = _run(client, make_executor())
 
     assert result.stop_reason == "completed"
     assert "stale body line" in str(client.calls[1][1])       # still in the working set
     assert "stale body line" not in str(client.calls[-1][1])  # stubbed once stale
-    assert _sent_chars(client.calls[-1]) < 6_000 and _pairs_hold(messages)
+    assert len(str(client.calls[-1][1])) < 10_000 and _pairs_hold(messages)
 
 
-def test_a_route_with_a_prompt_cache_keeps_a_small_stale_result_for_a_batch(workspace, scripted_client,
-                                                                          make_executor):
+def test_a_route_that_bills_its_cache_writes_keeps_its_history(workspace, scripted_client, make_executor):
+    # A gateway in front of Claude (measured: cache write $2.75, read $0.11 per million): a rewrite of the
+    # cached prefix costs more than the stale body did.
     client = scripted_client(_a_stale_read_then_work(workspace))
-    client.usage.cache_read_tokens = 50_000
-    client.usage.api_calls = 3
+    client.usage.cache_creation_tokens = 5_736
     _run(client, make_executor())
-    assert "stale body line" in str(client.calls[-1][1])  # 6,000 characters do not start a batch
+    assert "stale body line" in str(client.calls[-1][1])
 
 
 def test_anthropics_own_api_keeps_its_history(workspace, scripted_client, make_executor, monkeypatch):
     client = scripted_client(_a_stale_read_then_work(workspace))
-    client.usage.cache_read_tokens, client.usage.api_calls = 0, 3
     monkeypatch.setattr(loop, "ClaudeLLMClient", type(client))  # the client is Anthropic's own
     _run(client, make_executor())
     assert "stale body line" in str(client.calls[-1][1])
-

@@ -588,6 +588,54 @@ def test_cost_ticks_while_the_session_works_and_once_at_the_end(
     assert lab.change_detail(opened.id).runs[0].usd == pytest.approx(0.3)
 
 
+def _tool_turn(callbacks, turn: int) -> None:
+    callbacks.on_progress(turn, "modify_file", "executing", "a.py")
+    callbacks.on_progress(turn, "modify_file", "done", None)
+
+
+def test_turns_keep_counting_through_the_fix_rounds(lab, opened, spec_driven_runtime, lab_settings, session_script):
+    """Run b92c5d09: 32 model calls, cost frames counted turns 1..22 and then stayed at 22, and the fix rounds'
+    tool_call events started again at turn 1: the session runs one loop per fix round, each numbered from 1."""
+    def script(session, text):
+        callbacks = session.callbacks
+        callbacks.on_phase("build", "Building: Add a note element")
+        for turn in (1, 2, 3):
+            _tool_turn(callbacks, turn)
+        callbacks.on_phase("check", "Tests of the touched areas (besser)")
+        callbacks.on_phase("build", "Fixing failed checks (round 1 of 2)")
+        _tool_turn(callbacks, 1)  # a round whose only tool turn is its first: the next round starts at 1 again
+        callbacks.on_phase("build", "Fixing failed checks (round 2 of 2)")
+        _tool_turn(callbacks, 1)
+        _tool_turn(callbacks, 2)
+        return build_outcome(opened)
+
+    session_script(script)
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(opened, "go", action="build"))
+    got = events(frames)
+
+    assert [e["turn"] for e in got if e["event"] == "tool_call"] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+    assert got[-2]["event"] == "cost" and got[-2]["turns"] == 6
+    assert got[-1]["lab"]["cost"]["turns"] == 6 and lab.change_detail(opened.id).runs[0].turns == 6
+
+
+def test_turns_keep_counting_through_a_loop_that_starts_without_a_phase(
+        lab, draft, spec_driven_runtime, lab_settings, session_script):
+    # A plan that ended without submit_plan is reminded in a second loop, with no phase of its own.
+    def script(session, text):
+        session.callbacks.on_phase("plan", "Planning the change")
+        _tool_turn(session.callbacks, 1)
+        _tool_turn(session.callbacks, 2)
+        _tool_turn(session.callbacks, 1)
+        return plan_outcome(draft)
+
+    session_script(script)
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(draft))
+    got = events(frames)
+
+    assert [e["turn"] for e in got if e["event"] == "tool_call"] == [1, 1, 2, 2, 3, 3]
+    assert got[-2]["turns"] == 3
+
+
 @pytest.mark.parametrize("stop_reason, code", [
     ("cost_cap", "COST_CAP"), ("timeout", "TIMEOUT"), ("max_turns", "INCOMPLETE"), ("api_error", "INCOMPLETE"),
 ])

@@ -159,6 +159,20 @@ _NPM_TRAILER = ("npm error", "npm ERR!", "npm notice")
 _MISSING_MODULE = re.compile(r"No module named '?([A-Za-z_][\w]*)")
 #: Python modules that are the check tool itself: missing, the check could not run.
 _TOOL_MODULES = frozenset({"pytest", "sphinx", "sphinx_immaterial", "ruff", "importlinter"})
+#: Opens the summary of a check whose tool could not start: no edit of the change can fix it, so no fix round.
+_ENVIRONMENT_BROKEN = "The lab's environment is broken: "
+#: The Node signatures below apply only to checks these run: a pytest run may print the same text.
+_NODE_TOOLS = frozenset({"npm", "npx", "node"})
+#: npm's script shell found no executable (dash, then bash): the package that provides it is not installed.
+_SHELL_NOT_FOUND = re.compile(r"^sh: (?:\d+: )?\S+: (?:command )?not found$", re.MULTILINE)
+#: Node could not load a bare package (ESM import, then CJS require); groups: error line, importing file.
+_NODE_IMPORT_FAILED = re.compile(
+    r"^(Error \[ERR_MODULE_NOT_FOUND\]: Cannot find package '[^']+' imported from (\S+))$"
+    r"|^(Error: Cannot find module '[^'./][^']*')\nRequire stack:\n- (\S+)$", re.MULTILINE)
+#: An importer that is the tool's, not the change's: a file of node_modules or a tool config (eslint.config.js).
+_TOOL_IMPORTER = re.compile(r"/node_modules/|(?:^|/)[\w.-]+\.config\.[cm]?[jt]s$")
+#: The file a node_modules/.bin link points to is gone: the tool's package is not installed.
+_NODE_ENTRY_MISSING = re.compile(r"^Error: Cannot find module '\S*/node_modules/[^']+'$", re.MULTILINE)
 _ADDED = "added"
 _DELETED = "deleted"
 #: Scripts folder of a checkout's own environment (``python -m venv venv``).
@@ -202,8 +216,9 @@ def run_checks(specs: Sequence[CheckSpec], repos: Mapping[str, RepoSpec], *,
 
     ``runner(spec, cwd)`` returns ``(exit code, output)``: :func:`confined_runner`, given the run's stop. Exit
     code :data:`MISSING_TOOL`, or a missing check tool module, gives a skipped result, the runner's
-    :data:`SANDBOX_UNAVAILABLE` a skipped one with the reason, and :data:`STOPPED` a skipped "Stopped" one. No
-    check starts once the run is stopped.
+    :data:`SANDBOX_UNAVAILABLE` a skipped one with the reason, and :data:`STOPPED` a skipped "Stopped" one. An
+    npm/node tool that could not start (its package or config's import missing) gives a skipped "The lab's
+    environment is broken: <error>", which starts no fix round. No check starts once the run is stopped.
     """
     callbacks = callbacks or LabCallbacks()
     results: list[CheckResult] = []
@@ -417,6 +432,12 @@ def _wait_stoppable(proc: subprocess.Popen, out, err, *, timeout: float,
             code = proc.returncode if proc.returncode is not None else 1
         break
     return code, note
+
+
+def environment_broken_repos(results: Sequence[CheckResult]) -> set[str]:
+    """The repositories with a check whose tool could not start: their other failures cannot be trusted either
+    (run b92c5d09: the type check counted 2,178 errors because the packages its types come from were wrong)."""
+    return {r.repo for r in results if r.skipped and r.summary.startswith(_ENVIRONMENT_BROKEN)}
 
 
 def format_results(results: Sequence[CheckResult]) -> str:
@@ -872,7 +893,7 @@ def _result(spec: CheckSpec, code: int, output: str, duration: float) -> CheckRe
     if code == STOPPED:
         return CheckResult(spec_id=spec.id, repo=spec.repo, title=spec.title, passed=False, skipped=True,
                            summary=_STOPPED_SUMMARY, output_tail=tail, duration_seconds=duration)
-    missing = _missing_tool(code, output)
+    missing = _missing_tool(spec, code, output)
     if missing:
         return CheckResult(spec_id=spec.id, repo=spec.repo, title=spec.title, passed=False, skipped=True,
                            summary=missing, output_tail=tail, duration_seconds=duration)
@@ -880,10 +901,14 @@ def _result(spec: CheckSpec, code: int, output: str, duration: float) -> CheckRe
                        summary=_summary(code, output), output_tail=tail, duration_seconds=duration)
 
 
-def _missing_tool(code: int, output: str) -> Optional[str]:
-    """Why the check could not run, or None: its tool is missing, or its sandbox could not start."""
+def _missing_tool(spec: CheckSpec, code: int, output: str) -> Optional[str]:
+    """Why the check could not run, or None: its tool is missing or could not start, or its sandbox could not
+    start."""
     if code == SANDBOX_UNAVAILABLE and output.startswith(_SANDBOX_UNAVAILABLE):
         return output.splitlines()[0][:200]
+    not_started = _node_tool_not_started(spec, code, output)
+    if not_started:
+        return _ENVIRONMENT_BROKEN + not_started[:200]
     if code == MISSING_TOOL:
         return _last_line(output) or "the check's tool is not installed"
     if code != 0:
@@ -891,6 +916,21 @@ def _missing_tool(code: int, output: str) -> Optional[str]:
         if match and match.group(1) in _TOOL_MODULES:
             return f"{match.group(1)} is not installed"
     return None
+
+
+def _node_tool_not_started(spec: CheckSpec, code: int, output: str) -> Optional[str]:
+    """The error line that says the check's npm/node tool could not start in the lab's environment, or None."""
+    if code == 0 or os.path.basename(spec.argv[0]) not in _NODE_TOOLS:
+        return None
+    if code == MISSING_TOOL:
+        match = _SHELL_NOT_FOUND.search(output)
+        return match.group(0) if match else None
+    for match in _NODE_IMPORT_FAILED.finditer(output):
+        error, importer = match.group(1, 2) if match.group(1) else match.group(3, 4)
+        if _TOOL_IMPORTER.search(importer):
+            return error
+    match = _NODE_ENTRY_MISSING.search(output)
+    return match.group(0) if match else None
 
 
 def _summary(code: int, output: str) -> str:

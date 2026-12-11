@@ -31,7 +31,13 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Mapping, Optional, Sequence
 
 from besser.spec_driven_agent.lab import checks as lab_checks
-from besser.spec_driven_agent.lab.checks import checks_for, format_results, run_checks, run_checks_tool
+from besser.spec_driven_agent.lab.checks import (
+    checks_for,
+    environment_broken_repos,
+    format_results,
+    run_checks,
+    run_checks_tool,
+)
 from besser.spec_driven_agent.lab.contracts import (
     REPO_BESSER,
     REPO_FRONTEND,
@@ -332,6 +338,12 @@ class LabSession:
             rounds = 0
             while not self.callbacks.finish_requested():
                 failed = [c for c in checks if not c.passed and not c.skipped]
+                broken = environment_broken_repos(checks)
+                if failed and all(c.repo in broken for c in failed):
+                    logger.warning("BESSER Lab: no fix round for change %s: the failed checks (%s) are of %s, whose "
+                                   "environment is broken", change.id, ", ".join(c.spec_id for c in failed),
+                                   ", ".join(sorted(broken)))
+                    break
                 # A loop that stopped on a cap or a cancel cannot go on; only a finished one gets a fix round.
                 if not failed or loop.stop_reason != "completed" or rounds >= self.max_check_rounds:
                     break

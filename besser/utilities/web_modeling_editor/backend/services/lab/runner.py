@@ -430,6 +430,9 @@ class LabRunner:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[Optional[BaseSseEvent]] = asyncio.Queue()
         text_state = {"emitted": False, "break_pending": False}
+        # The session runs several loops (plan, build, each fix round), each numbering its turns from 1: the run's
+        # turn is the loop's plus the turns of the loops before it.
+        loop_turns = {"offset": 0, "last": 0}
 
         def put(event: BaseSseEvent) -> None:
             if isinstance(event, PhaseEvent):
@@ -439,7 +442,14 @@ class LabRunner:
             except RuntimeError:
                 pass  # the loop is closed: nobody reads the stream any more
 
+        def new_loop() -> None:
+            loop_turns["offset"], loop_turns["last"] = self._turns, 0
+
         def on_progress(turn: int, tool: str, status: str, detail: Optional[str]) -> None:
+            if turn < loop_turns["last"]:  # a loop that started without a phase (the plan's reminder)
+                new_loop()
+            loop_turns["last"] = turn
+            turn += loop_turns["offset"]
             self._turns = max(self._turns, turn)
             if text_state["emitted"]:
                 text_state["emitted"], text_state["break_pending"] = False, True
@@ -459,6 +469,7 @@ class LabRunner:
             self._phases.append((time.monotonic(), phase, text))
             if phase in _STEPS:
                 self.ticket.step = phase  # the home's runs in progress and a busy refusal name it
+                new_loop()  # the session starts each step's loop and each fix round with its step's phase
             put(PhaseEvent(phase=phase, message=text))
 
         # The editor's "Finish now" (POST /spec-driven/finish/{run_id}) sets it; None for a run not reserved.

@@ -2101,16 +2101,19 @@ class _OpenAIUsageAdapter:
         details = getattr(usage, "prompt_tokens_details", None)
         if details is not None:
             cached = getattr(details, "cached_tokens", 0) or 0
-        # Net "fresh" input tokens (those NOT served from cache). We
-        # don't let cached exceed prompt; defensive against an API
-        # quirk where the two could disagree.
-        self.input_tokens = max(0, prompt - cached)
+        # OpenAI has no separate cache-write step. A gateway in front of an
+        # Anthropic model reports one (LiteLLM: cache_creation_tokens, inside
+        # prompt_tokens) and bills it at the cache-write rate.
+        created = 0
+        if details is not None:
+            created = (getattr(details, "cache_creation_tokens", 0)
+                       or getattr(details, "cache_write_tokens", 0) or 0)
+        created = min(created, max(0, prompt - cached))
+        # Net "fresh" input tokens (neither read from the cache nor written
+        # to it). Never below zero, should the counts disagree.
+        self.input_tokens = max(0, prompt - cached - created)
         self.output_tokens = getattr(usage, "completion_tokens", 0) or 0
-        # OpenAI has no separate cache-write step (writes happen
-        # implicitly as a side-effect of a regular call); the discount
-        # only applies on subsequent reads. So cache_creation = 0,
-        # cache_read = cached_tokens.
-        self.cache_creation_input_tokens = 0
+        self.cache_creation_input_tokens = created
         self.cache_read_input_tokens = cached
         # An aggregator's own charge for the call, when its response carries one.
         self.cost = getattr(usage, "cost", None)

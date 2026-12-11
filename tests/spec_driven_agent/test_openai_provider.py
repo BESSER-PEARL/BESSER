@@ -326,6 +326,26 @@ class TestOpenAIUsageAdapter:
         assert adapted.input_tokens == 0
         assert adapted.output_tokens == 0
 
+    def test_a_gateways_cache_writes_and_reads_are_counted_apart(self):
+        # PIA (LiteLLM in front of Claude on Bedrock), 11 Dec, second call of a conversation: 3,760 prompt
+        # tokens of which 3,743 read from the cache and 13 written to it; the first call wrote 3,756.
+        second = SimpleNamespace(prompt_tokens=3760, completion_tokens=3, prompt_tokens_details=SimpleNamespace(
+            cached_tokens=3743, cache_creation_tokens=13, cache_write_tokens=13))
+        adapted = _OpenAIUsageAdapter(second)
+        assert (adapted.input_tokens, adapted.cache_read_input_tokens, adapted.cache_creation_input_tokens) == (
+            4, 3743, 13)
+        first = SimpleNamespace(prompt_tokens=3760, completion_tokens=3, prompt_tokens_details=SimpleNamespace(
+            cached_tokens=0, cache_write_tokens=3756))
+        adapted = _OpenAIUsageAdapter(first)
+        assert (adapted.input_tokens, adapted.cache_creation_input_tokens) == (4, 3756)
+
+    def test_openais_own_usage_has_no_cache_writes(self):
+        usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=5,
+                                prompt_tokens_details=SimpleNamespace(cached_tokens=600))
+        adapted = _OpenAIUsageAdapter(usage)
+        assert (adapted.input_tokens, adapted.cache_read_input_tokens, adapted.cache_creation_input_tokens) == (
+            400, 600, 0)
+
     def test_usage_tracker_records_via_adapter(self):
         tracker = UsageTracker("gpt-4o")
         usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=500)

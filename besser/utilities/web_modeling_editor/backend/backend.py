@@ -89,6 +89,7 @@ from besser.utilities.web_modeling_editor.backend.services.kg.validation import 
 from besser.utilities.web_modeling_editor.backend.services.lab.service import (
     LabUnavailableError,
     create_lab_service,
+    enable_lab_log,
     run_preview_llm_proxy,
 )
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
@@ -258,6 +259,7 @@ async def lifespan(app: FastAPI):
     app.state.lab_unavailable = ""
     lab_tasks: list[asyncio.Task] = []
     if get_settings().lab_enabled:
+        enable_lab_log()
         try:
             app.state.lab = await asyncio.to_thread(create_lab_service, get_settings())
         except LabUnavailableError as exc:

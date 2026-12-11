@@ -1153,6 +1153,27 @@ def _snapshot_node(environments: Environments, workspace: LabWorkspace) -> None:
                        "environment is installed with npm ci instead", exc)
 
 
+#: The lab's engine and service loggers, whose INFO lines are the lab's progress on the server.
+_LAB_LOGGERS = ("besser.spec_driven_agent.lab", "besser.utilities.web_modeling_editor.backend.services.lab")
+
+
+def enable_lab_log() -> None:
+    """Write the lab's INFO lines to stderr, in the server's line format. Called at the start of a lab instance.
+
+    Only what is below WARNING: the lab's warnings already reach stderr through the ``besser`` handler of
+    ``enable_run_log``.
+    """
+    for name in _LAB_LOGGERS:
+        lab_log = logging.getLogger(name)
+        if not any(getattr(handler, "is_lab_log", False) for handler in lab_log.handlers):
+            handler = logging.StreamHandler()
+            handler.addFilter(lambda record: record.levelno < logging.WARNING)
+            handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+            handler.is_lab_log = True
+            lab_log.addHandler(handler)
+        lab_log.setLevel(logging.INFO)
+
+
 def create_lab_service(settings: BackendSettings) -> Optional[LabService]:
     """The lab service of a lab instance: the workspace, environments, sandbox policy, preview, ledgers, memory.
 

@@ -271,6 +271,35 @@ async def open_pull_requests(
     return opened, checks_note(last)
 
 
+def push_branches(workspace: LabWorkspace, change: LabChange, *, access_token: str) -> list[tuple[str, str]]:
+    """Push the committed lab branches of ``change`` to GitHub without opening a pull request (blocking: git).
+
+    What a build committed then exists outside the lab server too. Commits added to a branch on GitHub are
+    merged first, as for a pull request. BESSER's editor pointer is not moved: that commit belongs to the pull
+    requests, where the editor's branch is known to be pushed.
+
+    Returns:
+        ``(repository, branch)`` of each branch GitHub did not have before, in merge order.
+
+    Raises:
+        PullRequestError: A change that may not leave the server (workflow files, secrets, a branch that is
+            not a lab branch), or a git or GitHub failure. The message never holds the token.
+    """
+    changes = _changes_in_merge_order(workspace, change)
+    _refuse_unpushable(workspace, change, changes)
+    new: list[tuple[str, str]] = []
+    try:
+        for repo_change in changes:
+            first = workspace.pushed_sha(repo_change.repo, repo_change.branch) is None
+            _push(workspace, change, repo_change.repo, access_token)
+            if first:
+                new.append((repo_change.repo, repo_change.branch))
+    except LabWorkspaceError as exc:
+        detail = redact_text(str(exc), env_style=False, secrets=[access_token])[0]
+        raise PullRequestError(f"Pushing the change failed: {detail}") from None
+    return new
+
+
 def sync_from_github(workspace: LabWorkspace, change: LabChange, repo: str, *, access_token: str) -> None:
     """Merge into the change's ``repo`` branch what GitHub's copy of it holds (blocking: run it in a thread).
 

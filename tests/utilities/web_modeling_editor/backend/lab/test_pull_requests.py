@@ -36,12 +36,13 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
 from besser.utilities.web_modeling_editor.backend.services.lab.pull_requests import (
     LAB_BLOCK_BEGIN,
     LAB_BLOCK_END,
+    compose_lab_block,
+    default_title,
     PullRequestError,
     PullRequestInfo,
     PullRequestInputError,
     PullRequestSignInError,
-    compose_lab_block,
-    default_title,
+    push_branches,
     push_environment,
     with_lab_block,
 )
@@ -262,6 +263,42 @@ def test_github_commits_that_conflict_or_belong_to_another_change_are_refused_wi
     with pytest.raises(PullRequestError, match="not part of this change"):
         lab.open()
     assert lab.fake.ref(besser, BRANCH) == unrelated
+
+
+# -- A build's branches pushed without a pull request -------------------------------------------------------
+
+def test_a_builds_branches_reach_github_without_a_pull_request_or_a_pointer_commit(lab):
+    # Work a build committed existed only on the lab server until someone opened a pull request (a real change
+    # held a finished part for days).
+    _editor_and_besser_changes(lab)
+    lab.workspace.commit_all(lab.change, "Add a note", login=LOGIN)
+    besser_head = lab.workspace.run_git(REPO_BESSER, "rev-parse", "HEAD", change=lab.change).strip()
+
+    new = push_branches(lab.workspace, lab.change, access_token=TOKEN)
+
+    assert new == [(REPO_FRONTEND, BRANCH), (REPO_BESSER, BRANCH)]
+    assert lab.fake.ref(lab.remote(REPO_BESSER), BRANCH) == besser_head  # no editor-pointer commit added
+    assert lab.fake.files(lab.remote(REPO_FRONTEND), BRANCH)[EDITOR_FILE][1].strip() == b"export const note = 1;"
+    assert lab.remote(REPO_BESSER).pulls == [] and lab.remote(REPO_FRONTEND).pulls == []
+    assert lab.workspace.unpushed_repos(lab.change) == []
+
+    # The next build updates the branch; it is not new any more. A pull request still opens afterwards.
+    lab.write(REPO_BESSER, "besser/more.py", "MORE = 1\n")
+    lab.workspace.commit_all(lab.change, "More", login=LOGIN)
+    assert push_branches(lab.workspace, lab.change, access_token=TOKEN) == []
+    assert b"MORE = 1" in lab.fake.files(lab.remote(REPO_BESSER), BRANCH)["besser/more.py"][1]
+    opened, _ = lab.open()
+    assert [(pull.repo, pull.number) for pull in opened] == [(REPO_FRONTEND, 1), (REPO_BESSER, 1)]
+
+
+def test_a_build_that_may_not_leave_the_server_is_not_pushed(lab):
+    lab.write(REPO_BESSER, ".github/workflows/ci.yml", "on: push\n")
+    lab.workspace.commit_all(lab.change, "Edit CI", login=LOGIN)
+
+    with pytest.raises(PullRequestError, match="workflow"):
+        push_branches(lab.workspace, lab.change, access_token=TOKEN)
+
+    assert lab.fake.ref(lab.remote(REPO_BESSER), BRANCH) is None
 
 
 def test_a_dropped_change_does_not_hand_its_pushed_branch_name_to_the_next_change(lab):

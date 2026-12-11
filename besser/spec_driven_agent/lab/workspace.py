@@ -806,6 +806,12 @@ class LabWorkspace:
                                     "undo them on GitHub or resolve the conflict by hand")
         self.record_pushed(repo, branch, theirs)
 
+    def pushed_sha(self, repo: str, branch: str) -> Optional[str]:
+        """The commit of ``branch`` the lab last pushed to GitHub (``record_pushed``), or None when it never did."""
+        spec = self._spec(repo)
+        ref = _PUSHED_REFS + branch
+        return self._rev(spec, ref) if self._has_ref(spec, ref) else None
+
     def record_pushed(self, repo: str, branch: str, sha: str) -> None:
         """Remember that ``branch`` exists on GitHub, so no later change reuses its name."""
         with self.repo_lock(repo):

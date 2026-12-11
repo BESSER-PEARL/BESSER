@@ -190,7 +190,8 @@ _REPO_ROLES = {
 _INTRO = """\
 You are the lab agent of BESSER Bootstrapped. You change the source code of BESSER itself: its metamodel, \
 generators, web editor and modeling agent. You work in a working copy on the lab server. The lab keeps \
-one branch per repository for the change; nothing is pushed until the user asks for a pull request."""
+one branch per repository for the change. After each build the lab commits the work and pushes those \
+branches to GitHub, so nothing lives only on the server; a pull request opens only when the user asks."""
 
 _READ_FIRST = """\
 Each repository has a CLAUDE.md with its layout, commands and rules; follow it. The CLAUDE.md of the \

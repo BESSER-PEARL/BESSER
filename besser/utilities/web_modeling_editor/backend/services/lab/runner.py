@@ -24,6 +24,7 @@ from besser.spec_driven_agent.lab.contracts import (
     ChangeKind,
     IssueRef,
     LabCallbacks,
+    LabChange,
     LabLimits,
     NoteDraft,
     SessionOutcome,
@@ -55,7 +56,7 @@ from besser.utilities.web_modeling_editor.backend.services.lab.model_proposal im
     model_spec_from_project,
     proposal_from_plan,
 )
-from besser.utilities.web_modeling_editor.backend.services.lab.pull_requests import PullRequestError
+from besser.utilities.web_modeling_editor.backend.services.lab.pull_requests import PullRequestError, push_branches
 from besser.utilities.web_modeling_editor.backend.services.lab.service import (
     LabRefusal,
     LabRunTicket,
@@ -297,6 +298,7 @@ class LabRunner:
                 change = workspace.get_change(change_id)
                 if change.status == "open":
                     workspace.commit_all(change, change.title, login=self._user.login)
+                    self._push_to_github(change)
             except LabWorkspaceError as exc:
                 logger.warning("BESSER Lab run %s: the build's work was not committed: %s", self.run_id, exc)
                 self._warnings.append(ErrorEvent(code="INCOMPLETE", message=(
@@ -319,6 +321,23 @@ class LabRunner:
                            self.run_id, change_id)
             done.plan.splitAccepted = False
         return done
+
+    def _push_to_github(self, change: LabChange) -> None:
+        """Push what the build committed to the change's branches on GitHub, with the user's sign-in and without
+        a pull request, so the work does not exist only on the lab server. A push that fails does not fail the
+        run: the work is committed here, and the run says that GitHub does not have it."""
+        try:
+            new = push_branches(self._lab.workspace, change, access_token=self._user.access_token)
+        except (PullRequestError, LabWorkspaceError) as exc:
+            logger.warning("BESSER Lab run %s: the build's work was not pushed to GitHub: %s", self.run_id, exc)
+            self._warnings.append(ErrorEvent(code="INCOMPLETE", message=(
+                f"The build's work is committed on the lab server but was not pushed to GitHub: {exc}")))
+            return
+        if new:
+            branches = ", ".join(f"{branch} ({repo})" for repo, branch in new)
+            self._lab.thread(change.id).add_notice(
+                self._user.login, f"The lab pushed this change's branch to GitHub: {branches}. No pull request is "
+                                  "open; each build updates the branch.")
 
     async def _settle(self, worker: asyncio.Task) -> None:
         """What the session's task ended with: an outcome (committed and turned into ``done``) or an error."""

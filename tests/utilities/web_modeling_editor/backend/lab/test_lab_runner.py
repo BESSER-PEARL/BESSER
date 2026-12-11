@@ -49,6 +49,7 @@ from besser.utilities.web_modeling_editor.backend.services.lab import service as
 from besser.utilities.web_modeling_editor.backend.services.lab.access import LabUser
 from besser.utilities.web_modeling_editor.backend.services.lab.github_reader import LabGitHubReader
 from besser.utilities.web_modeling_editor.backend.services.lab.model_proposal import proposal_from_plan
+from besser.utilities.web_modeling_editor.backend.services.lab.pull_requests import PullRequestError
 from besser.utilities.web_modeling_editor.backend.services.lab.runner import LabRunner, lab_done
 from tests.spec_driven_agent.lab.conftest import lab_layout, lab_layout_template, write  # noqa: F401
 from tests.utilities.web_modeling_editor.backend.lab.test_lab_service import ALLOWED, ADMIN, lab_env, make_service  # noqa: F401
@@ -155,6 +156,31 @@ def lab_settings(route_settings):
 def lab(lab_env, lab_settings):  # noqa: F811 - lab_env is the imported fixture
     """The lab service on a lab layout, wired as ``create_lab_service`` wires it."""
     return make_service(lab_env.workspace(), lab_settings)
+
+
+class _Pushes:
+    """Stands in for the push to GitHub after a build: records each call, or raises ``error``."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str, str]] = []
+        self.error: Exception | None = None
+        #: Whether GitHub did not have the branch yet (the thread then gets its notice).
+        self.first = False
+
+    def __call__(self, workspace, change, *, access_token):
+        tree = workspace.run_git(REPO_BESSER, "status", "--porcelain", change=change).strip()
+        self.calls.append((change.id, access_token, "clean" if not tree else "dirty"))
+        if self.error is not None:
+            raise self.error
+        return [(REPO_BESSER, change.branches[REPO_BESSER])] if self.first else []
+
+
+@pytest.fixture(autouse=True)
+def pushes(monkeypatch):
+    """No runner test reaches github.com: the push after a build is recorded here."""
+    recorder = _Pushes()
+    monkeypatch.setattr(runner_module, "push_branches", recorder)
+    return recorder
 
 
 @pytest.fixture
@@ -388,6 +414,47 @@ def test_a_build_reports_files_checks_report_and_note_proposals_and_commits_as_t
     # The proposals wait for approval; the run's step is recorded.
     assert [p.id for p in lab._read_proposals(opened.id)] == [f"{run_id[:8]}-1"]
     assert lab.change_detail(opened.id).runs[0].step == "build"
+
+
+def test_a_build_pushes_what_it_committed_to_github_with_the_users_sign_in(
+        lab, opened, spec_driven_runtime, lab_settings, session_script, pushes):
+    tree = lab.workspace.change_repos(opened)[REPO_BESSER].path
+
+    def script(session, text):
+        write(os.path.join(tree, "besser", "note.py"), "NOTE = 1\n")
+        return build_outcome(opened)
+
+    pushes.first = True
+    session_script(script)
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(opened, "go", action="build"))
+
+    # After the commit, with the token of who ran the build; no warning, and the thread says it once.
+    assert pushes.calls == [(opened.id, USER.access_token, "clean")]
+    assert [e["event"] for e in events(frames)][-1] == "done" and "INCOMPLETE" not in str(frames)
+    notices = [item.text for item in lab.change_detail(opened.id).thread if item.type == "notice"]
+    assert notices == ["The lab pushed this change's branch to GitHub: lab/jordi/add-a-note-element (besser). "
+                       "No pull request is open; each build updates the branch."]
+
+
+def test_a_push_that_github_refuses_does_not_fail_the_build(
+        lab, opened, spec_driven_runtime, lab_settings, session_script, pushes):
+    pushes.error = PullRequestError("Your GitHub account cannot push to BESSER-PEARL/BESSER.")
+    session_script(lambda session, text: build_outcome(opened))
+
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(opened, "go", action="build"))
+    got = events(frames)
+
+    assert got[-2]["event"] == "error" and got[-2]["code"] == "INCOMPLETE"
+    assert "committed on the lab server but was not pushed to GitHub" in got[-2]["message"]
+    assert "cannot push to BESSER-PEARL/BESSER" in got[-2]["message"]
+    assert got[-1]["event"] == "done"
+    assert [item for item in lab.change_detail(opened.id).thread if item.type == "notice"] == []
+
+
+def test_a_plan_pushes_nothing(lab, draft, spec_driven_runtime, lab_settings, session_script, pushes):
+    session_script(lambda session, text: plan_outcome(draft))
+    run_lab(lab, spec_driven_runtime, lab_settings, message(draft))
+    assert pushes.calls == []
 
 
 def test_a_build_whose_work_cannot_be_committed_says_so(lab, opened, spec_driven_runtime, lab_settings,

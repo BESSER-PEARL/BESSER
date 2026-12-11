@@ -1360,6 +1360,9 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
     summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted
     if not keep_pages:
         summary += _rename_in_gui(editor, element, old_name, new_name)
+    # A filter names an attribute or a literal as text: a reference, which follows whatever the pages keep.
+    filters, filters_follow = _rename_in_filters(editor, element, new_name)
+    summary += filters
     if isinstance(element, Class):
         summary += _relink(editor, old_name, new_name)
     if isinstance(element, Class):
@@ -1372,7 +1375,63 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
             return str(exc)
         return None
 
-    return Edited(editor.finish(), summary, check, editor.warnings)
+    return Edited(editor.finish(), summary, check, editor.warnings, gui_check=filters_follow)
+
+
+def _rename_in_filters(editor: ModelEditor, element: Any,
+                       new: str) -> tuple[str, Callable[[list[Any]], str | None] | None]:
+    """Rename an attribute, or an enumeration literal, in the filters of the cards and charts that name it
+    (``pages > 100 and genre == 'NOVEL'``, see ``_filter_expression``): only as the attribute of a
+    condition on its class, or as the value compared with an attribute of its enumeration. Returns what
+    changed, for the summary, and the check that the reloaded GUI models hold it (None: nothing changed)."""
+    if not isinstance(element, (Property, EnumerationLiteral)):
+        return "", None
+    changed, wanted = [], []
+    for _, metric in _metrics(editor):
+        binding = getattr(metric, "data_binding", None)
+        concept = binding.domain_concept if binding is not None else None
+        expression = binding.filter_expression if binding is not None else None
+        if not expression or not isinstance(concept, Class):
+            continue
+        conditions = []
+        for part in re.split(r"\s+and\s+", expression.strip()):
+            match = _CONDITION.match(part.strip())
+            attribute = next((a for a in concept.all_attributes() if match and a.name == match["field"]), None)
+            if attribute is None:
+                conditions.append(part)
+            elif attribute is element:
+                conditions.append(f"{new} {match['op']} {match['value'].strip()}")
+            elif isinstance(element, EnumerationLiteral) and attribute.type is element.owner \
+                    and match["value"].strip().strip("'\"") == element.name:
+                conditions.append(f"{attribute.name} {match['op']} '{new}'")
+            else:
+                conditions.append(part)
+        renamed = " and ".join(conditions)
+        if renamed == expression:
+            continue
+        call = editor.call_of(metric)
+        texts = [keyword_.value for node in (ast.walk(call) if call is not None else ()) if isinstance(node, ast.Call)
+                 for keyword_ in node.keywords if keyword_.arg == "filter_expression"
+                 and isinstance(keyword_.value, ast.Constant) and keyword_.value.value == expression]
+        if len(texts) != 1:
+            editor.warnings.append(f"the filter of {_metric_text(metric)} still names {element.name}: "
+                                   f"{editor.path.name} does not write it where a command can change it; "
+                                   f"make it {_q(renamed)} by hand")
+            continue
+        editor.src.replace(editor.src.start(texts[0]), editor.src.end(texts[0]),
+                           _string_code(editor.src.segment(texts[0]), expression, renamed))
+        changed.append(_metric_text(metric))
+        wanted.append((metric.name, renamed))
+    if not changed:
+        return "", None
+
+    def gui_check(guis: list[Any]) -> str | None:
+        held = {element_.name: element_.data_binding.filter_expression for gui in guis for screen in _screens(gui)
+                for element_ in _contents(screen) if isinstance(element_, (MetricCard, Chart))}
+        missed = [name for name, expression in wanted if held.get(name) != expression]
+        return f"the filter of {', '.join(missed)} did not follow" if missed else None
+
+    return f"; filter of {', '.join(changed)} follow{'s' if len(changed) == 1 else ''}", gui_check
 
 
 def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str:

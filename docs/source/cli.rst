@@ -881,7 +881,13 @@ name one of each).
        but for case keeps all of its titles (heading, tables, buttons too), and a warning
        says so. The route of such a screen follows too when it was derived
        from its name, as does its link in a menu. With ``--keep-pages`` the
-       pages keep their titles, column labels and routes. A rename runs
+       pages keep their titles, column labels and routes. The ``--where``
+       filter of a card or a chart names its attributes and literals as
+       text: a renamed attribute or literal is renamed there too, with or
+       without ``--keep-pages`` (the line says "filter of card 'Paid'
+       follows"), and only where it is the attribute of a condition on its
+       class or the literal an attribute of its enumeration is compared to.
+       A rename runs
        once: run a second time (to add ``--keep-pages``, say) it is refused,
        since the old name is gone, and the message says that the rename was
        made already.

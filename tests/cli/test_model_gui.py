@@ -1032,3 +1032,31 @@ def test_what_a_hand_written_page_shows_is_removed_where_it_is_written(write, ch
     assert ('        Screen(name="Home", description="Home", is_main_page=True, view_elements={\n'
             '            everyone,\n        }),\n    }),\n})\n') in text
     assert besser("validate", "model.py").returncode == 0
+
+
+def test_a_rename_follows_into_the_filters_of_cards_and_charts(starter, change, besser, app):
+    change("batch", stdin="set-enum Genre NOVEL ESSAY\n"
+                          "add-attribute Book genre:Genre lent:bool\n"
+                          "add-page Overview --route /home\n"
+                          "add-card /home Long count:Book --where 'pages > 100 and genre == NOVEL'\n"
+                          "add-chart /home 'By genre' sum:Book.pages --by genre --where 'lent == false'\n"
+                          "add-card /home Others count:Author --where 'name != pages'\n")
+    # Before: the filter kept the old name as text ("pages > 100" on a class without pages), and the
+    # generated page counted nothing, without a word from the command or from validate.
+    assert change("rename", "Book.pages", "sheets") == (
+        "model.py: renamed Book.pages to Book.sheets; column Pages -> Sheets in table book_table; "
+        "filter of card 'Long' follows")
+    # A filter is a reference, not a title: it follows with --keep-pages too.
+    assert change("rename", "Book.lent", "loaned", "--keep-pages") == (
+        "model.py: renamed Book.lent to Book.loaned; filter of chart 'By genre' follows")
+    # A literal a filter compares to, and the class the cards count.
+    assert change("rename", "Genre.NOVEL", "FICTION").endswith("; filter of card 'Long' follows")
+    assert "filter" not in change("rename", "Book", "Volume")
+    info = besser("info", "model.py").stdout
+    assert "card 'Long' (count:Volume where sheets > 100 and genre == 'FICTION')" in info
+    assert "bar chart 'By genre' (sum:Volume.sheets by genre where loaned == false)" in info
+    # Another class's filter that only holds the word stays as it is.
+    assert "card 'Others' (count:Author where name != 'pages')" in info
+    page = app()[0]["Overview"]
+    assert '"filter_expression": "sheets > 100 and genre == \'FICTION\'"' in page
+    assert '"filter_expression": "loaned == false"' in page and '"entity": "Volume"' in page

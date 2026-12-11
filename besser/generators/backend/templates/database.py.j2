@@ -48,11 +48,15 @@ def schema_mismatch(engine):
                         and column.get("default") is None and not column.get("primary_key")]
     if not differences:
         return None
+    # The answers to failed requests repeat this line: it names the file or the database, never
+    # the host or the credentials of DATABASE_URL.
     if engine.url.get_backend_name() == "sqlite" and engine.url.database:
-        remedy = f"delete the file {engine.url.database} to start with an empty database (its data is lost)"
+        name = engine.url.database
+        remedy = f"delete the file {name} to start with an empty database (its data is lost)"
     else:
+        name = f"{engine.url.get_backend_name()} database {engine.url.database or ''}".rstrip()
         remedy = "drop those tables to have them created again (their data is lost)"
-    return (f"The database {engine.url.render_as_string(hide_password=True)} was created from an earlier "
+    return (f"The {'database ' if name == engine.url.database else ''}{name} was created from an earlier "
             f"version of the model: {'; '.join(differences)}. Existing tables are never altered: "
             f"{remedy}, or alter them to match sql_alchemy.py, or set DATABASE_URL to another database, "
             "then start the app again.")

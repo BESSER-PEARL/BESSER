@@ -269,12 +269,13 @@ fail in the database:
 
 .. code-block:: text
 
-    The database sqlite:///./data/Library.db was created from an earlier version of the model: table book
+    The database ./data/Library.db was created from an earlier version of the model: table book
     lacks column pages. Existing tables are never altered: delete the file ./data/Library.db to start with an
     empty database (its data is lost), or alter them to match sql_alchemy.py, or set DATABASE_URL to another
     database, then start the app again.
 
-Nothing is deleted for you. While developing, deleting the file is usually what you want; for data to keep,
+The line names the SQLite file, or for another database its name, never the host or the credentials of
+``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; for data to keep,
 alter the tables (``ALTER TABLE``, or a migration tool such as Alembic). Only missing and left-over required
 columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
 shows as one column missing and, if it was required, one left over).

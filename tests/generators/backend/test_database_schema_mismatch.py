@@ -65,7 +65,8 @@ def test_an_added_attribute_is_reported_with_what_to_do(tmp_path):
     # One line at startup: the database, the table and column, and what to do.
     assert len(reported) == 1, reported
     line = reported[0]
-    assert "data/Shelf.db" in line and "table book lacks column pages" in line
+    assert line.startswith("The database ./data/Shelf.db was created from an earlier version of the model")
+    assert "table book lacks column pages" in line
     assert "delete" in line.lower() and "DATABASE_URL" in line
     # The failing requests say the same instead of "An internal database error occurred".
     for status, body in (answers["create"], answers["list"]):
@@ -93,3 +94,26 @@ def test_an_unchanged_model_and_a_new_database_are_silent(tmp_path):
 
     assert reported == []
     assert answers["list"][0] == 200 and len(answers["list"][1]) == 2
+
+
+def test_the_line_never_carries_the_host_or_the_credentials_of_the_database(tmp_path):
+    """The line is repeated to API clients: for a database server it names the database only."""
+    BackendGenerator(model=_model(pages=True), output_dir=str(tmp_path)).generate()
+    script = textwrap.dedent("""
+        import sqlite3
+        import sqlalchemy
+        import database
+
+        sqlite3.connect("old.db").execute("CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT)")
+        engine = sqlalchemy.create_engine("sqlite:///old.db")
+        # The same tables, reached as a server would be: only the URL the message reads differs.
+        engine.url = sqlalchemy.engine.make_url("postgresql://admin:secret@db.internal:5432/shop")
+        print(database.schema_mismatch(engine))
+    """)
+    run = subprocess.run([sys.executable, "-c", script], cwd=str(tmp_path), capture_output=True, text=True,
+                         timeout=120)
+    assert run.returncode == 0, run.stderr
+    line = run.stdout.strip().splitlines()[-1]
+    assert line.startswith("The postgresql database shop was created from an earlier version of the model")
+    assert "table book lacks column pages" in line and "drop those tables" in line
+    assert not any(secret in line for secret in ("secret", "admin", "db.internal", "5432"))

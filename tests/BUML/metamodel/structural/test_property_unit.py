@@ -21,6 +21,10 @@ def test_blank_unit_becomes_none(blank):
     assert Property(name="weight", type=IntegerType, unit=blank).unit is None
 
 
+def test_tab_only_unit_becomes_none():
+    assert Property(name="weight", type=IntegerType, unit="\t").unit is None
+
+
 def test_setter_accepts_a_string_and_none():
     prop = Property(name="weight", type=IntegerType)
     prop.unit = "kg"

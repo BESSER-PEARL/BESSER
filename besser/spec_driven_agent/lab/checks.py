@@ -441,19 +441,32 @@ def format_results(results: Sequence[CheckResult]) -> str:
     return "\n".join(lines)
 
 
+#: A real build answered three rounds of failing checks by calling run_checks again on the same files: 150 s each.
+_UNCHANGED_PHASE = "No file changed since the last checks: their results stand"
+_UNCHANGED_NOTE = ("No file changed since the last run_checks call, so the checks were not run again: these are its "
+                   "results. A failure that no edit of the change can fix (a tool that does not start, a missing "
+                   "package) belongs in the build report, not in another call.\n\n")
+
+
 def run_checks_tool(get_changes: Callable[[], list[RepoChange]], repos: Mapping[str, RepoSpec], *,
                     runner: Runner, callbacks: LabCallbacks | None = None,
                     on_results: Callable[[list[CheckResult]], None] | None = None,
+                    standing: Callable[[], list[CheckResult] | None] | None = None,
                     suites_in_ci: bool = False) -> ExtraTool:
     """The ``run_checks`` tool: the checks of what the change touched so far, formatted for the model.
 
     ``runner`` runs each check as in :func:`run_checks` (a caller bounds it by the run's time left).
     ``callbacks`` stream each check's phase and stop the checks once the run is cancelled.
     ``on_results`` receives the results of every call, those of a stopped call included.
+    ``standing`` gives the last call's results when no file changed since: they are returned without a run.
     """
     callbacks = callbacks or LabCallbacks()
 
     def handler(arguments: dict) -> str:
+        unchanged = standing() if standing is not None else None
+        if unchanged:
+            callbacks.on_phase("check", _UNCHANGED_PHASE)
+            return _UNCHANGED_NOTE + format_results(unchanged)
         results = run_checks(checks_for(get_changes(), repos, suites_in_ci=suites_in_ci), repos, runner=runner,
                              callbacks=callbacks)
         if on_results is not None:

@@ -302,6 +302,7 @@ class LabSession:
         proposals: list[NoteDraft] = []
         extra_tools = [run_checks_tool(lambda: runner.new_batch(self.workspace.repo_changes(change)), repos,
                                        runner=runner, callbacks=self.callbacks, on_results=keep_tool_checks,
+                                       standing=lambda: self._standing_checks(change, tool_checks, checked),
                                        suites_in_ci=self.suites_in_ci),
                        submit_build_report_tool(reports.append), propose_lab_note_tool(proposals.append)]
         if change.kind is ChangeKind.GENERATOR and REPO_BESSER in repos:
@@ -393,13 +394,22 @@ class LabSession:
         """The checks after the loop. When no file changed since the model's own last ``run_checks`` call, and
         every check of that call ran, its results are the answer: a real build ran each round of checks twice,
         six minutes apart, on the same files."""
+        last = self._standing_checks(change, tool_checks, checked)
+        if last is not None:
+            self.callbacks.on_phase("check", "No file changed since the last checks: their results stand")
+            return self.workspace.repo_changes(change), last
+        return self._run_checks(change, repos, runner)
+
+    def _standing_checks(self, change: LabChange, tool_checks: list[list[CheckResult]],
+                         checked: Mapping[str, str]) -> list[CheckResult] | None:
+        """The results of the model's last ``run_checks`` call when every check of it ran and no file changed
+        since, else None."""
         last = tool_checks[-1] if tool_checks else []
         complete = bool(last) and self.callbacks.should_continue() and not any(
             check.summary.startswith((_NOT_RUN, _STOPPED)) for check in last)
         if complete and checked.get("fingerprint") and checked["fingerprint"] == self._fingerprint(change):
-            self.callbacks.on_phase("check", "No file changed since the last checks: their results stand")
-            return self.workspace.repo_changes(change), last
-        return self._run_checks(change, repos, runner)
+            return last
+        return None
 
     def _fingerprint(self, change: LabChange) -> str:
         """The change's trees as a digest, or "" when git cannot say (then nothing is reused)."""

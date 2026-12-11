@@ -847,6 +847,10 @@ class LabService:
             raise LabRefusal("state", f"Fetching the base branches failed: {exc}") from None
         self._fetched_at = time.time()
         self._audit(login, "bases_refreshed", detail="by hand" if login else "scheduled")
+        # The base editor may be on a new lock file now: its packages are installed and snapshotted for it, so
+        # that new changes link them. A no-op when that lock file has its snapshot.
+        threading.Thread(target=_snapshot_node, args=(self.environments, self.workspace),
+                         name="lab-node-snapshot", daemon=True).start()
 
     # -- Internals: views ---------------------------------------------------------------------------------------
 

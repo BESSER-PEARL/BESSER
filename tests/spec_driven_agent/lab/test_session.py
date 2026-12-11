@@ -539,6 +539,28 @@ def test_checks_the_model_just_ran_are_not_run_again_on_unchanged_files(ws, scri
     assert [c.spec_id for c in outcome.build.checks] == once and all(c.passed for c in outcome.build.checks)
 
 
+def test_a_second_run_checks_call_on_unchanged_files_runs_nothing(ws, scripted_client, monkeypatch):
+    # A real build (b92c5d09, 11 Dec): checks failed for a reason no edit could fix; in each of two fix rounds
+    # the model called run_checks again without changing a file, 150 s per call, same results.
+    change = open_change(ws)
+    ran = []
+
+    def run(spec, cwd):
+        ran.append(spec.id)
+        return 1, "error: the tool does not start"
+
+    use_checks(monkeypatch, run)
+    client = scripted_client([tool_use(*GREETING), tool_use("run_checks", {}), end_turn("Done."),
+                              tool_use("run_checks", {}), end_turn("Still failing.")])
+
+    outcome = session(ws, client, max_check_rounds=1).handle("Build it", change_id=change.id, login="jordi")
+
+    assert ran == check_ids(ws, change, outcome)  # once, not once per call
+    again = [m for m in client.calls[-1][1] if "No file changed since the last run_checks call" in str(m)]
+    assert again and "the tool does not start" in str(again[-1])
+    assert not any(c.passed for c in outcome.build.checks)
+
+
 def test_checks_run_again_after_the_model_changes_a_file(ws, scripted_client, monkeypatch):
     change = open_change(ws)
     ran = []

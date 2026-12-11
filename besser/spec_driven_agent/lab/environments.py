@@ -209,9 +209,11 @@ class Environments:
             return None
 
     def snapshot_node(self, base_editor: RepoSpec) -> str:
-        """Snapshot the base editor's ``node_modules`` (after its ``npm ci``) by its lock file; returns the folder.
+        """Snapshot the base editor's ``node_modules`` by its lock file; returns the folder.
 
-        A snapshot is taken once per lock-file hash and never changes afterwards.
+        A snapshot is taken once per lock-file hash and never changes afterwards, so the base's packages are
+        installed for that lock file first: a base that moved to a new lock file since its last ``npm ci`` would
+        otherwise give every change the old packages under the new lock file's name.
         """
         lock = os.path.join(base_editor.path, "package-lock.json")
         if not os.path.isfile(lock):
@@ -219,6 +221,7 @@ class Environments:
         snapshot = os.path.join(self._node_cache, _sha256_file(lock))
         if os.path.isdir(snapshot):
             return snapshot
+        self.ensure(base_editor)
         folders = _node_module_folders(base_editor.path)
         if "node_modules" not in folders:
             raise LabEnvironmentError(f"{base_editor.path} has no node_modules: run npm ci there first")

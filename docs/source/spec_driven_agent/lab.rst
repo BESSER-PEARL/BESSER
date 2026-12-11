@@ -98,7 +98,10 @@ hash of the files they were made from, so they are remade only when those
 change (a change that edits ``package-lock.json`` gets its own ``npm ci``). A
 change whose ``npm ci`` ran before a snapshot of its lock file existed (the
 base moved to that lock file later) is linked from the snapshot the next time
-its environment is needed, so its own copy of the packages does not stay.
+its environment is needed, so its own copy of the packages does not stay. The
+snapshot is taken at start and after each refresh of the bases, once per lock
+file, after the base editor's own ``npm ci`` for that lock file: a base that
+was fast-forwarded is installed again first.
 How the files are shared is the *link mode*, probed once at start and shown on
 the home and settings pages:
 

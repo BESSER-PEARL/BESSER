@@ -130,7 +130,15 @@ def _base_editor_with_modules(root, lock: str = LOCK_A) -> RepoSpec:
     # npm workspaces: node_modules/@besser/webapp -> ../../packages/webapp
     os.symlink(os.path.join("..", "..", "packages", "webapp"), base / "node_modules" / "@besser" / "webapp",
                target_is_directory=True)
+    _stamp_installed(spec)
     return spec
+
+
+def _stamp_installed(spec: RepoSpec) -> None:
+    """The stamp ``ensure`` leaves after an ``npm ci`` for the tree's current lock file."""
+    stamp = EnvironmentStamp(repo=spec.key, inputs_sha256=environments._inputs_sha256(spec), created_at=time.time(),
+                             seconds=1.0, mode="installed")
+    _write(os.path.join(spec.path, STAMP_FILENAME), json.dumps(dataclasses.asdict(stamp)))
 
 
 # -- probe ------------------------------------------------------------------------------------------
@@ -210,10 +218,25 @@ def test_snapshot_is_taken_once_per_lock(root, cache):
     assert os.path.isfile(os.path.join(first, "marker"))
 
 
-def test_snapshot_refuses_a_base_without_node_modules(root, cache):
+def test_snapshot_refuses_a_base_without_node_modules(root, cache, runner):
     base = _editor_tree(root / "base" / "besser" / "frontend")
     with pytest.raises(LabEnvironmentError, match="npm ci"):
-        Environments(cache, mode="hardlink").snapshot_node(base)
+        Environments(cache, mode="hardlink", runner=runner).snapshot_node(base)
+
+
+def test_a_base_that_moved_to_a_new_lock_file_is_installed_again_before_its_snapshot(root, cache, runner):
+    # The lab's base editor: npm ci on 25 November, fast-forwarded since (the library replaced the editor
+    # package), never installed again. Each restart copied the November packages under the new lock file's
+    # hash, and every change linked from them failed lint, type check and tests in under a second.
+    envs = Environments(cache, mode="hardlink", runner=runner)
+    base = _base_editor_with_modules(root)
+    envs.snapshot_node(base)
+    _write(os.path.join(base.path, "package-lock.json"), LOCK_B)  # the base fast-forwards
+
+    envs.snapshot_node(base)
+
+    assert runner.argvs() == [["npm", "ci", "--no-audit", "--no-fund", "--loglevel=error"]]
+    assert envs.stamp(base).inputs_sha256 == environments._inputs_sha256(base)
 
 
 def test_node_modules_cloned_into_two_trees_resolve_inside_each(root, cache, runner):

@@ -390,33 +390,50 @@ class _ContractBuilder:
             add("update", "PUT", record_path, write_response, path_params=key_params, request=update_body)
         if "DELETE" in self.http_methods:
             add("delete", "DELETE", record_path, flat, path_params=key_params)
+        routes.extend(self.relationship_routes(cls, relations))
+        return routes
+
+    def relationship_routes(self, cls: Class, relations: _Relations) -> List[dict]:
+        """The routes under ``/x/{x_id}/<end>/``: the records at a to-many end, and adding and removing
+        a link of a many-to-many end. ``router.py.j2`` writes them whatever ``http_methods`` is, for every
+        class but a read-only one (the caller's check)."""
+        name, lower = cls.name, cls.name.lower()
+        base = f"/{lower}/"
+        routes = []
+
+        def add(op, method, path, response, *, path_params=(), request=None, extra=None):
+            route = {"entity": name, "group": "relation", "op": op, "method": method, "path": path,
+                     "path_params": list(path_params), "query": [], "body": request, "response": response}
+            route.update(extra or {})
+            routes.append(route)
+
         own_id = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
         for x in relations.many:
             related = f"related_{x[1].lower()}_id" if lower == x[1].lower() else f"{x[1].lower()}_id"
             item_path = f"{base}{{{lower}_id}}/{x[3]}/{{{related}}}/"
             params = own_id + [{"name": related, "type": self.pk_type(x[1])}]
             extra = {"end": x[3], "target": x[1]}
-            add("add", "POST", item_path, {"kind": "message"}, path_params=params, group="relation", extra=extra)
-            add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, group="relation", extra=extra)
+            add("add", "POST", item_path, {"kind": "message"}, path_params=params, extra=extra)
+            add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, extra=extra)
             add("list", "GET", f"{base}{{{lower}_id}}/{x[3]}/",
                 {"kind": "related", "entity": x[1], "key": x[3], "owner_key": f"{lower}_id"},
-                path_params=own_id, group="relation", extra=extra)
+                path_params=own_id, extra=extra)
         for x in relations.links:
             related = f"related_{x[1].lower()}_id" if lower == x[1].lower() else f"{x[1].lower()}_id"
             item_path = f"{base}{{{lower}_id}}/{x[3]}/{{{related}}}/"
             params = own_id + [{"name": related, "type": self.pk_type(x[1])}]
             extra = {"end": x[3], "target": x[1], "link": x[4]}
-            add("add", "POST", item_path, {"kind": "message"}, path_params=params, group="relation",
+            add("add", "POST", item_path, {"kind": "message"}, path_params=params,
                 request={"kind": "link_attributes", "entity": x[4]}, extra=extra)
-            add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, group="relation", extra=extra)
+            add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, extra=extra)
             add("list", "GET", f"{base}{{{lower}_id}}/{x[3]}/",
                 {"kind": "related", "entity": x[1], "key": x[3], "owner_key": f"{lower}_id",
                  "links_key": f"{x[3]}_links", "link_entity": x[4]},
-                path_params=own_id, group="relation", extra=extra)
+                path_params=own_id, extra=extra)
         for x in relations.one_to_many:
             add("list", "GET", f"{base}{{{lower}_id}}/{x[2]}/",
                 {"kind": "related", "entity": x[0], "key": x[2], "owner_key": f"{lower}_id"},
-                path_params=own_id, group="relation", extra={"end": x[2], "target": x[0]})
+                path_params=own_id, extra={"end": x[2], "target": x[0]})
         return routes
 
     def _search_params(self, cls: Class) -> List[Property]:
@@ -535,6 +552,15 @@ def build_api_contract(model: DomainModel, http_methods=None) -> dict:
         http_methods: The HTTP methods the backend was generated with (default: all four).
     """
     return _ContractBuilder(model, http_methods).build()
+
+
+def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
+    """The relationship routes of ``cls`` alone, as the contract of ``model`` lists them: none for a
+    read-only class."""
+    if cls.is_read_only:
+        return []
+    builder = _ContractBuilder(model, None)
+    return builder.relationship_routes(cls, _Relations(cls, builder.fkeys, builder.assoc_by_association))
 
 
 # -- API.md ---------------------------------------------------------------------------------------

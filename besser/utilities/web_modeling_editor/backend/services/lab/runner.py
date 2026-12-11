@@ -327,8 +327,9 @@ class LabRunner:
         a pull request, so the work does not exist only on the lab server. A push that fails does not fail the
         run: the work is committed here, and the run says that GitHub does not have it."""
         try:
-            new = push_branches(self._lab.workspace, change, access_token=self._user.access_token)
-        except (PullRequestError, LabWorkspaceError) as exc:
+            new = push_branches(self._lab.workspace, change, login=self._user.login,
+                                access_token=self._user.access_token)
+        except (PullRequestError, LabWorkspaceError, OSError) as exc:
             logger.warning("BESSER Lab run %s: the build's work was not pushed to GitHub: %s", self.run_id, exc)
             self._warnings.append(ErrorEvent(code="INCOMPLETE", message=(
                 f"The build's work is committed on the lab server but was not pushed to GitHub: {exc}")))

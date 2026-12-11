@@ -732,8 +732,11 @@ switches between the two (:guilabel:`Work on the model canvas`,
 **After each build: the branches on GitHub.** A build's work is committed in
 the change's working copy, then the lab pushes the change's lab branches to
 GitHub with the sign-in of whoever ran the build
-(``pull_requests.push_branches``), without a pull request and without moving
-BESSER's editor pointer, so the work does not exist only on the lab server.
+(``pull_requests.push_branches``), without opening a pull request, so the
+work does not exist only on the lab server. BESSER's editor pointer moves only
+when the change's BESSER pull request is open already, so that it keeps
+pinning the editor commit just pushed; the pull requests' lab block is
+rewritten by the next :guilabel:`Push to the pull requests`.
 The same refusals as for a pull request apply first (workflow files, ``.env``
 secrets, a branch that is not a lab branch), and commits added to the branch
 on GitHub are merged first. A push that fails does not fail the run: a warning

@@ -167,7 +167,7 @@ class _Pushes:
         #: Whether GitHub did not have the branch yet (the thread then gets its notice).
         self.first = False
 
-    def __call__(self, workspace, change, *, access_token):
+    def __call__(self, workspace, change, *, login, access_token):
         tree = workspace.run_git(REPO_BESSER, "status", "--porcelain", change=change).strip()
         self.calls.append((change.id, access_token, "clean" if not tree else "dirty"))
         if self.error is not None:
@@ -449,6 +449,18 @@ def test_a_push_that_github_refuses_does_not_fail_the_build(
     assert "cannot push to BESSER-PEARL/BESSER" in got[-2]["message"]
     assert got[-1]["event"] == "done"
     assert [item for item in lab.change_detail(opened.id).thread if item.type == "notice"] == []
+
+
+def test_a_push_that_breaks_on_the_server_does_not_fail_the_build_either(
+        lab, opened, spec_driven_runtime, lab_settings, session_script, pushes):
+    pushes.error = OSError(28, "No space left on device")
+    session_script(lambda session, text: build_outcome(opened))
+
+    _, frames = run_lab(lab, spec_driven_runtime, lab_settings, message(opened, "go", action="build"))
+    got = events(frames)
+
+    assert got[-2]["code"] == "INCOMPLETE" and "No space left on device" in got[-2]["message"]
+    assert got[-1]["event"] == "done"
 
 
 def test_a_plan_pushes_nothing(lab, draft, spec_driven_runtime, lab_settings, session_script, pushes):

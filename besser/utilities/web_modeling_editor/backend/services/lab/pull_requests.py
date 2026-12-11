@@ -271,12 +271,15 @@ async def open_pull_requests(
     return opened, checks_note(last)
 
 
-def push_branches(workspace: LabWorkspace, change: LabChange, *, access_token: str) -> list[tuple[str, str]]:
+def push_branches(workspace: LabWorkspace, change: LabChange, *, login: str,
+                  access_token: str) -> list[tuple[str, str]]:
     """Push the committed lab branches of ``change`` to GitHub without opening a pull request (blocking: git).
 
     What a build committed then exists outside the lab server too. Commits added to a branch on GitHub are
-    merged first, as for a pull request. BESSER's editor pointer is not moved: that commit belongs to the pull
-    requests, where the editor's branch is known to be pushed.
+    merged first, as for a pull request. BESSER's editor pointer moves (one commit authored by ``login``) only
+    for a change whose BESSER pull request is open already, so that pull request keeps pinning the editor
+    commit just pushed; a change without one gets no commit of the lab's own. The pull requests' lab block is
+    rewritten by the next "Push to the pull requests", not here.
 
     Returns:
         ``(repository, branch)`` of each branch GitHub did not have before, in merge order.
@@ -288,8 +291,12 @@ def push_branches(workspace: LabWorkspace, change: LabChange, *, access_token: s
     changes = _changes_in_merge_order(workspace, change)
     _refuse_unpushable(workspace, change, changes)
     new: list[tuple[str, str]] = []
+    repos_with_changes = {repo_change.repo for repo_change in changes}
     try:
         for repo_change in changes:
+            if (repo_change.repo == REPO_BESSER and REPO_FRONTEND in repos_with_changes
+                    and REPO_BESSER in change.pull_requests):
+                _point_submodule_at_editor_branch(workspace, change, login)
             first = workspace.pushed_sha(repo_change.repo, repo_change.branch) is None
             _push(workspace, change, repo_change.repo, access_token)
             if first:

@@ -274,7 +274,7 @@ def test_a_builds_branches_reach_github_without_a_pull_request_or_a_pointer_comm
     lab.workspace.commit_all(lab.change, "Add a note", login=LOGIN)
     besser_head = lab.workspace.run_git(REPO_BESSER, "rev-parse", "HEAD", change=lab.change).strip()
 
-    new = push_branches(lab.workspace, lab.change, access_token=TOKEN)
+    new = push_branches(lab.workspace, lab.change, login=LOGIN, access_token=TOKEN)
 
     assert new == [(REPO_FRONTEND, BRANCH), (REPO_BESSER, BRANCH)]
     assert lab.fake.ref(lab.remote(REPO_BESSER), BRANCH) == besser_head  # no editor-pointer commit added
@@ -285,10 +285,31 @@ def test_a_builds_branches_reach_github_without_a_pull_request_or_a_pointer_comm
     # The next build updates the branch; it is not new any more. A pull request still opens afterwards.
     lab.write(REPO_BESSER, "besser/more.py", "MORE = 1\n")
     lab.workspace.commit_all(lab.change, "More", login=LOGIN)
-    assert push_branches(lab.workspace, lab.change, access_token=TOKEN) == []
+    assert push_branches(lab.workspace, lab.change, login=LOGIN, access_token=TOKEN) == []
     assert b"MORE = 1" in lab.fake.files(lab.remote(REPO_BESSER), BRANCH)["besser/more.py"][1]
     opened, _ = lab.open()
     assert [(pull.repo, pull.number) for pull in opened] == [(REPO_FRONTEND, 1), (REPO_BESSER, 1)]
+
+
+def test_a_build_after_the_pull_requests_are_open_updates_them_and_keeps_the_editor_pinned(lab):
+    # Two live changes are in review: their next build pushes onto pull request branches.
+    _editor_and_besser_changes(lab)
+    lab.open()
+    lab.write(REPO_FRONTEND, EDITOR_FILE, "export const note = 2;\n")
+    lab.workspace.commit_all(lab.change, "Fix the note", login=LOGIN)
+    editor_head = lab.workspace.run_git(REPO_FRONTEND, "rev-parse", "HEAD", change=lab.change).strip()
+
+    assert push_branches(lab.workspace, lab.change, login=LOGIN, access_token=TOKEN) == []
+
+    assert lab.fake.ref(lab.remote(REPO_FRONTEND), BRANCH) == editor_head
+    # BESSER's pull request pins the editor commit just pushed, as after "Push to the pull requests".
+    besser_head = lab.fake.ref(lab.remote(REPO_BESSER), BRANCH)
+    pinned = lab.fake.out(lab.remote(REPO_BESSER), "rev-parse", f"{besser_head}:{FRONTEND_SUBMODULE_PATH}").strip()
+    assert pinned == editor_head
+    assert lab.workspace.unpushed_repos(lab.change) == []
+    # The click still works afterwards and opens nothing new.
+    again, _ = lab.open()
+    assert [(pull.repo, pull.number) for pull in again] == [(REPO_FRONTEND, 1), (REPO_BESSER, 1)]
 
 
 def test_a_build_that_may_not_leave_the_server_is_not_pushed(lab):
@@ -296,7 +317,7 @@ def test_a_build_that_may_not_leave_the_server_is_not_pushed(lab):
     lab.workspace.commit_all(lab.change, "Edit CI", login=LOGIN)
 
     with pytest.raises(PullRequestError, match="workflow"):
-        push_branches(lab.workspace, lab.change, access_token=TOKEN)
+        push_branches(lab.workspace, lab.change, login=LOGIN, access_token=TOKEN)
 
     assert lab.fake.ref(lab.remote(REPO_BESSER), BRANCH) is None
 

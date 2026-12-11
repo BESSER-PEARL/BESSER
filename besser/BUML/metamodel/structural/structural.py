@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from besser.BUML.metamodel.quantum import QuantumCircuit
     from besser.BUML.metamodel.nn import NN
 
-# constant
+# The value that stands for an unbounded (*) upper multiplicity.
 UNLIMITED_MAX_MULTIPLICITY = 9999
 
 # The editor names a class or enumeration literal "..." to mark that the diagram hides elements. The model

@@ -95,7 +95,10 @@ layout that fails it (an older lab's, for one) names
 **Environments.** A change's venvs and ``node_modules`` are made when a check
 or the preview first needs them, from the shared stores, and stamped with a
 hash of the files they were made from, so they are remade only when those
-change (a change that edits ``package-lock.json`` gets its own ``npm ci``).
+change (a change that edits ``package-lock.json`` gets its own ``npm ci``). A
+change whose ``npm ci`` ran before a snapshot of its lock file existed (the
+base moved to that lock file later) is linked from the snapshot the next time
+its environment is needed, so its own copy of the packages does not stay.
 How the files are shared is the *link mode*, probed once at start and shown on
 the home and settings pages:
 
@@ -725,6 +728,18 @@ page; once a plan proposes a model (a metamodel or diagram-type change), the
 canvas leads with the conversation docked beside it. The change's menu
 switches between the two (:guilabel:`Work on the model canvas`,
 :guilabel:`Work in the conversation`), and the user's choice then stays.
+
+**After each build: the branches on GitHub.** A build's work is committed in
+the change's working copy, then the lab pushes the change's lab branches to
+GitHub with the sign-in of whoever ran the build
+(``pull_requests.push_branches``), without a pull request and without moving
+BESSER's editor pointer, so the work does not exist only on the lab server.
+The same refusals as for a pull request apply first (workflow files, ``.env``
+secrets, a branch that is not a lab branch), and commits added to the branch
+on GitHub are merged first. A push that fails does not fail the run: a warning
+says the work is committed on the server but not on GitHub. The thread says
+once that the branch is on GitHub. Dropping or closing a change does not
+delete its branch on GitHub.
 
 **Opening pull requests.** ``POST /lab/pull-request``
 (``services/lab/pull_requests.py``), from the change's header or the run card,

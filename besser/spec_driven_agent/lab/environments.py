@@ -9,6 +9,9 @@ How files are shared depends on the filesystem (:func:`probe_link_mode`): copy-o
 them, hard links otherwise. With hard links an in-place write into a linked file would reach every change, so the
 snapshot's files are made read-only.
 
+A change whose ``node_modules`` were installed by ``npm ci`` (no snapshot matched its lock file then) is linked
+from the snapshot the next time it is ensured, once one matches.
+
 An environment is made when a check or the preview first needs it (:meth:`Environments.ensure`) and stamped with a
 hash of the files it was made from, so a second call is a no-op until those files change. Installs run through a
 runner the caller gives: for a change's tree a sandboxed one, since its requirements and lock file may be
@@ -164,7 +167,12 @@ class Environments:
         inputs = _inputs_sha256(repo)
         current = self.stamp(repo)
         if current is not None and current.inputs_sha256 == inputs and _present(repo):
-            return current
+            if not self._relinkable(repo, current):
+                return current
+            # Installed by npm ci before a snapshot of this lock file existed (the base moved to it later): its
+            # own copy of every package, about 800 MB per change, is replaced by links to the snapshot.
+            logger.info("Environment of %s in %s was installed as copies; a snapshot of its lock file exists now: "
+                        "linking it", repo.key, repo.path)
         run = runner or self._runner
         started = time.monotonic()
         if repo.key == REPO_FRONTEND:
@@ -180,6 +188,13 @@ class Environments:
         _write_json(os.path.join(repo.path, STAMP_FILENAME), asdict(made))
         logger.info("Environment of %s in %s made in %.1f s (%s)", repo.key, repo.path, made.seconds, mode)
         return made
+
+    def _relinkable(self, repo: RepoSpec, current: EnvironmentStamp) -> bool:
+        """Whether ``repo``'s node_modules, installed as copies, can now be linked from a snapshot of its lock."""
+        if repo.key != REPO_FRONTEND or current.mode != "installed":
+            return False
+        lock = os.path.join(repo.path, "package-lock.json")
+        return os.path.isfile(lock) and os.path.isdir(os.path.join(self._node_cache, _sha256_file(lock)))
 
     def stamp(self, repo: RepoSpec) -> Optional[EnvironmentStamp]:
         """The stamp in ``repo``'s tree, or None when there is none or it cannot be read (logged)."""

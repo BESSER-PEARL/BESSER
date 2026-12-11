@@ -290,6 +290,40 @@ def test_without_a_snapshot_the_tree_gets_npm_ci(root, cache, runner):
     assert runner.argvs() == [["npm", "ci", "--no-audit", "--no-fund", "--loglevel=error"]]
 
 
+def test_copies_installed_before_a_snapshot_existed_are_linked_once_one_matches(root, cache, runner):
+    # A real change (f3f460510377): its npm ci ran at 10:52, the snapshot of the same lock file was taken at
+    # 13:25, and its 800 MB of copies stayed because the stamp still matched.
+    tree = root / "changes" / "aaaaaaaaaaaa" / "besser" / "frontend"
+    envs = Environments(cache, mode="hardlink", runner=runner)
+    spec = _editor_tree(tree)
+    assert envs.ensure(spec).mode == "installed"
+    own_copy = _write(tree / "node_modules" / "left-pad" / "index.js", "module.exports = 1;")
+    assert os.stat(own_copy).st_nlink == 1
+    assert envs.ensure(spec).mode == "installed"  # still no snapshot: nothing to link from
+
+    envs.snapshot_node(_base_editor_with_modules(root))
+    stamp = envs.ensure(spec)
+
+    assert stamp.mode == "linked" and len(runner.argvs()) == 1  # no second npm ci
+    assert os.stat(tree / "node_modules" / "left-pad" / "index.js").st_nlink > 1
+    assert (tree / "packages" / "webapp" / "node_modules" / "vite" / "index.js").is_file()
+    # Linked now: the next ensure is a no-op.
+    again = envs.ensure(spec)
+    assert again.created_at == stamp.created_at
+
+
+def test_a_change_that_edits_its_lock_file_keeps_its_own_install(root, cache, runner):
+    tree = root / "changes" / "bbbbbbbbbbbb" / "besser" / "frontend"
+    envs = Environments(cache, mode="hardlink", runner=runner)
+    envs.snapshot_node(_base_editor_with_modules(root))
+    spec = _editor_tree(tree, lock=LOCK_B)
+    assert envs.ensure(spec).mode == "installed"
+    _write(tree / "node_modules" / "own" / "index.js", "own")
+
+    assert envs.ensure(spec).mode == "installed"
+    assert (tree / "node_modules" / "own" / "index.js").is_file() and len(runner.argvs()) == 1
+
+
 # -- Python environments ----------------------------------------------------------------------------
 
 

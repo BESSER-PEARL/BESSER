@@ -246,6 +246,11 @@ More in this release
      neural network with a sub-network generates in sequence; the agent
      simulator gates custom code under every action-row key; a class is keyed
      by its own external ids, never a subset.
+   * **Terraform keeps region names as written** in the deployment model:
+     ``us-east1`` was generated as ``us_east11`` (GCP) or ``us_east1-1``
+     (AWS). ``Region`` and ``Zone`` names may now contain hyphens, and the
+     AWS subnets use the model's region instead of ``eu-west-1``. Do not set
+     ``region`` in the AWS configuration file any more.
    * **Spec-Driven runs** find a GUI's class diagram by v4 element ids, close a
      blocked checklist item only when its files are written, keep the
      requirement ledger of a cancelled edit, install an edit run's requirements

@@ -606,11 +606,13 @@ class Zone(NamedElement):
     """A class to represent a zone.
 
     Args:
-        name (str): The name of the zone.
+        name (str): The name of the zone, the provider's identifier (e.g. ``us-east1-b``).
 
     Attributes:
         name (str): The name of the zone.
     """
+
+    _NAME_ALLOWS_HYPHENS = True
 
     def __init__(self, name: str):
         super().__init__(name)
@@ -622,12 +624,14 @@ class Region(NamedElement):
     """A class to represent a region.
 
     Args:
-        name (str): The name of the region.
+        name (str): The name of the region, the provider's identifier (e.g. ``us-east1``).
         zones (set[Zone]): The set of zones within the region.
 
     Attributes:
         zones (set[Zone]): The set of zones within the region.
     """
+
+    _NAME_ALLOWS_HYPHENS = True
 
     def __init__(self, name: str, zones: set[Zone]):
         super().__init__(name)

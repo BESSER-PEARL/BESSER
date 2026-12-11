@@ -14,6 +14,9 @@ On-premises and multi-cloud environments for your deployments.
 
   The classes highlighted in green originate from the :doc:`structural metamodel <structural>`.
 
+The names of ``Region`` and ``Zone`` are the cloud provider's identifiers (``us-east1``, ``eu-west-1a``), so unlike
+other model elements they may contain hyphens.
+
 Supported notations
 -------------------
 

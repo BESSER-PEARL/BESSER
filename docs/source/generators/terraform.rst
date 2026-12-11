@@ -55,6 +55,14 @@ Your configuration file should have the following format:
 
     The location of your configuration file must be specified in the input deployment model as a parameter of each public cluster defined.
 
+.. note::
+
+    Region names are written to the Terraform files exactly as they appear in the deployment model, so use the
+    provider's own identifier: ``us-east1`` for GCP, ``us-east-1`` for AWS. Before BESSER 9.0 the generator
+    rewrote ``us-east1`` as ``us_east11`` (GCP) or ``us_east1-1`` (AWS). The region goes into the provider
+    block from the model, so do not also set ``region`` in the configuration file. For AWS, the subnets are placed
+    in the availability zones ``<region>a`` and ``<region>b``.
+
 Generated Folder Structure
 --------------------------
 

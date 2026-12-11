@@ -62,7 +62,16 @@ const RENDERED_JS = (markers) => `(() => {
 })()`;
 
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const deadline = Date.now() + cfg.total_ms;
+// The check ends at the time of day its launcher set (cfg.deadline_at_ms), so a process that starts
+// late has that much less time and still reports before it is stopped from outside. What is left is
+// kept between 0 and cfg.total_ms: a clock that was set meanwhile neither extends the check nor
+// makes its time negative. A config without that time of day counts cfg.total_ms from this start.
+const startedAt = Date.now();
+const endsAt = Number.isFinite(cfg.deadline_at_ms) ? cfg.deadline_at_ms : startedAt + cfg.total_ms;
+const left = Math.min(cfg.total_ms, Math.max(0, endsAt - startedAt));
+const deadline = startedAt + left;
+const lateSeconds = Math.max(0, Math.round((startedAt - (endsAt - cfg.total_ms)) / 1000));
+const startedLate = `the check's process started ${lateSeconds} s after it was launched`;
 const children = [];
 const report = { backend: null, screens: [], unvisited: [], timed_out: false, error: null };
 let backendLog = "";
@@ -93,7 +102,7 @@ function finish(code = 0) {
 setTimeout(() => {
   report.timed_out = true;
   finish();
-}, Math.max(1000, cfg.total_ms + 2000)).unref();
+}, left + 2000).unref();
 
 function portFree(port) {
   return new Promise((resolve) => {
@@ -541,6 +550,7 @@ function routeOf(link, origin) {
 
 async function main() {
   if (typeof WebSocket === "undefined") throw new Error("this Node.js has no WebSocket client (Node 22 or later is needed)");
+  if (left <= 0) throw new Error(`no time was left: ${startedLate}`);
   let backendPort = null;
   if (cfg.backend) {
     report.backend = await startBackend(cfg.backend);
@@ -551,6 +561,12 @@ async function main() {
       report.backend.seeded = {};
       for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
     }
+  }
+  if (Date.now() >= deadline) {
+    // Said as it is, not as a browser that "did not open its DevTools endpoint in 0 s".
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
+    const boot = report.backend ? ` and the backend ${backendPort ? "took" : "had not started after"} ${seconds} s` : "";
+    throw new Error(`no time was left to start the browser: ${startedLate}${boot}`);
   }
   const server = staticServer(cfg.site, cfg.base, backendPort, cfg.serving);
   const port = await listen(server);

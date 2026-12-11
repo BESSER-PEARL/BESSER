@@ -514,8 +514,8 @@ def test_the_driver_stops_the_backend_and_the_browser_it_started(tmp_path, monke
 
 @needs_browser
 def test_a_check_stopped_from_outside_leaves_no_process_behind(tmp_path, monkeypatch):
-    # On a starved machine the driver is stopped before its own deadline (it started late): its
-    # browser, its backend and itself must all be gone. Here the driver believes it has 30 s more
+    # On a starved machine the driver can be stopped before it ends itself (its own stop comes too
+    # slowly): its browser, its backend and itself must all be gone. Here the driver believes it has 30 s more
     # than the check gives it, and is stopped while a screen is still loading.
     root = tmp_path / "workspace"
     _copy(root)
@@ -528,6 +528,104 @@ def test_a_check_stopped_from_outside_leaves_no_process_behind(tmp_path, monkeyp
     # As a warning that keeps the screen opened before it, or as "not run" if none was in time.
     assert [issue for issue in report["issues"] if re.search(r"timed out after \d+s", issue)], report["issues"]
     assert folders and _still_running(root, *folders) == []
+
+
+@needs_browser
+def test_a_driver_whose_process_starts_late_reports_itself_before_the_check_stops_it(tmp_path, monkeypatch):
+    # Measured on a server held to 0.08 CPU, 12 checks at once: the driver's process started 13 to 63 s
+    # after its launch, counted its time from its own start, and was stopped from outside before it
+    # reported ("timed out after N s"). Here the start comes 5 s after the driver's time has ended, which
+    # is 10 s before the outside stop, on a screen that never settles. (The lateness follows the time the
+    # driver was given, so a slow preparation on a loaded machine does not eat those 10 s.)
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/slow", "Report"))
+    monkeypatch.setattr(ui_probe, "SCREEN_SECONDS", 600)
+    lateness, drive = [], ui_probe._run_driver
+
+    def started_late(config, *, timeout, **kwargs):
+        lateness.append(config["total_ms"] / 1000 + 5)
+        time.sleep(lateness[0])  # the launch has happened: the outside stop keeps its time
+        return drive(config, timeout=timeout - lateness[0], **kwargs)
+
+    monkeypatch.setattr(ui_probe, "_run_driver", started_late)
+    folders = _watch_scratch_folders(monkeypatch)
+    report = _run(root, monkeypatch, timeout=30)
+    assert len(report["issues"]) == 1
+    own = re.fullmatch(r"screens: not run \(\[frontend\] no time was left: the check's process started "
+                       r"(\d+) s after it was launched\)", report["issues"][0])
+    assert own, report["issues"]  # the driver's own report, not the outside stop's "timed out after N s"
+    [late] = lateness
+    assert int(late) <= int(own.group(1)) <= late + 9
+    assert report["seconds"] < 30
+    assert folders and _still_running(root, *folders) == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None or os.name == "nt",
+                    reason="needs Node.js; the stand-in browser is a shell script")
+@pytest.mark.parametrize("total, ends_in, backend, error, within", [
+    # Started 14 s late of its 20 s: the 6 s that are left, not 20 s from its own start. (The ranges
+    # leave Node 3 s to start on a loaded machine.)
+    (20, 6, False, r"the browser did not open its DevTools endpoint in [3-6] s", 12),
+    # A clock set back (or a launcher's set forward) cannot give it more than its total.
+    (3, 3600, False, r"the browser did not open its DevTools endpoint in [23] s", 9),
+    # Started after its time was over: one report that says so, and nothing started.
+    (20, -40, False, r"no time was left: the check's process started 6[0-3] s after it was launched", 5),
+    # A backend that used what was left: said so, not a browser that "did not open ... in 0 s".
+    (20, 6, True, r"no time was left to start the browser: the check's process started 1[4-7] s after it was "
+                  r"launched and the backend had not started after [3-6] s", 12),
+    # The same with the clock set back: its total, and no negative lateness in the note.
+    (3, 3600, True, r"no time was left to start the browser: the check's process started 0 s after it was "
+                    r"launched and the backend had not started after [34] s", 9),
+    # A config without the time of day: its total from its own start, not a time that is over at once.
+    (3, None, False, r"the browser did not open its DevTools endpoint in [23] s", 9),
+    # A browser that announces its endpoint and never answers on it (no error: the driver's last stop,
+    # 2 s after its time, is all that ends it): that stop follows the 6 s that are left too.
+    (20, 6, False, None, 14),
+], ids=["started-late", "never-more-than-its-total", "no-time-left", "the-backend-used-what-was-left",
+        "no-negative-lateness", "no-time-of-day", "the-last-stop-too"])
+def test_the_drivers_time_ends_when_its_launcher_said_and_never_later_than_its_total(
+        tmp_path, total, ends_in, backend, error, within):
+    browser = tmp_path / "browser-that-never-starts.sh"
+    announce = ("import socket, sys; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); "
+                "print('DevTools listening on ws://127.0.0.1:%d/x' % s.getsockname()[1], file=sys.stderr, flush=True); ")
+    browser.write_text(f'#!/bin/sh\nexec "{sys.executable}" -c "{"" if error else announce}import time; '
+                       'time.sleep(600)" "$0"\n', encoding="utf-8")
+    browser.chmod(0o755)
+    (tmp_path / "profile").mkdir()
+    config = {"site": str(tmp_path / "site"), "base": "/", "prefix": "", "browser": str(browser),
+              "profile": str(tmp_path / "profile"), "browser_args": [], "own_ports": [],
+              # A backend that never answers: the same stand-in, on a port nothing listens on.
+              "backend": {"argv": [str(browser)], "cwd": str(tmp_path), "env": {}, "port": _free_port(),
+                          "ready_path": "/", "boot_ms": 30000, "seed": []} if backend else None,
+              "routes": ["/"], "hash": False, "serving": {"known": False, "locations": []}, "route_patterns": [],
+              "markers": [], "max_screens": 1, "screen_ms": 15000, "total_ms": total * 1000}
+    if ends_in is not None:
+        config["deadline_at_ms"] = int(time.time() * 1000) + ends_in * 1000
+    (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    started = time.monotonic()
+    done = subprocess.run([shutil.which("node"), ui_probe._DRIVER, str(tmp_path / "config.json")],
+                          capture_output=True, text=True, timeout=60)
+    seconds = time.monotonic() - started
+    report = ui_probe._last_report(done.stdout)
+    assert report, done.stdout + done.stderr
+    if error:
+        assert re.fullmatch(error, report["error"]) and not report["timed_out"], done.stdout + done.stderr
+    else:
+        assert report["timed_out"] and report["error"] is None, done.stdout + done.stderr
+    assert report["screens"] == [] and seconds < within
+    assert "Warning" not in done.stderr, done.stderr  # Node's, for a timer that was given no number
+    assert _still_running(tmp_path) == []
+
+
+def test_a_check_the_time_limit_stopped_before_any_screen_did_not_run(tmp_path, monkeypatch):
+    # The driver's own stop with nothing opened read "not checked: the time limit stopped the check
+    # after 0 screen(s)", a warning: kept as the tree's result and never tried again, unlike the same
+    # stop from outside ("screens: not run (... timed out after N s)").
+    report = _report_with(tmp_path, monkeypatch, [], timed_out=True, unvisited=["/"])
+    assert report["issues"] == [
+        "screens: not run ([frontend] the time limit stopped the check before it opened a screen)"]
+    assert report["screens"] == []
 
 
 def test_every_frontend_shares_one_deadline(tmp_path, monkeypatch):
@@ -682,6 +780,31 @@ def test_the_screen_check_runs_confined_with_no_network_on_a_scratch_copy(tmp_pa
     assert not kwargs["cwd"].startswith(str(root)), "the check must work on a scratch copy"
     assert config["backend"]["cwd"].startswith(kwargs["cwd"]) and config["site"].startswith(kwargs["cwd"])
     assert config["backend"]["port"] == 8000 and config["routes"][0] == "/" and config["base"] == "/"
+
+
+def test_the_launcher_gives_the_driver_the_time_of_day_its_time_ends(tmp_path, monkeypatch):
+    # Without it the driver counts its time from its own start, which is the late-start defect again;
+    # the test of that needs a browser, and this one does not.
+    from besser.spec_driven_agent.execution import sandbox as sandbox_mod
+
+    root = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, root)
+    _fake_tools(monkeypatch)
+    launches = []
+
+    def confined(argv, **kwargs):
+        if argv[1] != ui_probe._DRIVER:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        with open(argv[2], encoding="utf-8") as handle:
+            launches.append((json.load(handle), kwargs["timeout"], time.time() * 1000))
+        return subprocess.CompletedProcess(argv, 0, _driver_report(), "")
+
+    monkeypatch.setattr(sandbox_mod, "run_confined", confined)
+    before = time.time() * 1000
+    collect_screen_report(str(root), ["frontend"], timeout=100)
+    [(config, timeout, launched)] = launches
+    assert config["total_ms"] == int((timeout - ui_probe._PROCESS_SLACK_SECONDS) * 1000)
+    assert before <= config["deadline_at_ms"] - config["total_ms"] <= launched
 
 
 def test_a_stopped_check_keeps_the_screens_it_opened(tmp_path, monkeypatch):

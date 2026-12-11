@@ -32,6 +32,15 @@ def test_non_int_precision_raises_and_keeps_the_value(bad):
     assert prop.precision == 2
 
 
+def test_float_precision_is_refused_even_when_whole():
+    prop = Property(name="price", type=FloatType)
+    with pytest.raises(TypeError):
+        prop.precision = 2.0
+    assert prop.precision is None
+    with pytest.raises(TypeError):
+        Property(name="price", type=FloatType, precision=1.5)
+
+
 def test_negative_precision_raises_and_keeps_the_value():
     prop = Property(name="price", type=FloatType, precision=2)
     with pytest.raises(ValueError):

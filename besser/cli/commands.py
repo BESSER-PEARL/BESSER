@@ -412,8 +412,11 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
         loaded = load_models(model_path)
     except ModelLoadError as exc:
         return failure("info", str(exc), data=data, cause=exc)
+    own = _own_generators()
+    # BESSER's backend is described unless every output is written by a generator that describes its own.
+    backend = not own or len(own) < _output_count()
     if class_name is not None:
-        return _class_info(loaded, class_name, data)
+        return _class_info(loaded, class_name, data, own, backend)
 
     warnings = list(loaded.errors)
     notes = [
@@ -430,6 +433,8 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
         is_current = id(model) in current
         try:
             entry = describe_model(model, current=is_current)
+            if not backend and "backend_endpoints" in entry:
+                entry["backend_endpoints"] = {}  # not this project's routes: --class X has its generator's
         except Exception as exc:  # a model too broken to walk: say so and keep its name and kind
             entry = {"name": model.name, "kind": model.kind, "type": type(model.model).__name__,
                      "current": is_current, "counts": {}}
@@ -452,8 +457,10 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     )
 
 
-def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any]) -> Result:
-    """``info --class``: one class of the file's domain models, in full."""
+def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own: Sequence[_OwnGenerator] = (),
+                backend: bool = True) -> Result:
+    """``info --class``: one class of the file's domain models, in full; ``own``: the project's generators
+    that describe what they write for it, in place of BESSER's backend unless ``backend``."""
     found = [(model, model.model.get_class_by_name(class_name)) for model in loaded.of_kind("domain")]
     found = [(model, cls) for model, cls in found if cls is not None]
     if not found:
@@ -466,7 +473,20 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any]) -> 
                                    f"class: 'besser info {loaded.path}' lists what each screen shows", EXIT_FAILED, data)
         return failure("info", f"{loaded.path} has no class named '{class_name}' (it has: {', '.join(known) or 'none'})",
                        EXIT_FAILED, data)
-    entries = [{"model": model.name, **describe_class(model.model, cls)} for model, cls in found]
+    warnings: list[str] = []
+    entries = []
+    for model, cls in found:
+        described: dict[str, dict[str, list[str]]] = {}
+        for generator in own:
+            try:
+                said = generator.cls.describe_class(model.model, cls, **generator.output.options)
+            except Exception as exc:  # a defect of the project's generator: the class is described without it
+                warnings.append(f"the '{generator.spec.id}' generator could not describe {cls.name}: "
+                                f"{type(exc).__name__}: {exc}")
+                continue
+            if said:
+                described.setdefault(generator.spec.id, {label: list(texts) for label, texts in said.items()})
+        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described)})
     for entry in entries:  # and where the class shows: the screens with a table of it
         entry["pages"] = [page for gui in loaded.of_kind("gui") for page in class_pages(gui.model, entry["name"])]
     lines = []
@@ -474,7 +494,8 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any]) -> 
         if len(entries) > 1:
             lines.append(f"{entry['model']}:")
         lines.extend(class_lines(entry))
-    return Result(command="info", data={**data, "classes": entries}, text="\n".join(lines), text_is_result=True)
+    return Result(command="info", data={**data, "classes": entries}, warnings=warnings, text="\n".join(lines),
+                  text_is_result=True)
 
 
 # ── new ─────────────────────────────────────────────────────────────────────
@@ -802,6 +823,78 @@ def _regenerable(spec: GeneratorSpec) -> bool:
 
 # The category of a generator a besser.toml declares.
 _PROJECT = "project"
+
+
+@dataclasses.dataclass(frozen=True)
+class _OwnGenerator:
+    """An output of ``besser.toml`` written by a generator the project declares, with the generator's class."""
+
+    output: OutputConfig
+    spec: GeneratorSpec
+    cls: type[GeneratorInterface]
+
+
+def _output_count(config_path: str = CONFIG_FILENAME) -> int:
+    """How many outputs the configuration file lists; 0 when there is no such file or it does not load."""
+    try:
+        return len(load_config(config_path))
+    except ConfigError:
+        return 0
+
+
+def _own_generators(hook: str = "describe_class", config_path: str = CONFIG_FILENAME) -> list[_OwnGenerator]:
+    """The outputs of ``besser.toml`` whose generator is the project's own (``[generator.NAME]``) and
+    overrides the class method ``hook`` of ``GeneratorInterface``.
+
+    Only a registered generator of the project is imported: BESSER's own are not loaded to be asked, and
+    where none is registered (``besser mcp``) no code of the project runs. An output whose generator is
+    unknown or does not import is left out: ``build`` reports it.
+    """
+    try:
+        outputs = load_config(config_path)
+    except ConfigError:
+        return []
+    found = []
+    for output in outputs:
+        try:
+            spec = get_generator(output.generator)
+            cls = spec.load_class() if spec.category == _PROJECT else None
+        except Exception:  # unknown, or its class does not import: build reports it
+            continue
+        if isinstance(cls, type) and issubclass(cls, GeneratorInterface) \
+                and getattr(getattr(cls, hook), "__func__", None) is not getattr(GeneratorInterface, hook).__func__:
+            found.append(_OwnGenerator(output, spec, cls))
+    return found
+
+
+def _generator_refusals(model_path: Path, loaded: LoadedModels, checked: Sequence[_OwnGenerator],
+                        warnings: list[str]) -> list[str]:
+    """What the project's generators say they cannot generate from the models of ``loaded``, the file at
+    ``model_path`` (``GeneratorInterface.check_model``), for the outputs that read that file. A check that
+    cannot run (the file lacks a model the generator reads, or the check raises) refuses nothing: the
+    second is a warning, the first is ``build``'s to report."""
+    refusals = []
+    for generator in checked:
+        output, spec = generator.output, generator.spec
+        if Path(output.model).resolve() != model_path.resolve():
+            continue
+        try:
+            models, _ = _models_for(spec, loaded, output.use)
+        except GeneratorInputError:
+            continue
+        try:
+            problems = generator.cls.check_model(*(models[kind].model for kind in spec.models), **output.options)
+        except Exception as exc:  # a defect of the project's generator must not lock the model
+            warning = (f"the '{spec.id}' generator (output {output.name}) could not check the model: "
+                       f"{type(exc).__name__}: {exc}")
+            if warning not in warnings:
+                warnings.append(warning)
+            continue
+        refusals += [f"the '{spec.id}' generator (output {output.name}) cannot generate this: {problem}"
+                     for problem in problems or ()]
+    return refusals
+
+
 # Why the [generator.NAME] tables of the project's besser.toml were not read, for the command that then
 # does not know a generator by name.
 _project_generators_error: str | None = None
@@ -2342,9 +2435,15 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     crlf = "\r\n" in raw
     text = raw.replace("\r\n", "\n")
     try:
-        before = _validate_model(pick_domain_model(load_python_text(path, text)[0], use))
+        loaded_before = load_python_text(path, text)[0]
+        before = _validate_model(pick_domain_model(loaded_before, use))
     except (ModelLoadError, EditError) as exc:
         return failure("model", f"{exc} ({path} not changed)", data=data, cause=exc)
+    # The project's generators that check a model (GeneratorInterface.check_model): what one cannot
+    # generate is refused here, with the command that adds it, instead of at the next build.
+    checked = _own_generators("check_model")
+    check_warnings: list[str] = []
+    refused_before = _generator_refusals(path, loaded_before, checked, check_warnings) if checked else []
     edits: list[Edited] = []
     for operation in operations:
         try:
@@ -2372,10 +2471,18 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     if new_errors:
         return Result(command="model", exit_code=EXIT_FAILED, data=data,
                       errors=[*new_errors, f"{path} not changed: the change makes the model invalid"])
+    refused = _generator_refusals(path, all_after, checked, check_warnings) if checked else []
+    new_refusals = [refusal for refusal in refused if refusal not in refused_before]
+    if new_refusals:
+        return Result(command="model", exit_code=EXIT_FAILED, data=data, warnings=check_warnings,
+                      errors=[*new_refusals, f"{path} not changed: a generator of {CONFIG_FILENAME} would refuse "
+                                             "the model"])
     path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
     warnings = [warning for edited in edits for warning in edited.warnings]
     warnings += _left_behind(path, operations)
     warnings += [f"still invalid: {error}" for error in after["errors"]]
+    # What a generator refused before the change and still does: the change was not the cause.
+    warnings += [*refused, *check_warnings]
     line = f"{path}: {'; '.join(edited.summary for edited in edits)}"
     return Result(command="model", files=[path.as_posix()], data=data, warnings=warnings, text=line, brief=line)
 

@@ -81,6 +81,13 @@ the :doc:`besser generate <../cli>` command) builds it:
 * ``label`` says in a few words what the generator produces, for ``besser generators``; an entry
   with an agent tool uses the tool's ``label``.
 
+A generator can also answer the ``besser`` command before any build, through two optional class
+methods of ``GeneratorInterface`` (both have a default, so existing generators are unaffected):
+``check_model(*models, **options)`` returns the problems of a model the generator cannot generate
+(empty by default), and ``describe_class(model, class_, **options)`` returns what it writes for one
+class (``None`` by default). The command calls them for a generator a project declares in its
+``besser.toml``: see :ref:`cli-own-generator`.
+
 ``tests/generators/test_runner.py`` checks each entry against the constructor's signature. A
 constructor that needs more than ``(*models, output_dir=..., **options)`` gets a builder in
 ``_BUILDERS`` of ``besser/generators/runner.py``.

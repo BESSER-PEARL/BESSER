@@ -648,3 +648,76 @@ def test_an_attribute_optional_by_its_multiplicity_can_be_made_required(edit):
     removed, added = _changed_lines(text, after)
     assert removed == ['    Property(name="pages", type=IntegerType, multiplicity=Multiplicity(0, 1)),']
     assert added == ['    Property(name="pages", type=IntegerType),']
+
+
+# ── set-attribute: who sets an attribute that exists ────────────────────────
+
+
+def test_set_attribute_makes_an_attribute_that_exists_derived_or_read_only(edit, besser):
+    # Before: "the following arguments are required: CHANGE", and --derived was an unknown argument: the
+    # one way was 'remove', then 'add-attribute --derived', which takes the attribute's columns and cards
+    # along. A session tried the flag, failed, and went reading the generated schemas.
+    run, text = edit(INLINE, "set-attribute", "Book.pages", "--derived", output=None)
+
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == "model.py: changed Book.pages from int to int (derived)\n"
+    assert _changed_lines(INLINE, text) == (['    Property(name="pages", type=IntegerType),'],
+                                            ['    Property(name="pages", type=IntegerType, is_derived=True),'])
+    assert "class Book: title:str, pages:int (derived)" in besser("info", "model.py").stdout
+
+    # With a change of its type, ? or default in the same command, and the other flag.
+    run, both = edit(text, "set-attribute", "Book.pages", ":int?", "--no-derived", "--read-only", output=None)
+    assert run.stdout == "model.py: changed Book.pages from int (derived) to int? (read-only)\n", run.stderr
+    assert '    Property(name="pages", type=IntegerType, is_optional=True, is_read_only=True),\n' in both
+    assert "is_derived" not in both
+
+    run, plain = edit(both, "set-attribute", "Book.pages", ":int", "--no-read-only", output=None)
+    assert run.stdout == "model.py: changed Book.pages from int? (read-only) to int\n", run.stderr
+    assert plain == INLINE
+
+
+def test_set_attribute_sets_the_flag_where_the_file_writes_the_attribute(edit):
+    # An attribute with a variable of its own (besser convert), and a batch line.
+    run, text = edit(VARIABLES, "batch", stdin="set-attribute Book.title --read-only\n", output=None)
+
+    assert run.stdout == "model.py: changed Book.title from str to str (read-only)\n", run.stderr
+    assert 'Book_title: Property = Property(name="title", type=StringType, is_read_only=True)\n' in text
+    # A flag the file sets after the constructor is changed there.
+    later = VARIABLES.replace("Book.attributes={Book_title}", "Book_title.is_derived = True\nBook.attributes={Book_title}")
+    run, text = edit(later, "set-attribute", "Book.title", "--no-derived", output=None)
+    assert run.stdout == "model.py: changed Book.title from str (derived) to str\n", run.stderr
+    assert "Book_title.is_derived = False\n" in text
+
+
+@pytest.mark.parametrize("arguments, said", [
+    (("--no-derived",), "Book.pages is not derived already"),
+    (("--read-only", "--no-read-only"), "Book.pages is not read-only already"),
+    ((), "nothing to change: write :type, :type? (optional), =default, = (no default), --derived, --read-only"),
+    ((":int", "--derived"), "Book.pages is int already"),
+])
+def test_set_attribute_refuses_a_flag_that_changes_nothing(edit, arguments, said):
+    run, text = edit(INLINE, "set-attribute", "Book.pages", *arguments)
+
+    assert run.returncode == 2 and said in run.stderr, run.stderr
+    assert text == INLINE
+    run, text = edit(INLINE.replace("type=IntegerType)", "type=IntegerType, is_derived=True)"),
+                     "set-attribute", "Book.pages", "--derived")
+    assert run.returncode == 2 and "Book.pages is derived already" in run.stderr
+
+
+def test_a_rename_run_twice_says_it_was_made(edit):
+    # Before: "Library has no class ... named 'Book'" only; a session that re-ran a rename (to add
+    # --keep-pages) then read the whole model file and edited it by hand.
+    _, text = edit(INLINE, "rename", "Book", "Volume")
+    run, after = edit(text, "rename", "Book", "Volume", "--keep-pages")
+
+    assert run.returncode == 2 and after == text
+    assert run.stderr == ("error: rename Book Volume --keep-pages: Library has no class, enumeration, association or "
+                          "constraint named 'Book'; Volume is there: this rename was made already (a rename runs "
+                          "once) (model.py not changed)\n")
+    _, text = edit(text, "rename", "Volume.title", "heading")
+    run, _ = edit(text, "rename", "Volume.title", "heading")
+    assert "; Volume.heading is there: this rename was made already" in run.stderr
+    # A name that never was is still only unknown.
+    run, _ = edit(text, "rename", "Shelf", "Rack")
+    assert run.returncode == 2 and "was made already" not in run.stderr

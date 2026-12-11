@@ -878,3 +878,185 @@ def test_a_read_only_attribute_is_out_of_the_request_schemas_and_survives_editor
     pytest.importorskip("deep_translator")  # editor JSON needs the Web Modeling Editor backend's packages
     assert besser("convert", "model.py", "-o", "model.json").returncode == 0
     assert "copies:int=1 (read-only)" in besser("info", "model.json").stdout
+
+
+# ── removing what add-page, add-card, add-chart and add-link added ──────────
+
+
+@pytest.fixture
+def overview(starter, change):
+    """The starter with a menu and a page at /home: two cards, a chart and a link."""
+    change("batch", stdin="add-menu\n"
+                          "add-page Overview --route /home\n"
+                          "add-card /home Books count:Book\n"
+                          "add-card /home Pages sum:Book.pages\n"
+                          "add-chart /home 'By title' count:Book --by title\n"
+                          "add-link /home Export http://localhost:8000/book/export/\n")
+    return starter
+
+
+def test_a_card_a_chart_and_a_link_are_removed_from_their_page(overview, change, besser, app):
+    # Before: no command removed one ("'remove-card' is not an operation"): a session that added a card it
+    # could not keep ran 'git checkout model.py' 23 times, another read and hand-edited the model.
+    assert change("remove-card", "/home", "Pages") == "model.py: removed card 'Pages' from screen Overview"
+    assert change("remove-chart", "Overview", "By title") == "model.py: removed chart 'By title' from screen Overview"
+    assert change("remove-link", "overview", "Export") == "model.py: removed link 'Export' from screen Overview"
+    assert "    screen Overview, /home: card 'Books' (count:Book); menu\n" in besser("info", "model.py").stdout
+    text = overview.read_text(encoding="utf-8")
+    assert "by_title" not in text and "book/export" not in text and "book_pages" in text  # the attribute stays
+    page = app()[0]["Overview"]
+    assert 'id="books"' in page and 'id="pages"' not in page and 'id="by_title"' not in page
+
+    # The last card leaves its row empty, and a card added again goes in it: a card is changed this way.
+    assert change("remove-card", "/home", "books") == "model.py: removed card 'Books' from screen Overview"
+    assert "    screen Overview, /home: menu\n" in besser("info", "model.py").stdout
+    assert change("add-card", "/home", "Books", "count:Book", "--where", "pages > 100").startswith(
+        "model.py: added card 'Books' to screen Overview (count of Book where pages > 100)")
+    page = app()[0]["Overview"]
+    assert page.index('id="overview_heading"') < page.index('id="books"') and '"filter_expression": "pages > 100"' in page
+
+
+@pytest.mark.parametrize("arguments, said", [
+    (("remove-card", "/home", "Paid"), "screen Overview has no card titled 'Paid' (its cards: 'Books', 'Pages')"),
+    (("remove-chart", "/home", "Books"), "screen Overview has no chart titled 'Books' (its charts: 'By title')"),
+    (("remove-link", "Books", "Export"), "screen Books has no link titled 'Export' (its links: none)"),
+    (("remove-card", "/nowhere", "Books"), "LibraryApp has no screen '/nowhere'"),
+    (("remove-page", "/nowhere"), "LibraryApp has no screen '/nowhere'"),
+])
+def test_what_a_page_does_not_show_is_not_removed(overview, besser, arguments, said):
+    before = overview.read_text(encoding="utf-8")
+    refused = besser("model", *arguments)
+    assert refused.returncode == 2 and said in refused.stderr, refused.stderr
+    assert overview.read_text(encoding="utf-8") == before
+
+
+def test_a_page_is_removed_with_what_it_shows_and_its_link_in_the_menu(overview, change, besser, app):
+    assert change("remove-page", "/home") == "model.py: removed page Overview (/home) with 2 cards, 1 chart, 1 link"
+    text = overview.read_text(encoding="utf-8")
+    assert "overview" not in text.lower() and "by_title" not in text and "book_pages" in text
+    info = besser("info", "model.py").stdout
+    assert "Overview" not in info and "2 screens" in info
+    pages, routes, _ = app()
+    assert "Overview" not in pages and "/home" not in routes
+    assert _links(pages["Books"]) == [("/Authors", "Authors"), ("/Books", "Books")]
+
+    # The page of a class goes the same way, and the class stays; the main page is another one then.
+    assert change("remove-page", "Authors") == (
+        "model.py: removed page Authors (/Authors) with table author_table (class Author keeps no page: "
+        "add-screen Author); Books is the main page now")
+    assert "class Author: name:str, email:str" in besser("info", "model.py").stdout
+    pages, routes, _ = app()
+    assert list(pages) == ["Books"] and '<Navigate to="/Books" replace />' in routes
+    refused = besser("model", "remove-page", "Books")
+    assert refused.returncode == 2
+    assert "Books is the only screen of LibraryApp: add another page first" in refused.stderr
+
+
+def test_a_page_opened_by_a_button_is_removed_with_its_button(starter, change, app):
+    # Without a menu, the main page opens each page with a button.
+    change("add-page", "Overview", "--route", "/home")
+    change("add-card", "/home", "Books", "count:Book")
+    assert change("remove-page", "Overview") == "model.py: removed page Overview (/home) with 1 card, button to_overview"
+    assert "overview" not in starter.read_text(encoding="utf-8").lower()
+    pages, _, _ = app()
+    assert sorted(pages) == ["Authors", "Books"] and "Overview" not in pages["Authors"]
+
+
+def test_removing_an_attribute_removes_the_cards_and_charts_that_show_it(overview, change, besser, app):
+    change("add-card", "/home", "Long books", "count:Book", "--where", "pages > 300")
+    # Before: "Book.pages is still used on line 88 of model.py: change those lines first", and no command
+    # changed those lines; a card that only filtered on the attribute stayed, filtering on nothing.
+    assert change("remove", "Book.pages") == (
+        "model.py: removed Book.pages; its column from table book_table; "
+        "and card 'Long books', card 'Pages' of screen Overview")
+    assert change("remove", "Book.title") == (
+        "model.py: removed Book.title; its column from table book_table; and chart 'By title' of screen Overview")
+    assert "    screen Overview, /home: card 'Books' (count:Book); link 'Export'" in besser("info", "model.py").stdout
+    page = app()[0]["Overview"]
+    assert 'id="books"' in page and "pages" not in page and "by_title" not in page
+
+
+def test_removing_a_class_removes_the_cards_and_charts_of_it(overview, change, besser, app):
+    change("add-card", "/home", "Authors", "count:Author")
+    # Before: "'Book' is still used on lines 88, 101 of model.py: change those lines first".
+    line = change("remove", "Book")
+    assert line.startswith("model.py: removed Book and association book_authors; and table book_table, screen Books")
+    assert line.endswith("; and chart 'By title', card 'Books', card 'Pages' of screen Overview")
+    info = besser("info", "model.py").stdout
+    assert ("    screen Overview, /home: card 'Authors' (count:Author); "
+            "link 'Export' (http://localhost:8000/book/export/); menu\n") in info
+    assert 'id="authors"' in app()[0]["Overview"]
+
+
+# Cards, a link and a second screen written inside their sets, with no variable of their own.
+INLINE_CARDS = '''\
+from besser.BUML.metamodel.gui import (
+    DataAggregation, DataBinding, FieldColumn, GUIModel, Link, MetricCard, Module, Screen, Table,
+)
+from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+
+customer_name = Property(name="name", type=StringType)
+customer_age = Property(name="age", type=IntegerType)
+customer = Class(name="Customer", attributes={customer_name, customer_age})
+
+everyone = Table(name="everyone", title="Customers", data_binding=DataBinding(domain_concept=customer), columns=[
+    FieldColumn(label="Name", field=customer_name),
+])
+shop_gui = GUIModel(name="ShopApp", package="shop", versionCode="1", versionName="1.0", description="A shop", modules={
+    Module(name="home", screens={
+        Screen(name="Home", description="Home", is_main_page=True, view_elements={
+            MetricCard(name="ages", metric_title="Ages", data_binding=DataBinding(
+                domain_concept=customer, data_field=customer_age, aggregation=DataAggregation.SUM)),
+            Link(name="docs", description="Docs", label="Docs", url="/docs"),
+            everyone,
+        }),
+        Screen(name="Stats", description="Stats", route_path="/stats", view_elements={
+            MetricCard(name="count", metric_title="Customers", data_binding=DataBinding(
+                domain_concept=customer, aggregation=DataAggregation.COUNT)),
+        }),
+    }),
+})
+shop = DomainModel(name="Shop", types={customer})
+'''
+
+
+def test_what_a_hand_written_page_shows_is_removed_where_it_is_written(write, change, besser, tmp_path):
+    write("model.py", INLINE_CARDS)
+    assert change("remove-link", "Home", "Docs") == "model.py: removed link 'Docs' from screen Home"
+    assert change("remove", "Customer.age") == "model.py: removed Customer.age; and card 'Ages' of screen Home"
+    assert change("remove-page", "/stats") == "model.py: removed page Stats (/stats) with 1 card"
+    text = (tmp_path / "model.py").read_text(encoding="utf-8")
+    # The lines of what went are gone, with the names nothing uses any more; the rest is as written.
+    for gone in ("MetricCard", "Link", "DataAggregation", "customer_age", "IntegerType", "Stats"):
+        assert gone not in text, gone
+    assert ('        Screen(name="Home", description="Home", is_main_page=True, view_elements={\n'
+            '            everyone,\n        }),\n    }),\n})\n') in text
+    assert besser("validate", "model.py").returncode == 0
+
+
+def test_a_rename_follows_into_the_filters_of_cards_and_charts(starter, change, besser, app):
+    change("batch", stdin="set-enum Genre NOVEL ESSAY\n"
+                          "add-attribute Book genre:Genre lent:bool\n"
+                          "add-page Overview --route /home\n"
+                          "add-card /home Long count:Book --where 'pages > 100 and genre == NOVEL'\n"
+                          "add-chart /home 'By genre' sum:Book.pages --by genre --where 'lent == false'\n"
+                          "add-card /home Others count:Author --where 'name != pages'\n")
+    # Before: the filter kept the old name as text ("pages > 100" on a class without pages), and the
+    # generated page counted nothing, without a word from the command or from validate.
+    assert change("rename", "Book.pages", "sheets") == (
+        "model.py: renamed Book.pages to Book.sheets; column Pages -> Sheets in table book_table; "
+        "filter of card 'Long' follows")
+    # A filter is a reference, not a title: it follows with --keep-pages too.
+    assert change("rename", "Book.lent", "loaned", "--keep-pages") == (
+        "model.py: renamed Book.lent to Book.loaned; filter of chart 'By genre' follows")
+    # A literal a filter compares to, and the class the cards count.
+    assert change("rename", "Genre.NOVEL", "FICTION").endswith("; filter of card 'Long' follows")
+    assert "filter" not in change("rename", "Book", "Volume")
+    info = besser("info", "model.py").stdout
+    assert "card 'Long' (count:Volume where sheets > 100 and genre == 'FICTION')" in info
+    assert "bar chart 'By genre' (sum:Volume.sheets by genre where loaned == false)" in info
+    # Another class's filter that only holds the word stays as it is.
+    assert "card 'Others' (count:Author where name != 'pages')" in info
+    page = app()[0]["Overview"]
+    assert '"filter_expression": "sheets > 100 and genre == \'FICTION\'"' in page
+    assert '"filter_expression": "loaned == false"' in page and '"entity": "Volume"' in page

@@ -123,9 +123,11 @@ class Operation:
     def line(self) -> str:
         """The change as ``besser model`` takes it, for messages."""
         words = [self.name]
-        for value in self.args.values():
+        for name, value in self.args.items():
             if isinstance(value, (list, tuple)):
                 words.extend(map(str, value))
+            elif value is True:  # a flag, as it is typed
+                words.append(f"--{name.replace('_', '-')}")
             elif value not in (None, False):
                 words.append(str(value))
         return " ".join(words)
@@ -1321,7 +1323,16 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
             editor.resolve(path)
         except EditError:
             return _rename_model(editor, named[0], new_name)
-    element = editor.resolve(path)
+    try:
+        element = editor.resolve(path)
+    except EditError as exc:
+        # The same rename run a second time: say that it was made, so that nobody looks for what went wrong.
+        renamed = f"{path.rsplit('.', 1)[0]}.{new_name}" if "." in path else new_name
+        try:
+            editor.resolve(renamed)
+        except EditError:
+            raise exc from None
+        raise EditError(f"{exc}; {renamed} is there: this rename was made already (a rename runs once)") from exc
     old_name = element.name
     if not re.fullmatch(r"[A-Za-z_]\w*", new_name):
         raise EditError(f"'{new_name}' is not a name (letters, digits, _)")
@@ -1349,6 +1360,9 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
     summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted
     if not keep_pages:
         summary += _rename_in_gui(editor, element, old_name, new_name)
+    # A filter names an attribute or a literal as text: a reference, which follows whatever the pages keep.
+    filters, filters_follow = _rename_in_filters(editor, element, new_name)
+    summary += filters
     if isinstance(element, Class):
         summary += _relink(editor, old_name, new_name)
     if isinstance(element, Class):
@@ -1361,7 +1375,63 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
             return str(exc)
         return None
 
-    return Edited(editor.finish(), summary, check, editor.warnings)
+    return Edited(editor.finish(), summary, check, editor.warnings, gui_check=filters_follow)
+
+
+def _rename_in_filters(editor: ModelEditor, element: Any,
+                       new: str) -> tuple[str, Callable[[list[Any]], str | None] | None]:
+    """Rename an attribute, or an enumeration literal, in the filters of the cards and charts that name it
+    (``pages > 100 and genre == 'NOVEL'``, see ``_filter_expression``): only as the attribute of a
+    condition on its class, or as the value compared with an attribute of its enumeration. Returns what
+    changed, for the summary, and the check that the reloaded GUI models hold it (None: nothing changed)."""
+    if not isinstance(element, (Property, EnumerationLiteral)):
+        return "", None
+    changed, wanted = [], []
+    for _, metric in _metrics(editor):
+        binding = getattr(metric, "data_binding", None)
+        concept = binding.domain_concept if binding is not None else None
+        expression = binding.filter_expression if binding is not None else None
+        if not expression or not isinstance(concept, Class):
+            continue
+        conditions = []
+        for part in re.split(r"\s+and\s+", expression.strip()):
+            match = _CONDITION.match(part.strip())
+            attribute = next((a for a in concept.all_attributes() if match and a.name == match["field"]), None)
+            if attribute is None:
+                conditions.append(part)
+            elif attribute is element:
+                conditions.append(f"{new} {match['op']} {match['value'].strip()}")
+            elif isinstance(element, EnumerationLiteral) and attribute.type is element.owner \
+                    and match["value"].strip().strip("'\"") == element.name:
+                conditions.append(f"{attribute.name} {match['op']} '{new}'")
+            else:
+                conditions.append(part)
+        renamed = " and ".join(conditions)
+        if renamed == expression:
+            continue
+        call = editor.call_of(metric)
+        texts = [keyword_.value for node in (ast.walk(call) if call is not None else ()) if isinstance(node, ast.Call)
+                 for keyword_ in node.keywords if keyword_.arg == "filter_expression"
+                 and isinstance(keyword_.value, ast.Constant) and keyword_.value.value == expression]
+        if len(texts) != 1:
+            editor.warnings.append(f"the filter of {_metric_text(metric)} still names {element.name}: "
+                                   f"{editor.path.name} does not write it where a command can change it; "
+                                   f"make it {_q(renamed)} by hand")
+            continue
+        editor.src.replace(editor.src.start(texts[0]), editor.src.end(texts[0]),
+                           _string_code(editor.src.segment(texts[0]), expression, renamed))
+        changed.append(_metric_text(metric))
+        wanted.append((metric.name, renamed))
+    if not changed:
+        return "", None
+
+    def gui_check(guis: list[Any]) -> str | None:
+        held = {element_.name: element_.data_binding.filter_expression for gui in guis for screen in _screens(gui)
+                for element_ in _contents(screen) if isinstance(element_, (MetricCard, Chart))}
+        missed = [name for name, expression in wanted if held.get(name) != expression]
+        return f"the filter of {', '.join(missed)} did not follow" if missed else None
+
+    return f"; filter of {', '.join(changed)} follow{'s' if len(changed) == 1 else ''}", gui_check
 
 
 def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str:
@@ -1881,7 +1951,8 @@ _VALUE_CLASSES: dict[str, tuple[type, ...]] = {
 }
 # Property(name, type, owner, multiplicity, visibility, is_composite, is_navigable, is_id, is_read_only,
 # is_optional, is_external_id, default_value): where an argument is when it is given by position.
-_PROPERTY_POSITIONS = {"type": 1, "multiplicity": 3, "is_optional": 9, "default_value": 11}
+_PROPERTY_POSITIONS = {"type": 1, "multiplicity": 3, "is_read_only": 8, "is_optional": 9, "default_value": 11,
+                       "is_derived": 14}
 
 
 def _type_name(type_: Any) -> str:
@@ -1965,29 +2036,39 @@ def _constructor_argument(call: ast.Call, name: str) -> ast.AST | None:
 def _set_field(editor: ModelEditor, element: Any, field_name: str, code: str | None, default: str) -> None:
     """Make the field ``field_name`` of ``element`` the value ``code`` where the file writes it; ``None`` puts
     it back to its default (whose code is ``default``): the argument goes."""
+    _set_fields(editor, element, [(field_name, code, default)])
+
+
+def _set_fields(editor: ModelEditor, element: Any, fields: Sequence[tuple[str, str | None, str]]) -> None:
+    """``_set_field`` for several fields (name, code, default) of one element: the arguments that go leave
+    the constructor call in one edit, where one edit each would overlap for neighbours."""
     var = editor.var_of(element)
-    later = [statement for statement in editor.src.attribute_statements(var, field_name)
-             if isinstance(statement, (ast.Assign, ast.AnnAssign))] if var else []
-    if later:  # element.field = ... after the constructor: that statement is what holds
-        value = later[-1].value
-        editor.src.replace(editor.src.start(value), editor.src.end(value), code if code is not None else default)
-        return
     call = editor.call_of(element)
-    if call is not None:
-        node = _constructor_argument(call, field_name)
-        arguments = sorted([*call.args, *call.keywords], key=editor.src.start)
-        if isinstance(node, ast.keyword) and code is None:
-            editor.src.remove_items(call, arguments, {arguments.index(node)})
-        elif node is not None:
-            value = node.value if isinstance(node, ast.keyword) else node
+    arguments = sorted([*call.args, *call.keywords], key=editor.src.start) if call is not None else []
+    dropped: set[int] = set()
+    for field_name, code, default in fields:
+        later = [statement for statement in editor.src.attribute_statements(var, field_name)
+                 if isinstance(statement, (ast.Assign, ast.AnnAssign))] if var else []
+        if later:  # element.field = ... after the constructor: that statement is what holds
+            value = later[-1].value
             editor.src.replace(editor.src.start(value), editor.src.end(value), code if code is not None else default)
-        elif code is not None:
-            editor.src.add_item(arguments, editor.src.end(call) - 1, f"{field_name}={code}")
-        return
-    statement = editor.src.assignment(var) if var else None
-    if statement is None:
-        raise EditError(f"cannot find where {editor.describe(element)} is written; edit it by hand")
-    editor.src.insert_after(statement, f"{var}.{field_name} = {code if code is not None else default}\n")
+        elif call is not None:
+            node = _constructor_argument(call, field_name)
+            if isinstance(node, ast.keyword) and code is None:
+                dropped.add(arguments.index(node))
+            elif node is not None:
+                value = node.value if isinstance(node, ast.keyword) else node
+                editor.src.replace(editor.src.start(value), editor.src.end(value),
+                                   code if code is not None else default)
+            elif code is not None:
+                editor.src.add_item(arguments, editor.src.end(call) - 1, f"{field_name}={code}")
+        else:
+            statement = editor.src.assignment(var) if var else None
+            if statement is None:
+                raise EditError(f"cannot find where {editor.describe(element)} is written; edit it by hand")
+            editor.src.insert_after(statement, f"{var}.{field_name} = {code if code is not None else default}\n")
+    if dropped:
+        editor.src.remove_items(call, arguments, dropped)
 
 
 def _attribute_text(type_name: str, optional: bool, default: str | None) -> str:
@@ -1995,7 +2076,17 @@ def _attribute_text(type_name: str, optional: bool, default: str | None) -> str:
     return f"{type_name}{'?' if optional else ''}" + (f"={default}" if default is not None else "")
 
 
-def set_attribute(editor: ModelEditor, path: str, spec: str) -> Edited:
+# The flags of an attribute that say the server sets it: the field of Property, and how 'besser info' marks it.
+_SERVER_SET = {"derived": ("is_derived", "derived"), "read_only": ("is_read_only", "read-only")}
+
+
+def _marks(flags: dict[str, bool]) -> str:
+    """How ``besser info`` marks an attribute the server sets: `` (derived)``, `` (read-only)``."""
+    return "".join(f" ({mark})" for flag, (_, mark) in _SERVER_SET.items() if flags[flag])
+
+
+def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, derived: bool | None = None,
+                  read_only: bool | None = None) -> Edited:
     attribute = editor.resolve(path)
     if isinstance(attribute, Property) and editor.association_of(attribute) is not None:
         raise EditError(f"{path} is an association end: besser model set-multiplicity {path} "
@@ -2003,9 +2094,20 @@ def set_attribute(editor: ModelEditor, path: str, spec: str) -> Edited:
     if not isinstance(attribute, Property) or not isinstance(attribute.owner, Class):
         raise EditError(f"'{path}' is not an attribute: name one as Class.attribute")
     cls, name = attribute.owner, attribute.name
-    match = _ATTRIBUTE_CHANGE.match(spec.strip())
+    old_flags = {flag: bool(getattr(attribute, field_name)) for flag, (field_name, _) in _SERVER_SET.items()}
+    new_flags = dict(old_flags)
+    for flag, value in (("derived", derived), ("read_only", read_only)):
+        if value is not None and value == old_flags[flag]:
+            raise EditError(f"{path} is {'' if value else 'not '}{_SERVER_SET[flag][1]} already")
+        if value is not None:
+            new_flags[flag] = value
     example = f"e.g. besser model set-attribute {path} :int?=0"
-    if not match or not (match["type"] or match["default"] is not None):
+    if spec is None and new_flags == old_flags:
+        raise EditError("nothing to change: write :type, :type? (optional), =default, = (no default), --derived, "
+                        f"--read-only (or --no-derived, --no-read-only); {example}")
+    # Without CHANGE the type, ? and default stay as they are: the empty change.
+    match = _ATTRIBUTE_CHANGE.match((spec or "").strip())
+    if spec is not None and (not match or not (match["type"] or match["default"] is not None)):
         raise EditError(f"'{spec}' changes nothing: write the parts to change as add-attribute writes them, "
                         f"without the name: :type, :type? (optional), =default, = (no default); {example}")
     if match["name"] not in (None, name):
@@ -2039,8 +2141,9 @@ def set_attribute(editor: ModelEditor, path: str, spec: str) -> Edited:
                             f"(besser model set-attribute {path} :{type_name}{q}=VALUE) or drop it "
                             f"(besser model set-attribute {path} :{type_name}{q}=)") from exc
     new_text = _attribute_text(type_name, optional, default)
-    if new_text == old_text and not retyped:
+    if new_text == old_text and not retyped and spec is not None:
         raise EditError(f"{path} is {old_text} already")
+    changes: list[tuple[str, str | None, str]] = []  # the fields to set: name, code, the default's code
     if retyped:
         kinds = {_value_kind(old_type), _value_kind(new_type)}
         users = _constraints_using(editor, attribute, []) if len(kinds) == 2 and "any" not in kinds else []
@@ -2059,17 +2162,21 @@ def set_attribute(editor: ModelEditor, path: str, spec: str) -> Edited:
             attribute.type = old_type
 
         _refuse_breaking(editor, f"{path} is {type_name}", *_broken_by(editor, retype, undo))
-        _set_field(editor, attribute, "type", type_code, "")
+        changes.append(("type", type_code, ""))
     if optional != old_optional:
-        _set_field(editor, attribute, "is_optional", "True" if optional else None, "False")
+        changes.append(("is_optional", "True" if optional else None, "False"))
         if not optional and attribute.multiplicity.min == 0:  # a lower bound of 0 makes it optional too
             high = attribute.multiplicity.max
             high_code = '"*"' if high >= UNLIMITED_MAX_MULTIPLICITY else str(high)
             multiplicity = editor._structural("Multiplicity")
-            _set_field(editor, attribute, "multiplicity", None if high == 1 else f"{multiplicity}(1, {high_code})",
-                       f"{multiplicity}(1, 1)")
+            changes.append(("multiplicity", None if high == 1 else f"{multiplicity}(1, {high_code})",
+                            f"{multiplicity}(1, 1)"))
     if default_given is not None or (retyped and default is not None):
-        _set_field(editor, attribute, "default_value", default_code, "None")
+        changes.append(("default_value", default_code, "None"))
+    for flag, (field_name, _) in _SERVER_SET.items():
+        if new_flags[flag] != old_flags[flag]:
+            changes.append((field_name, "True" if new_flags[flag] else None, "False"))
+    _set_fields(editor, attribute, changes)
     wanted_default = None if default is None else (
         ast.literal_eval(default_code) if default_code is not None else old_default)
 
@@ -2080,10 +2187,13 @@ def set_attribute(editor: ModelEditor, path: str, spec: str) -> Edited:
             return str(exc)
         held = _attribute_text(_type_name(found.type), found.is_optional,
                                None if found.default_value is None else _default_text(found.default_value))
+        held += _marks({flag: bool(getattr(found, field_name)) for flag, (field_name, _) in _SERVER_SET.items()})
         wanted = _attribute_text(type_name, optional, None if wanted_default is None else _default_text(wanted_default))
+        wanted += _marks(new_flags)
         return None if held == wanted else f"{cls.name}.{name} is {held}"
 
-    return Edited(editor.finish(), f"changed {cls.name}.{name} from {old_text} to {new_text}", check)
+    return Edited(editor.finish(), f"changed {cls.name}.{name} from {old_text}{_marks(old_flags)} to "
+                                   f"{new_text}{_marks(new_flags)}", check)
 
 
 def set_multiplicity(editor: ModelEditor, path: str, multiplicity: str) -> Edited:
@@ -2310,14 +2420,15 @@ def remove(editor: ModelEditor, path: str) -> Edited:
                 drops.setdefault(id(literal), (literal, set()))[1].add(index)
     # The GUI follows: a removed class's tables and screens go, and a removed attribute's columns.
     gui_removed = _gui_removals(editor, element) if isinstance(element, Class) else []
-    for gui_element in gui_removed:
-        _remove_gui_element(editor, gui_element, drops, removed_vars)
-    for screen in (item for item in gui_removed if isinstance(item, Screen)):
-        for _, _, items in _menus(editor):
-            for index, _ in _menu_items_to(items, screen.route_path):
-                drops.setdefault(id(items), (items, set()))[1].add(index)
-    main_pages = _new_main_pages(editor, gui_removed, removed_vars)
+    main_pages = _remove_gui_elements(editor, gui_removed, drops, removed_vars)
     removed_properties = [item for item in [*outer, *members] if isinstance(item, Property)]
+    # ... and the cards and charts computed from what goes: left there, they would show nothing or stop the
+    # removal (they refer to the attribute's variable), and no line of the file is the user's to change.
+    metrics = [(screen, metric) for screen, metric in _metrics(editor)
+               if not any(metric is gone for gone in gui_removed)
+               and _computed_from(metric, [item for item in outer if isinstance(item, Class)], removed_properties)]
+    for _, metric in metrics:
+        _remove_gui_element(editor, metric, drops, removed_vars)
     column_tables = []
     # Any table may show them: a column of another class's table follows an end to the attribute.
     for table in editor.tables():
@@ -2332,16 +2443,7 @@ def remove(editor: ModelEditor, path: str) -> Edited:
                 drops.setdefault(id(literal), (literal, set()))[1].add(index)
         if users:
             column_tables.append(table.name)
-    for literal, indices in drops.values():
-        if not editor.src.is_deleted(literal):
-            editor.src.remove_items(literal, _items(literal), indices)
-    deleted = editor.src.replaced()
-    still_used = sorted({node.lineno for node in _references(editor, removed_vars)
-                         if not any(low <= editor.src.start(node) < high for low, high in deleted)})
-    if still_used:
-        lines = ", ".join(map(str, still_used))
-        raise EditError(f"{editor.describe(element)} is still used on line{'s' if len(still_used) > 1 else ''} "
-                        f"{lines} of {editor.path.name}: change those lines first")
+    _drop_items(editor, drops, removed_vars, editor.describe(element))
     named = element.name if isinstance(element, Association) and "." in path else path
     also = [f"{type(item).__name__.lower().replace('binary', '')} {item.name}" for item in outer[1:]
             if isinstance(item, (Association, Constraint))]
@@ -2352,6 +2454,9 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         summary += f"; and {', '.join(named_gui)}"
     if column_tables:
         summary += f"; its column from table {', '.join(column_tables)}"
+    for screen in dict.fromkeys(screen for screen, _ in metrics):
+        shown = ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
+        summary += f"; and {shown}" + (f" of screen {screen.name}" if screen is not None else "")
     summary += main_pages
 
     def check(model: DomainModel) -> str | None:
@@ -2362,6 +2467,22 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         return f"{named} is still there"
 
     return Edited(editor.finish(), summary, check, editor.warnings)
+
+
+def _drop_items(editor: ModelEditor, drops: dict[int, tuple[ast.AST, set[int]]], removed_vars: Sequence[str],
+                what: str) -> None:
+    """Plan the removal of the items ``drops`` holds per set or list literal, and refuse when a line that
+    stays still uses a variable of ``removed_vars`` (``what`` names what is removed, for the message)."""
+    for literal, indices in drops.values():
+        if not editor.src.is_deleted(literal):
+            editor.src.remove_items(literal, _items(literal), indices)
+    deleted = editor.src.replaced()
+    still_used = sorted({node.lineno for node in _references(editor, removed_vars)
+                         if not any(low <= editor.src.start(node) < high for low, high in deleted)})
+    if still_used:
+        lines = ", ".join(map(str, still_used))
+        raise EditError(f"{what} is still used on line{'s' if len(still_used) > 1 else ''} "
+                        f"{lines} of {editor.path.name}: change those lines first")
 
 
 # ── the GUI model: screens and the tables that show a class ─────────────────
@@ -3364,6 +3485,12 @@ def _gui_removals(editor: ModelEditor, cls: Class) -> list[Any]:
         shown = [element for element in _contents(screen) if isinstance(element, Table)]
         if shown and all(table in tables for table in shown):
             removed.append(screen)
+    return _with_screen_contents(editor, removed)
+
+
+def _with_screen_contents(editor: ModelEditor, removed: list[Any]) -> list[Any]:
+    """``removed`` with what goes with the screens in it: what they hold, and the buttons that open them."""
+    screens = [screen for gui in editor.gui_models() for screen in _screens(gui)]
     gone = [element for element in removed if isinstance(element, Screen)]
     # What the removed screens hold goes with them, as do the buttons elsewhere that open them. What a
     # screen that stays shows too (a menu) stays.
@@ -3375,6 +3502,139 @@ def _gui_removals(editor: ModelEditor, cls: Class) -> list[Any]:
         if element not in removed and (element in held or isinstance(element, Button) and element.targetScreen in gone):
             removed.append(element)
     return removed
+
+
+def _remove_gui_elements(editor: ModelEditor, removed: Sequence[Any], drops: dict[int, tuple[ast.AST, set[int]]],
+                         removed_vars: list[str]) -> str:
+    """Plan the removal of the GUI elements ``removed`` (see ``_gui_removals``): a screen among them also
+    leaves the menus, and when it was the main page another becomes it; returns that, for the summary."""
+    for element in removed:
+        _remove_gui_element(editor, element, drops, removed_vars)
+    for screen in (item for item in removed if isinstance(item, Screen)):
+        for _, _, items in _menus(editor):
+            for index, _ in _menu_items_to(items, screen.route_path):
+                drops.setdefault(id(items), (items, set()))[1].add(index)
+    return _new_main_pages(editor, removed, removed_vars)
+
+
+def _metrics(editor: ModelEditor) -> list[tuple[Screen | None, Any]]:
+    """The cards and charts of the file, each with the screen that shows it (None: held by a variable only)."""
+    found: dict[int, tuple[Screen | None, Any]] = {}
+    for gui in editor.gui_models():
+        for screen in _screens(gui):
+            for element in _contents(screen):
+                if isinstance(element, (MetricCard, Chart)):
+                    found.setdefault(id(element), (screen, element))
+    for element in editor.namespace.values():
+        if isinstance(element, (MetricCard, Chart)):
+            found.setdefault(id(element), (None, element))
+    return list(found.values())
+
+
+def _metric_text(element: Any) -> str:
+    """A card, chart or link as a summary names it: ``card 'Paid'``."""
+    if isinstance(element, MetricCard):
+        return f"card '{element.metric_title}'"
+    return f"link '{element.label}'" if isinstance(element, Link) else f"chart '{element.title}'"
+
+
+def _computed_from(element: Any, classes: Sequence[Class], properties: Sequence[Property]) -> bool:
+    """Whether the card or chart ``element`` is computed from one of ``classes`` or ``properties``: it
+    counts the class, sums or groups by the attribute, or keeps the objects that meet a condition on it."""
+    binding = getattr(element, "data_binding", None)
+    if binding is None:
+        return False
+    concept = binding.domain_concept
+    if any(concept is cls for cls in classes):
+        return True
+    if any(field is attribute for field in (binding.data_field, binding.label_field) for attribute in properties):
+        return True
+    # A filter names its attributes as text: "pages > 100 and lent == false" (see _filter_expression).
+    conditions = [_CONDITION.match(part.strip()) for part in re.split(r"\s+and\s+", binding.filter_expression or "")]
+    fields = {condition["field"] for condition in conditions if condition}
+    return isinstance(concept, Class) and any(
+        attribute.name in fields and any(attribute is own for own in concept.all_attributes())
+        for attribute in properties)
+
+
+# What remove-card, remove-chart and remove-link remove: the element's class, and how its title is read.
+_SHOWN = {
+    "card": (MetricCard, lambda element: element.metric_title),
+    "chart": (Chart, lambda element: element.title),
+    "link": (Link, lambda element: element.label),
+}
+
+
+def _remove_shown(editor: ModelEditor, screen_name: str, noun: str, title: str) -> Edited:
+    """Remove from a screen the card, chart or link (``noun``) titled ``title``."""
+    kind, title_of = _SHOWN[noun]
+    screen = _find_screen(editor, screen_name)
+    shown = [element for element in _contents(screen) if isinstance(element, kind)]
+    found = [element for element in shown if title_of(element) == title] or [
+        element for element in shown if title.lower() in (str(title_of(element)).lower(), element.name.lower())]
+    if len(found) != 1:
+        titles = ", ".join(sorted(f"'{title_of(element)}'" for element in shown)) or "none"
+        raise EditError(f"screen {screen.name} has no {noun} titled '{title}' (its {noun}s: {titles})")
+    drops: dict[int, tuple[ast.AST, set[int]]] = {}
+    removed_vars: list[str] = []
+    _remove_gui_element(editor, found[0], drops, removed_vars)
+    _drop_items(editor, drops, removed_vars, f"{noun} '{title_of(found[0])}'")
+    name = found[0].name
+
+    def gui_check(guis: list[Any]) -> str | None:
+        left = any(element.name == name for gui in guis for other in _screens(gui) if other.name == screen.name
+                   for element in _contents(other))
+        return f"screen {screen.name} still shows {name}" if left else None
+
+    return Edited(editor.finish(), f"removed {_metric_text(found[0])} from screen {screen.name}", lambda model: None,
+                  editor.warnings, gui_check=gui_check)
+
+
+def remove_card(editor: ModelEditor, screen: str, title: str) -> Edited:
+    return _remove_shown(editor, screen, "card", title)
+
+
+def remove_chart(editor: ModelEditor, screen: str, title: str) -> Edited:
+    return _remove_shown(editor, screen, "chart", title)
+
+
+def remove_link(editor: ModelEditor, screen: str, label: str) -> Edited:
+    return _remove_shown(editor, screen, "link", label)
+
+
+def remove_page(editor: ModelEditor, screen: str) -> Edited:
+    target = _find_screen(editor, screen)
+    gui = next(gui for gui in editor.gui_models() if target in _screens(gui))
+    if len(_screens(gui)) == 1:
+        raise EditError(f"{target.name} is the only screen of {gui.name}: add another page first (an application "
+                        "needs one)")
+    removed = _with_screen_contents(editor, [target])
+    drops: dict[int, tuple[ast.AST, set[int]]] = {}
+    removed_vars: list[str] = []
+    main_pages = _remove_gui_elements(editor, removed, drops, removed_vars)
+    _drop_items(editor, drops, removed_vars, f"screen {target.name}")
+    held = []
+    for noun, kind in (("card", MetricCard), ("chart", Chart), ("link", Link)):
+        count = sum(isinstance(element, kind) for element in removed)
+        if count:
+            held.append(f"{count} {noun}{'s' if count > 1 else ''}")
+    tables = [element for element in removed if isinstance(element, Table)]
+    held += [f"table {table.name}" for table in tables]
+    held += [f"button {element.name}" for element in removed if isinstance(element, Button)]
+    summary = f"removed page {target.name} ({target.route_path})" + (f" with {', '.join(held)}" if held else "")
+    # A class whose only table went has no page left: say how it gets one again.
+    left = [table for table in editor.tables() if not any(table is gone for gone in tables)]
+    classes = list(dict.fromkeys(cls.name for cls in map(_bound_class, tables)
+                                 if cls is not None and not any(_bound_class(table) is cls for table in left)))
+    if classes:
+        summary += (f" (class {', '.join(classes)} keeps no page: "
+                    f"{', '.join(f'add-screen {name}' for name in classes)})")
+
+    def gui_check(guis: list[Any]) -> str | None:
+        still = any(other.name == target.name for found in guis for other in _screens(found))
+        return f"screen {target.name} is still there" if still else None
+
+    return Edited(editor.finish(), summary + main_pages, lambda model: None, editor.warnings, gui_check=gui_check)
 
 
 def _remove_gui_element(editor: ModelEditor, element: Any, drops: dict[int, tuple[ast.AST, set[int]]],
@@ -3439,12 +3699,16 @@ OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-link": ("add a link to a screen: SCREEN LABEL URL", add_link),
     "add-chart": ("add a chart to a screen: SCREEN TITLE VALUE --by ATTRIBUTE [--kind bar|line|pie] "
                   "[--where CONDITION]", add_chart),
+    "remove-card": ("remove a metric card from a screen: SCREEN TITLE", remove_card),
+    "remove-chart": ("remove a chart from a screen: SCREEN TITLE", remove_chart),
+    "remove-link": ("remove a link from a screen: SCREEN LABEL", remove_link),
+    "remove-page": ("remove a screen with what it shows (a class it shows stays): SCREEN", remove_page),
     "set-enum": ("create an enumeration or set its literals: NAME LITERAL...", set_enum),
     "rename": ("rename a class, enumeration, member, literal, association or constraint: PATH NEW_NAME "
                "[--keep-pages]", rename),
     "remove": ("remove an element (a class with its associations): PATH", remove),
-    "set-attribute": ("change an attribute's type, ?, default in place: CLASS.ATTRIBUTE :TYPE[?][=DEFAULT]",
-                      set_attribute),
+    "set-attribute": ("change an attribute's type, ?, default, or who sets it, in place: CLASS.ATTRIBUTE "
+                      "[:TYPE[?][=DEFAULT]] [--[no-]derived] [--[no-]read-only]", set_attribute),
     "set-multiplicity": ("change an association end's multiplicity in place: ASSOCIATION.END|CLASS.END MULTIPLICITY",
                          set_multiplicity),
     "set-abstract": ("make a class abstract (true) or concrete (false): CLASS true|false", set_abstract),

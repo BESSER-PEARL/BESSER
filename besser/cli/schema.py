@@ -217,7 +217,8 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                     "model, name, is_abstract, parents, attributes, "
                                                     "inherited_attributes, methods, ends, inherited_ends, constraints, "
                                                     "backend_endpoints, backend_code and pages (the screens with a "
-                                                    "table of the class)"},
+                                                    "table of the class); generators (id -> label -> texts) when "
+                                                    "a generator of the project describes the class"},
     },
     "model": {
         "model": {"type": "string", "description": "the .py model file changed"},

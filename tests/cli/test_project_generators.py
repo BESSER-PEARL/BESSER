@@ -161,3 +161,166 @@ def test_another_folder_does_not_know_the_generator(project, besser, write):
     write("elsewhere/besser.toml", 'model = "../library.py"\n[output.a]\ngenerator = "notes"\ndir = "o"\n')
     unknown = besser("build", "-c", "elsewhere/besser.toml")
     assert unknown.returncode == 2 and "unknown generator 'notes'" in unknown.stderr
+
+
+# ── what a generator says of a model and of a class (check_model, describe_class) ──
+
+# The notes generator, for classes without methods; it names the routes and the code its output has.
+STRICT_GENERATOR = '''
+from my_generators.notes import NotesGenerator
+
+
+class StrictGenerator(NotesGenerator):
+
+    @classmethod
+    def check_model(cls, model, shout=False):
+        if any(c.name == "Crash" for c in model.get_classes()):
+            raise RuntimeError("a defect of the generator")
+        return [f"class {c.name}: methods are not generated (write the behaviour in custom/backend.py)"
+                for c in sorted(model.get_classes(), key=lambda c: c.name) if c.methods]
+
+    @classmethod
+    def describe_class(cls, model, class_, shout=False):
+        x = class_.name.lower()
+        ends = [f"GET /{x}/{{id}}/{end.name}/" for end in sorted(class_.association_ends(), key=lambda e: e.name)
+                if end.multiplicity.max > 1]
+        return {"routes": [f"POST /{x}/", f"GET /{x}/", f"GET /{x}/{{id}}/", *ends],
+                "code": [f"models.{class_.name} (`from app import models`)", "`from app.database import get_db`"]}
+'''
+
+STRICT_CONFIG = CONFIG.replace('generator = "notes"', 'generator = "strict"') + '''
+[generator.strict]
+class = "my_generators.strict:StrictGenerator"
+path = "tools"
+options = { shout = { type = "boolean", default = false } }
+'''
+
+
+@pytest.fixture
+def strict(project, write, tmp_path):
+    """The project, built by a generator of its own that checks the model and describes a class."""
+    write("tools/my_generators/strict.py", STRICT_GENERATOR)
+    write("besser.toml", STRICT_CONFIG)
+    return tmp_path / "library.py"
+
+
+def test_a_generator_refuses_a_change_when_the_model_command_runs(strict, besser):
+    # Before: the model command answered "added method ..." and the build refused the model afterwards,
+    # with no command to take the change back: one session ran 'git checkout model.py' 23 times.
+    before = strict.read_text(encoding="utf-8")
+    refused = besser("model", "add-method", "Book", "shorten()")
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert ("the 'strict' generator (output notes) cannot generate this: class Book: methods are not generated "
+            "(write the behaviour in custom/backend.py)") in refused.stderr
+    assert "library.py not changed" in refused.stderr and strict.read_text(encoding="utf-8") == before
+    # ... in a batch too, whatever its other lines do; what the generator takes is written.
+    refused = besser("model", "batch", stdin="add-attribute Book isbn:str\nadd-method Book shorten()\n")
+    assert refused.returncode == 1 and strict.read_text(encoding="utf-8") == before
+    done = besser("model", "add-attribute", "Book", "isbn:str", output=None)
+    assert done.returncode == 0 and done.stdout == "library.py: added Book.isbn:str\n" and done.stderr == ""
+
+
+def test_a_model_the_generator_refused_already_can_still_be_changed(strict, besser, write):
+    # Only what a change adds is refused: otherwise no command could repair the model.
+    write("besser.toml", CONFIG)  # the generator without a check takes the method
+    assert besser("model", "add-method", "Book", "shorten()").returncode == 0
+    write("besser.toml", STRICT_CONFIG)
+    other = besser("model", "add-attribute", "Book", "isbn:str")
+    assert other.returncode == 0, other.stderr
+    assert "warning: the 'strict' generator (output notes) cannot generate this: class Book: methods" in other.stderr
+    again = besser("model", "add-method", "Library", "open()")
+    assert again.returncode == 1 and "class Library: methods are not generated" in again.stderr
+    assert "class Book" not in again.stderr  # not what this change adds
+    repaired = besser("model", "remove", "Book.shorten")
+    assert repaired.returncode == 0 and repaired.stderr == ""
+
+
+def test_a_check_that_fails_does_not_stop_the_change(strict, besser):
+    run = besser("model", "add-class", "Crash", "name:str")
+    assert run.returncode == 0 and "Traceback" not in run.stderr
+    assert ("warning: the 'strict' generator (output notes) could not check the model: RuntimeError: "
+            "a defect of the generator") in run.stderr
+
+
+def test_a_generator_without_a_check_takes_every_valid_model(project, besser):
+    run = besser("model", "add-method", "Book", "shorten()")
+    assert run.returncode == 0 and "warning" not in run.stderr
+
+
+def test_info_describes_a_class_as_the_projects_generator_writes_it(strict, besser):
+    # Before: the routes and the names of BESSER's backend whatever writes the project's code; a session
+    # went looking for a pydantic_classes.py that its generator does not write.
+    run = besser("info", "library.py", "--class", "Library")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.splitlines()[-2:] == [
+        "  strict routes: POST|GET /library/, GET /library/{id}/, GET /library/{id}/books/",
+        "  strict code: models.Library (`from app import models`), `from app.database import get_db`",
+    ]
+    assert "backend" not in run.stdout and "pydantic_classes" not in run.stdout
+    entry = besser("info", "library.py", "--class", "Library", "--json").json["classes"][0]
+    assert entry["backend_endpoints"] == [] and entry["backend_code"] == []
+    assert entry["generators"] == {"strict": {
+        "routes": ["POST /library/", "GET /library/", "GET /library/{id}/", "GET /library/{id}/books/"],
+        "code": ["models.Library (`from app import models`)", "`from app.database import get_db`"]}}
+    # The whole model no longer lists the routes of a backend the project does not have.
+    assert "backend routes" not in besser("info", "library.py").stdout
+
+
+def test_info_keeps_the_backend_of_besser_beside_a_generator_of_the_project(strict, besser, write):
+    write("besser.toml", STRICT_CONFIG + '\n[output.api]\ngenerator = "backend"\ndir = "api"\n')
+    lines = besser("info", "library.py", "--class", "Book").stdout.splitlines()
+    assert lines[-4].startswith("  backend routes: POST|GET /book/, ")
+    assert lines[-3] == "  backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db"
+    assert lines[-2] == "  strict routes: POST|GET /book/, GET /book/{id}/"
+    assert "backend routes per class X" in besser("info", "library.py").stdout
+
+
+def test_info_of_a_generator_that_describes_nothing_is_as_before(project, besser):
+    run = besser("info", "library.py", "--class", "Book")
+    assert run.stdout.splitlines()[-1] == (
+        "  backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db")
+    assert "generators" not in besser("info", "library.py", "--class", "Book", "--json").json["classes"][0]
+    assert "backend routes per class X" in besser("info", "library.py").stdout
+
+
+# A generator that reads the GUI model too: it draws cards, not their filters.
+PAGES_GENERATOR = '''
+from besser.BUML.metamodel.gui import MetricCard
+from besser.generators import GeneratorInterface
+
+
+def _elements(container):
+    for element in getattr(container, "view_elements", None) or ():
+        yield element
+        yield from _elements(element)
+
+
+class PagesGenerator(GeneratorInterface):
+
+    def __init__(self, model, gui_model, output_dir=None):
+        super().__init__(model, output_dir)
+        self.gui_model = gui_model
+
+    def generate(self):
+        self.build_generation_dir()
+
+    @classmethod
+    def check_model(cls, model, gui_model):
+        return [f"card {element.metric_title!r}: a filter is not drawn"
+                for module in gui_model.modules for screen in module.screens for element in _elements(screen)
+                if isinstance(element, MetricCard) and element.data_binding.filter_expression]
+'''
+
+
+def test_the_check_reads_the_models_the_generator_reads(besser, write, tmp_path):
+    assert besser("init", "--kind", "gui").returncode == 0
+    write("tools/pages.py", PAGES_GENERATOR)
+    write("besser.toml", 'model = "model.py"\n[output.app]\ngenerator = "pages"\ndir = "app"\n'
+                         '[generator.pages]\nclass = "pages:PagesGenerator"\npath = "tools"\n'
+                         'models = ["domain", "gui"]\n')
+    assert besser("model", "add-page", "Overview", "--route", "/home").returncode == 0
+    refused = besser("model", "add-card", "/home", "Long", "count:Book", "--where", "pages > 300")
+    assert refused.returncode == 1
+    assert "the 'pages' generator (output app) cannot generate this: card 'Long': a filter is not drawn" in refused.stderr
+    assert besser("model", "add-card", "/home", "Books", "count:Book").returncode == 0
+    assert "card 'Books' (count:Book)" in besser("info", "model.py").stdout

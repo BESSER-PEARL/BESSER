@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import textwrap
 import time
 
 import pytest
@@ -199,7 +200,12 @@ def test_guide_prints_the_rules_in_little_space(besser):
     # Re-read on every turn of every session, so it stays small.
     # (Raised from 4200 bytes and 60 lines for the lines two audited runs showed sessions paying for: the
     # lines rename and remove print, a test's shape, an enumeration in extensions.py, the stale database.)
-    assert len(GUIDE.encode("utf-8")) < 4850 and len(GUIDE.splitlines()) <= 62
+    # (Raised again, from 4850 bytes and 62 lines, for what sessions read generated code to find or lost
+    # calls on: a route with its database imports as code to copy, 14 lines; derived and read-only on an
+    # attribute that exists; a rename that runs once.)
+    assert len(GUIDE.encode("utf-8")) < 5350 and len(GUIDE.splitlines()) <= 77
+    assert "`set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it)" in GUIDE
+    assert "Run a rename once: again, it fails (the old name is gone)." in GUIDE
     # After hand-written code too: a run that edited extensions.tsx at three steps ran no apply at those
     # steps, so nothing type-checked or built what it wrote.
     assert "`besser apply`, after any change (your own code too)" in GUIDE
@@ -221,10 +227,64 @@ def test_the_guide_has_the_lines_on_pages_only_in_a_project_that_builds_a_gui(be
     assert run.stdout == guide and gui_lines in run.stdout and "add-screen" not in GUIDE
     assert guide in (tmp_path / "AGENTS.md").read_text()
     # What a project with a web_app output pays for them, besides the guide's budget above.
-    assert len(GUI_GUIDE.encode("utf-8")) < 1950 and len(GUI_GUIDE.splitlines()) <= 21
+    # (Raised from 1950 bytes and 21 lines: how a card, chart, link or page is removed, and how a
+    # hand-written screen calls the API, which sessions otherwise read the generated client to find.)
+    assert len(GUI_GUIDE.encode("utf-8")) < 2400 and len(GUI_GUIDE.splitlines()) <= 25
+    assert '`remove-card /home "Paid"` (also `remove-chart`,\n  `remove-link`; `remove-page /home`)' in GUI_GUIDE
     # The file for hand-written UI is named by its path, and no line sends the agent to a generated page.
     assert "`web_app/frontend/src/extensions.tsx`, yours (never edit a generated page)." in guide
     assert "src/pages" not in guide
+
+
+def test_the_guides_route_runs_as_written_on_a_generated_backend(besser, write, tmp_path):
+    # Before: the guide named the imports in a sentence, and sessions read generated backend files to see
+    # how a route gets its database session.
+    pytest.importorskip("fastapi.testclient")
+    assert besser("init").returncode == 0
+    assert besser("model", "add-attribute", "Book", "archived:bool=false").returncode == 0
+    example = GUIDE.split("  ```\n")[1]
+    assert example.startswith("  from fastapi import Depends, HTTPException\n  from database import get_db\n")
+    code = textwrap.dedent(example)
+    for placeholder, name in ((r"\bX\b", "Book"), (r"\bx_id\b", "book_id"), (r"\bx\b", "book")):
+        code = re.sub(placeholder, name, code)
+    assert '@app.post("/book/{book_id}/archive/")' in code and "book = db.get(Book, book_id)" in code
+    generated = int(re.search(r"tests: (\d+) passed", besser("apply", output=None).stdout)[1])
+    write("backend/extensions.py", code)
+    write("tests/test_archive.py", """
+        def test_archive(client):
+            library = client.post("/library/", json={"name": "City", "address": "Main St"}).json()["library"]
+            author = client.post("/author/", json={"name": "Ada", "email": "ada@x.org"}).json()["author"]
+            book = client.post("/book/", json={"title": "T", "pages": 3, "release": "2024-01-31",
+                                               "library": library["id"], "authors": [author["id"]]}).json()["book"]
+            assert book["archived"] is False
+            assert client.post(f"/book/{book['id']}/archive/").json() == {"id": book["id"]}
+            assert client.get(f"/book/{book['id']}/").json()["book"]["archived"] is True
+            assert client.post("/book/999/archive/").status_code == 404
+    """)
+
+    run = besser("apply", output=None)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert f"tests: {generated + 1} passed" in run.stdout  # the generated ones, and the one above
+
+
+def test_the_guide_names_the_api_client_a_hand_written_screen_calls(besser, tmp_path):
+    # Before: only API_BASE_URL was named, and a session read the generated client to find how to call it.
+    assert besser("init", "--kind", "gui").returncode == 0
+    built = besser("build")
+    assert built.returncode == 0, built.stdout + built.stderr
+    assert ("Call the API with `./api/generated/client`: per class `await bookApi.list()`, `.get(id)`, "
+            "`.create(body)`,\n  `.update(id, body)`, `.delete(id)`; a route of yours `await apiRequest<R>(\"POST\", "
+            "\"/book/3/archive/\",\n  { body })`; a failure throws `ApiError`. The backend's address: "
+            "`API_BASE_URL`.") in besser("guide").stdout
+    client = (tmp_path / "web_app" / "frontend" / "src" / "api" / "generated" / "client.ts").read_text(encoding="utf-8")
+    book_api = client.split("export const bookApi = {")[1].split("\n};")[0]
+    for call in ("list: ()", "get: async (book_id: number)", "create: async (body: T.BookCreate)",
+                 "update: async (book_id: number, body: T.BookCreate)", "delete: (book_id: number)"):
+        assert f"\n  {call}" in book_api, call
+    assert ("export async function apiRequest<R>(method: string, path: string, "
+            "options: { query?: object; body?: unknown } = {}): Promise<R>") in client
+    assert "export class ApiError extends Error" in client and "export const API_BASE_URL: string" in client
 
 
 # What the guide says the generated backend answers, as tests that use the guide's own conftest.py.

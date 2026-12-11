@@ -588,13 +588,15 @@ def test_the_samples_script_fills_a_running_backend(tmp_path):
     import time
     import urllib.request
 
+    pytest.importorskip("uvicorn")  # main_api.py serves itself with it
     BackendGenerator(_string_key_model(), output_dir=str(tmp_path), tests=True).generate()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
+    log = (tmp_path / "server.log").open("w", encoding="utf-8")
     server = subprocess.Popen([sys.executable, "main_api.py"], cwd=tmp_path, env={**os.environ, "PORT": str(port)},
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                              stdout=log, stderr=subprocess.STDOUT)
     try:
         for _ in range(100):
             try:
@@ -603,7 +605,7 @@ def test_the_samples_script_fills_a_running_backend(tmp_path):
             except OSError:
                 time.sleep(0.2)
         else:
-            pytest.fail("the generated backend did not start")
+            pytest.fail("the generated backend did not start: " + (tmp_path / "server.log").read_text())
         for expected in (3, 6):
             run = subprocess.run([sys.executable, str(tmp_path / "tests" / "samples.py"), url],
                                  capture_output=True, text=True, timeout=120, check=False)
@@ -614,3 +616,4 @@ def test_the_samples_script_fills_a_running_backend(tmp_path):
     finally:
         server.terminate()
         server.wait(timeout=10)
+        log.close()

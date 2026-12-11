@@ -358,8 +358,48 @@ def build_system_prompt(*, mode: str, repos: Mapping[str, RepoSpec], kind: Chang
     if model_spec:
         parts.append("## Model of the extension\n" + format_model_spec(model_spec))
     if notes.strip():
-        parts.append("## Notes of this change\n" + notes.strip())
+        parts.append("## Notes of this change\n" + recent_notes(notes))
     return "\n\n".join(parts)
+
+
+#: A change's notes go into every model call of every run. Kept in full: its last plan and this many of its last
+#: builds. A real change (16 runs) carried 94,000 characters of notes in each call, most of them plans since
+#: revised and the results of builds since redone.
+_NOTES_RECENT_BUILDS = 2
+#: What an older entry keeps of the user's request, in characters.
+_NOTES_REQUEST_CHARS = 600
+_NOTE_ENTRY_RE = re.compile(r"^## (?:Build request|Request) by .*$", re.MULTILINE)
+
+
+def recent_notes(notes: str) -> str:
+    """``notes`` as the prompt carries them: the last plan and the last builds in full, each older entry as
+    the request that started it and how it ended. Nothing is removed from the change's notes file."""
+    starts = [match.start() for match in _NOTE_ENTRY_RE.finditer(notes)]
+    if not starts:
+        return notes.strip()
+    entries = [notes[start:end].strip() for start, end in zip(starts, starts[1:] + [len(notes)])]
+    builds = [i for i, entry in enumerate(entries) if entry.startswith("## Build request")]
+    plans = [i for i, entry in enumerate(entries) if "\n## Plan\n" in entry]
+    full = set(builds[-_NOTES_RECENT_BUILDS:]) | set(plans[-1:])
+    if len(full) == len(entries):
+        return notes.strip()
+    shown = [entry if index in full else _shortened(entry) for index, entry in enumerate(entries)]
+    head = notes[:starts[0]].strip()
+    note = (f"(The {len(entries) - len(full)} older entries below are shortened to the request and how it ended; "
+            "the last plan and the last builds are whole.)")
+    return "\n\n".join(part for part in (head, note, *shown) if part)
+
+
+def _shortened(entry: str) -> str:
+    """An older entry: its heading, the user's request, and the heading of each result it holds."""
+    sections = re.split(r"\n(?=## )", entry)
+    heading, _, request = sections[0].partition("\n")
+    request = request.strip()
+    if len(request) > _NOTES_REQUEST_CHARS:
+        request = request[:_NOTES_REQUEST_CHARS].rstrip() + " [...]"
+    ends = [section.splitlines()[0][3:] for section in sections[1:]]
+    outcome = f"({'; '.join(ends)}: not shown)" if ends else ""
+    return "\n".join(part for part in (heading, request, outcome) if part)
 
 
 def format_model_spec(spec: Mapping[str, Any]) -> str:

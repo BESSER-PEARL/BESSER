@@ -627,3 +627,41 @@ def test_outcome_counts_files_beyond_the_listed_ones():
     assert lines[0] == "besser (branch lab/a/b, base development): 30 modified"
     assert lines[25] == "  modified tests/generators/snapshots/s24.json"
     assert lines[26] == "  and 5 more files"
+
+
+def _notes_of_a_long_change() -> str:
+    plans = "".join(f"## Request by jordi{' (plan revised)' if n else ''}\nRevision {n}: use option {n}.\n\n"
+                    f"## Plan\nTitle: Ranges\nRepositories: besser\nSteps:\n1. Step of plan {n}. " + "x" * 2000 + "\n\n"
+                    for n in range(3))
+    builds = "".join(f"## Build request by jordi\nBuild round {n}.\n\n## Build result (completed)\nResult {n}. "
+                     + "y" * 2000 + f"\n\n## Build report\nReport {n}. " + "z" * 1000 + "\n\n" for n in range(4))
+    return plans + builds
+
+
+def test_the_prompt_carries_the_last_plan_and_the_last_builds_whole_and_older_entries_shortened():
+    # Change f3f460510377 after 16 runs: 94,000 characters of notes in every model call, five plans (four of
+    # them revised since) and eleven build results.
+    from besser.spec_driven_agent.lab.prompts import plan_repos_from_notes, recent_notes
+
+    notes = _notes_of_a_long_change()
+    shown = recent_notes(notes)
+
+    assert len(shown) < len(notes) / 2
+    assert "Step of plan 2." in shown and "Step of plan 0." not in shown and "Step of plan 1." not in shown
+    assert "Result 3." in shown and "Result 2." in shown and "Report 3." in shown
+    assert "Result 0." not in shown and "Report 1." not in shown
+    # What the user asked for is kept for every entry, with how it ended.
+    for request in ("Revision 0: use option 0.", "Revision 1: use option 1.", "Build round 0.", "Build round 1."):
+        assert request in shown
+    assert "(Build result (completed); Build report: not shown)" in shown and "(Plan: not shown)" in shown
+    assert "4 older entries below are shortened" in shown
+    assert plan_repos_from_notes(shown) == ["besser"]
+
+
+def test_short_notes_are_carried_as_they_are():
+    from besser.spec_driven_agent.lab.prompts import recent_notes
+
+    notes = ("## Request by jordi\nAdd a unit.\n\n## Plan\nTitle: Unit\n\n"
+             "## Build request by jordi\nBuild it.\n\n## Build result (completed)\nDone.\n")
+    assert recent_notes(notes) == notes.strip()
+    assert recent_notes("## Request 1\nFree text without entries.") == "## Request 1\nFree text without entries."

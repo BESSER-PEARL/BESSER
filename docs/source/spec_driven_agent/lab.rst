@@ -43,7 +43,10 @@ stale file bodies and old check results in its history
 (``agent/history_eviction.py``), except on Anthropic's own API, whose prompt
 cache makes a rewrite cost more than it saves; on a route that has served
 nothing from a prompt cache after three calls (a gateway that bills every
-input token again on each call) it does not wait for a batch. The engine is in
+input token again on each call) it does not wait for a batch. A change's notes
+go into every call: the prompt carries its last plan and its last two builds
+whole and each older entry as the request that started it and how it ended
+(``prompts.recent_notes``); the notes file itself keeps everything. The engine is in
 ``besser/spec_driven_agent/lab/``; the editor backend's part is in
 ``besser/utilities/web_modeling_editor/backend/services/lab/`` (module list in
 :doc:`../web_editor_backend`).

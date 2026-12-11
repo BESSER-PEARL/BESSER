@@ -3,12 +3,12 @@ import logging
 import re
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import create_engine, inspect as sa_inspect
+from sqlalchemy import create_engine, event, inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
 from sql_alchemy import Base, _configure_sqlite_engine
 {% if invariants %}
 import operator
-from sqlalchemy import event, select
+from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 import sql_alchemy as _models
 {% endif %}
@@ -84,6 +84,17 @@ def init_db():
 
 # Initialize database session
 SessionLocal = init_db()
+
+
+@event.listens_for(SessionLocal, "before_flush")
+def _related_records_of_new_records(session, flush_context, instances):
+    """Let a hand-written rule on a record being created (a ``before_insert`` listener in
+    extensions.py) read the record a to-one end names. The create routes set the foreign key
+    (``booking.room_id``); SQLAlchemy loads ``booking.room`` from it only once the record is
+    stored, so until then it read as None and a rule on it was skipped. Loaded when read."""
+    for record in session.new:
+        session.enable_relationship_loading(record)
+
 
 # Dependency to get DB session
 def get_db():

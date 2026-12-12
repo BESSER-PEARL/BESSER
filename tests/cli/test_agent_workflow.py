@@ -229,8 +229,11 @@ def test_the_guide_has_the_lines_on_pages_only_in_a_project_that_builds_a_gui(be
     # What a project with a web_app output pays for them, besides the guide's budget above.
     # (Raised from 1950 bytes and 21 lines: how a card, chart, link or page is removed, and how a
     # hand-written screen calls the API, which sessions otherwise read the generated client to find.)
-    assert len(GUI_GUIDE.encode("utf-8")) < 2400 and len(GUI_GUIDE.splitlines()) <= 25
+    # (Raised from 2400 bytes: how a page's title is changed, which sessions tried with rename, add-page
+    # and add-screen.)
+    assert len(GUI_GUIDE.encode("utf-8")) < 2450 and len(GUI_GUIDE.splitlines()) <= 25
     assert '`remove-card /home "Paid"` (also `remove-chart`,\n  `remove-link`; `remove-page /home`)' in GUI_GUIDE
+    assert '`set-title /home "Sales"` changes a page\'s title.' in GUI_GUIDE
     # The file for hand-written UI is named by its path, and no line sends the agent to a generated page.
     assert "`web_app/frontend/src/extensions.tsx`, yours (never edit a generated page)." in guide
     assert "src/pages" not in guide

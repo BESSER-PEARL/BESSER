@@ -134,7 +134,7 @@ Pages come from the GUI model in `model.py` (`web_app`: React in `<dir>/frontend
   [--where "paid == true and total > 0"]` (also `avg min max median`, `count:Invoice`) and `add-chart /home
   "By status" count:Invoice --by status [--kind line|pie]`. `remove-card /home "Paid"` (also `remove-chart`,
   `remove-link`; `remove-page /home`) removes one: to change it, remove it and add it again. A removed
-  attribute or class takes its cards and charts along.
+  attribute or class takes its cards and charts along. `set-title /home "Sales"` changes a page's title.
 - Tables follow their class and its parents: attributes added, renamed or removed are columns too; a renamed
   class renames the page titled after it and its route (not with `rename A B --keep-pages`), a removed one
   takes it along. `besser info` lists each page's route, table, cards and charts.

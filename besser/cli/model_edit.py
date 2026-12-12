@@ -2672,18 +2672,22 @@ def _screen_name(title: str) -> str:
     return name
 
 
-def _new_screen(editor: ModelEditor, title: str, route: str | None) -> tuple[Any, list[Screen], str, str, ast.AST]:
+def _new_screen(editor: ModelEditor, title: str, route: str | None,
+                retitle: bool = False) -> tuple[Any, list[Screen], str, str, ast.AST]:
     """What a new screen titled ``title`` needs: the GUI model, its screens, the new screen's name and
-    route (the one asked for, or its name in lower case), and the literal that lists the screens."""
+    route (the one asked for, or its name in lower case), and the literal that lists the screens.
+    ``retitle``: a route asked for and taken may be that of the screen whose title was meant to change."""
     gui = _gui_model(editor)
     screens = _screens(gui)
     name = _screen_name(title)
+    retitle = retitle and route is not None
     route = route or f"/{name.lower()}"
     if not _ROUTE.match(route):
         raise EditError(f"'{route}' is not a route: write /name or /group/name (letters, digits, - and _)")
     clash = _clashing_screen(screens, name, title, route=route)
     if clash is not None and clash.name.lower() != name.lower() and clash.route_path.lower() == route.lower():
-        raise EditError(f"screen {clash.name} of {gui.name} is at {clash.route_path} already: give another --route")
+        raise EditError(f"screen {clash.name} of {gui.name} is at {clash.route_path} already: give another --route"
+                        + (f" (set-title {clash.route_path} '{title}' changes its title)" if retitle else ""))
     if clash is not None:
         raise EditError(f"{gui.name} has a screen named '{clash.name}' already: give another --title")
     module = min(gui.modules, key=lambda m: m.name, default=None)
@@ -2864,8 +2868,11 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
         if any(isinstance(element, Table) and _bound_class(element) is cls for element in _contents(screen)):
             if rows is not None and title is None and route is None:
                 return _set_rows(editor, cls, rows)  # the page is there: --rows alone changes it
+            notes = ["--rows alone changes the rows of its table"] if rows is not None else []
+            if title is not None and title != screen.description:
+                notes.append(f"set-title {screen.name} '{title}' changes its title")
             raise EditError(f"screen {screen.name} shows {class_name} already"
-                            + (" (--rows alone changes the rows of its table)" if rows is not None else ""))
+                            + (f" ({'; '.join(notes)})" if notes else ""))
     lineage = _lineage(cls)
     attributes = [attribute for owner in lineage for attribute in sort_by_timestamp(owner.attributes)]
     if not attributes:
@@ -2935,7 +2942,7 @@ def _set_rows(editor: ModelEditor, cls: Class, rows: int) -> Edited:
 
 
 def add_page(editor: ModelEditor, title: str, route: str | None, main: bool) -> Edited:
-    _, screens, screen_name, route, literal = _new_screen(editor, title, route)
+    _, screens, screen_name, route, literal = _new_screen(editor, title, route, retitle=True)
     anchor = editor.src.top_statement(literal)
     base = _snake(screen_name)
     screen_var, heading = editor.free_name(f"{base}_screen"), editor.free_name(f"{base}_heading")
@@ -3637,6 +3644,62 @@ def remove_page(editor: ModelEditor, screen: str) -> Edited:
     return Edited(editor.finish(), summary + main_pages, lambda model: None, editor.warnings, gui_check=gui_check)
 
 
+def set_title(editor: ModelEditor, screen: str, title: str) -> Edited:
+    """Change a screen's title where the file writes it: the screen's description, and what was titled
+    after it (its heading, its tables, its link in the menus, the buttons that open it). Its name and its
+    route stay: the links to it and the code that names it keep working."""
+    target = _find_screen(editor, screen)
+    old = target.description or target.name
+    _screen_name(title)  # a title has letters or digits
+    if title == old:  # nothing to do: an error would undo the batch this line is part of
+        return Edited(editor.finish(), f"screen {target.name} is titled '{title}' already (no change)",
+                      lambda model: None)
+    gui = next(gui for gui in editor.gui_models() if target in _screens(gui))
+    screens = _screens(gui)
+    clash = _clashing_screen(screens, target.name, title, target, route=target.route_path)
+    if clash is not None:  # the page file is named after the title
+        raise EditError(f"screen {clash.name} of {gui.name} is titled '{clash.description or clash.name}' already: "
+                        "give another title")
+    renamed = {old: title, f"Go to the {old.lower()}": f"Go to the {title.lower()}"}
+    call = editor.call_of(target)
+    if call is None or any(keyword_.arg == "description" for keyword_ in call.keywords) \
+            and not _replace_strings(editor, call, ("description",), renamed):
+        raise EditError(f"cannot find where the title of screen {target.name} is written in {editor.path.name}; "
+                        "edit it by hand")
+    if not any(keyword_.arg == "description" for keyword_ in call.keywords):
+        editor.src.add_item(sorted([*call.args, *call.keywords], key=editor.src.start), editor.src.end(call) - 1,
+                            f"description={_q(title)}")
+    follow = []
+    content = _content_of(target)
+    if content is not target:
+        _replace_strings(editor, editor.call_of(content), ("description",), renamed)
+    for element in _contents(target):
+        if isinstance(element, Text) and _replace_strings(editor, editor.call_of(element), ("content",), renamed):
+            follow.append("heading")
+        if isinstance(element, Table) and _replace_strings(editor, editor.call_of(element), ("title",), renamed):
+            follow.append(f"table {element.name}")
+    for _, _, items in _menus(editor):
+        for _, item in _menu_items_to(items, target.route_path):
+            if _replace_strings(editor, item, ("label",), renamed):
+                follow.append("menu link")
+    buttons = {id(item): item for other in screens for item in _contents(other)
+               if isinstance(item, Button) and item.targetScreen is target}
+    for button in sorted(buttons.values(), key=lambda button: button.name):
+        if _replace_strings(editor, editor.call_of(button), ("label", "description"), renamed):
+            follow.append(f"button {button.name}")
+    follow = list(dict.fromkeys(follow))
+    followed = f"its {', '.join(follow)} follow{'s' if len(follow) == 1 else ''}; " if follow else ""
+
+    def gui_check(guis: list[Any]) -> str | None:
+        titled = any(other.name == target.name and other.description == title
+                     for found in guis for other in _screens(found))
+        return None if titled else f"screen {target.name} is not titled '{title}'"
+
+    return Edited(editor.finish(), f"set the title of screen {target.name} to '{title}' (was '{old}'; {followed}"
+                                   f"its name and route {target.route_path} stay)",
+                  lambda model: None, editor.warnings, gui_check=gui_check)
+
+
 def _remove_gui_element(editor: ModelEditor, element: Any, drops: dict[int, tuple[ast.AST, set[int]]],
                         removed_vars: list[str]) -> None:
     """Plan the removal of a GUI element: its variable and every statement on it, and its place in any set."""
@@ -3703,6 +3766,7 @@ OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "remove-chart": ("remove a chart from a screen: SCREEN TITLE", remove_chart),
     "remove-link": ("remove a link from a screen: SCREEN LABEL", remove_link),
     "remove-page": ("remove a screen with what it shows (a class it shows stays): SCREEN", remove_page),
+    "set-title": ("change a screen's title in place (its name and route stay): SCREEN TITLE", set_title),
     "set-enum": ("create an enumeration or set its literals: NAME LITERAL...", set_enum),
     "rename": ("rename a class, enumeration, member, literal, association or constraint: PATH NEW_NAME "
                "[--keep-pages]", rename),

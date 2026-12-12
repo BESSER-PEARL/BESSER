@@ -1092,3 +1092,58 @@ def test_a_title_written_without_quotes_is_shown_quoted(starter, besser, argumen
     assert refused.stderr.startswith(f"error: -: line 2: {said} 'besser model {arguments[0]} --help')"), refused.stderr
     assert starter.read_text(encoding="utf-8") == before
 
+
+def test_a_title_is_changed_in_place_and_the_name_and_route_stay(starter, change, besser, app):
+    # Before: no command changed a title. rename answered "'Sales board' is not a name", add-page with the
+    # page's route "is at /home already: give another --route", add-screen "shows Book already".
+    change("batch", stdin="add-menu\nadd-page 'Sales overview' --route /home\n")
+    assert change("set-title", "/home", "Sales board") == (
+        "model.py: set the title of screen SalesOverview to 'Sales board' (was 'Sales overview'; its heading, "
+        "menu link follow; its name and route /home stay)")
+    text = starter.read_text(encoding="utf-8")
+    assert "Sales overview" not in text and 'name="SalesOverview", component_id="SalesOverview"' in text
+    # The screen of a class, named by its title: its table is titled after it too. In a batch as well.
+    assert change("batch", stdin="set-title books 'Our books'\n") == (
+        "model.py: set the title of screen Books to 'Our books' (was 'Books'; its heading, table book_table, "
+        "menu link follow; its name and route /Books stay)")
+    pages, routes, _ = app()
+    assert '<Route path="/home"' in routes and '<Route path="/Books"' in routes
+    assert ("/home", "Sales board") in _links(pages["Authors"]) and ("/Books", "Our books") in _links(pages["Authors"])
+    assert "Sales board" in pages["SalesBoard"] and "Sales overview" not in pages["SalesBoard"]
+    assert "Our books" in pages["OurBooks"]
+    # The same title again changes nothing, and does not undo a batch.
+    assert change("set-title", "SalesOverview", "Sales board") == (
+        "model.py: screen SalesOverview is titled 'Sales board' already (no change)")
+
+    def refused(*args):
+        result = besser("model", *args)
+        assert result.returncode == 2
+        return result.stderr
+
+    # The page file is named after the title: one that another screen has (but for case) is refused.
+    assert "screen Books of LibraryApp is titled 'Our books' already: give another title" in refused(
+        "set-title", "/home", "our Books")
+    assert "LibraryApp has no screen '/nowhere'" in refused("set-title", "/nowhere", "Sales")
+    # The two refusals a session met when it wanted another title name the command.
+    assert ("screen SalesOverview of LibraryApp is at /home already: give another --route (set-title /home "
+            "'Sales figures' changes its title)") in refused("add-page", "Sales figures", "--route", "/home")
+    assert "screen Books shows Book already (set-title Books 'Book list' changes its title)" in refused(
+        "add-screen", "Book", "--title", "Book list")
+    assert "  set-title        change a screen's title in place (its name and route stay): SCREEN TITLE" in besser(
+        "model", "--help").stdout
+
+
+def test_a_title_is_changed_on_a_page_opened_by_a_button_and_on_a_hand_written_one(starter, change, write):
+    # Without a menu the main page opens the page with a button, labelled with its title.
+    change("add-class", "Tag", "label:str", "--screen")
+    assert change("set-title", "Tags", "Price tags") == (
+        "model.py: set the title of screen Tags to 'Price tags' (was 'Tags'; its heading, table tag_table, "
+        "button to_tags follow; its name and route /tags stay)")
+    text = starter.read_text(encoding="utf-8")
+    assert 'description="Go to the price tags", label="Price tags"' in text and '"Tags"' in text
+    # A screen written inside its module, without a variable.
+    write("model.py", HAND_WRITTEN)
+    assert change("set-title", "Home", "Welcome") == (
+        "model.py: set the title of screen Home to 'Welcome' (was 'Home'; its name and route /Home stay)")
+    assert 'Screen(name="Home", description="Welcome", is_main_page=True' in (starter.read_text(encoding="utf-8"))
+

@@ -852,6 +852,13 @@ name one of each).
        ``add-screen`` that adds one again). When the main screen goes,
        another becomes the main page, as for ``remove``. The only screen of
        a GUI model is not removed.
+   * - ``set-title SCREEN TITLE``
+     - Changes the title of a screen (named by its name, title or route) in
+       place: its heading, its link in the menu, the buttons that open it
+       and a table titled after it follow. The screen's name and route stay.
+       The React page file is named after the title and follows it, as does
+       the page's key in ``pageSections`` of ``src/extensions.tsx``. A title
+       of several words is quoted.
    * - ``set-enum NAME LITERAL...``
      - Creates the enumeration, or makes these its literals. A literal that
        is an attribute's default, or that a

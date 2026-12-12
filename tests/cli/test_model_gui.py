@@ -1060,3 +1060,35 @@ def test_a_rename_follows_into_the_filters_of_cards_and_charts(starter, change, 
     page = app()[0]["Overview"]
     assert '"filter_expression": "sheets > 100 and genre == \'FICTION\'"' in page
     assert '"filter_expression": "loaned == false"' in page and '"entity": "Volume"' in page
+
+
+@pytest.mark.parametrize("arguments, said", [
+    (("add-page", "Sales", "overview", "--route", "/home"),
+     "unrecognized arguments: overview; a title of several words is quoted: add-page 'Sales overview' (see"),
+    (("add-screen", "Book", "--title", "Our", "fine", "books"),
+     "unrecognized arguments: fine books; a title of several words is quoted: --title 'Our fine books' (see"),
+    (("add-card", "Books", "Number", "of", "books", "count:Book", "--where", "pages > 100"),
+     "unrecognized arguments: books count:Book; a title of several words is quoted: "
+     "add-card Books 'Number of books' count:Book (see"),
+    (("add-link", "Books", "Export", "them", "/export"),
+     "unrecognized arguments: /export; a label of several words is quoted: add-link Books 'Export them' /export (see"),
+    (("add-column", "Book", "author.name", "--label", "Written", "by"),
+     "unrecognized arguments: by; a label of several words is quoted: --label 'Written by' (see"),
+    # Not the rest of a title: an option the operation does not have, a word too many where no title is.
+    (("add-page", "Sales", "--home"), "unrecognized arguments: --home (see"),
+    (("add-menu", "Sales"), "unrecognized arguments: Sales (see"),
+])
+def test_a_title_written_without_quotes_is_shown_quoted(starter, besser, arguments, said):
+    # Before: "unrecognized arguments: overview", which a session read as "a title is one word": it wrote
+    # Sales_overview, and its page was headed so.
+    before = starter.read_text(encoding="utf-8")
+    refused = besser("model", *arguments)
+    assert refused.returncode == 2, refused.stderr
+    assert refused.stderr.startswith(f"error: {said} 'besser model --help')"), refused.stderr
+    # A line of a batch is answered the same way.
+    line = " ".join(f"'{word}'" if " " in word else word for word in arguments)
+    refused = besser("model", "batch", "-", stdin=f"add-menu\n{line}\n")
+    assert refused.returncode == 2
+    assert refused.stderr.startswith(f"error: -: line 2: {said} 'besser model {arguments[0]} --help')"), refused.stderr
+    assert starter.read_text(encoding="utf-8") == before
+

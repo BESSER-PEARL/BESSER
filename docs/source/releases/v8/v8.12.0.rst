@@ -1,0 +1,48 @@
+Version 8.12.0 (unreleased)
+===========================
+
+B-UML
+-----
+
+* **Value ranges on numeric attributes.** An ``int`` or ``float`` attribute
+  can declare an optional inclusive range with ``Property.min_value`` and
+  ``Property.max_value`` (``age`` in ``[0..130]``) instead of an OCL
+  invariant. Either bound can be set alone; a range on any other type, a
+  fractional bound on an ``int``, a non-numeric bound or a minimum above the
+  maximum raises ``ValueError``, and so does changing the type of an attribute
+  whose bounds the new type cannot hold. ``Property.value_range_constraint()``
+  and ``DomainModel.value_range_constraints()`` give the equivalent OCL
+  invariants, derived and not stored in ``DomainModel.constraints``. The
+  editor's class diagram JSON carries the bounds as the optional ``minValue``
+  and ``maxValue`` of a ``ClassAttribute``, the B-UML code export writes them,
+  and the Spec-Driven Agent sees them in the model and in an edit run's list of
+  model changes. See :doc:`../../buml_language/model_types/structural`
+  (`#883 <https://github.com/BESSER-PEARL/BESSER/issues/883>`_).
+
+Web editor and modeling agent
+-----------------------------
+
+* **Edit and see value ranges in the editor.** The class inspector shows
+  optional **Min** and **Max** fields on ``int`` and ``float`` attributes only
+  (whole numbers only on ``int``; an empty field clears the bound; changing the
+  type to a non-numeric one clears the range). The canvas shows the range on the
+  attribute row: ``age: int {0..130}``, ``{>= 0}`` / ``{<= 130}`` with one bound,
+  ``{id, 0..130}`` with id markers. The traceability diff records a range
+  change, and the assistant's class-diagram converter and modifier copy
+  ``minValue`` / ``maxValue``. The modeling agent reads ranges in the model it
+  is given and sets them (``age must be at least 18``) instead of writing a
+  simple bound as an OCL invariant. See :doc:`../../web_editor`.
+
+Generators
+----------
+
+* **Value ranges are enforced.** The SQLAlchemy and SQL generators emit an
+  inclusive ``CHECK`` constraint for the range of an attribute (with the
+  ``ocl_check_constraints`` option, as for simple OCL invariants; negative bounds
+  included). The Pydantic and FastAPI backend generators validate it in the
+  create and update schemas (HTTP 422), the Django generator in the model's
+  ``clean()``, and the React table's Add/Edit dialog sets ``min`` and ``max`` on
+  the number input and refuses an out-of-range value. See
+  :doc:`../../generators/sql`, :doc:`../../generators/alchemy`,
+  :doc:`../../generators/pydantic`, :doc:`../../generators/django`,
+  :doc:`../../generators/backend` and :doc:`../../generators/react`.

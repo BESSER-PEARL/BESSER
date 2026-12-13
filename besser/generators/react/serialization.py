@@ -79,6 +79,16 @@ def _enum_options(enumeration: Enumeration) -> List[str]:
     return [literal.name for literal in sort_by_timestamp(enumeration.literals)]
 
 
+def _value_range_keys(attribute: Any) -> Dict[str, Any]:
+    """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set."""
+    keys = {}
+    for key, bound in (("minValue", getattr(attribute, "min_value", None)),
+                       ("maxValue", getattr(attribute, "max_value", None))):
+        if isinstance(bound, (int, float)) and not isinstance(bound, bool):
+            keys[key] = bound
+    return keys
+
+
 class GuiSerializationMixin:
     def _build_generation_context(self) -> Dict[str, Any]:
         components_payload, styles_payload, meta = self._serialize_gui_model()
@@ -607,6 +617,7 @@ class GuiSerializationMixin:
                         column_dict["required"] = col.field.multiplicity.min > 0
                     else:
                         column_dict["required"] = False
+                    column_dict.update(_value_range_keys(col.field))
 
                 elif isinstance(col, LookupColumn):
                     column_dict["column_type"] = "lookup"
@@ -674,6 +685,7 @@ class GuiSerializationMixin:
                         if multiplicity and getattr(multiplicity, "min", 0) > 0:
                             column_dict["required"] = True
 
+                    column_dict.update(_value_range_keys(attr))
                     form_columns.append(column_dict)
 
                 # Display fields the user configured on the table's lookup columns:

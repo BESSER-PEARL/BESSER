@@ -76,6 +76,11 @@ Dynamic data tables with:
 - Add/Edit modals with form validation; an empty field of an ``is_optional``
   attribute (``"nullable": true`` in ``formColumns``) is saved as ``null``, not
   ``""`` or ``0``
+- The value range of an ``int`` or ``float`` attribute (``"minValue"`` and
+  ``"maxValue"`` in ``formColumns``, present only for the bounds the model sets)
+  becomes ``min`` and ``max`` on the number input, and a value outside it is
+  refused by the dialog ("Age must be between 0 and 130") before the request
+  is sent
 - A confirmation prompt before a row's delete icon removes the record
 - Backend validation error display (keeps modal open on error)
 - Support for all relationship types (1:1, 1:N, N:M)

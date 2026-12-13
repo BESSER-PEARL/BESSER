@@ -11,6 +11,7 @@ from collections import Counter
 import pytest
 
 from besser.BUML.metamodel.structural import MethodImplementationType
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
     process_class_diagram,
 )
@@ -652,6 +653,60 @@ class TestClassDiagramRoundtrip:
         assert attrs["title"].get("isExternalId") is False
         assert attrs["pages"].get("isId") is False
         assert attrs["pages"].get("isExternalId") is True
+
+    @staticmethod
+    def _book_attribute(diagram, name):
+        return _attributes_for_class(diagram, "Book")[name]
+
+    @pytest.mark.parametrize("bounds", [
+        {"minValue": 1, "maxValue": 5000},
+        {"minValue": 1},
+        {"maxValue": 5000},
+        {},
+    ])
+    def test_attribute_value_range_roundtrip(self, minimal_class_diagram_json, bounds):
+        """`minValue` / `maxValue` survive JSON -> BUML -> JSON, and are absent when unset."""
+        pages = self._book_attribute(minimal_class_diagram_json, "pages")
+        pages.update(bounds)
+
+        domain_model = process_class_diagram(minimal_class_diagram_json)
+        attr = next(a for a in domain_model.get_class_by_name("Book").attributes if a.name == "pages")
+        assert attr.min_value == bounds.get("minValue")
+        assert attr.max_value == bounds.get("maxValue")
+
+        result = class_buml_to_json(domain_model)
+        result_pages = self._book_attribute(result, "pages")
+        for key in ("minValue", "maxValue"):
+            if key in bounds:
+                assert result_pages[key] == bounds[key]
+            else:
+                assert key not in result_pages
+        result_title = self._book_attribute(result, "title")
+        assert "minValue" not in result_title and "maxValue" not in result_title
+
+    def test_attribute_value_range_float_and_numeric_strings(self, minimal_class_diagram_json):
+        """A float attribute keeps fractional bounds; numeric strings and empty strings are read."""
+        pages = self._book_attribute(minimal_class_diagram_json, "pages")
+        pages.update({"attributeType": "float", "minValue": "0.5", "maxValue": ""})
+        domain_model = process_class_diagram(minimal_class_diagram_json)
+        attr = next(a for a in domain_model.get_class_by_name("Book").attributes if a.name == "pages")
+        assert (attr.min_value, attr.max_value) == (0.5, None)
+        result_pages = self._book_attribute(class_buml_to_json(domain_model), "pages")
+        assert result_pages["minValue"] == 0.5 and "maxValue" not in result_pages
+
+    @pytest.mark.parametrize("attr_name, patch, message", [
+        ("title", {"minValue": 0}, "Only int and float"),
+        ("pages", {"minValue": 1.5}, "integer bounds"),
+        ("pages", {"minValue": 10, "maxValue": 5}, "cannot be"),
+        ("pages", {"maxValue": "many"}, "must be a number"),
+        ("pages", {"maxValue": True}, "must be a number"),
+    ])
+    def test_attribute_value_range_invalid(self, minimal_class_diagram_json, attr_name, patch, message):
+        """A bad bound becomes a ConversionError naming the class and the attribute."""
+        self._book_attribute(minimal_class_diagram_json, attr_name).update(patch)
+        with pytest.raises(ConversionError, match=message) as excinfo:
+            process_class_diagram(minimal_class_diagram_json)
+        assert "Book" in str(excinfo.value) and attr_name in str(excinfo.value)
 
     def test_methods_preserved(self, minimal_class_diagram_json):
         domain_model = process_class_diagram(minimal_class_diagram_json)

@@ -263,6 +263,11 @@ def _attr_row(attr: Property, take_id) -> dict:
         row["isReadOnly"] = True
     if attr.default_value is not None:
         row["defaultValue"] = _json_safe_default(attr.default_value)
+    # The optional value range is written only when a bound is set.
+    if attr.min_value is not None:
+        row["minValue"] = attr.min_value
+    if attr.max_value is not None:
+        row["maxValue"] = attr.max_value
     return _set_timestamp(row, attr)
 
 

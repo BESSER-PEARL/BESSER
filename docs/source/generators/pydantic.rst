@@ -123,6 +123,12 @@ For each OCL constraint, the generator produces a Pydantic ``field_validator``:
 
 These validators automatically enforce constraints when creating or updating entities via the REST API, 
 and the error messages are displayed in the frontend web application.
+
+The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
+:ref:`buml-property-value-range`) is enforced the same way, as if the model had the invariant
+``self.age >= 0 and self.age <= 130``: ``age`` in ``[0..130]`` gives a validator that rejects
+``-1`` and ``131`` and accepts both bounds. The FastAPI :doc:`backend <backend>` generator uses these
+schemas, so its POST and PUT endpoints answer 422 for a value outside the range.
 OCL constraint support details
 ------------------------------
 

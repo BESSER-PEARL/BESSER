@@ -227,7 +227,7 @@ def test_go_live_stays_off_until_the_server_turns_it_on(monkeypatch, tmp_path, r
     r = _go_live(monkeypatch, _RepoGitHub(str(tmp_path)))
 
     assert r.status_code == 404 and r.json()["detail"] == "go_live_disabled"
-    assert _call("GET", "/besser_api/github/app/capabilities").json() == {"go_live": False, "app_host": False}
+    assert _call("GET", "/besser_api/github/app/capabilities").json() == {"go_live": False}
 
 
 # ---------------------------------------------------------------------

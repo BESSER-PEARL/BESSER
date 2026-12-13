@@ -68,16 +68,35 @@ def _worker_ip() -> str:
 
 @pytest.fixture
 def worker():
-    """A listener on every worker address, like the worker's API on :9000."""
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.bind(("0.0.0.0", 0))
-    server.listen(16)
-    port = server.getsockname()[1]
+    """A listener on the worker's loopback and outbound addresses, like the worker's API on :9000.
+
+    One socket per address and one port for both, not a bind to every interface: the test
+    machine's other interfaces are not part of what is tested.
+    """
+    servers = []
+    for _attempt in range(20):
+        try:
+            first = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            servers.append(first)
+            first.bind((_worker_ip(), 0))
+            port = first.getsockname()[1]
+            second = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            servers.append(second)
+            second.bind(("127.0.0.1", port))
+            break
+        except OSError:  # the port is taken on the loopback: take another
+            for server in servers:
+                server.close()
+            servers = []
+    assert len(servers) == 2, "no port free on both addresses"
+    for server in servers:
+        server.listen(16)
     targets = [("127.0.0.1", port), (_worker_ip(), port)]
     for target in targets:
         socket.create_connection(target, timeout=3).close()  # reachable from the worker
     yield targets
-    server.close()
+    for server in servers:
+        server.close()
 
 
 def _probe_source(targets, result) -> str:

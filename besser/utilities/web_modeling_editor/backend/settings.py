@@ -153,17 +153,6 @@ class BackendSettings(BaseSettings):
         description="/validate-diagram evaluates OCL invariants against object and user diagrams; "
                     "off, it checks their syntax only.")
 
-    # -- Test links on the app host -----------------------------------------
-    app_host_url: str = Field(
-        "", validation_alias="BESSER_APP_HOST_URL",
-        description="Deploy service of the app host; unset (or no token) turns test links off.")
-    app_host_token: SecretStr = Field(
-        SecretStr(""), validation_alias="BESSER_APP_HOST_TOKEN",
-        description="Bearer token of the app host's deploy service; also the key of each app's HMAC.")
-    app_host_lifetime_hours: _PositiveInt = Field(
-        168, validation_alias="BESSER_APP_HOST_LIFETIME_HOURS",
-        description="Hours a test app lives before the app host removes it (the app host accepts 1 to 720).")
-
     # -- Spec-Driven Agent: per-run caps -----------------------------------
     # The UI reads the hard caps from /spec-driven/config, so they are what a
     # run is actually allowed. max_turns budgets four executed tool calls per

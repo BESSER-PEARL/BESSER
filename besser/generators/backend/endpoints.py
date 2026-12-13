@@ -4,14 +4,15 @@
 They follow the conditions of ``templates/router.py.j2`` and ``templates/router_methods.py.j2``,
 with every HTTP method enabled (the generator's default): an association class is addressed by the
 ids of its two ends and has no bulk routes, a read-only class has no update or delete routes, and
-``/search/`` exists only when the class or a parent has an attribute of a primitive type.
+``/search/`` exists only when the class or a parent has an attribute of a primitive type. The
+relationship routes under ``/x/{x_id}/<end>/`` are those of the API contract (``api_contract.py``).
 ``tests/generators/backend/test_endpoints.py`` checks each one against the generated routers.
-The relationship routes under ``/x/{x_id}/<end>/`` are not listed.
 """
 
 from __future__ import annotations
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel
+from besser.generators.backend.api_contract import relationship_routes
 from besser.generators.backend.api_generator import clean_method_name
 from besser.generators.structural_utils import get_pk_py_types
 
@@ -44,8 +45,8 @@ def _item_path(cls: Class, pk_types: dict[str, str]) -> str:
 
 
 def class_endpoints(cls: Class, model: DomainModel) -> list[str]:
-    """The method and path of each create, read, update, delete, bulk, count, paginated, search and
-    method route the backend generator writes for ``cls`` of ``model``."""
+    """The method and path of each create, read, update, delete, bulk, count, paginated, search,
+    relationship and method route the backend generator writes for ``cls`` of ``model``."""
     path = f"/{cls.name.lower()}/"
     item = _item_path(cls, get_pk_py_types(model))
     routes = [f"POST {path}", f"GET {path}", f"GET {item}"]
@@ -56,6 +57,7 @@ def class_endpoints(cls: Class, model: DomainModel) -> list[str]:
     routes += [f"GET {path}count/", f"GET {path}paginated/"]
     if _is_searchable(cls):
         routes.append(f"GET {path}search/")
+    routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model)]
     for method in sorted(cls.methods, key=lambda method: method.name):
         target = path if _is_class_method(getattr(method, "code", "") or "") else item
         routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")

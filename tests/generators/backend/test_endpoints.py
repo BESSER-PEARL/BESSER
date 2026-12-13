@@ -9,19 +9,16 @@ from besser.generators.backend import BackendGenerator
 from besser.generators.backend.endpoints import class_endpoints
 
 ROUTE = re.compile(r'@router\.(get|post|put|patch|delete)\("([^"]+)"')
-# A relationship route, /x/{x_id}/<end>/...: class_endpoints does not list them.
-RELATIONSHIP = re.compile(r"_id}/(?!methods/)[^{]")
 
 
 def _generated(model, tmp_path):
-    """Every route of the generated routers but the relationship ones."""
+    """Every route of the generated routers."""
     BackendGenerator(model=model, output_dir=str(tmp_path)).generate()
-    routes = {
+    return {
         f"{verb.upper()} {path}"
         for router in (tmp_path / "routers").glob("*.py")
         for verb, path in ROUTE.findall(router.read_text(encoding="utf-8"))
     }
-    return {route for route in routes if not RELATIONSHIP.search(route)}
 
 
 def test_every_listed_route_is_generated(tmp_path):
@@ -70,3 +67,51 @@ def test_routes_follow_association_classes_read_only_classes_and_searchable_attr
     ]
     assert "GET /empty/search/" not in class_endpoints(classes["Empty"], model)
     assert "GET /child/search/" in class_endpoints(classes["Child"], model)
+
+
+def _relationships_model():
+    """A one-to-many association, a many-to-many one, a self association, a subclass that inherits ends and
+    a read-only class at the end of an association."""
+    author = Class(name="Author", attributes={Property(name="name", type=StringType)})
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    novel = Class(name="Novel")
+    tag = Class(name="Tag", attributes={Property(name="label", type=StringType)})
+    writes = BinaryAssociation(name="writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    tagging = BinaryAssociation(name="tagging", ends={
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+        Property(name="tags", type=tag, multiplicity=Multiplicity(0, "*")),
+    })
+    mentoring = BinaryAssociation(name="mentoring", ends={
+        Property(name="mentor", type=author, multiplicity=Multiplicity(0, 1)),
+        Property(name="mentees", type=author, multiplicity=Multiplicity(0, "*")),
+    })
+    genre = Class(name="Genre", is_read_only=True, attributes={Property(name="label", type=StringType)})
+    classified = BinaryAssociation(name="classified", ends={
+        Property(name="genre", type=genre, multiplicity=Multiplicity(0, 1)),
+        Property(name="classified_books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    return DomainModel(name="Library", types={author, book, novel, tag, genre},
+                       associations={writes, tagging, mentoring, classified},
+                       generalizations={Generalization(general=book, specific=novel)})
+
+
+def test_relationship_routes_are_listed(tmp_path):
+    model = _relationships_model()
+    classes = {cls.name: cls for cls in model.get_classes()}
+
+    listed = {route for cls in classes.values() for route in class_endpoints(cls, model)}
+    assert listed == _generated(model, tmp_path)
+    assert "GET /author/{author_id}/books/" in class_endpoints(classes["Author"], model)
+    assert "GET /author/{author_id}/mentees/" in class_endpoints(classes["Author"], model)
+    book_routes = class_endpoints(classes["Book"], model)
+    assert {"GET /book/{book_id}/tags/", "POST /book/{book_id}/tags/{tag_id}/",
+            "DELETE /book/{book_id}/tags/{tag_id}/"} <= set(book_routes)
+    # The subclass has the ends it inherits.
+    assert "GET /novel/{novel_id}/tags/" in class_endpoints(classes["Novel"], model)
+    # A read-only class has no relationship routes, as it has no update route.
+    assert not [route for route in class_endpoints(classes["Genre"], model) if "classified_books" in route]
+    # They come after the routes of the class itself and before its methods.
+    assert book_routes.index("GET /book/search/") < book_routes.index("GET /book/{book_id}/tags/")

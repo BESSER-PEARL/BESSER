@@ -4,6 +4,7 @@ Each test posts a payload derived from the model (required attributes and associ
 satisfied), reads the object back, finds it in the list, updates it and deletes it, on an empty database (the
 'client' fixture, conftest.py). A class no valid payload can be derived for has a skipped test that says why.
 POST and PUT answer the object, or {"<class>": object, "<end>_ids": [...]}: both are read.
+A read-only attribute is also sent, with a value other than the one the server holds, and must not be stored.
 """
 
 from urllib.parse import quote
@@ -36,6 +37,21 @@ def _read(client, path, key, item_id):
 def _assert_fields(found, expected):
     for name, value in expected.items():
         assert found.get(name) == value, f"{name}: {found.get(name)!r}, expected {value!r}"
+{% if tests | selectattr("probes_read_only") | list %}
+
+
+def _values_not_held(held, options):
+    """For each read-only attribute the answer carries, the first of its values the server does not hold."""
+    return {name: next(value for value in values if value != held[name])
+            for name, values in options.items() if name in held}
+
+
+def _assert_ignored(found, sent):
+    """None of the values sent for read-only attributes was stored. What the server stores instead (a
+    default, a value its own code computes) is not checked."""
+    for name, value in sent.items():
+        assert found.get(name) != value, f"{name} is read-only, but the value sent for it was stored: {value!r}"
+{% endif %}
 {% for test in tests %}
 
 

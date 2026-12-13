@@ -1,11 +1,15 @@
-"""The 'client' fixture of the generated API tests, for your own tests too.
+"""The 'client' and 'make' fixtures of the generated API tests, for your own tests too.
 
 A test that takes 'client' gets a FastAPI TestClient on main_api.app, on an empty database: main_api is
 imported once, with DATABASE_URL set to a temporary SQLite file (never the app's own database), and every
 table is dropped and created again before each test. Custom code in extensions.py is loaded as in the app.
+
+A test that takes 'make' creates valid objects on that client: make("Booking", status="CANCELLED") posts
+a Booking after the objects it requires and answers it (samples.py, beside this file).
 """
 
 import atexit
+import functools
 import os
 import shutil
 import sys
@@ -13,7 +17,8 @@ import tempfile
 
 import pytest
 
-BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+BACKEND_DIR = os.path.dirname(TESTS_DIR)
 
 
 def _main_api():
@@ -47,3 +52,15 @@ def client():
     Base.metadata.create_all(engine)
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def make(client):
+    """make("<Class>", **values): a valid object of that class, created through the API with the objects
+    it requires; your values replace the sample's. Numbering starts again with each test."""
+    if TESTS_DIR not in sys.path:
+        sys.path.insert(0, TESTS_DIR)
+    import samples
+
+    samples.reset()
+    return functools.partial(samples.make, client)

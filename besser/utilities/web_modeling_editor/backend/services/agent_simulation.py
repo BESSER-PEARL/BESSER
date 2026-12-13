@@ -33,12 +33,10 @@ class SlidingWindowRateLimiter:
     are evicted first).
     """
 
-    def __init__(self, window_seconds: int, max_requests: int, max_keys: int,
-                 message: str = "Rate limit exceeded for agent simulator endpoints. Please retry shortly."):
+    def __init__(self, window_seconds: int, max_requests: int, max_keys: int):
         self._window_seconds = max(window_seconds, 1)
         self._max_requests = max(max_requests, 1)
         self._max_keys = max(max_keys, 1)
-        self._message = message
         self._events: "OrderedDict[str, Deque[float]]" = OrderedDict()
         self._last_sweep = time.monotonic()
         self._lock = Lock()
@@ -50,11 +48,8 @@ class SlidingWindowRateLimiter:
         for key in [k for k, events in self._events.items() if not events or events[-1] < threshold]:
             del self._events[key]
 
-    def check(self, key: str, record: bool = True) -> None:
-        """Record one request for ``key``; raise HTTP 429 when over the limit.
-
-        With ``record=False`` the limit is checked and nothing is counted.
-        """
+    def check(self, key: str) -> None:
+        """Record one request for ``key``; raise HTTP 429 when over the limit."""
         now = time.monotonic()
         threshold = now - self._window_seconds
         with self._lock:
@@ -64,8 +59,6 @@ class SlidingWindowRateLimiter:
 
             events = self._events.get(key)
             if events is None:
-                if not record:
-                    return
                 if len(self._events) >= self._max_keys:
                     self._sweep(threshold)
                 while len(self._events) >= self._max_keys:
@@ -80,11 +73,10 @@ class SlidingWindowRateLimiter:
             if len(events) >= self._max_requests:
                 raise HTTPException(
                     status_code=429,
-                    detail=self._message,
+                    detail="Rate limit exceeded for agent simulator endpoints. Please retry shortly.",
                     headers={"Retry-After": str(self._window_seconds)},
                 )
-            if record:
-                events.append(now)
+            events.append(now)
 
 
 class SimulationSessionRegistry:

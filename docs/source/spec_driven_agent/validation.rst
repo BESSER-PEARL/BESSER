@@ -335,7 +335,36 @@ so a browser that is slow to start on a loaded server is used, and one that
 never opens its DevTools endpoint ends the check as ``screens: not run`` no
 later than the total. That note gives the seconds the start was waited for:
 fewer than 30 means the earlier steps (creating records, booting the backend)
-had left the check less.
+had left the check less, or the check's own process started late. The process
+that opens the screens is given the time of day at which its time ends, set
+when it is launched, and never more than the time it was given: when it starts
+late on a loaded server it has that much less, and it still writes its own
+report before the check's limit stops it from outside. When nothing is left
+for the browser, the note says what used the time (``no time was left to
+start the browser: the check's process started 35 s after it was launched and
+the backend had not started after 13 s``, or ``no time was left: the check's
+process started 48 s after it was launched``). Those steps run one after the
+other on purpose. On a
+server that has too little CPU for the check within its 150 seconds, neither
+change that was tried opened more screens with a backend behind them: measured
+with 24 checks on 0.08 CPU, two at a time, the backend was up in 13 when it
+booted alone and in none when the browser started beside it, and three at a
+time a boot cut short for the browser's sake opened 1 screen where the full
+boot opened 3. A check on such a server ends as ``screens: not run``, with the
+reason: the browser note, one of the two ``no time was left`` notes, or ``the
+time limit stopped the check before it opened a screen``. A check that was
+stopped before it opened a screen is always ``screens: not run``, never a
+warning, so it is tried again on the next validation round. ``timed out after
+N s`` is the stop from outside, which now needs the process itself to be too
+slow to end in the 15 seconds after its time (fewer when the check had under
+20 seconds left at the launch): with twelve checks at a time on 0.08 CPU it
+ended 0 of 72 checks in three runs (63 of 72 in the same runs before the
+process was given its end time), and the whole check took 137 to 160 seconds,
+7 of the 72 over 150, where it had taken 153 to 174, all over 150. No more
+screens open on such a server: 0 of 72 before and after. The total is not a
+hard limit there: the stop from outside had still not come 7 seconds after its
+time when the process ended by itself, and ending the processes and deleting
+the scratch folder follow the report.
 Nothing is clicked or typed, so forms and buttons are not exercised.
 
 The delivered server is read from the output

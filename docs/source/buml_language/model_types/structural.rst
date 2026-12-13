@@ -99,6 +99,15 @@ when one bound is set, ``None`` without a range), and ``DomainModel.value_range_
 returns those invariants for every attribute with a range. They are derived from the attributes
 and are not stored in ``DomainModel.constraints``.
 
+A range is enforced on a stored, single-valued attribute only: a derived attribute or one with a
+multiplicity above 1 keeps its bounds but has no invariant (``value_range_constraint()`` returns
+``None``), so no generator checks it. A ``default_value`` outside the enforced range (a number, or
+the text of one, as the editor stores it) is reported by ``DomainModel.validate()`` as a warning.
+When the editor backend validates an object diagram, a slot outside its attribute's range is
+reported like a broken invariant. The values are compared as numbers and nothing is evaluated, so
+this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``; ``besser validate --ocl`` does the same
+(see :ref:`OCL constraints <cli-ocl>`).
+
 In the web modeling editor's class diagram JSON, the bounds are the optional ``minValue`` and
 ``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
 rejects makes the conversion fail with a message naming the class and the attribute.

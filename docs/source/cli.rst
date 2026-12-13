@@ -590,6 +590,20 @@ The note counts the constraints checked, those that do not parse included, over
 every file of the run. An invariant the evaluator cannot handle yet is reported
 as a warning on the object model, not as a violation.
 
+The :ref:`value range <buml-property-value-range>` of an attribute counts as a
+constraint: a value outside it is an error of the object model, named
+``<Class>_<attribute>_range``:
+
+.. code-block:: console
+
+   $ besser validate people.py --ocl
+   people.py: 2 models
+     people_model (DomainModel): ok
+     people (ObjectModel): 1 error, 0 warnings
+       error: OCL constraint [Person inv Person_age_range]: 'context Person inv Person_age_range: self.age >= 0 and self.age <= 130' - Constraint violation: age must be between 0 and 130. (bob: 200)
+   FAILED: 1 error, 0 warnings
+   note: OCL: 1 constraint checked, invariants evaluated on 1 object model
+
 The evaluator works by building Python source from the constraint and the
 object model's values and calling ``eval()`` on it, so an object model whose
 values are crafted runs code when its invariants are evaluated. Parsing is
@@ -609,6 +623,10 @@ was already allowed:
      Object_Diagram (ObjectModel): ok
    OK: 0 errors, 0 warnings
    note: OCL: 1 constraint checked; invariants not evaluated on 1 object model of editor JSON: the OCL evaluator runs Python built from the models' values; pass --exec-py to evaluate them
+
+Value ranges are compared as numbers, without the evaluator, so they are
+checked on the object models of an editor ``.json`` export without ``--exec-py``
+too.
 
 The check needs the B-OCL evaluator (``pip install "besser[ocl]"``) and the
 packages that reading a ``.json`` model needs (see `Model files`_), even for a
@@ -1952,7 +1970,8 @@ MCP SDK:
      - Lets the tools load B-UML ``.py`` model files, which executes them, and
        lets ``validate`` with ``ocl`` evaluate the invariants of editor JSON (see
        :ref:`OCL constraints <cli-ocl>`). Without it the tools load editor
-       ``.json`` exports only and only parse their OCL constraints.
+       ``.json`` exports only, and only parse their OCL constraints and check
+       their value ranges.
 
 The tools are ``new``, ``schema``, ``validate``, ``info``, ``generators``,
 ``generate``, ``regenerate`` and ``convert`` (``besser build`` is not one: a

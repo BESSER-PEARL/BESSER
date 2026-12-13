@@ -42,7 +42,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
-from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration
+from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -80,13 +80,15 @@ def _enum_options(enumeration: Enumeration) -> List[str]:
 
 
 def _value_range_keys(attribute: Any) -> Dict[str, Any]:
-    """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set."""
-    keys = {}
-    for key, bound in (("minValue", getattr(attribute, "min_value", None)),
-                       ("maxValue", getattr(attribute, "max_value", None))):
-        if isinstance(bound, (int, float)) and not isinstance(bound, bool):
-            keys[key] = bound
-    return keys
+    """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set.
+
+    Empty for an attribute without a range invariant (derived or multi-valued), as in the backend,
+    and for a ``FieldColumn.field`` that is not a ``Property``.
+    """
+    if not isinstance(attribute, Property) or attribute.value_range_constraint() is None:
+        return {}
+    bounds = {"minValue": attribute.min_value, "maxValue": attribute.max_value}
+    return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
 class GuiSerializationMixin:

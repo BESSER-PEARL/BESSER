@@ -18,7 +18,7 @@ from besser.BUML.metamodel.structural import (
     FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
-from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints
+from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints, translate_value_range
 
 TYPES = SQLAlchemyGenerator.TYPES
 STR = TYPES["str"]
@@ -202,7 +202,8 @@ def _range_model():
         Property(name="score", type=FloatType, min_value=-1.5),
         Property(name="level", type=IntegerType, max_value=-1),
         Property(name="shoe", type=IntegerType),
-        Property(name="total", type=IntegerType, is_derived=True),
+        Property(name="total", type=IntegerType, is_derived=True, min_value=0),
+        Property(name="marks", type=IntegerType, multiplicity=Multiplicity(0, "*"), min_value=0, max_value=20),
     })
     return DomainModel(name="People", types={person}), person
 
@@ -217,6 +218,12 @@ def test_value_ranges_are_translated_to_column_expressions():
         "_sa_column('level', Integer_) <= -1",
     ])
     assert all(len(name) <= 30 for name in result)
+
+
+def test_value_range_of_a_column_without_a_numeric_type_is_not_translated():
+    age = Property(name="age", type=IntegerType, min_value=0)
+    assert translate_value_range(age, TYPES) == "_sa_column('age', Integer_) >= 0"
+    assert translate_value_range(age, {name: sql for name, sql in TYPES.items() if name != "int"}) is None
 
 
 def test_value_range_of_a_class_without_table_is_skipped():

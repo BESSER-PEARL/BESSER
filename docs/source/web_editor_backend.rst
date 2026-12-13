@@ -897,6 +897,8 @@ Validation
 - ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints).
   OCL invariants are evaluated against an object or user diagram only when
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
+  A value outside its attribute's value range is listed in ``invalid_constraints`` with
+  the setting on or off.
   For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
   consistency checks as the editor's Refine KG dialog, reporting findings only.
   ``contract_warnings`` repeats, as ``{code, message}``, the ``warnings`` the

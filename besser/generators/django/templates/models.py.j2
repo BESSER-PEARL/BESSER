@@ -148,14 +148,16 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         super().clean()
         errors = {}
         {% for constraint in constraints_map[class_obj.name] %}
-        {% if constraint.python_expression is defined %}
-        v = self.{{ constraint.property }}
-        if not ({{ constraint.python_expression }}):
-            errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
-        {% else %}
-        if not (self.{{ constraint.property }} {{ constraint.python_operator }} {{ constraint.value_repr }}):
-            errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
-        {% endif %}
+        {# An empty field has no value to check; a required one is refused by the field's own validation. #}
+        if self.{{ constraint.property }} is not None:
+            {% if constraint.python_expression is defined %}
+            v = self.{{ constraint.property }}
+            if not ({{ constraint.python_expression }}):
+                errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
+            {% else %}
+            if not (self.{{ constraint.property }} {{ constraint.python_operator }} {{ constraint.value_repr }}):
+                errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
+            {% endif %}
         {%- endfor %}
         if errors:
             raise ValidationError(errors)

@@ -189,12 +189,12 @@ def translate_constraint(constraint, model: DomainModel, types: Dict[str, str]) 
 def translate_value_range(attribute: Property, types: Dict[str, str]) -> Optional[str]:
     """Translate the value range (``min_value`` / ``max_value``) of an attribute into a column expression.
 
-    Returns ``None`` when the attribute is derived, multi-valued or of a type without a column type.
+    Returns ``None`` when the attribute's type has no column type. A derived or multi-valued attribute
+    does not get here: it has no range invariant (``Property.value_range_constraint``).
     """
     type_name = attribute.type.name
-    if attribute.is_derived or attribute.multiplicity.max > 1 or type_name not in _NUMERIC_TYPES \
-            or type_name not in types:
-        logger.debug("Value range of %r skipped: not a stored single-valued numeric column", attribute.name)
+    if type_name not in _NUMERIC_TYPES or type_name not in types:
+        logger.debug("Value range of %r skipped: not a numeric column", attribute.name)
         return None
     column = f"_sa_column({attribute.name!r}, {types[type_name]})"
     parts = []

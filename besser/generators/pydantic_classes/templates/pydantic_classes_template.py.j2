@@ -388,13 +388,15 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
     @classmethod
     def validate_{{ constraint.property }}_{{ loop.index }}(cls, v):
         """OCL Constraint: {{ constraint.constraint_name }}"""
-        {% if constraint.python_expression is defined %}
-        if not ({{ constraint.python_expression }}):
-            raise ValueError({{ constraint.message_repr }})
-        {% else %}
-        if not (v {{ constraint.python_operator }} {{ constraint.value_repr }}):
-            raise ValueError({{ constraint.message_repr }})
-        {% endif %}
+        {# An optional attribute left empty (None) has no value to check. #}
+        if v is not None:
+            {% if constraint.python_expression is defined %}
+            if not ({{ constraint.python_expression }}):
+                raise ValueError({{ constraint.message_repr }})
+            {% else %}
+            if not (v {{ constraint.python_operator }} {{ constraint.value_repr }}):
+                raise ValueError({{ constraint.message_repr }})
+            {% endif %}
         return v
     {%- endif %}{% endtrace %}
     {%- endfor %}

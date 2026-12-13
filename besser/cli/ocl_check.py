@@ -10,7 +10,8 @@ bocl evaluates an invariant by building Python source from the constraint and
 the object model's values and running ``eval()`` on it, so a crafted value runs
 code. Parsing is safe. Invariants are evaluated only when running the file's
 code was already allowed: a ``.py`` model (it was executed to load it), or
-``--exec-py``.
+``--exec-py``. The value ranges of the attributes are checked on the object
+models in both cases: the checker compares numbers and runs nothing.
 
 ``parse_problems`` is the part every validation runs, with or without ``--ocl``:
 it parses each invariant against the model, without evaluating anything.
@@ -45,7 +46,7 @@ class OclOutcome:
 
     errors: dict[int, list[str]] = field(default_factory=dict)
     warnings: dict[int, list[str]] = field(default_factory=dict)
-    # Constraints parsed, over all the file's domain models.
+    # Constraints parsed and value ranges, over all the file's domain models.
     constraints: int = 0
     # (domain model, object model) pairs the invariants were evaluated on.
     evaluations: int = 0
@@ -133,7 +134,9 @@ def check_ocl(models: list[LoadedModel], checker: Callable[..., dict[str, Any]],
     editor JSON converter dropped because it does not parse. Only with
     ``evaluate`` are the invariants evaluated (see the module docstring). An invariant an object
     model violates is reported on the object model, unless the constraint
-    does not parse (it is already reported). An object model is paired with
+    does not parse (it is already reported). The value ranges of the attributes
+    count as constraints and are checked on the object models with or without
+    ``evaluate``: the checker compares numbers. An object model is paired with
     the domain models whose classes it instantiates, or, when none match,
     with the file's only domain model.
     """
@@ -158,12 +161,17 @@ def check_ocl(models: list[LoadedModel], checker: Callable[..., dict[str, Any]],
         dropped = getattr(domain.model, "ocl_warnings", None) or []
         outcome.constraints += len(dropped)
         outcome.errors.setdefault(id(domain), []).extend(f"{OCL_PREFIX} dropped: {reason}" for reason in dropped)
-        if constraints:
-            for instance in _object_models_of(domain, domains, models):
-                if evaluate:
-                    _evaluate(domain, instance, broken, checker, outcome)
-                else:
-                    outcome.unevaluated += 1
+        ranges = len(domain.model.value_range_constraints())
+        outcome.constraints += ranges
+        if not constraints and not ranges:
+            continue
+        for instance in _object_models_of(domain, domains, models):
+            if evaluate or ranges:
+                _evaluate(domain, instance, broken, checker, outcome, evaluate)
+            if evaluate or not constraints:
+                outcome.evaluations += 1
+            else:
+                outcome.unevaluated += 1
     return outcome
 
 
@@ -179,10 +187,12 @@ def _object_models_of(domain: LoadedModel, domains: list[LoadedModel],
 
 
 def _evaluate(domain: LoadedModel, instance: LoadedModel, broken: set[str],
-              checker: Callable[..., dict[str, Any]], outcome: OclOutcome) -> None:
-    """Evaluate the invariants of ``domain`` on ``instance``; skip the ``broken`` (unparsable) ones."""
-    outcome.evaluations += 1
-    evaluated = checker(domain.model, instance.model)
+              checker: Callable[..., dict[str, Any]], outcome: OclOutcome, evaluate: bool) -> None:
+    """Check ``instance`` against ``domain``; skip the ``broken`` (unparsable) constraints.
+
+    The value ranges are always checked, the invariants only with ``evaluate``.
+    """
+    evaluated = checker(domain.model, instance.model, evaluate=evaluate)
     if not evaluated["success"] and not (evaluated["invalid_constraints"] or evaluated["valid_constraints"]):
         outcome.errors.setdefault(id(instance), []).append(f"{OCL_PREFIX}s not evaluated: {evaluated['message']}")
         return

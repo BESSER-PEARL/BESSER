@@ -13,6 +13,7 @@ successful compile()) rather than instantiating real Django model instances,
 which would require registering a throwaway app with Django's app registry.
 """
 import re
+import textwrap
 
 from besser.BUML.metamodel.structural import (
     DomainModel,
@@ -21,6 +22,7 @@ from besser.BUML.metamodel.structural import (
     Constraint,
     IntegerType,
     Method,
+    Multiplicity,
     StringType,
 )
 from besser.generators.django import DjangoGenerator
@@ -46,6 +48,27 @@ def _render_models(model: DomainModel) -> str:
         fkeys={},
         constraints_map=constraints_map,
     )
+
+
+class _Refused(Exception):
+    """Stands in for Django's ValidationError: carries the errors by field."""
+
+
+def _clean_of(output: str):
+    """The generated ``clean()`` as a function of the field values, run without Django."""
+    source = textwrap.dedent(re.search(r"^    def clean\(self\):\n(?:(?:    .*)?\n)+", output, re.MULTILINE).group(0))
+    base = type("Base", (), {"clean": lambda self: None})
+    scope = {"ValidationError": _Refused}
+    exec(f"class Model(Base):\n{textwrap.indent(source, '    ')}", {**scope, "Base": base}, scope)
+    return lambda **fields: type("Row", (scope["Model"],), fields)().clean()
+
+
+def _errors(clean, **fields) -> dict:
+    try:
+        clean(**fields)
+    except _Refused as refused:
+        return refused.args[0]
+    return {}
 
 
 class TestSimpleConstraint:
@@ -226,6 +249,20 @@ class TestValueRange:
     def test_model_without_range_or_constraint_has_no_clean(self):
         model = DomainModel(name="M", types={Class(name="C", attributes={Property(name="n", type=IntegerType)})})
         assert "def clean(self):" not in _render_models(model)
+
+    def test_clean_lets_null_through_and_refuses_a_value_outside_the_range(self):
+        clean = _clean_of(_render_models(self._model()))
+        clean(age=30, score=-5)
+        clean(age=None, score=None)
+        assert set(_errors(clean, age=131, score=None)) == {"age"}
+        assert set(_errors(clean, age=None, score=-6)) == {"score"}
+
+    def test_a_multi_valued_or_derived_attribute_gets_no_range_check(self):
+        box = Class(name="Box", attributes={
+            Property(name="sizes", type=IntegerType, multiplicity=Multiplicity(0, "*"), min_value=0),
+            Property(name="total", type=IntegerType, is_derived=True, min_value=0, max_value=9),
+        })
+        assert "def clean(self):" not in _render_models(DomainModel(name="M", types={box}))
 
 
 class TestConstraintWithMethods:

@@ -9,6 +9,7 @@ from besser.BUML.metamodel.structural import (
     DomainModel,
     FloatType,
     IntegerType,
+    Multiplicity,
     Property,
     StringType,
 )
@@ -156,3 +157,64 @@ def test_domain_model_value_range_constraints_are_derived():
     assert [c.name for c in constraints] == ["Item_price_range", "Person_age_range"]
     assert model.constraints == set()
     assert model.validate(raise_exception=False)["success"] is True
+
+
+def test_type_change_stores_the_normalised_bounds():
+    prop = Property(name="x", type=FloatType, min_value=5.0, max_value=9.0)
+    prop.type = IntegerType
+    assert (repr(prop.min_value), repr(prop.max_value)) == ("5", "9")
+    Class(name="C", attributes={prop})
+    assert prop.value_range_constraint().expression == "context C inv C_x_range: self.x >= 5 and self.x <= 9"
+
+    refused = Property(name="y", type=FloatType, min_value=5.0, max_value=9.5)
+    with pytest.raises(ValueError, match="integer bounds"):
+        refused.type = IntegerType
+    assert (repr(refused.min_value), refused.type) == ("5.0", FloatType)
+
+
+def test_a_multi_valued_or_derived_attribute_has_no_range_invariant():
+    sizes = Property(name="sizes", type=IntegerType, multiplicity=Multiplicity(0, "*"), min_value=0)
+    total = Property(name="total", type=IntegerType, is_derived=True, min_value=0, max_value=9)
+    age = Property(name="age", type=IntegerType, multiplicity=Multiplicity(0, 1), min_value=0)
+    model = DomainModel(name="M", types={Class(name="Box", attributes={sizes, total, age})})
+
+    assert sizes.has_value_range() and sizes.value_range_constraint() is None
+    assert total.has_value_range() and total.value_range_constraint() is None
+    assert [c.name for c in model.value_range_constraints()] == ["Box_age_range"]
+
+
+def test_a_default_outside_the_range_is_a_warning():
+    low = Property(name="low", type=IntegerType, default_value=0, min_value=1, max_value=5)
+    high = Property(name="high", type=FloatType, default_value=5.5, max_value=5)
+    inside = Property(name="inside", type=IntegerType, default_value=5, min_value=1, max_value=5)
+    unset = Property(name="unset", type=IntegerType, min_value=1)
+    model = DomainModel(name="M", types={Class(name="Box", attributes={low, high, inside, unset})})
+
+    result = model.validate(raise_exception=False)
+    assert result["success"] is True
+    assert [w for w in result["warnings"] if "default" in w] == [
+        "Attribute 'high' of class 'Box' has the default 5.5, which is outside its value range (at most 5).",
+        "Attribute 'low' of class 'Box' has the default 0, which is outside its value range (between 1 and 5).",
+    ]
+
+
+def test_a_default_written_as_text_is_compared_as_a_number():
+    """The editor's converter keeps ``defaultValue`` as the text the diagram holds."""
+    low = Property(name="low", type=IntegerType, default_value="0", min_value=1, max_value=5)
+    high = Property(name="high", type=FloatType, default_value=" 5.5 ", max_value=5)
+    inside = Property(name="inside", type=IntegerType, default_value="5", min_value=1, max_value=5)
+    words = Property(name="words", type=IntegerType, default_value="many", min_value=1)
+    model = DomainModel(name="M", types={Class(name="Box", attributes={low, high, inside, words})})
+
+    assert [w for w in model.validate(raise_exception=False)["warnings"] if "default" in w] == [
+        "Attribute 'high' of class 'Box' has the default 5.5, which is outside its value range (at most 5).",
+        "Attribute 'low' of class 'Box' has the default 0, which is outside its value range (between 1 and 5).",
+    ]
+
+
+def test_a_default_of_a_derived_or_multi_valued_attribute_is_not_compared_with_its_range():
+    total = Property(name="total", type=IntegerType, is_derived=True, default_value=9, min_value=0, max_value=5)
+    sizes = Property(name="sizes", type=IntegerType, multiplicity=Multiplicity(0, "*"), default_value=9, max_value=5)
+    model = DomainModel(name="M", types={Class(name="Box", attributes={total, sizes})})
+
+    assert [w for w in model.validate(raise_exception=False)["warnings"] if "default" in w] == []
